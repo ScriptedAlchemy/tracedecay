@@ -74,17 +74,17 @@ priv fn no_holders() -> WordHolders {
 // then answers in the order of `ids`. An id without room is held nowhere.
 priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (WordHolders) -> bool) -> bool {
     let places = Map.new<u32, u64>()
-    let wanted = Vec.new<u32>()
     // The first row answers for every id without room.
     let found = Vec.new<WordHolders>()
     found.push(no_holders())
     for id in ids {
         if id.to_u64() >= ID_LIMIT || places.contains(id) { continue }
-        wanted.push(id)
-        places.insert(id, wanted.len())
+        places.insert(id, found.len())
         found.push(no_holders())
     }
-    if !wanted.is_empty() {
+    // Insertion order pairs each key with its row after the empty first row.
+    let wanted = places.keys_view()
+    if wanted.len() != 0 {
         for file in 0..files {
             for i in 0..wanted.len() {
                 let hit = evidence(file, wanted[i])

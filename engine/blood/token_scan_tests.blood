@@ -60,6 +60,15 @@ test "only parsed files are read for declarations" {
     assert token_reading("A.RS", "fn f") == "fn:0 f:4 "
 }
 
+test "Go templates and PHP sigils require exact dotted extensions" {
+    let multiline = "`start\nfunc f()\n`"
+    assert token_reading("a.go", multiline) == "start:0 func:0 f:0 "
+    assert token_reading("go", multiline) == "start:0 func:0 f:4 "
+    assert token_reading("a.php", "$$value") == "value:0 "
+    assert token_reading("a.PHP", "$$value") == "$$value:0 "
+    assert token_reading("php", "$$value") == "$$value:0 "
+}
+
 test "a refused name ends the scan" {
     let calls = 0u64
     assert !token_scan(std.bytes.of_str("a.ts"), std.bytes.of_str("const a = 'b c' // d\ne"),

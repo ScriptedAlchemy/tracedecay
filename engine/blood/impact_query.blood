@@ -19,7 +19,6 @@ priv struct Listing {
 priv struct CallWalk {
     rows: Adjacency
     selected: Vec<u32>
-    imports: Vec<ImportLink>
 }
 
 // Symbols are even graph keys. A zero file slot means no display identity.
@@ -97,7 +96,7 @@ priv fn caller_listing(seeds: [u64], walked: CallWalk, pairs: [u64], anchors: [A
             if edge_cursor < span.end {
                 let edge = walked.rows.ids[edge_cursor]
                 edge_cursor += 1
-                let .Some(link) = evidence_link(edge, pairs, walked.selected, walked.imports) else {
+                let .Some(link) = evidence_link(edge, pairs, walked.selected, []) else {
                     fault = .InvalidEndpoint
                     return std.u64.MAX
                 }
@@ -132,18 +131,17 @@ priv fn walk_calls(seeds: [u64], pairs: [u64], classes: [u8], anchors: [Anchor],
         ProjectionError.InvalidEndpoint => fail .InvalidEndpoint,
         ProjectionError.Interrupted => fail .Refused,
     }
-    let imports = Vec.new<ImportLink>()
-    let .Some(rows) = relation_rows(true, pairs, selected, imports, check) else { fail .Refused }
+    let .Some(rows) = relation_rows(true, pairs, selected, [], check) else { fail .Refused }
     let state = traverse(seeds, std.u32.MAX, std.u64.MAX, std.u64.MAX, rows.base, rows.offsets,
         mut rows.ids, { _ => 1 },
         { id, mut evidence =>
-            let .Some(link) = evidence_link(id, pairs, selected, imports) else { return 0 }
+            let .Some(link) = evidence_link(id, pairs, selected, []) else { return 0 }
             evidence[0] = link.source
             evidence[1] = id
             3
         }, check, mut seen)
     if state != 1 { fail .Refused }
-    CallWalk { rows: move rows, selected: move selected, imports: move imports }
+    CallWalk { rows: move rows, selected: move selected }
 }
 
 priv fn selection_code(selection: ImpactSelection) -> u32 {

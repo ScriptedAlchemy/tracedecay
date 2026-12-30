@@ -37,7 +37,7 @@ priv fn token_model_source(state: u64) -> str {
 
 // Runs the production step over one source, checking the state after each.
 priv fn token_model_scan(path: [u8], text: [u8]) -> bool {
-    let scan = token_scanner(path)
+    let .Some(scan) = token_scanner(path) else { return false }
     let sound = true
     let names = 0u64
     let last = 0u64

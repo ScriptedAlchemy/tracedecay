@@ -142,9 +142,7 @@ needs { Math } fails { RankError } {
 }
 
 priv fn normalize_coefficients(move coefficients: Vec<f64>) -> Vec<f64> {
-    let sum = 0.0f64
-    for value in coefficients { sum += value * value }
-    let magnitude = std.f64.sqrt(sum)
+    let magnitude = norm_of(coefficients)
     if magnitude > std.f64.EPSILON {
         for i in 0..coefficients.len() { coefficients[i] /= magnitude }
     }

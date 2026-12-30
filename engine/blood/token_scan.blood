@@ -108,13 +108,24 @@ priv struct TokenScanner {
 
 priv fn token_absent() -> TokenSpan { TokenSpan { start: 0, end: 0 } }
 
-priv fn token_scanner(path: [u8]) -> TokenScanner {
-    let family = token_family(path)
-    TokenScanner {
+priv fn token_scanner(path: [u8]) -> Option<TokenScanner> {
+    let extension = token_extension(path)
+    let exact = token_family(extension)
+    // Code admission ignores ASCII case. Only exact spellings select a dialect.
+    if exact.is_none() {
+        if extension.len() > 6 { return .None }
+        let lower = [0u8; 6]
+        for i in 0..extension.len() { lower[i] = std.text.ascii_lower(extension.byte(i)) }
+        let name = std.text.from_utf8_slice(lower[0..extension.len()]) catch { std.Malformed { .. } => return .None }
+        if token_family(name).is_none() { return .None }
+    }
+    let family = exact ?? .Braces
+    let dotted = extension.len() < path.len()
+    .Some(TokenScanner {
         at: 0,
         family,
-        templates: family == .Script || token_extension_is(path, "go"),
-        sigils: family == .Shell || token_extension_is(path, "php"),
+        templates: family == .Script || (dotted && extension == "go"),
+        sigils: family == .Shell || (dotted && extension == "php"),
         blocks: [],
         bodies: 0,
         depth: 0,
@@ -132,47 +143,25 @@ priv fn token_scanner(path: [u8]) -> TokenScanner {
         line_from: 1,
         line_to: 0,
         refused: false,
-    }
+    })
 }
 
-// Where the extension starts. A path without a dot is its own extension.
-priv fn token_extension(path: [u8]) -> u64 {
+// A path without a dot is its own extension.
+priv fn token_extension(path: [u8]) -> str {
     let at = path.len()
     while at > 0 && path[at - 1] != '.' { at -= 1 }
-    at
+    token_word(path, TokenSpan { start: at, end: path.len() })
 }
 
-priv fn token_extension_is(path: [u8], extension: str) -> bool {
-    let at = token_extension(path)
-    at > 0 && token_word(path, TokenSpan { start: at, end: path.len() }) == extension
-}
-
-// Files that a parser reads. The words of all others are only words.
-priv fn token_is_code(path: [u8]) -> bool {
-    let from = token_extension(path)
-    if path.len() - from > 6 { return false }
-    let lower = std.bytes.Bytes.new()
-    for i in from..path.len() {
-        let b = path[i]
-        lower.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
-    }
-    let name = std.text.from_utf8_slice(lower.view_of()) catch { std.Malformed { .. } => return false }
-    match name {
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "cjs" | "mjs" | "cts" | "mts" | "py" | "go" | "java" |
-        "kt" | "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" | "rb" | "cs" | "swift" |
-        "scala" | "php" | "sh" | "vue" | "svelte" => true,
-        _ => false,
-    }
-}
-
-priv fn token_family(path: [u8]) -> TokenFamily {
-    let extension = token_word(path, TokenSpan { start: token_extension(path), end: path.len() })
+priv fn token_family(extension: str) -> Option<TokenFamily> {
     match extension {
-        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" | "svelte" => .Script,
-        "rs" => .Rust,
-        "py" | "rb" => .Python,
-        "sh" => .Shell,
-        _ => .Braces,
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" | "svelte" => .Some(.Script),
+        "rs" => .Some(.Rust),
+        "py" | "rb" => .Some(.Python),
+        "sh" => .Some(.Shell),
+        "go" | "java" | "kt" | "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" |
+        "cs" | "swift" | "scala" | "php" => .Some(.Braces),
+        _ => .None,
     }
 }
 
@@ -927,10 +916,9 @@ requires scan.at < text.len()
 // Calls `emit` with the span and standing of every identifier. False when the
 // receiver refused one.
 priv fn token_scan(path: [u8], text: [u8], emit: (u64, u64, u32) -> bool) -> bool {
-    if !token_is_code(path) {
+    let .Some(scan) = token_scanner(path) else {
         return scan_words(text, true, { first, end => emit(first, end, TOKEN_USES) })
     }
-    let scan = token_scanner(path)
     while scan.at < text.len() && !scan.refused { token_step(mut scan, text, emit) }
     !scan.refused
 }

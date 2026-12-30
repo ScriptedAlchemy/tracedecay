@@ -160,11 +160,8 @@ priv fn generated_header(source: [u8], wide: u32 -> bool) -> bool {
 }
 
 priv fn exports_modules(path: [u8]) -> bool {
-    match token_word(path, TokenSpan { start: token_extension(path), end: path.len() }) {
-        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte" |
-        "astro" | "html" => true,
-        _ => false,
-    }
+    let extension = token_extension(path)
+    extension == "astro" || extension == "html" || (token_family(extension) ?? .Braces) == .Script
 }
 
 priv fn last_part(text: [u8], from: u64, to: u64) -> u64

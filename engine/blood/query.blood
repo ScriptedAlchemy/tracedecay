@@ -39,6 +39,10 @@ pub struct QueryShape {
     has_member: bool
 }
 
+priv fn supports_members(op: Operation) -> bool {
+    op == .Callers || op == .References
+}
+
 priv fn valid_endpoint(s: SelectorShape) -> bool {
     (!s.has_line || s.line != 0) && (!s.has_name || (s.name_units > 0 && s.name_units <= 512))
 }
@@ -50,7 +54,7 @@ pub fn valid_query(q: QueryShape, ranges: [Lines]) -> bool {
     if op != .Path && q.depth > 4 { return false }
     if (op == .Path) != q.has_target { return false }
     if q.has_target && (!q.target.has_name || !valid_endpoint(q.target)) { return false }
-    if q.has_member && op != .Callers && op != .References { return false }
+    if q.has_member && !supports_members(op) { return false }
     if q.has_ranges && op != .Affected { return false }
     if ranges.len() > 200 || (!q.has_ranges && ranges.len() != 0) { return false }
     for r in ranges {
@@ -134,7 +138,7 @@ priv fn execute_query(op: Operation, admitted: bool, limited: bool,
     let mode = if op == .Callees { 4u64 } else if op == .Tests { 8 } else { 0 }
     let walk = rendered(run(WALK, seed, view | mode, mut reply), .Matched)?
     if walk != .Matched { return walk }
-    let members = if op == .Callers || op == .References { 1u64 } else { 0 }
+    let members = if supports_members(op) { 1u64 } else { 0 }
     rendered(run(REFERENCES, seed, members, mut reply), .Matched)?
 }
 
@@ -151,7 +155,7 @@ pub fn select(code: u32, files: Availability, host: SelectionHost, slots: [u64],
     let limit = host.limit
     let .Some(op) = operation(code) else { return 0 }
     if limit == 0 || limit > 200 { return 0 }
-    let storage = result_storage(limit, op == .Callers || op == .References)
+    let storage = result_storage(limit, supports_members(op))
     provide { std.Unsafe } {
         provide { SelectionCalls } {
             let answer = execute_query(op, files.indexed && files.source && files.target, files.limited, { step, first, second, mut reply =>
