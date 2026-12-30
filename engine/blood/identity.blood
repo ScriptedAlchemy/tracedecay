@@ -195,3 +195,61 @@ priv fn symbol_occurrence_id(mut c: Canonical, file_occurrence: [u8], symbol: [u
     for i in 0..71 { id[10 + i] = digest[i] }
     id
 }
+
+// Whether the host accepts a text. It reports an empty one in its own words.
+@derive(Copy, Eq)
+priv enum TextRule { Canonical, Empty, NonCanonical }
+
+priv const ID_BYTES: u64 = 512
+
+// The host refuses a value by the name of its field.
+priv fn rule_refusal(field: str, rule: TextRule) -> Option<str> {
+    match rule {
+        .Canonical => .None,
+        .Empty => .Some("$field must not be empty"),
+        .NonCanonical => .Some("$field is not canonical"),
+    }
+}
+
+// Trimmed and free of control characters. U+0080 to U+009F are controls too,
+// and in UTF-8 they are the only characters that start with C2 80 to C2 9F.
+priv fn plain_text(text: [u8]) -> bool {
+    for i in 0..text.len() {
+        let byte = text[i]
+        if byte < 32 || byte == 127 { return false }
+        if byte == 0xC2 && i + 1 < text.len() && text[i + 1] >= 0x80 && text[i + 1] < 0xA0 { return false }
+    }
+    token_trim_start(text, 0, text.len()) == 0 && token_trim_end(text, 0, text.len()) == text.len()
+}
+
+// Projects, worktrees, commits and repositories.
+priv fn id_rule(text: [u8]) -> TextRule {
+    if text.len() == 0 { return .Empty }
+    if text.len() <= ID_BYTES && plain_text(text) { .Canonical } else { .NonCanonical }
+}
+
+// An algorithm tag and as many lowercase digits as that algorithm gives.
+priv fn digest_rule(text: [u8]) -> TextRule {
+    if text.len() == 0 { return .Empty }
+    let digits = if std.bytes.starts_with(text, b"sha256:") || std.bytes.starts_with(text, b"blake3:") { 64u64 }
+        else if std.bytes.starts_with(text, b"sha512:") { 128 }
+        else { return .NonCanonical }
+    if text.len() == 7 + digits && lowercase_digest(text[7..]) { .Canonical } else { .NonCanonical }
+}
+
+// A path in the repository: segments joined by single slashes, none of them
+// a dot name.
+priv fn path_rule(path: [u8]) -> TextRule {
+    if path.len() == 0 { return .Empty }
+    if !plain_text(path) { return .NonCanonical }
+    let start = 0u64
+    for i in 0..=path.len() {
+        let byte = if i < path.len() { path[i] } else { '/' }
+        if byte == '\\' { return .NonCanonical }
+        if byte != '/' { continue }
+        let segment = path[start..i]
+        if segment.len() == 0 || std.bytes.eq(segment, b".") || std.bytes.eq(segment, b"..") { return .NonCanonical }
+        start = i + 1
+    }
+    .Canonical
+}

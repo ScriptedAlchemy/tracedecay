@@ -39,12 +39,11 @@ priv fn build_event(step: BuildStep, mut cost: [BuildCost]) -> u64 {
         },
         .Commit { slot, completed } => 300 + (slot - BUILD_TABLE) / 8 * 100 + completed * 10,
         .Settle => 2,
-        .Resolve => 3,
+        .Index => 3,
         .Relate => {
             cost[0].retained = 7
             4
         },
-        .Index => 5,
         .Assemble => 6,
         .Weigh => {
             cost[0].retained = 900
@@ -71,11 +70,10 @@ priv fn expected_build(n: u64, workers: u64) -> Vec<u64> {
         trace.push(CHARGE_EVENT + bytes)
         trace.push(300 + i * 100 + (i + 1) * 10)
     }
-    for event in [2u64, 1, 3, 1, 4] { trace.push(event) }
-    // The relations, then three symbol rows per file and one header.
-    bytes += 7 + 1 + n * 48
-    trace.push(CHARGE_EVENT + bytes)
-    for event in [5u64, 1, 6, 7, 10900, 1, 8, 1] { trace.push(event) }
+    // Three symbol rows per file and one header, then the relations.
+    bytes += 1 + n * 48
+    for event in [2u64, 1, CHARGE_EVENT + bytes, 3, 1, 4] { trace.push(event) }
+    for event in [CHARGE_EVENT + bytes + 7, 1, 6, 7, 10900, 1, 8, 1] { trace.push(event) }
     trace
 }
 
