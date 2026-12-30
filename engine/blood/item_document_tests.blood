@@ -35,3 +35,26 @@ test "a path names its parser by the case and bytes after its last dot" {
     }
     for path in ["src/Dockerfile", "a.TS", "a.", "", "style.css"] { assert language_for_path(path).is_none() }
 }
+
+test "a document that breaks a rule keeps its errors and loses every row" {
+    for (fault, complete, reason) in [
+        ("", false, "Blood item extraction failed (status 0, trap 0)"),
+        (FAULT_CALLEE, false, "Invalid Blood item event: callee span"),
+        (FAULT_GO_TYPE_LIMIT, false, "Go type expansion exceeds the traversal budget"),
+        ("", true, "Invalid Blood item event: unclosed scope"),
+    ] {
+        let g = item_graph("a.ts", 47, 1)
+        declared(mut g.facts, IT_FUNCTION, "run")
+        item_error(mut g.facts, "earlier")
+        g.fault = fault.clone()
+        item_enter(mut g, 0, "run")
+        let facts = finish_items(mut g, complete)
+        assert facts.declarations.is_empty() && facts.order.is_empty()
+        assert facts.errors.len() == 2
+        assert std.bytes.cmp(fact_bytes(facts.text, facts.errors[0]), "earlier") == .Equal
+        assert std.bytes.cmp(fact_bytes(facts.text, facts.errors[1]), reason) == .Equal
+    }
+    let empty = item_graph("a.ts", 47, 1)
+    let rootless = finish_items(mut empty, true)
+    assert std.bytes.cmp(fact_bytes(rootless.text, rootless.errors[0]), "Invalid Blood item event: missing file root") == .Equal
+}

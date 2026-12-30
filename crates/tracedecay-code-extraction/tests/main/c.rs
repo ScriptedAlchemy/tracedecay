@@ -1,4 +1,3 @@
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 include!("support/edges.rs");
@@ -294,8 +293,6 @@ void bar() {}
 #[test]
 fn test_c_shared_root_span_and_containment() {
     let source = "int untouched(void) { return 1; }\n\nint edited(void) { return 2; }\n";
-    let tree = tracedecay_code_extraction::ts_provider::parse_extractor_source("c", "C", source)
-        .expect("parse C source");
     let full = crate::extract("root.c", source).result;
     let file = full
         .nodes
@@ -312,12 +309,6 @@ fn test_c_shared_root_span_and_containment() {
         edge_pairs(&full, EdgeKind::Contains),
         [("root.c", "untouched"), ("root.c", "edited")]
     );
-
-    let parsed = crate::extractor_for("root.c")
-        .extract_parsed_artifact_prepared("root.c", source, source, &tree)
-        .result;
-    assert_eq!(parsed.nodes, full.nodes);
-    assert_eq!(parsed.edges, full.edges);
 }
 
 #[test]

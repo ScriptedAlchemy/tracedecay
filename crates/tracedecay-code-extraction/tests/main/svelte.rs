@@ -1,4 +1,3 @@
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_code_extraction::SvelteExtractor;
 use tracedecay_domain::*;
 
@@ -109,24 +108,22 @@ fn test_svelte_fixture() {
 }
 
 #[test]
-fn test_svelte_cold_extraction_matches_prepared_traversal() {
+fn test_svelte_reads_only_the_script_at_its_own_lines() {
     let source = "<h1>界</h1>\n<script lang=\"ts\">\nconst title = \"界\";\nexport function read() { load(); }\n</script>\n<p>{ other(); }</p>\n";
-    let extractor = SvelteExtractor;
-    let cold = extractor.extract_artifact("page.svelte", source);
-    assert!(
-        cold.result.errors.is_empty(),
-        "errors: {:?}",
-        cold.result.errors
-    );
-
-    let prepared_source = extractor.prepare_parse_source(source).unwrap();
-    let tree =
-        tracedecay_code_extraction::ts_provider::parse_typescript(&prepared_source, "svelte")
-            .unwrap();
-    let prepared =
-        extractor.extract_parsed_artifact_prepared("page.svelte", source, &prepared_source, &tree);
-
-    assert_eq!(cold.result.nodes, prepared.result.nodes);
-    assert_eq!(cold.result.edges, prepared.result.edges);
-    assert_eq!(cold.result.unresolved_refs, prepared.result.unresolved_refs);
+    let result = SvelteExtractor
+        .extract_artifact("page.svelte", source)
+        .result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let nodes = result
+        .nodes
+        .iter()
+        .map(|node| (node.name.as_str(), node.start_line))
+        .collect::<Vec<_>>();
+    let calls = result
+        .unresolved_refs
+        .iter()
+        .map(|reference| (reference.reference_name.as_str(), reference.line))
+        .collect::<Vec<_>>();
+    assert_eq!(nodes, [("page.svelte", 0), ("title", 2), ("read", 3)]);
+    assert_eq!(calls, [("load", 3)]);
 }

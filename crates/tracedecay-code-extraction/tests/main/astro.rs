@@ -1,5 +1,4 @@
 use tracedecay_code_extraction::AstroExtractor;
-use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
 #[test]
@@ -109,23 +108,20 @@ fn test_astro_fixture() {
 }
 
 #[test]
-fn test_astro_cold_extraction_matches_prepared_traversal() {
+fn test_astro_reads_only_the_script_at_its_own_lines() {
     let source = "---\nconst title = \"界\";\nexport function read() { load(); }\n---\n<h1>界 { other(); }</h1>\n";
-    let extractor = AstroExtractor;
-    let cold = extractor.extract_artifact("page.astro", source);
-    assert!(
-        cold.result.errors.is_empty(),
-        "errors: {:?}",
-        cold.result.errors
-    );
-
-    let prepared_source = extractor.prepare_parse_source(source).unwrap();
-    let tree = tracedecay_code_extraction::ts_provider::parse_typescript(&prepared_source, "astro")
-        .unwrap();
-    let prepared =
-        extractor.extract_parsed_artifact_prepared("page.astro", source, &prepared_source, &tree);
-
-    assert_eq!(cold.result.nodes, prepared.result.nodes);
-    assert_eq!(cold.result.edges, prepared.result.edges);
-    assert_eq!(cold.result.unresolved_refs, prepared.result.unresolved_refs);
+    let result = AstroExtractor.extract_artifact("page.astro", source).result;
+    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
+    let nodes = result
+        .nodes
+        .iter()
+        .map(|node| (node.name.as_str(), node.start_line))
+        .collect::<Vec<_>>();
+    let calls = result
+        .unresolved_refs
+        .iter()
+        .map(|reference| (reference.reference_name.as_str(), reference.line))
+        .collect::<Vec<_>>();
+    assert_eq!(nodes, [("page.astro", 0), ("title", 1), ("read", 2)]);
+    assert_eq!(calls, [("load", 2)]);
 }
