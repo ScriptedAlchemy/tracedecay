@@ -16,23 +16,12 @@ class Program {
 
   constructor() {
     this.child = spawn(resolve(program), { stdio: ['pipe', 'pipe', 'inherit'] });
-    let chunks = [];
-    let size = 0;
-    let end = 0;
-    this.child.stdout.on('data', chunk => {
-      chunks.push(chunk);
-      size += chunk.length;
-      while (size > 0 && size >= end) {
-        const held = Buffer.concat(chunks);
-        const line = held.indexOf('\n');
-        end = line < 0 ? 0 : line + 1 + Number(held.subarray(0, line));
-        chunks = [held];
-        if (line < 0 || size < end) break;
-        this.waiting.shift().resolve(held.toString('utf8', line + 1, end));
-        chunks = [held.subarray(end)];
-        size -= end;
-        end = 0;
-      }
+    let text = '';
+    this.child.stdout.setEncoding('utf8').on('data', chunk => {
+      const lines = chunk.split('\n');
+      lines[0] = text + lines[0];
+      text = lines.pop();
+      for (const line of lines) this.waiting.shift().resolve(line);
       if (this.waiting.length === 0) this.child.unref();
     });
     this.child.on('exit', (code, signal) => {
@@ -60,13 +49,11 @@ function idle() {
   return first && (first.waiting.length === 0 || programs.size >= PROGRAMS) ? first : new Program();
 }
 
-const MODES = { rows: 0, declarations: 1, syntax: 2, languages: 3 };
-
-async function ask(mode, path, source) {
-  const [name, text] = [Buffer.from(path), Buffer.from(source)];
-  const request = Buffer.concat([Buffer.from(`${MODES[mode]} ${name.length} ${text.length}\n`), name, text]);
-  const answer = JSON.parse(await idle().ask(request));
-  assert.equal(answer.trap, undefined, `reading ${path} trapped`);
+/** Sends one request, see `td_extraction`. */
+async function ask(mode, name, source) {
+  const answer = JSON.parse(await idle().ask(
+    `${mode} ${Buffer.byteLength(name)} ${Buffer.byteLength(source)}\n${name}${source}`));
+  assert.equal(answer.trap, undefined, `reading ${name} trapped`);
   if (answer.refused) throw new Error(answer.refused);
   return answer;
 }
@@ -114,7 +101,7 @@ function method(row) {
   return kind === 'receiver' ? { node, kind, type: row.receiver, ...shape, generic: row.generic } : { node, kind, ...shape };
 }
 
-function type({ node, kind, name, imported, flag, start_byte: startByte, end_byte: endByte }) {
+function type({ node, kind, name, imported, flag, startByte, endByte }) {
   switch (kind) {
     case 109: return { node, kind: 'instance_method' };
     case 110: return { node, kind: 'returns', name, promise: flag };
@@ -125,36 +112,25 @@ function type({ node, kind, name, imported, flag, start_byte: startByte, end_byt
   }
 }
 
+function binding({ space: code, restriction, scope, ...row }) {
+  const space = named(SPACES, code);
+  if (space === 'side_effect') row.imported = null;
+  if (space === 'side_effect' || row.glob) row.local = null;
+  return { ...row, space, scope: restriction === 5 ? { module: scope } : named(SCOPES, restriction) };
+}
+
 const position = (line, column) => `${line}:${column}`;
 
-/** What the parser and the visitors found in one file, before anything is resolved. */
+/** The `ExtractionRows` of one file, with words for the codes in them. */
 class Extraction {
   constructor(path, rows) {
-    this.path = path;
-    this.language = rows.language;
-    this.nodes = rows.nodes.map(row => ({
-      id: row.id, kind: row.kind, name: row.name, qualifiedName: row.qualified_name, signature: row.signature,
-      parent: row.parent, visibility: row.visibility, async: row.async_fn, startLine: row.start_line,
-      startColumn: row.start_column, endLine: row.end_line, endColumn: row.end_column, attrsLine: row.attrs_line,
-    }));
-    this.edges = rows.edges;
-    this.references = rows.references.map(row => ({ ...row, glob: named(GLOBS, row.glob) }));
-    this.imports = rows.imports.map(row => {
-      const space = named(SPACES, row.space);
-      return {
-        module: row.module, imported: space === 'side_effect' ? null : row.imported,
-        local: space === 'side_effect' || row.glob ? null : row.local, space, relative: row.relative, public: row.public,
-        glob: row.glob, scope: row.restriction === 5 ? { module: row.scope } : named(SCOPES, row.restriction),
-        startByte: row.start_byte, endByte: row.end_byte, line: row.line, column: row.column,
-      };
+    Object.assign(this, rows, {
+      path,
+      references: rows.references.map(row => ({ ...row, glob: named(GLOBS, row.glob) })),
+      imports: rows.imports.map(binding),
+      methods: rows.methods.map(method),
+      types: rows.types.map(type),
     });
-    this.arities = rows.arities;
-    this.methods = rows.methods.map(method);
-    this.types = rows.types.map(type);
-    this.errors = rows.errors;
-    this.lost = rows.lost;
-    this.visits = rows.visits;
-    this.heapBytes = rows.heap_bytes;
   }
 
   /** The nodes of these kinds, in order. */

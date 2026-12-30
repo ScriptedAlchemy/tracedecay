@@ -7,18 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef void (*Emit)(void *context, const uint8_t *json, size_t length);
-bool td_extraction_read(const uint8_t *path, size_t path_length, const uint8_t *source, size_t source_length,
-                        bool declarations, uint64_t job, Emit emit, void *context);
-bool td_extraction_syntax(const uint8_t *language, size_t language_length, const uint8_t *source, size_t source_length,
-                          uint64_t job, Emit emit, void *context);
+typedef void (*Emit)(void *context, const char *json, size_t length);
+bool td_extraction(const char *mode, size_t mode_length, const char *name, size_t name_length, const char *source,
+                   size_t source_length, uint64_t job, Emit emit, void *context);
 uint64_t td_control_open(void);
 void td_control_close(uint64_t job);
 int32_t blood_last_trap_code(void);
 void ts_set_allocator(void *(*malloc)(size_t), void *(*calloc)(size_t, size_t), void *(*realloc)(void *, size_t),
                       void (*free)(void *));
 
-static size_t live, peak, allocations, cancel_at = SIZE_MAX;
+static size_t live, allocations, cancel_at = SIZE_MAX;
 // The running job's control cell. Its first byte is the state, where 1 is cancelled.
 static uint64_t job;
 
@@ -40,7 +38,6 @@ static void *counted_realloc(void *block, size_t size) {
     if (!header) abort();
     header->size = size;
     live += size - before;
-    if (live > peak) peak = live;
     if (++allocations == cancel_at) cancel();
     return header + 1;
 }
@@ -60,7 +57,7 @@ static void counted_free(void *block) {
 
 typedef struct { char *json; size_t allocations; } Answer;
 
-static void keep(void *context, const uint8_t *json, size_t length) {
+static void keep(void *context, const char *json, size_t length) {
     char **kept = context;
     *kept = malloc(length + 1);
     if (!*kept) abort();
@@ -70,22 +67,18 @@ static void keep(void *context, const uint8_t *json, size_t length) {
 
 typedef struct { const char *language, *path; char *source; } File;
 
-// Reads under a fresh job that is cancelled at the given allocation, or before
-// the start for zero.
+// Reads the rows, or the syntax, under a fresh job that is cancelled at the
+// given allocation, or before the start for zero.
 static Answer read_file(const File *file, bool syntax, size_t cancelled) {
+    const char *mode = syntax ? "syntax" : "rows", *name = syntax ? file->language : file->path;
     Answer answer = { NULL, 0 };
     job = td_control_open();
     check(job != 0, "a job cell opens", file->path, cancelled);
     if (cancelled == 0) cancel();
     allocations = 0;
     cancel_at = cancelled;
-    const uint8_t *source = (const uint8_t *)file->source;
-    const char *name = syntax ? file->language : file->path;
-    bool read = syntax
-        ? td_extraction_syntax((const uint8_t *)name, strlen(name), source, strlen(file->source),
-                               job, keep, &answer.json)
-        : td_extraction_read((const uint8_t *)name, strlen(name), source, strlen(file->source), false,
-                             job, keep, &answer.json);
+    bool read = td_extraction(mode, strlen(mode), name, strlen(name), file->source, strlen(file->source), job, keep,
+                              &answer.json);
     cancel_at = SIZE_MAX;
     td_control_close(job);
     answer.allocations = allocations;
@@ -93,25 +86,23 @@ static Answer read_file(const File *file, bool syntax, size_t cancelled) {
     return answer;
 }
 
-static bool refused(const Answer *answer) { return !strstr(answer->json, "\"refused\":null"); }
-
 // Cancels at points from before the read to its end. A cancellation after the
 // last check changes nothing, so the refused points are a prefix.
 static size_t cancel_everywhere(const File *file, bool syntax) {
     size_t base = live, stopped = 0;
-    bool finished = false;
     Answer whole = read_file(file, syntax, SIZE_MAX);
-    check(!refused(&whole), "a read without a cancellation finishes", file->path, SIZE_MAX);
+    check(!strstr(whole.json, "\"refused\":"), "a read without a cancellation finishes", file->path, SIZE_MAX);
+    check(whole.allocations > 0, "the counter sees the parser's heap", file->path, SIZE_MAX);
     check(live == base, "a finished read releases everything", file->path, SIZE_MAX);
+    bool finished = false;
     for (size_t at = 0; at <= whole.allocations; at += whole.allocations / 100 + 1) {
         Answer answer = read_file(file, syntax, at);
-        if (refused(&answer)) {
-            check(strstr(answer.json, "\"refused\":\"Tree-sitter parsing was stopped\"") != NULL,
-                  "a cancelled read says so", file->path, at);
+        if (strcmp(answer.json, whole.json)) {
+            check(!strcmp(answer.json, "{\"refused\":\"Tree-sitter parsing was stopped\"}"),
+                  "a cancelled read says so and nothing else", file->path, at);
             check(!finished, "a later cancellation does not stop more", file->path, at);
             stopped++;
         } else {
-            check(!strcmp(answer.json, whole.json), "a late cancellation changes nothing", file->path, at);
             finished = true;
         }
         check(live == base, "a cancelled read releases everything", file->path, at);
@@ -175,7 +166,6 @@ int main(void) {
         stopped = cancel_everywhere(&files[i], true);
         check(stopped > 1, "a cancellation stops the syntax read", files[i].path, stopped);
     }
-    check(peak > base, "the counter sees the parser's heap", "", 0);
     cutting_a_deep_part_costs_little_beside_the_first_parse("{-", " x ", "-}", 1000);
     cutting_a_deep_part_costs_little_beside_the_first_parse("(", "1", " + 1)", 3000);
     check(live == base, "nothing is left", "", 0);

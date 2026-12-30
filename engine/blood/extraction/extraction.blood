@@ -3,9 +3,10 @@ namespace engine
 // Only the extraction tests link this file. It prints everything that the
 // parser and the visitors found in one file, before symbols are planned or any
 // name is resolved. Codes that have no word of their own are printed as they
-// are, and the reader of the tests names them.
+// are, and support.cjs names them.
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 priv struct NodeRow {
     id: str
     kind: str
@@ -14,6 +15,7 @@ priv struct NodeRow {
     signature: Option<str>
     parent: Option<str>
     visibility: str
+    @std.Json(rename: "async")
     async_fn: bool
     start_line: u32
     start_column: u32
@@ -37,6 +39,7 @@ priv struct ReferenceRow {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 priv struct ImportRow {
     module: str
     imported: str
@@ -70,9 +73,11 @@ priv struct MethodRow {
 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 priv struct TypeRow { node: str, kind: u32, name: str, imported: str, flag: bool, start_byte: u32, end_byte: u32 }
 
 @derive(std.Json)
+@std.Json(rename_all: "camelCase")
 priv struct ExtractionRows {
     // The parser that takes the path.
     language: str
@@ -86,8 +91,6 @@ priv struct ExtractionRows {
     errors: Vec<str>
     // What a partial parse lost.
     lost: Option<str>
-    // Why the parse was refused. Then there are no rows.
-    refused: Option<str>
     // Nodes that TypeScript scope lookups read.
     visits: u64
     // What Blood allocated for the file, freed or not.
@@ -131,8 +134,7 @@ priv fn printed_method(f: FileFacts, row: FileMethod) -> MethodRow {
     }
 }
 
-priv fn extraction_rows(language: str, f: FileFacts, move lost: Option<str>, move refused: Option<str>,
-                        heap_bytes: u64) -> ExtractionRows {
+priv fn extraction_rows(language: str, f: FileFacts, lost: Option<str>, heap_bytes: u64) -> ExtractionRows {
     ExtractionRows {
         language: language.clone(),
         nodes: [printed_node(f, f.declarations[i.to_u64()]) for i in f.order],
@@ -151,37 +153,35 @@ priv fn extraction_rows(language: str, f: FileFacts, move lost: Option<str>, mov
                           imported: printed(f, row.imported), flag: row.flag != 0,
                           start_byte: row.start, end_byte: row.end } for row in f.types],
         errors: [printed(f, row) for row in f.errors],
-        lost: move lost, refused: move refused, visits: f.visits, heap_bytes,
+        lost: lost.clone(), visits: f.visits, heap_bytes,
     }
 }
 
+// Why a source was refused. Then there are no rows.
+@derive(std.Json)
+priv struct RefusedText { refused: str }
+
+priv fn refused_text(refused: str) -> str { std.json.encode(RefusedText { refused: refused.clone() }) }
+
 priv fn extraction_text(path: str, source: [u8], declarations: bool, job: u64) -> str
 needs { std.Unsafe, HostTree } {
-    let .Some(language) = language_for_path(path) else {
-        return std.json.encode(extraction_rows("", file_facts(), .None, .Some("no parser takes $path"), 0))
-    }
+    let .Some(language) = language_for_path(path) else { return refused_text("no parser takes $path") }
     let dialect = if declarations { declaration_dialect(language) } else { language.dialect }
     let before = std.perf.heap_bytes()
     let read = read_document(language, dialect, path, source, job, 0) catch {
-        refusal => {
-            let reason = refusal_text(language.id, refusal)
-            return std.json.encode(extraction_rows(language.name, file_facts(), .None, .Some(reason), 0))
-        },
+        refusal => return refused_text(refusal_text(language.id, refusal)),
     }
     let heap_bytes = std.perf.heap_bytes() - before
-    std.json.encode(extraction_rows(language.name, read.facts, read.lost.clone(), .None, heap_bytes))
+    std.json.encode(extraction_rows(language.name, read.facts, read.lost, heap_bytes))
 }
 
 // `nodes` holds five numbers for each row. Kinds and fields index `names`.
 @derive(std.Json)
-priv struct SyntaxRows { state: str, names: Vec<str>, nodes: Vec<u32>, refused: Option<str> }
+priv struct SyntaxRows { state: str, names: Vec<str>, nodes: Vec<u32> }
 
 priv fn syntax_text(language: str, source: [u8], job: u64) -> str needs { std.Unsafe, HostTree } {
     let read = read_syntax(language, source, job) catch {
-        refusal => {
-            let refused = refusal_text(language, refusal)
-            return std.json.encode(SyntaxRows { state: "", names: [], nodes: [], refused: .Some(refused) })
-        },
+        refusal => return refused_text(refusal_text(language, refusal)),
     }
     let names = Vec.with_capacity<str>(read.ends.len())
     let start = 0u64
@@ -189,7 +189,7 @@ priv fn syntax_text(language: str, source: [u8], job: u64) -> str needs { std.Un
         names.push(std.text.from_utf8_lossy(read.names[start..end]))
         start = end
     }
-    std.json.encode(SyntaxRows { state: read.state.clone(), names, nodes: read.nodes.clone(), refused: .None })
+    std.json.encode(SyntaxRows { state: read.state.clone(), names, nodes: read.nodes.clone() })
 }
 
 @derive(std.Json)
@@ -209,33 +209,22 @@ extern service ExtractionHost {
     @indirect priv fn emit(callback: u64, context: u64, json: [u8]);
 }
 
-// Hands every registered language to `emit` as JSON.
-@export("td_extraction_languages")
-pub fn td_extraction_languages(emit: u64, context: u64) -> bool {
-    provide { std.Unsafe } {
-        provide { ExtractionHost } { ExtractionHost.emit(emit, context, languages_text()) }
-    }
-    true
-}
-
-// Hands the syntax of a source in the named language to `emit` as JSON.
-@export("td_extraction_syntax")
-pub fn td_extraction_syntax(language: [u8], source: [u8], job: u64, emit: u64, context: u64) -> bool {
-    let name = std.text.from_utf8_slice(language) catch { std.Malformed { .. } => return false }
-    provide { std.Unsafe } {
-        provide { HostTree, ExtractionHost } { ExtractionHost.emit(emit, context, syntax_text(name, source, job)) }
-    }
-    true
-}
-
-// Hands the rows of one file to `emit` as JSON. `declarations` leaves out the
-// calls of TypeScript. `job` is a control cell that can stop the parse, or zero.
-@export("td_extraction_read")
-pub fn td_extraction_read(path: [u8], source: [u8], declarations: bool, job: u64, emit: u64, context: u64) -> bool {
-    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
+// Hands one answer to `emit` as JSON. `name` is the path of the source, or its
+// language for `syntax`. `declarations` leaves out the calls of TypeScript, and
+// `languages` lists the registry and reads nothing. `job` is a control cell that
+// can stop the parse, or zero.
+@export("td_extraction")
+pub fn td_extraction(mode: [u8], name: [u8], source: [u8], job: u64, emit: u64, context: u64) -> bool {
+    let word = std.text.from_utf8_slice(mode) catch { std.Malformed { .. } => return false }
+    let text = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return false }
     provide { std.Unsafe } {
         provide { HostTree, ExtractionHost } {
-            ExtractionHost.emit(emit, context, extraction_text(file, source, declarations, job))
+            let json = match word {
+                "syntax" => syntax_text(text, source, job),
+                "languages" => languages_text(),
+                _ => extraction_text(text, source, word == "declarations", job),
+            }
+            ExtractionHost.emit(emit, context, json)
         }
     }
     true
