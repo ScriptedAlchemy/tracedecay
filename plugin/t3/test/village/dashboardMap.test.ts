@@ -11,7 +11,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { gunzipSync } from 'node:zlib';
 import * as Effect from 'effect/Effect';
 import * as Semaphore from 'effect/Semaphore';
-import { bundleWorker } from '../../bundleWorker.mjs';
+import { bundleWorker } from '../../bundleWorker.ts';
 import { dashboardLand, defaultMapFile, type SavedLand } from '../../src/core/dashboardLand.ts';
 import { installDashboard, installStandalone, isolatedHome, openDashboard } from '../standaloneFixture.mjs';
 import type { DashboardCheckout } from '../../src/core/dashboardProjects.ts';

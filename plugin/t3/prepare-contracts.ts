@@ -18,7 +18,7 @@ export async function prepareContracts() {
     const temp = await mkdtemp(join(cache, 'fetch-'));
     try {
       const repository = await localCheckout(pin) ?? join(temp, 'repository');
-      const run = (...args) => git('git', args, { cwd: repository, timeout: 90_000 });
+      const run = (...args: string[]) => git('git', args, { cwd: repository, timeout: 90_000 });
       if (!await exists(repository)) {
         await mkdir(repository);
         await run('init', '-q');
@@ -27,7 +27,7 @@ export async function prepareContracts() {
         await run('fetch', '-q', '--depth=1', '--filter=blob:none', 'origin', pin);
       }
       const source = join(temp, 'source');
-      const read = async path => (await run('show', `${pin}:${path}`)).stdout;
+      const read = async (path: string) => (await run('show', `${pin}:${path}`)).stdout;
       const pkg = JSON.parse(await read('packages/contracts/package.json'));
       const entry = pkg.exports?.['./projectCode'];
       if (pkg.name !== '@t3tools/contracts' || entry !== './src/projectCode.ts')
@@ -41,8 +41,8 @@ export async function prepareContracts() {
         writeFile(join(source, 'src/projectCode.ts'), await read('packages/contracts/src/projectCode.ts')),
         writeFile(join(source, 'src/baseSchemas.ts'), await read('packages/contracts/src/baseSchemas.ts')),
       ]);
-      await rename(source, directory).catch(async error => {
-        if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(error.code) || !await exists(manifest)) throw error;
+      await rename(source, directory).catch(async (error: NodeJS.ErrnoException) => {
+        if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(error.code ?? '') || !await exists(manifest)) throw error;
       });
     } finally {
       await rm(temp, { recursive: true, force: true });
@@ -51,7 +51,7 @@ export async function prepareContracts() {
 
   const link = join(plugin, 'node_modules', '@t3tools', 'contracts');
   await mkdir(dirname(link), { recursive: true });
-  const target = await readlink(link).catch(error => {
+  const target = await readlink(link).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT' && error.code !== 'EINVAL') throw error;
   });
   // The companion build links the full SDK there. Only replace our own source link.
@@ -61,14 +61,14 @@ export async function prepareContracts() {
       await replacePackageLink(directory, link);
     }
   } else if (!await exists(link)) {
-    await symlink(directory, link, process.platform === 'win32' ? 'junction' : 'dir').catch(error => {
+    await symlink(directory, link, process.platform === 'win32' ? 'junction' : 'dir').catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
     });
   }
   return { directory, entry: join(directory, 'src/projectCode.ts'), package: JSON.parse(await readFile(manifest, 'utf8')) };
 }
 
-export async function replacePackageLink(target, link) {
+export async function replacePackageLink(target: string, link: string): Promise<void> {
   if (process.platform === 'win32') return refreshJunction(target, link);
   const staging = await mkdtemp(join(dirname(link), '.link-'));
   try {
@@ -80,14 +80,14 @@ export async function replacePackageLink(target, link) {
   }
 }
 
-async function refreshJunction(target, link) {
+async function refreshJunction(target: string, link: string) {
   // Windows cannot rename over a junction. Another refresh may fill the gap after removal.
   const expected = target.toLowerCase();
-  const readTarget = async () => readlink(link).catch(error => {
+  const readTarget = async () => readlink(link).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
   });
-  const pointsAtTarget = current => current !== undefined && resolve(dirname(link), current).toLowerCase() === expected;
-  let lastError;
+  const pointsAtTarget = (current: string | void) => current !== undefined && resolve(dirname(link), current).toLowerCase() === expected;
+  let lastError: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const current = await readTarget();
@@ -96,7 +96,7 @@ async function refreshJunction(target, link) {
       await symlink(target, link, 'junction');
       return;
     } catch (error) {
-      if (!['EEXIST', 'ENOENT', 'EPERM'].includes(error.code)) throw error;
+      if (!['EEXIST', 'ENOENT', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
       lastError = error;
     }
   }
@@ -104,14 +104,14 @@ async function refreshJunction(target, link) {
 }
 
 /** A T3 checkout that already has the pinned commit saves the download. */
-async function localCheckout(pin) {
+async function localCheckout(pin: string) {
   const root = process.env.T3_ROOT;
   if (!root) return;
   return git('git', ['cat-file', '-e', pin + '^{commit}'], { cwd: root }).then(() => root, () => undefined);
 }
 
-async function exists(path) {
-  return lstat(path).then(() => true, error => {
+async function exists(path: string) {
+  return lstat(path).then(() => true, (error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return false;
     throw error;
   });

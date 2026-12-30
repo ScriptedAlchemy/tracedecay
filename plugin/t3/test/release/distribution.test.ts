@@ -11,7 +11,7 @@ import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { boundedFile, buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
   nativeTarget, pinnedVariants, publish, releaseSnapshot, requireCheckoutReads, selectedCompanion, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.ts';
-import { packageRelease as packRelease } from '../../package.mjs';
+import { packageRelease as packRelease } from '../../package.ts';
 import { identity } from '../../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from '../syntheticTargets.mjs';
 import { traceDecayRelease } from '../../src/release.ts';

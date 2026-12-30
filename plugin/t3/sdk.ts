@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 
 type Environment = Readonly<Record<string, string | undefined>>;
-type Artifact = { readonly pluginId: string; readonly releaseId: string; readonly inventorySha256: string };
+type Artifact = { readonly pluginId: string; readonly releaseId: string; readonly descriptorSha256: string; readonly inventorySha256: string };
 /** What the host's `plugin-artifact-staging.ts` does for a package. A checkout and the portable SDK keep it in different places. */
 export type ArtifactStaging = {
   pluginArtifactLock(release: FeaturePluginRelease, inventorySha256: string): { readonly plugins: readonly Artifact[] };

@@ -8,8 +8,10 @@ import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { classifyLinuxLibc } from '@t3tools/shared/linuxLibc';
 import { windowsGit } from './src/core/git.ts';
 import { addonNapiLevel, boundedFile, maxFileBytes, maxMetadataBytes, nativeTarget, pinnedVariants, readAddon,
-  readWorkerResource, selectedCompanion, sha256, targetKey, unpackAddon, workerResources }
+  readWorkerResource, selectedCompanion, sha256, targetKey, unpackAddon, workerResources, type HostTarget, type Variant }
   from './distribution.ts';
+import type { HostReads } from './src/core/hostFiles.ts';
+import type { ProjectCodeQueryResult } from './src/core/projectCode.ts';
 
 // A target may be advertised only after its exact inventory ran on a matching
 // host. The receipt binds that run to the inventory and descriptor, which a
@@ -27,9 +29,9 @@ r.libcReport={header:{glibcVersionRuntime:header.glibcVersionRuntime},sharedObje
 console.log(JSON.stringify(r))`;
 
 const windows = process.platform === 'win32';
-let resolvedRuntimePath;
+let resolvedRuntimePath: string | undefined;
 const runtimePath = () => resolvedRuntimePath ??= windows ? dirname(windowsGit()) : '/usr/bin:/bin';
-const runtimeEnvironment = (home, electron) => ({
+const runtimeEnvironment = (home: string, electron: boolean) => ({
   PATH: runtimePath(), HOME: home, TMPDIR: home, GIT_CONFIG_GLOBAL: windows ? 'NUL' : devNull, GIT_CONFIG_NOSYSTEM: '1',
   ...(windows && { SystemRoot: process.env.SystemRoot, USERPROFILE: home, TEMP: home, TMP: home }),
   ...(electron && { ELECTRON_RUN_AS_NODE: '1' }),
@@ -40,14 +42,19 @@ const runtimeEnvironment = (home, electron) => ({
 const systemNode = async () => (await Promise.all(runtimePath().split(delimiter).map(directory =>
   access(join(directory, windows ? 'node.exe' : 'node'), constants.X_OK).then(() => true, () => false)))).some(Boolean);
 
-export async function probeRuntime(runtime, { electron = false, home = tmpdir() } = {}) {
+/** The machine and the versions that a runtime gives for itself. */
+type Host = { -readonly [Field in keyof HostTarget]: HostTarget[Field] } & { readonly node: string; readonly electron?: string; glibc?: string | undefined };
+type LibcReport = Parameters<typeof classifyLinuxLibc>[0] & { readonly header: { readonly glibcVersionRuntime?: string } };
+
+export async function probeRuntime(runtime: string, { electron = false, home = tmpdir() } = {}): Promise<Host> {
   const { stdout } = await run(runtime, ['-e', probeSource], { env: runtimeEnvironment(home, electron), timeout: 30000 });
-  const { libcReport, ...host } = JSON.parse(stdout);
+  const { libcReport, ...host }: Host & { readonly libcReport?: LibcReport } = JSON.parse(stdout);
   if (electron !== (typeof host.electron === 'string')) throw new Error('The runtime kind differs from its versions.');
   if (host.platform === 'linux') {
-    host.libc = classifyLinuxLibc(libcReport ?? {});
-    if (!host.libc) throw new Error('Cannot determine the runtime C library.');
-    if (host.libc === 'glibc') host.glibc = libcReport.header.glibcVersionRuntime;
+    const libc = classifyLinuxLibc(libcReport ?? {});
+    if (!libc) throw new Error('Cannot determine the runtime C library.');
+    host.libc = libc;
+    if (libc === 'glibc') host.glibc = libcReport?.header.glibcVersionRuntime;
   }
   return host;
 }
@@ -59,9 +66,9 @@ export const expectedImpact = Object.freeze({ operation: 'impact', name: 'total'
 // A second project runs at the same time from the same staged files. Neither may see the other's symbols.
 const peerFixture = 'export function refund(order: number[]) {\n  return order.length;\n}\n';
 const expectedPeer = { operation: 'symbols', name: 'refund', path: 'src/refund.ts', sourceDigest: sha256(peerFixture) };
-const projects = [{ ...expectedQuery, source: fixture }, { ...expectedPeer, source: peerFixture }];
+const projects = [{ ...expectedQuery, source: fixture }, { ...expectedPeer, source: peerFixture }] as const;
 
-async function syntheticRepository(directory, { path, source }) {
+async function syntheticRepository(directory: string, { path, source }: { readonly path: string; readonly source: string }) {
   await mkdir(join(directory, 'src'), { recursive: true });
   const files = new Map([[path, Buffer.from(source)]]);
   // Put the declaration beyond the initial 64 files so both runtimes exercise Git discovery.
@@ -73,9 +80,14 @@ async function syntheticRepository(directory, { path, source }) {
   return files;
 }
 
+/** A line of the worker under test, which may leave out any part of its answer. */
+type WorkerFrame = { readonly id: number; readonly read?: HostReads; readonly value?: Partial<typeof ProjectCodeQueryResult.Type> };
+
 // Qualify the staged binary and exact bytes with fixtures owned by this process.
-async function workerQuery(runtime, electron, resources, repository, home, timeoutMs, name, sources) {
-  const queries = [{ operation: 'symbols', name }, { operation: 'search', text: name, limit: 20 }];
+async function workerQuery(
+  runtime: string, electron: boolean, resources: string, repository: string, home: string, timeoutMs: number, name: string, sources: ReadonlyMap<string, Buffer>,
+) {
+  const queries: object[] = [{ operation: 'symbols', name }, { operation: 'search', text: name, limit: 20 }];
   if (name === expectedQuery.name) queries.push({ operation: 'impact', symbol: { name: expectedImpact.name, filePath: expectedImpact.path } });
   const started = performance.now();
   const pending = run(runtime, [join(resources, 'engine.mjs')], {
@@ -84,12 +96,14 @@ async function workerQuery(runtime, electron, resources, repository, home, timeo
   });
   const frames = [{ format: 1, project: { projectId: 'qualification', workspaceRoot: repository } },
     ...queries.map((projectCode, index) => ({ id: index + 1, worktreePath: null, input: { projectCode } }))];
-  pending.child.stdin.on('error', () => pending.child.kill());
-  let firstReplyMs;
-  const replies = [];
-  const send = frame => pending.child.stdin.write(JSON.stringify(frame) + '\n');
-  createInterface({ input: pending.child.stdout }).on('line', line => {
-    let frame;
+  // A child has both pipes, unless the system had no file descriptor left for them.
+  const stdin = pending.child.stdin!, stdout = pending.child.stdout!;
+  stdin.on('error', () => pending.child.kill());
+  let firstReplyMs: number | undefined;
+  const replies: WorkerFrame[] = [];
+  const send = (frame: object) => stdin.write(JSON.stringify(frame) + '\n');
+  createInterface({ input: stdout }).on('line', line => {
+    let frame: WorkerFrame;
     try { frame = JSON.parse(line); } catch { return pending.child.kill(); }
     const read = frame.read?.checkoutBytes;
     if (read) {
@@ -111,17 +125,23 @@ async function workerQuery(runtime, electron, resources, repository, home, timeo
     if (frame.read) return send({ id: frame.id, read: { state: 'ready', kind: 'snapshot', files: [], more: false, gaps: [], observedAt: new Date().toISOString() } });
     firstReplyMs ??= Math.round(performance.now() - started);
     replies.push(frame);
-    if (replies.length === queries.length) pending.child.stdin.end();
+    if (replies.length === queries.length) stdin.end();
   });
   frames.forEach(send);
   await pending;
   if (firstReplyMs === undefined || replies.length !== queries.length || replies.some((reply, index) => reply.id !== index + 1))
     throw new Error('The worker did not return one reply per request.');
-  return { value: replies[0].value, search: replies[1].value, impact: replies[2]?.value, firstReplyMs,
+  return { value: replies[0]?.value, search: replies[1]?.value, impact: replies[2]?.value, firstReplyMs,
     ms: Math.round(performance.now() - started) };
 }
 
-export async function qualifyDistribution(directory, pin, { runtime = process.execPath, electron = false, timeoutMs = 60000 } = {}) {
+/** What is checked of a target's `inventory.json`. */
+type Inventory = {
+  readonly pluginId: string; readonly releaseId: string; readonly platforms: readonly string[]; readonly architectures: readonly string[];
+  readonly targets: { readonly resources: string }; readonly files: readonly { readonly path: string; readonly sha256: string }[];
+};
+
+export async function qualifyDistribution(directory: string, pin: string, { runtime = process.execPath, electron = false, timeoutMs = 60000 } = {}) {
   const work = await mkdtemp(join(tmpdir(), 'tracedecay-qualify-'));
   try {
     const host = await probeRuntime(runtime, { electron, home: work });
@@ -130,14 +150,14 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     const { release, inventorySha256 } = variant;
     const installed = join(directory, 'plugin-artifacts/installed', inventorySha256);
     const inventoryBytes = await boundedFile(join(installed, 'inventory.json'), maxMetadataBytes);
-    const inventory = JSON.parse(inventoryBytes);
+    const inventory: Inventory = JSON.parse(inventoryBytes.toString());
     if (sha256(inventoryBytes) !== inventorySha256 || inventory.pluginId !== release.pluginId
       || inventory.releaseId !== release.releaseId || inventory.platforms.join() !== variant.platform
       || inventory.architectures.join() !== variant.architecture)
       throw new Error('The inventory differs from its companion variant.');
     const staged = join(work, 'resources');
     await mkdir(staged);
-    const declared = {};
+    const declared: Record<string, string> = {};
     const resources = workerResources(release);
     for (const resource of resources) {
       const path = `${inventory.targets.resources}/${resource.path}`;
@@ -164,7 +184,7 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
     const results = settlements.map((settlement, index) => {
       if (settlement.status === 'rejected') throw settlement.reason;
       const { value, search, impact, firstReplyMs, ms } = settlement.value;
-      const project = projects[index];
+      const project = projects[index]!; // Each project settled once.
       const node = value?.nodes?.find(entry => entry.name === project.name && entry.path === project.path);
       const digest = value?.sourceDigests?.find(entry => entry.path === project.path);
       if (value?.operation !== 'symbols' || !node || digest?.verified !== true || digest.digest !== project.sourceDigest)
@@ -175,16 +195,16 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
         || searched?.verified !== true || searched.digest !== project.sourceDigest)
         throw new Error(`The worker search failed: ${JSON.stringify(search ?? null).slice(0, 512)}`);
       const foreign = projects.filter(other => other !== project);
-      const foreignSymbol = entry => foreign.some(other => entry.name === other.name || entry.path === other.path);
-      if (value.nodes.some(foreignSymbol) || search.matches.some(entry => foreignSymbol(entry.symbol)))
+      const foreignSymbol = (entry: { readonly name: string; readonly path: string }) => foreign.some(other => entry.name === other.name || entry.path === other.path);
+      if (value.nodes?.some(foreignSymbol) || search.matches?.some(entry => foreignSymbol(entry.symbol)))
         throw new Error('A worker returned symbols from another project.');
       if (project.name === expectedQuery.name) {
         const target = impact?.nodes?.find(entry => entry.name === expectedImpact.name && entry.path === project.path);
         const cited = impact?.sourceDigests?.find(entry => entry.path === project.path);
         if (impact?.operation !== 'impact' || impact.checkoutPath !== value.checkoutPath || impact.selection?.state !== 'matched'
-          || !target?.id || !node.id || !impact.nodes.some(entry => entry.id === node.id && entry.name === project.name)
+          || !target?.id || !node.id || !impact.nodes?.some(entry => entry.id === node.id && entry.name === project.name)
           || !impact.edges?.some(edge => edge.kind === 'calls' && edge.source === node.id && edge.target === target.id)
-          || cited?.verified !== true || cited.digest !== project.sourceDigest || impact.nodes.some(foreignSymbol))
+          || cited?.verified !== true || cited.digest !== project.sourceDigest || impact.nodes?.some(foreignSymbol))
           throw new Error('The worker did not verify the impact of total on checkout.');
       }
       return { path: node.path, sourceDigest: digest.digest, ms, firstReplyMs };
@@ -214,23 +234,38 @@ export async function qualifyDistribution(directory, pin, { runtime = process.ex
   }
 }
 
-function validRuntime(runtime) {
+type Answered = Readonly<Record<string, unknown>>;
+type Runtime = { readonly kind?: unknown; readonly node?: unknown; readonly electron?: unknown; readonly platform?: unknown; readonly architecture?: unknown;
+  readonly libc?: unknown; readonly napi?: unknown };
+type ValidRuntime = Runtime & { readonly kind: 'node' | 'electron' };
+/** A receipt as it was read. Nothing in it is known until it is compared. */
+export type Receipt = {
+  readonly format?: unknown; readonly kind?: unknown; readonly result?: unknown; readonly pluginId?: unknown; readonly releaseId?: unknown;
+  readonly target?: unknown; readonly inventorySha256?: unknown; readonly descriptorSha256?: unknown; readonly companionSha256?: unknown;
+  readonly minNapi?: unknown; readonly runtime?: Runtime; readonly resources?: Answered; readonly query?: Answered; readonly impact?: Answered;
+  readonly checks?: readonly unknown[]; readonly isolation?: { readonly projects?: unknown; readonly sharedStage?: unknown; readonly peer?: Answered };
+};
+
+const whole = (value: unknown): value is number => Number.isSafeInteger(value);
+
+function validRuntime(runtime: Runtime | undefined): runtime is ValidRuntime {
   if (!runtime || typeof runtime.node !== 'string' || !runtime.node) return false;
   if (runtime.kind === 'node') return runtime.electron === undefined;
   return runtime.kind === 'electron' && typeof runtime.electron === 'string' && runtime.electron.length > 0;
 }
 
-const matchesQuery = (query, expected) => Object.entries(expected).every(([key, value]) => query?.[key] === value);
-const timedQuery = (query, expected) => matchesQuery(query, expected)
-  && Number.isSafeInteger(query.firstReplyMs) && query.firstReplyMs >= 0
-  && Number.isSafeInteger(query.ms) && query.ms >= query.firstReplyMs;
+const matchesQuery = (query: Answered | undefined, expected: object): query is Answered => Object.entries(expected).every(([key, value]) => query?.[key] === value);
+const timedQuery = (query: Answered | undefined, expected: object) => matchesQuery(query, expected)
+  && whole(query.firstReplyMs) && query.firstReplyMs >= 0
+  && whole(query.ms) && query.ms >= query.firstReplyMs;
 
-function validIsolation({ isolation }) {
+function validIsolation({ isolation }: Receipt) {
   return isolation?.projects === projects.length && isolation.sharedStage === true
     && timedQuery(isolation.peer, expectedPeer);
 }
 
-const passes = (receipt, variant) => receipt?.format === 1 && receipt.kind === receiptKind && receipt.result === 'pass'
+const passes = (receipt: Receipt | undefined, variant: Variant): receipt is Receipt & { readonly runtime: ValidRuntime } =>
+  receipt?.format === 1 && receipt.kind === receiptKind && receipt.result === 'pass'
   && receipt.pluginId === variant.release.pluginId && receipt.releaseId === variant.release.releaseId
   && receipt.target === targetKey(variant) && receipt.inventorySha256 === variant.inventorySha256
   && receipt.descriptorSha256 === sha256(canonicalArtifactJson(variant.release))
@@ -242,44 +277,44 @@ const passes = (receipt, variant) => receipt?.format === 1 && receipt.kind === r
   && workerResources(variant.release).every(file => receipt.resources?.[file.localId] === file.sha256)
   && timedQuery(receipt.query, expectedQuery)
   && matchesQuery(receipt.impact, expectedImpact)
-  && Number.isSafeInteger(receipt.runtime.napi) && receipt.runtime.napi >= variant.minNapi
-  && Array.isArray(receipt.checks) && requiredChecks.every(check => receipt.checks.includes(check))
+  && whole(receipt.runtime.napi) && receipt.runtime.napi >= variant.minNapi
+  && Array.isArray(receipt.checks) && requiredChecks.every(check => receipt.checks?.includes(check))
   && validIsolation(receipt);
 
 // Refuse to advertise any variant without a passing host-native receipt for its exact bytes.
-export function requireQualified(variants, receipts, runtimeKind) {
-  const eligible = receipts.filter(receipt => !runtimeKind || receipt?.runtime?.kind === runtimeKind);
+export function requireQualified(variants: readonly Variant[], receipts: readonly unknown[], runtimeKind?: string) {
+  const eligible = (receipts as readonly (Receipt | undefined)[]).filter(receipt => !runtimeKind || receipt?.runtime?.kind === runtimeKind);
   const unqualified = variants.filter(variant => !eligible.some(receipt => passes(receipt, variant)));
   if (unqualified.length)
     throw new Error(`Unqualified targets: ${unqualified.map(variant =>
-      `${targetKey(variant)} (${variant.inventorySha256})`).join(', ')}. Run plugin/t3/qualification.mjs on a matching host.`);
+      `${targetKey(variant)} (${variant.inventorySha256})`).join(', ')}. Run plugin/t3/qualification.ts on a matching host.`);
   return variants.map(variant => ({ target: targetKey(variant),
     runtimes: eligible.filter(receipt => passes(receipt, variant)).map(receipt => receipt.runtime.kind) }));
 }
 
-export const readReceipts = files => Promise.all(files.map(async file =>
-  JSON.parse(await boundedFile(resolve(file), maxMetadataBytes))));
+export const readReceipts = (files: readonly string[]): Promise<unknown[]> => Promise.all(files.map(async file =>
+  JSON.parse((await boundedFile(resolve(file), maxMetadataBytes)).toString())));
 
-export async function checkDistribution(directory, pin, receipts, runtimeKind) {
+export async function checkDistribution(directory: string, pin: string, receipts: readonly unknown[], runtimeKind?: string) {
   return requireQualified(await pinnedVariants({ directory, pin }), receipts, runtimeKind);
 }
 
 if (import.meta.main) {
-  const [command, directory, pin, ...rest] = process.argv.slice(2);
-  const usage = 'Usage: node plugin/t3/qualification.mjs smoke <distribution> <sha256> [--runtime <executable> [--electron]]\n'
-    + '       node plugin/t3/qualification.mjs check <distribution> <sha256> [--require node|electron] <receipt.json> [...]';
-  if (!['smoke', 'check'].includes(command) || !directory || !/^[a-f0-9]{64}$/.test(pin ?? '')) throw new Error(usage);
+  const [command = '', directory, pin = '', ...rest] = process.argv.slice(2);
+  const usage = 'Usage: node plugin/t3/qualification.ts smoke <distribution> <sha256> [--runtime <executable> [--electron]]\n'
+    + '       node plugin/t3/qualification.ts check <distribution> <sha256> [--require node|electron] <receipt.json> [...]';
+  if (!['smoke', 'check'].includes(command) || !directory || !/^[a-f0-9]{64}$/.test(pin)) throw new Error(usage);
   if (command === 'smoke') {
     const runtimeAt = rest.indexOf('--runtime');
-    const options = { electron: rest.includes('--electron') };
+    const options: { electron: boolean; runtime?: string } = { electron: rest.includes('--electron') };
     if (runtimeAt >= 0) options.runtime = resolve(rest[runtimeAt + 1] ?? '');
     if (rest.length !== (runtimeAt >= 0 ? 2 : 0) + (options.electron ? 1 : 0)) throw new Error(usage);
     console.log(canonicalArtifactJson(await qualifyDistribution(resolve(directory), pin, options)));
   } else {
-    let kind;
+    let kind: string | undefined;
     if (rest[0] === '--require') {
       kind = rest[1];
-      if (!['node', 'electron'].includes(kind)) throw new Error(usage);
+      if (!['node', 'electron'].includes(kind ?? '')) throw new Error(usage);
       rest.splice(0, 2);
     }
     if (!rest.length) throw new Error(usage);

@@ -5,15 +5,16 @@ import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promise
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
-import { prepareContracts } from './prepare-contracts.mjs';
-import { bundleWorker } from './bundleWorker.mjs';
-import { stageEffectRuntime } from './stageEffectRuntime.mjs';
+import type { rsbuild, Rspack } from '@rslib/core';
+import { prepareContracts } from './prepare-contracts.ts';
+import { bundleWorker } from './bundleWorker.ts';
+import { stageEffectRuntime } from './stageEffectRuntime.ts';
 import { captureModules, unconfiguredHookModules } from './test/hookModules.mjs';
 
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
 const dashboard = createRequire(join(checkout, 'dashboard/package.json'));
-const { rspack } = dashboard('@rsbuild/core');
+const { rspack }: typeof rsbuild = dashboard('@rsbuild/core');
 const bin = 'plugin/t3/standalone.mjs';
 // standalone.mjs starts hook.mjs alone for a hook and application.mjs for any other command.
 const entries = ['standalone', 'hook', 'hookCapture', 'application'];
@@ -22,23 +23,24 @@ const addonPath = 'bazel-bin/engine/node/tracedecay_engine_node.node';
 const run = promisify(execFile);
 
 // Bundles the named entries and returns the path of every module they hold.
-async function bundle(directory, version, names, { externals = [], ...options }) {
-  const separate = new Map([['engine.mjs', './engine.mjs'], ...entries.map(name => [`${name}.ts`, `./${name}.mjs`])]
-    .map(([source, packed]) => [join(plugin, source), packed]));
-  const stats = await new Promise((done, fail) => {
+async function bundle(directory: string, version: string, names: readonly string[], { externals = [], ...options }: Pick<Rspack.Configuration, 'resolve' | 'optimization'> & {
+  readonly externals?: readonly Rspack.ExternalItem[];
+}) {
+  const separate = new Map([[join(plugin, 'engine.mjs'), './engine.mjs'],
+    ...entries.map(name => [join(plugin, `${name}.ts`), `./${name}.mjs`] as const)]);
+  const stats = await new Promise<Rspack.StatsCompilation>((done, fail) => {
     rspack.rspack({
       context: plugin,
       entry: Object.fromEntries(names.map(name => [name, `./${name}.ts`])),
       mode: 'none',
       target: 'node',
       devtool: false,
-      experiments: { outputModule: true },
       // A lazy import of another entry stays lazy.
       externalsType: 'module-import',
       ...options,
       // An entry is built once. Another module that imports it, or the engine worker, loads that file at run time.
       externals: [...externals, ({ context, request, contextInfo }, callback) =>
-        callback(undefined, contextInfo.issuer ? separate.get(resolve(context, request)) : undefined)],
+        callback(undefined, contextInfo?.issuer && context && request ? separate.get(resolve(context, request)) : undefined)],
       module: {
         parser: { javascript: { importMeta: false, url: false } },
         rules: [{
@@ -53,16 +55,16 @@ async function bundle(directory, version, names, { externals = [], ...options })
       ],
       output: { path: directory, filename: '[name].mjs', module: true, library: { type: 'module' } },
     }, (error, result) => {
-      if (error) fail(error);
+      if (!result) fail(error); // A build has one or the other.
       else if (result.hasErrors()) fail(new Error(result.toString({ all: false, errors: true })));
       else done(result.toJson({ all: false, assets: true, modules: true, orphanModules: true }));
     });
   });
-  // A lazy import would emit a file the package leaves out.
-  const emitted = stats.assets.map(asset => asset.name).sort();
+  // `toJson` was asked for the assets and the modules. A lazy import would emit a file the package leaves out.
+  const emitted = stats.assets!.map(asset => asset.name).sort();
   if (emitted.join() !== names.map(name => `${name}.mjs`).sort().join())
     throw new Error(`The standalone build emitted ${emitted.join(', ')}, but the package ships only its entries.`);
-  return [...new Set(stats.modules.map(module => module.nameForCondition).filter(Boolean))];
+  return [...new Set(stats.modules!.map(module => module.nameForCondition).filter((name): name is string => !!name))];
 }
 
 // Reading Effect's modules one by one took most of a hook's time. A hook shares
@@ -76,7 +78,7 @@ const hookOptimization = {
   } })],
 };
 
-async function buildEntries(directory, version, effectRoot, resources, contractEntry) {
+async function buildEntries(directory: string, version: string, effectRoot: string, resources: string[], contractEntry: string) {
   const external = {
     externals: ['effect', /^effect\//],
     resolve: { modules: [], alias: { '@t3tools/contracts/projectCode$': contractEntry } },
@@ -84,7 +86,7 @@ async function buildEntries(directory, version, effectRoot, resources, contractE
   const shared = await bundle(directory, version, ['standalone', 'application'], external);
   resources.push(...shared);
   // Refusing an unconfigured hook must not load Effect. Only capture bundles its used exports.
-  for (const [name, allowed] of [['hook', unconfiguredHookModules], ['hookCapture', captureModules]]) {
+  for (const [name, allowed] of [['hook', unconfiguredHookModules], ['hookCapture', captureModules]] as const) {
     const capture = name === 'hookCapture';
     const modules = await bundle(directory, version, [name],
       // The host SDK can put a different Effect beside the plugin. Use the CLI's verified copy.
@@ -101,13 +103,13 @@ async function buildEntries(directory, version, effectRoot, resources, contractE
 
 // Names every npm package whose modules a bundle inlined, read from the
 // package's own manifest. Release inventories are derived from this record.
-async function bundledPackages(resources) {
-  const roots = new Set();
+async function bundledPackages(resources: readonly string[]) {
+  const roots = new Set<string>();
   for (const resource of resources) {
     const parts = resource.split(/[\\/]/);
     const index = parts.lastIndexOf('node_modules');
     if (index < 0) continue;
-    roots.add(parts.slice(0, index + (parts[index + 1].startsWith('@') ? 3 : 2)).join(sep));
+    roots.add(parts.slice(0, index + (parts[index + 1]?.startsWith('@') ? 3 : 2)).join(sep));
   }
   const packages = await Promise.all([...roots].map(async root => {
     const { name, version, license } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
@@ -125,10 +127,10 @@ const { positionals, values } = parseArgs({ allowPositionals: true, options: {
 const pin = values['addon-sha256'];
 if (positionals.length !== 1 || (values.addon === undefined) !== (pin === undefined) ||
     (pin !== undefined && !/^[a-f0-9]{64}$/.test(pin))) {
-  throw new Error('Usage: node plugin/t3/package-standalone.mjs <new-directory> [--addon <file> --addon-sha256 <pin>]');
+  throw new Error('Usage: node plugin/t3/package-standalone.ts <new-directory> [--addon <file> --addon-sha256 <pin>]');
 }
 
-const output = resolve(positionals[0]);
+const output = resolve(positionals[0]!); // Exactly one was given.
 const binary = await readFile(values.addon ?? join(checkout, addonPath));
 const addonSha256 = createHash('sha256').update(binary).digest('hex');
 if (pin !== undefined && addonSha256 !== pin)
@@ -146,7 +148,10 @@ if (effectPackage.name !== 'effect' || effectPackage.version !== effectVersion |
 }
 
 function linuxLibc() {
-  const { header, sharedObjects } = process.report.getReport();
+  // Node types its report as any object.
+  const { header, sharedObjects } = process.report.getReport() as {
+    readonly header: { readonly glibcVersionRuntime?: string }; readonly sharedObjects: readonly string[];
+  };
   if (header.glibcVersionRuntime) return 'glibc';
   if (sharedObjects.some(path => /\/(ld-musl-|libc\.musl-)/.test(path))) return 'musl';
   throw new Error('Cannot determine the C library required by the Linux package.');
@@ -160,7 +165,7 @@ try {
   await mkdir(dirname(addon), { recursive: true });
   await writeFile(addon, binary, { mode: 0o644 });
   await mkdir(dirname(workerFile), { recursive: true });
-  const resources = [];
+  const resources: string[] = [];
   await writeFile(workerFile, await bundleWorker({ externalEffect: true, resources, contractEntry: contracts.entry }));
   const verify = [
     "import { createRequire } from 'node:module';",

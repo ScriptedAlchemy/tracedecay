@@ -22,7 +22,7 @@ pnpm install --frozen-lockfile
 (cd "$T3_ROOT" && pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...)
 "$T3_ROOT/apps/web/node_modules/.bin/playwright" install chromium
 bazel build //engine/node:addon
-node plugin/t3/build.mjs "$T3_ROOT" --prepare
+node plugin/t3/build.ts "$T3_ROOT" --prepare
 ```
 
 Each drive builds the remotes once, starts temporary fixture hosts, seeds test data and opens headless Chromium. No running Nightly, account or existing project is needed. The village tests install their own package. The other journeys use a separate verified distribution and its installed selection. Wait for usable controls such as **Walk Bramblewick** and the expected footpath options. A build or listening port alone proves little.

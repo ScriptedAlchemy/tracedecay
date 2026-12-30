@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import type { rsbuild as Rsbuild } from "@rslib/core";
 
 const name = "squad.visual.js";
 const maxBytes = 12 * 1024 * 1024;
@@ -12,7 +13,7 @@ export async function bundleSquadVisual() {
   const packageRoot = import.meta.dirname;
   const dashboard = path.resolve(packageRoot, "../../dashboard");
   const fromDashboard = createRequire(path.join(dashboard, "package.json"));
-  const { createRsbuild } = await import(pathToFileURL(fromDashboard.resolve("@rsbuild/core")).href);
+  const { createRsbuild }: typeof Rsbuild = await import(pathToFileURL(fromDashboard.resolve("@rsbuild/core")).href);
   const output = await mkdtemp(path.join(tmpdir(), "tracedecay-visual-"));
   try {
     const rsbuild = await createRsbuild({

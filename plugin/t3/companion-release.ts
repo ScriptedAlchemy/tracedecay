@@ -21,10 +21,10 @@ const installed = 'plugin-artifacts/installed';
 // Release Please sets one version for the standalone app and the companion.
 // Release `tracedecay-v1.0.0-beta.147` is version 1.0.0-beta.147 of one package
 // per target. npm never lets a published version change.
-export const packageName = target => `@tracedecay/t3-companion-${target}`;
-export const packageVersion = releaseId => releaseId.slice('tracedecay-v'.length);
-export const packageFile = (releaseId, target) => `tracedecay-t3-companion-${target}-${packageVersion(releaseId)}.tgz`;
-const packageUrl = (registry, releaseId, target) => new URL(
+export const packageName = (target: string) => `@tracedecay/t3-companion-${target}`;
+export const packageVersion = (releaseId: string) => releaseId.slice('tracedecay-v'.length);
+export const packageFile = (releaseId: string, target: string) => `tracedecay-t3-companion-${target}-${packageVersion(releaseId)}.tgz`;
+const packageUrl = (registry: string, releaseId: string, target: string) => new URL(
   `${packageName(target)}/-/t3-companion-${target}-${packageVersion(releaseId)}.tgz`, registry);
 
 export const pinShape = {
@@ -33,28 +33,40 @@ export const pinShape = {
   companionSha256: /^[a-f0-9]{64}$/,
 };
 const integrityShape = /^sha512-[A-Za-z0-9+/]{86}==$/;
-const fieldsOf = value => Object.keys(value ?? {}).sort().join();
-export const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
+const fieldsOf = (value: object | null) => Object.keys(value ?? {}).sort().join();
+export const matches = (value: unknown, pattern: RegExp): value is string => typeof value === 'string' && pattern.test(value);
+
+/** A pin as it was read. Nothing in it is known until it is checked. */
+type ReadPin = { readonly packages?: Readonly<Record<string, unknown>> | undefined; readonly [field: string]: unknown };
+/** `packages` has one npm integrity for each published target. */
+export type CompanionPin = {
+  readonly releaseId: string; readonly traceDecayRevision: string; readonly companionSha256: string;
+  readonly packages: Readonly<Record<string, string>>;
+};
 
 // A release may predate a target, so its own packages say which targets it has.
-export const pinnedTargets = pin => Object.keys(pin.packages ?? {}).sort();
+export const pinnedTargets = (pin: ReadPin) => Object.keys(pin.packages ?? {}).sort();
 
 // The public identity of one release. The release workflow derives it from the
 // packages it tested and attaches it to the GitHub release as t3-companion.json.
-export function checkedPin(pin) {
+export function checkedPin<Pin extends ReadPin>(pin: Pin): Pin & CompanionPin {
   if (fieldsOf(pin) !== [...Object.keys(pinShape), 'packages'].sort().join()
     || Object.entries(pinShape).some(([field, pattern]) => !matches(pin[field], pattern))
     || !pinnedTargets(pin).length || pinnedTargets(pin).some(target => !advertisedTargets.includes(target))
-    || Object.values(pin.packages).some(integrity => !matches(integrity, integrityShape)))
+    || Object.values(pin.packages ?? {}).some(integrity => !matches(integrity, integrityShape)))
     throw new Error('A companion pin needs exactly a release ID, commit, companion SHA-256 and one npm integrity for each published target.');
-  return pin;
+  return pin as Pin & CompanionPin;
 }
 
 // `directory` is a reviewed candidate: provenance.json beside assets/. Each
 // package unpacks to a directory that T3 installs from, holding the shared
 // manifest and provenance and only its own target's files.
-export async function packPackages(directory, output, { releaseId, variants }) {
-  const packages = {};
+export async function packPackages(directory: string, output: string, { releaseId, variants }: {
+  readonly releaseId: string; readonly variants: readonly {
+    readonly target: string; readonly platform: string; readonly architecture: string; readonly libc?: string | undefined; readonly inventorySha256: string;
+  }[];
+}) {
+  const packages: Record<string, string> = {};
   for (const { target, platform, architecture, libc, inventorySha256 } of variants) {
     const stage = await mkdtemp(join(output, '.companion-'));
     try {
@@ -81,13 +93,13 @@ export async function packPackages(directory, output, { releaseId, variants }) {
   return packages;
 }
 
-export async function downloadPackage(registry, releaseId, target) {
+export async function downloadPackage(registry: string, releaseId: string, target: string) {
   const url = packageUrl(registry, releaseId, target);
   if (url.protocol !== 'https:' || url.username || url.password)
     throw new Error('Read companion packages from an HTTPS registry without credentials.');
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(downloadTimeoutMs) });
   if (!response.ok || !response.body) throw new Error(`Cannot read ${url} (HTTP ${response.status}).`);
-  const chunks = [];
+  const chunks: Uint8Array[] = [];
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.length;
@@ -100,7 +112,7 @@ export async function downloadPackage(registry, releaseId, target) {
 // Read all targets of a pinned release and lay them out as the candidate they
 // came from. `source` is a registry address or a directory of tarballs. No
 // tarball is unpacked before it matches its pin.
-export async function openPackages(pin, source, output) {
+export async function openPackages(pin: CompanionPin, source: string, output: string) {
   checkedPin(pin);
   const registry = /^[a-z][a-z0-9+.-]+:\/\//i.test(source) ? source : undefined;
   if (await lstat(output).catch(() => undefined)) throw new Error(`Choose a new directory: ${output}`);
@@ -119,7 +131,7 @@ export async function openPackages(pin, source, output) {
       await writeFile(join(directory, 'package.tgz'), bytes);
       // Relative paths keep a Windows drive letter from reading as a remote host.
       await run('tar', ['-xzf', 'package.tgz'], { cwd: directory });
-      for (const [name, place] of [[manifestName, 'assets/' + manifestName], ['provenance.json', 'provenance.json']]) {
+      for (const [name, place] of [[manifestName, 'assets/' + manifestName], ['provenance.json', 'provenance.json']] as const) {
         const shared = await readFile(join(directory, 'package', name));
         if (target === targets[0]) await writeFile(join(content, place), shared);
         else if (!shared.equals(await readFile(join(content, place))))
@@ -136,8 +148,8 @@ export async function openPackages(pin, source, output) {
 
 if (import.meta.main) {
   const [command, file, directory, ...rest] = process.argv.slice(2);
-  if (command !== 'check' || !directory || rest.length)
-    throw new Error('Usage: companion-release.mjs check <pin.json> <packages-directory>');
+  if (command !== 'check' || file === undefined || !directory || rest.length)
+    throw new Error('Usage: companion-release.ts check <pin.json> <packages-directory>');
   const pin = checkedPin(JSON.parse(await readFile(file, 'utf8')));
   if (pinnedTargets(pin).join() !== advertisedTargets.join())
     throw new Error(`A new release needs a package for each of ${advertisedTargets.join(', ')}.`);

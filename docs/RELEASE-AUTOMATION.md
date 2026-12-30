@@ -157,7 +157,7 @@ files that are also ignored remain forbidden.
 The ship path (`release-beta.yml`, `release.yml`) publishes the standalone
 application. Each target job runs `.github/actions/build-standalone` on the
 release source. It builds the native engine addon with Bazel and packs
-`@tracedecay/standalone` with `plugin/t3/package-standalone.mjs`. The package
+`@tracedecay/standalone` with `plugin/t3/package-standalone.ts`. The package
 carries Node entry points, a bundled Effect runtime and the engine addon,
 whose SHA-256 is pinned at pack time and recorded in `package.json`. The job
 refuses a package built from a modified checkout. It then installs that exact
@@ -345,4 +345,4 @@ verified companion. Keep the repository's immutable releases setting off, becaus
 it rejects uploads after publication.
 
 These workflows finish only tags whose source contains
-`plugin/t3/package-standalone.mjs`.
+`plugin/t3/package-standalone.ts`.

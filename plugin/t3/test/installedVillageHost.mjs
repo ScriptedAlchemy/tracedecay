@@ -10,7 +10,7 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { installDistribution } from '../distribution.ts';
-import { packageRelease } from '../package.mjs';
+import { packageRelease } from '../package.ts';
 import { fixtureHost, workspaceFiles } from './fixtureHost.mjs';
 
 const path = 'src/library.ts';

@@ -5,7 +5,7 @@ import { traceDecayRelease } from './src/release.ts';
 
 const [nodeEntry, webEntry] = process.argv.slice(2);
 if (!nodeEntry || !webEntry) {
-  throw new Error('Usage: node plugin/t3/selection.mjs <node manifest URL> <web manifest URL>');
+  throw new Error('Usage: node plugin/t3/selection.ts <node manifest URL> <web manifest URL>');
 }
 
 const resources = JSON.parse(await readFile(new URL('./dist/resources.json', import.meta.url), 'utf8'));

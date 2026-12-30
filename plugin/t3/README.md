@@ -121,7 +121,7 @@ See [workflow ownership](OWNERSHIP.md) for the shared Effect services, retained 
 For an installed trial, see [the canary guide](CANARY.md). For a build without a T3 checkout, use a trusted [feature SDK export](DISTRIBUTION.md#portable-feature-sdk). For a source build, use the T3 revision named by `T3_PIN_SHA` in the [integration workflow](../../.github/workflows/td-remote-t3-bazel.yml). Use an isolated profile for development. Fork databases have a different migration history and cannot be opened by this host. Install its workspace dependencies and the TraceDecay dashboard dependencies first. Run these commands from the TraceDecay root with the Node version pinned by that T3 checkout.
 
 ```sh
-node plugin/t3/build.mjs "$T3_ROOT"
+node plugin/t3/build.ts "$T3_ROOT"
 dashboard/node_modules/.bin/tsc -p plugin/t3
 T3_ROOT="$T3_ROOT" pnpm exec rstest run --root plugin/t3 test/panels/panel.test.ts
 ```
@@ -144,7 +144,7 @@ The build links the host's installed dependencies into the plugin's ignored `nod
 Serve the entire Node output through T3's loopback artifact host and stage the entire web output on the web host's origin. Generate the selection with the actual manifest URLs. For example, a host listening on port 41234 with a web deployment under `/federation/tracedecay` would use this command.
 
 ```sh
-node plugin/t3/selection.mjs http://127.0.0.1:41234/mf-manifest.json /federation/tracedecay/mf-manifest.json
+node plugin/t3/selection.ts http://127.0.0.1:41234/mf-manifest.json /federation/tracedecay/mf-manifest.json
 ```
 
 Use the same release in the server's `T3CODE_FEATURE_PLUGINS` and the web build's `VITE_T3CODE_FEATURE_PLUGINS`. Merge the entry into any existing selection and retain the other plugins. The command writes JSON to standard output. It leaves the running host and installed selections alone.
@@ -178,7 +178,7 @@ matching host.
 
 ```sh
 bazel build //engine/node:addon
-node plugin/t3/build.mjs "$T3_ROOT" --engine
+node plugin/t3/build.ts "$T3_ROOT" --engine
 dashboard/node_modules/.bin/tsc -p plugin/t3
 T3_ROOT="$T3_ROOT" pnpm exec rstest run --root plugin/t3 test/memory/decisionSearch.test.ts
 ```
@@ -195,7 +195,7 @@ TOUCH=1 pnpm exec rstest run --root plugin/t3 test/journeys/installedVillage.tes
 
 To measure the emitted panel separately, run `BRAMBLEWICK_SCALE=full pnpm exec rstest run --root plugin/t3 --include test/benchmarks/bramblewickScale.bench.ts` with the same environment. It checks synthetic populations of 1, 10, 50 and 200 residents. After the request appears, the fixture holds a roster refresh open, samples the JavaScript heap and opens the request by keyboard or touch. Use `inputToOpenMs` for latency from the final input to the host callback. The longer `eventToOpenMs` includes automated navigation and the wait for that refresh to start.
 
-For an offline distribution, run `node plugin/t3/package.mjs "$T3_ROOT" "$OUTPUT"` with a new output directory. The packager stages the selected remote under `public` and the locked release, resources and selection under `plugin-artifacts`. For installation on another execution host, distribute the server-only companion and publish its SHA-256 separately through a trusted channel. See [Distributing the T3 feature release](DISTRIBUTION.md) for target selection, verification and rollback. The command leaves existing installations alone. The helper exchanges at most 65,536 bytes per request or response, including the frame. The pinned T3 standalone executable can use its embedded Node runtime. Electron can run the helper in Node mode.
+For an offline distribution, run `node plugin/t3/package.ts "$T3_ROOT" "$OUTPUT"` with a new output directory. The packager stages the selected remote under `public` and the locked release, resources and selection under `plugin-artifacts`. For installation on another execution host, distribute the server-only companion and publish its SHA-256 separately through a trusted channel. See [Distributing the T3 feature release](DISTRIBUTION.md) for target selection, verification and rollback. The command leaves existing installations alone. The helper exchanges at most 65,536 bytes per request or response, including the frame. The pinned T3 standalone executable can use its embedded Node runtime. Electron can run the helper in Node mode.
 
 For a development host, regenerate the selection after building. Use `plugin/t3/dist/resources` as the resource root for this release when staging the host. T3 verifies the compressed and expanded addon digests and stages a read-only copy once per release registration. Concurrent workers and replacement children share it. Only a worker process loads the native library. The primary reader and up to two additional repository readers share one engine owner that retains at most two canonical checkouts per worker. Visiting a third checkout evicts the least recently used generation. Lineage proofs, map samples and place programs use short-lived engines that never displace a retained generation. On a saved edit, the native engine reuses verified extraction from the last sealed generation and rebuilds affected bindings. Shutdown releases the in-memory generations. A new release registration stages a fresh copy. A build without `--engine` can still read saved decisions.
 

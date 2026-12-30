@@ -17,7 +17,7 @@ import * as HostProcess from '@t3tools/shared/HostProcess';
 import { detectLinuxLibc } from '@t3tools/shared/linuxLibc';
 import { FeatureProjectWorkerResource } from '@t3tools/plugin-api/feature-project-workers';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
-import { advertisedTargets } from './companion-release.mjs';
+import { advertisedTargets } from './companion-release.ts';
 import { identity } from './src/schema.ts';
 import { traceDecayRelease } from './src/release.ts';
 
@@ -29,6 +29,8 @@ export const maxMetadataBytes = 8 * 1024 * 1024;
 const maxAddonBytes = 192 * 1024 * 1024;
 /** A machine that an addon runs on. Only Linux has a choice of C library. */
 export type Target = { readonly platform: string; readonly architecture: string; readonly libc?: string | undefined };
+/** What the header of an addon says that it was built for. */
+export type NativeTarget = { readonly platform: 'darwin' | 'linux' | 'win32'; readonly architecture: 'arm64' | 'x64'; readonly libc?: 'glibc' | 'musl' };
 /** One target of a companion: its release and the inventory of its files. */
 export type Variant = Target & { readonly minNapi: number; readonly release: FeaturePluginRelease; readonly inventorySha256: string };
 /** A distribution and the digest that its companion manifest has to have. */
@@ -101,7 +103,7 @@ const peSignature = 0x00004550;
 const peAmd64 = 0x8664;
 const pe32Plus = 0x20b;
 const peExecutableDll = 0x2002;
-function peTarget(bytes: Buffer): Target {
+function peTarget(bytes: Buffer): NativeTarget {
   const pe = bytes.readUInt32LE(0x3c);
   if (pe < 0x40 || pe + 24 > bytes.length || bytes.readUInt32LE(pe) !== peSignature)
     throw new Error('Invalid PE header.');
@@ -156,8 +158,8 @@ function elfLibc(bytes: Buffer) {
 }
 
 // The runtime identity comes from the addon bytes, not from the packaging host.
-export function nativeTarget(bytes: Buffer): Target {
-  type Machines = Readonly<Record<number, string | undefined>>;
+export function nativeTarget(bytes: Buffer): NativeTarget {
+  type Machines = Readonly<Record<number, NativeTarget['architecture'] | undefined>>;
   if (bytes.length >= 32 && bytes.readUInt32LE(0) === 0xfeedfacf && [6, 8].includes(bytes.readUInt32LE(12))) {
     const architecture = ({ 0x0100000c: 'arm64', 0x01000007: 'x64' } as Machines)[bytes.readUInt32LE(4)];
     if (architecture) return { platform: 'darwin', architecture };
@@ -180,7 +182,7 @@ export async function addonNapiLevel() {
 }
 
 // The release descriptor for a build's resources, before installation fills in
-// its artifact entries. build.mjs records it beside the bundle it compiled.
+// its artifact entries. build.ts records it beside the bundle it compiled.
 export const releaseSnapshot = (resources: readonly FeatureProjectWorkerResource[]) => canonicalArtifactJson(traceDecayRelease(
   'http://127.0.0.1:1/unavailable/mf-manifest.json', '/unavailable/mf-manifest.json', resources));
 

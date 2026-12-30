@@ -1,6 +1,6 @@
 # Distributing the T3 feature release
 
-`package.mjs` turns one native build into an offline T3 distribution. It also writes a
+`package.ts` turns one native build into an offline T3 distribution. It also writes a
 pinned companion manifest that lets a T3 execution host install the matching addon
 from a URL.
 
@@ -43,14 +43,14 @@ with `--addon` and `--addon-sha256`. From the TraceDecay root, with Node 24.2 or
 newer, set `T3_SDK` to the exported directory and `OUT` to an empty directory.
 
 ```sh
-node plugin/t3/build.mjs "$T3_SDK" --engine --dist "$OUT/build"
-node plugin/t3/package.mjs "$T3_SDK" "$OUT/release" --dist "$OUT/build"
+node plugin/t3/build.ts "$T3_SDK" --engine --dist "$OUT/build"
+node plugin/t3/package.ts "$T3_SDK" "$OUT/release" --dist "$OUT/build"
 # Use the sha256 printed by the producer, verified through your release channel.
 node plugin/t3/distribution.ts install "$T3_SDK" "$OUT/installed" "$PIN" "$OUT/release"
-node plugin/t3/qualification.mjs smoke "$OUT/release" "$PIN"
+node plugin/t3/qualification.ts smoke "$OUT/release" "$PIN"
 ```
 
-The build prepares the plugin's local dependency links. Run `build.mjs "$T3_SDK"
+The build prepares the plugin's local dependency links. Run `build.ts "$T3_SDK"
 --prepare` before packaging or installing in another clean TraceDecay checkout.
 The build, package and offline install steps work without an application checkout.
 The T3 host integration tests still need an installed host. To test export and
@@ -133,8 +133,8 @@ For example, on a Linux x64 runner with glibc use the following commands.
 export TARGET=linux-x64-glibc
 bazel build //engine/node:addon
 export TD_BUILD_DIST="$OUT/build"
-node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$TARGET" --dist "$TD_BUILD_DIST"
-node plugin/t3/package.mjs "$T3_ROOT" "$OUT/release" --dist "$TD_BUILD_DIST" --target "$TARGET"
+node plugin/t3/build.ts "$T3_ROOT" --engine --target "$TARGET" --dist "$TD_BUILD_DIST"
+node plugin/t3/package.ts "$T3_ROOT" "$OUT/release" --dist "$TD_BUILD_DIST" --target "$TARGET"
 pnpm exec rstest run --root plugin/t3 test/release/distribution.test.ts test/release/package.test.ts
 ```
 
@@ -155,7 +155,7 @@ use `plugin/t3/dist`. A native build records the canonical descriptor in
 Node and web asset to `native-build.json`. The packager checks the copy it
 will ship, including both worker resources. Rebuild after any change, including
 a change to the release ID. A development build without `--engine` can read
-saved decisions and summaries. It is not a release: `package.mjs` refuses to
+saved decisions and summaries. It is not a release: `package.ts` refuses to
 package it, and no JavaScript-only companion is shipped. The
 [JS-only test](test/host/jsOnlyRelease.test.ts) assembles one with T3's artifact
 store to check that a native release's records stay readable without the engine.
@@ -172,7 +172,7 @@ platform declarations, inventory and installed web entry can vary.
 ## Merge and install
 
 On a separate packaging machine, first run
-`node plugin/t3/build.mjs "$T3_ROOT" --prepare` to link the T3 dependencies.
+`node plugin/t3/build.ts "$T3_ROOT" --prepare` to link the T3 dependencies.
 Use one trusted companion pin and directory per input. The merge checks the
 pins before parsing, checks each selected inventory through T3's artifact store
 and rechecks the native headers against the manifest. It emits a new pin for the
@@ -288,8 +288,8 @@ that will host the worker: the default is the current Node, `--runtime` selects
 another executable, and `--electron` runs a packaged Electron binary as Node.
 
 ```sh
-node plugin/t3/qualification.mjs smoke "$SOURCE" "$PIN" > "$TARGET-node.json"
-node plugin/t3/qualification.mjs smoke "$SOURCE" "$PIN" \
+node plugin/t3/qualification.ts smoke "$SOURCE" "$PIN" > "$TARGET-node.json"
+node plugin/t3/qualification.ts smoke "$SOURCE" "$PIN" \
   --runtime "$APP_EXECUTABLE" --electron > "$TARGET-electron.json"
 ```
 
@@ -314,8 +314,8 @@ first-reply timing, search or isolation evidence.
 Before publishing, check each advertised runtime against the receipts from trusted runners.
 
 ```sh
-node plugin/t3/qualification.mjs check "$SOURCE" "$PIN" --require node receipts/*.json
-node plugin/t3/qualification.mjs check "$SOURCE" "$PIN" --require electron receipts/*.json
+node plugin/t3/qualification.ts check "$SOURCE" "$PIN" --require node receipts/*.json
+node plugin/t3/qualification.ts check "$SOURCE" "$PIN" --require electron receipts/*.json
 ```
 
 The check fails and names each target without a passing receipt for its
@@ -445,7 +445,7 @@ exist and be writable only by its release publisher. Use the same store for
 all attempts to stage a given release ID.
 
 ```sh
-node plugin/t3/release-candidate.mjs stage "$CANDIDATE" "$RELEASE_STORE" "$REVIEWED_PIN"
+node plugin/t3/release-candidate.ts stage "$CANDIDATE" "$RELEASE_STORE" "$REVIEWED_PIN"
 ```
 
 Staging writes `provenance.json` as canonical JSON, so input formatting such
@@ -461,7 +461,7 @@ origin as well, put the staged `assets/` directory at a write-once versioned
 path, with no redirect or mutable alias, and check that origin:
 
 ```sh
-node plugin/t3/release-candidate.mjs verify-hosted "$STAGED_RELEASE" "$MANIFEST_URL" "$REVIEWED_PIN"
+node plugin/t3/release-candidate.ts verify-hosted "$STAGED_RELEASE" "$MANIFEST_URL" "$REVIEWED_PIN"
 ```
 
 This reads the manifest and every inventory and file from the HTTPS origin
@@ -545,11 +545,13 @@ A failed step is safe to repeat with **Re-run failed jobs** or with:
 gh workflow run t3-companion-release.yml --ref master -f release_tag=vX.Y.Z-beta.N
 ```
 
-It publishes the packages that are missing and skips those that already have these
-bytes. The first package must be visible on npm with the exact rehearsed bytes
-before any other target can publish. Once npm shows that package, a fresh workflow
-run resumes from its attested remotes run and attempt. While npm still hides an
-accepted package, wait for it to appear or re-run the original failed job.
+It runs the tag's own scripts, so the tag has to contain
+`plugin/t3/release-candidate.ts`. It publishes the packages that are missing and
+skips those that already have these bytes. The first package must be visible on
+npm with the exact rehearsed bytes before any other target can publish. Once npm
+shows that package, a fresh workflow run resumes from its attested remotes run
+and attempt. While npm still hides an accepted package, wait for it to appear or
+re-run the original failed job.
 The publisher refuses conflicting bytes or a superseded version and checks the
 dist-tag after npm shows the uploads. Publications of one package family wait for
 each other, and each waiting job reads the registry again when its turn comes. If
@@ -596,7 +598,7 @@ From a TraceDecay checkout prepared for the matching T3 host, download the
 release's `t3-companion.json` as `pin.json`.
 
 ```sh
-node plugin/t3/release-candidate.mjs verify-packages pin.json "$OUT/candidate"
+node plugin/t3/release-candidate.ts verify-packages pin.json "$OUT/candidate"
 node plugin/t3/distribution.ts install "$T3_ROOT" "$OUT/installed" "$PIN" "$OUT/candidate/assets"
 ```
 

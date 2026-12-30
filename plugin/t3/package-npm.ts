@@ -8,20 +8,26 @@ import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } fro
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { npmCli } from './companion-release.mjs';
+import { npmCli } from './companion-release.ts';
 
 const run = promisify(execFile);
 const plugin = import.meta.dirname;
 const checkout = resolve(plugin, '../..');
 const bin = 'plugin/t3/standalone.mjs';
-const abi = { linux: '-gnu', win32: '-msvc' };
+const abi: Readonly<Record<string, string>> = { linux: '-gnu', win32: '-msvc' };
 
 const [tarball, output, ...rest] = process.argv.slice(2);
 if (!tarball || !output || rest.length)
-  throw new Error('Usage: node plugin/t3/package-npm.mjs <tracedecay-standalone.tgz> <new-directory>');
+  throw new Error('Usage: node plugin/t3/package-npm.ts <tracedecay-standalone.tgz> <new-directory>');
 
-const json = async file => JSON.parse(await readFile(file, 'utf8'));
-const writeManifest = (directory, manifest) =>
+/** What is read of the tested package. It was built for one system and one processor. */
+type Application = {
+  readonly bin: object; readonly name: string; readonly version: string; readonly description: string; readonly license: string;
+  readonly engines: object; readonly os: readonly [string]; readonly cpu: readonly [string];
+};
+
+const json = async (file: string) => JSON.parse(await readFile(file, 'utf8'));
+const writeManifest = (directory: string, manifest: object) =>
   writeFile(join(directory, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
 
 // npm checks this address against the workflow that publishes the package.
@@ -38,7 +44,7 @@ try {
   await copyFile(tarball, join(stage, 'standalone.tgz'));
   await run('tar', ['-xzf', 'standalone.tgz'], { cwd: stage });
   const platform = join(stage, 'package');
-  const { bin: _bin, ...application } = await json(join(platform, 'package.json'));
+  const { bin: _bin, ...application }: Application = await json(join(platform, 'package.json'));
   const { name, version, license, engines, os, cpu } = application;
   await writeManifest(platform, { ...application, ...published, name: `${name}-${os[0]}-${cpu[0]}${abi[os[0]] ?? ''}`,
     description: `TraceDecay for ${os[0]} ${cpu[0]}. Install ${name} instead.` });
@@ -49,7 +55,7 @@ try {
   await chmod(join(main, bin), 0o755);
   await copyFile(join(plugin, 'npm/README.md'), join(main, 'README.md'));
   await copyFile(join(checkout, 'LICENSE'), join(main, 'LICENSE'));
-  const { include } = await json(join(checkout, '.github/release-targets.json'));
+  const { include }: { readonly include: readonly { readonly npm: readonly string[] }[] } = await json(join(checkout, '.github/release-targets.json'));
   const platforms = include.flatMap(target => target.npm).map(item => '@tracedecay/' + item).filter(item => item !== name);
   await writeManifest(main, { name, version, description: application.description, license, ...published, type: 'module',
     bin: { tracedecay: bin }, engines, files: [bin],

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 // to loading modules a hook never uses. These are the only modules of the
 // source tree that a hook may load, besides Node built-ins and effect. A new
 // import on the hook path must be added here on purpose. hookBoundary checks the
-// source, and package-standalone.mjs refuses a hook bundle that holds any other.
+// source, and package-standalone.ts refuses a hook bundle that holds any other.
 export const captureModules = [
   'hookCapture.ts',
   'src/core/checkoutRoot.ts',

@@ -8,7 +8,7 @@ esac
 T3_ROOT="$(cd "$T3_ROOT" && pwd -P)"
 export T3_ROOT
 cd "$(git rev-parse --show-toplevel)"
-test -f plugin/t3/build.mjs || { echo 'Run inside TraceDecay.' >&2; exit 2; }
+test -f plugin/t3/build.ts || { echo 'Run inside TraceDecay.' >&2; exit 2; }
 doctor() {
   source_head=$(git rev-parse HEAD)
   echo "TraceDecay $source_head"
@@ -68,7 +68,7 @@ verify() {
   doctor
   if [[ -z "${TD_BUILD_DIST:-}" ]]; then
     export TD_BUILD_DIST="$scratch/dist"
-    node plugin/t3/build.mjs "$T3_ROOT" --engine --dist "$TD_BUILD_DIST"
+    node plugin/t3/build.ts "$T3_ROOT" --engine --dist "$TD_BUILD_DIST"
   fi
   node -e 'const fs=require("node:fs"); console.log("Native build metadata SHA-256",require("node:crypto").createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"))' "$TD_BUILD_DIST/native-build.json"
   local result=0
@@ -81,7 +81,7 @@ verify() {
     TOUCH=1 run_tests plugin/t3/test/journeys/installedVillage.test.ts || result=1
   fi
   if [[ "$mode" == village || "$mode" == touch ]]; then check_pair; return "$result"; fi
-  node plugin/t3/package.mjs "$T3_ROOT" "$scratch/seed" --dist "$TD_BUILD_DIST"
+  node plugin/t3/package.ts "$T3_ROOT" "$scratch/seed" --dist "$TD_BUILD_DIST"
   local pin web
   pin=$(shasum -a 256 "$scratch/seed/federation-artifacts.json" | cut -d' ' -f1)
   node plugin/t3/distribution.ts install "$T3_ROOT" "$scratch/installed" "$pin" "$scratch/seed"

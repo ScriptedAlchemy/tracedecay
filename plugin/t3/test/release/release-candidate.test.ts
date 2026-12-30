@@ -14,11 +14,11 @@ import { gzipSync } from 'node:zlib';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionManifest, companionName, pinnedVariants, sha256, targetKey, workerResources } from '../../distribution.ts';
 import { advertisedTargets, checkedPin, packageFile, packageName }
-  from '../../companion-release.mjs';
-import { packageRelease as packRelease } from '../../package.mjs';
-import { expectedImpact, expectedQuery, isolationCheck, receiptKind, requiredChecks } from '../../qualification.mjs';
+  from '../../companion-release.ts';
+import { packageRelease as packRelease } from '../../package.ts';
+import { expectedImpact, expectedQuery, isolationCheck, receiptKind, requiredChecks } from '../../qualification.ts';
 import { packCandidate, stageImmutableCandidate, stageReviewedCandidate, verifyHostedCandidate, verifyPackages }
-  from '../../release-candidate.mjs';
+  from '../../release-candidate.ts';
 import { traceDecayRelease } from '../../src/release.ts';
 import { identity } from '../../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from '../syntheticTargets.mjs';
@@ -41,7 +41,7 @@ const packageRelease: (t3: string, output: string, options: { dist: string; expe
   ReturnType<typeof packRelease> = packRelease;
 
 const run = promisify(execFile);
-const script = join(import.meta.dirname, '../../release-candidate.mjs');
+const script = join(import.meta.dirname, '../../release-candidate.ts');
 const t3 = process.env.T3_ROOT;
 const dist = process.env.TD_BUILD_DIST ?? new URL('../../dist/', import.meta.url).pathname;
 
@@ -490,7 +490,7 @@ test('a packed candidate has reproducible packages and is reviewed again after a
 
     // The publishing job compares the packages it received with the rehearsed pin.
     const check = (directory: string, file = pinFile) => run(process.execPath,
-      [join(import.meta.dirname, '../../companion-release.mjs'), 'check', file, directory]);
+      [join(import.meta.dirname, '../../companion-release.ts'), 'check', file, directory]);
     assert.match((await check(outputs[0]!)).stdout, /^pin=\{.*\}\npackages=.*darwin-arm64.*win32-x64/);
     const incomplete = join(root, 'incomplete.json');
     await writeFile(incomplete, JSON.stringify({ ...pin, packages: fewer }));
@@ -507,11 +507,11 @@ test('the worker bundle does not depend on where the T3 packages were unpacked',
   const copy = join(root, 'checkout');
   const [effect, contracts] = await Promise.all(['effect', '@t3tools/contracts']
     .map(name => realpath(join(checkout, 'plugin/t3/node_modules', name))));
-  for (const path of ['plugin/t3/src', 'plugin/t3/engine.mjs', 'plugin/t3/bundleWorker.mjs', 'dashboard/scripts', 'dashboard/package.json'])
+  for (const path of ['plugin/t3/src', 'plugin/t3/engine.mjs', 'plugin/t3/bundleWorker.ts', 'dashboard/scripts', 'dashboard/package.json'])
     await cp(join(checkout, path), join(copy, path), { recursive: true });
   await symlink(await realpath(join(checkout, 'dashboard/node_modules')), join(copy, 'dashboard/node_modules'), 'junction');
   await mkdir(join(copy, 'plugin/t3/node_modules/@t3tools'), { recursive: true });
-  const { bundleWorker } = await import(pathToFileURL(join(copy, 'plugin/t3/bundleWorker.mjs')).href);
+  const { bundleWorker } = await import(pathToFileURL(join(copy, 'plugin/t3/bundleWorker.ts')).href);
   const digests = [];
   for (const packages of [join(root, 'sdk'), join(copy, 't3code')]) {
     await cp(effect!, join(packages, 'effect'), { recursive: true });

@@ -10,8 +10,8 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 import { checkoutAddon, engineResourceDirectory, nativeAddon, stageFixtureAddon } from './engineResources.mjs';
-import { prepareContracts } from '../prepare-contracts.mjs';
-import { stageEffectRuntime } from '../stageEffectRuntime.mjs';
+import { prepareContracts } from '../prepare-contracts.ts';
+import { stageEffectRuntime } from '../stageEffectRuntime.ts';
 import { defaultMapFile } from '../src/core/dashboardLand.ts';
 
 const source = resolve(import.meta.dirname, '..');

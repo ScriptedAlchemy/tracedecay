@@ -9,6 +9,11 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noEmit": true,
+    // `checkJs` stays off. It would apply to every JavaScript file that a checked module imports, and these are not typed yet:
+    // - engine.mjs, src/core/nameUses.mjs and src/core/mentions.mjs. src/core/nameUses.d.mts says what typed modules ask of nameUses.mjs.
+    // - npm/launcher.mjs, which stays JavaScript to run on Node versions that cannot read TypeScript.
+    // - test/**/*.mjs, test/*.cjs and tla/*.mjs, which hold fixtures, probes and fault lists.
+    // - dashboard/scripts/bramblewick-index/*.mjs and scripts/*.mjs, which are not part of the plugin.
     "allowJs": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,

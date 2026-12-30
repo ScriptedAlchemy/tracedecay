@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { test } from '@rstest/core';
 import { installDistribution } from '../../distribution.ts';
 import { checkInstalled, pinnedRefusals, pinnedUpgrade } from '../pinnedInstall.mjs';
-import { packageRelease } from '../../package.mjs';
+import { packageRelease } from '../../package.ts';
 
 const dist = process.env.TD_BUILD_DIST ?? resolve(import.meta.dirname, '../../dist');
 const t3 = process.env.T3_ROOT;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { bundleSquadVisual } from "./bundleSquadVisual.mjs";
-import { bundleWorker } from "./bundleWorker.mjs";
-import { replacePackageLink } from "./prepare-contracts.mjs";
+import { bundleSquadVisual } from "./bundleSquadVisual.ts";
+import { bundleWorker } from "./bundleWorker.ts";
+import { replacePackageLink } from "./prepare-contracts.ts";
 import { featureSdk } from "./sdk.ts";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -10,6 +10,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
+import type { FeatureProjectWorkerResource } from "@t3tools/plugin-api/feature-project-workers";
+import type { NativeTarget } from "./distribution.ts";
 
 const execute = promisify(execFile);
 
@@ -25,9 +27,9 @@ const { prepare: prepareOnly, engine: native = false } = values;
 if (positionals.length !== 1 || (prepareOnly && (native || values.dist !== undefined)) ||
     (values.addon === undefined) !== (values["addon-sha256"] === undefined) ||
     (!native && (values.target !== undefined || values.addon !== undefined))) {
-  throw new Error("Usage: node plugin/t3/build.mjs <t3-root> [--prepare | [--dist <new-directory>] [--engine [--target <target>] [--addon <file> --addon-sha256 <pin>]]]");
+  throw new Error("Usage: node plugin/t3/build.ts <t3-root> [--prepare | [--dist <new-directory>] [--engine [--target <target>] [--addon <file> --addon-sha256 <pin>]]]");
 }
-const t3Root = path.resolve(positionals[0]);
+const t3Root = path.resolve(positionals[0]!); // Exactly one was given.
 const dist = values.dist === undefined ? path.join(packageRoot, "dist") : path.resolve(values.dist);
 const modules = path.join(packageRoot, "node_modules");
 
@@ -44,7 +46,7 @@ const hostPackages = [
   "@types/node",
 ];
 
-async function link(specifier, target) {
+async function link(specifier: string, target: string) {
   const parent = path.join(modules, path.dirname(specifier));
   const link = path.join(modules, specifier);
   await mkdir(parent, { recursive: true });
@@ -53,12 +55,12 @@ async function link(specifier, target) {
     await symlink(target, link, "dir");
     return;
   } catch (error) {
-    if (error.code !== "EEXIST") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
   if (!(await lstat(link)).isSymbolicLink()) {
     throw new Error(`Refusing to replace ${link}: not a symlink this script created.`);
   }
-  const existing = await realpath(link).catch(error => {
+  const existing = await realpath(link).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
   if (existing !== target) await replacePackageLink(target, link);
@@ -71,7 +73,8 @@ async function prepare() {
     try {
       target = await realpath(specifier === "@t3tools/shared" ? hostShared : path.join(hostLinkedNodeModules, specifier));
     } catch (error) {
-      if (error.code === "ENOENT" || error.code === "MODULE_NOT_FOUND")
+      const { code } = error as NodeJS.ErrnoException;
+      if (code === "ENOENT" || code === "MODULE_NOT_FOUND")
         throw new Error(`T3 build root at ${t3Root} has not installed ${specifier}.`);
       throw error;
     }
@@ -86,7 +89,9 @@ async function prepare() {
   }
 }
 
-async function stageEngine() {
+async function stageEngine(): Promise<{
+  readonly resources: readonly FeatureProjectWorkerResource[]; readonly target?: NativeTarget & { readonly minNapi: number };
+}> {
   const { featureResourceDirectory } = await import("@t3tools/plugin-api/feature-resources");
   const { identity } = await import("./src/schema.ts");
   const base = path.join(dist, "resources");
@@ -123,18 +128,18 @@ verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]), { hosted: tru
     await rm(temporary, { recursive: true, force: true });
   }
   await rm(directory, { recursive: true, force: true });
-  const resources = [];
+  const resources: FeatureProjectWorkerResource[] = [];
   await mkdir(directory, { recursive: true });
   for (const [localId, kind, name, bytes] of [
     ["engine", "node-worker", "engine.mjs", await bundleWorker()],
     ["addon", "data", "engine.node.gz", gzipSync(binary, { level: 4 })],
-  ]) {
+  ] as const) {
     if (bytes.length > maxFileBytes) throw new Error("The addon exceeds the host resource limit.");
     await writeFile(path.join(directory, name), bytes, { mode: 0o400 });
     resources.push({
       localId, kind, path: name, size: bytes.length, sha256: sha256(bytes),
       platforms: [target.platform], architectures: [target.architecture], maxInputBytes: 65536, maxFrameBytes: 65536,
-      ...(kind === "node-worker" && { protocol: "query-v3" }),
+      ...(kind === "node-worker" && { protocol: "query-v3" as const }),
       ...(kind === "data" && { gzip: { size: binary.length, sha256: binarySha256 } }),
     });
   }
@@ -155,19 +160,21 @@ async function build() {
   const targets = [
     ["rslib.node.config.ts", "node", "tracedecay_node", "./feature"],
     ["rslib.web.config.ts", "web", "tracedecay_web", "./ui"],
-  ];
+  ] as const;
   for (const [config, target, container, expose] of targets) {
     const { content } = await loadConfig({ cwd: packageRoot, path: path.join(packageRoot, config) });
+    // Each configuration has a source and one library, which says where its output goes.
+    const source = content.source!, output = content.lib![0]!.output!;
     if (values.dist !== undefined) {
-      content.lib[0].output.distPath.root = path.join(dist, target);
-      content.lib[0].output.cleanDistPath = false;
+      output.distPath = { root: path.join(dist, target) };
+      output.cleanDistPath = false;
     }
-    if (target === "node") content.source.define = {
+    if (target === "node") source.define = {
       __TRACEDECAY_RESOURCES__: JSON.stringify(resources),
       __TRACEDECAY_SKILLS__: JSON.stringify(readSkillMarkdown()),
       __TRACEDECAY_SQUAD_VISUAL_SHA256__: JSON.stringify(sha256(visual)),
     };
-    else content.source.define = {
+    else source.define = {
       __TRACEDECAY_HAS_ENGINE__: JSON.stringify(native), __TRACEDECAY_IDENTITY__: JSON.stringify(identity),
     };
     const rslib = await createRslib({ cwd: packageRoot, config: content });
@@ -178,12 +185,20 @@ async function build() {
   await writeFile(path.join(dist, "web", "squad.visual.js"), visual);
   await writeFile(path.join(dist, "resources.json"), JSON.stringify(resources));
   await writeFile(path.join(dist, "release.json"), release);
-  if (native) await writeFile(path.join(dist, "native-build.json"), await buildSnapshot(dist, release, engineTarget));
+  if (engineTarget) await writeFile(path.join(dist, "native-build.json"), await buildSnapshot(dist, release, engineTarget));
 }
 
-async function verify(target, container, expose) {
+type Assets = { readonly sync: readonly string[]; readonly async: readonly string[] };
+/** What is read of a remote's `mf-manifest.json`. */
+type RemoteManifest = {
+  readonly name: string;
+  readonly exposes: readonly { readonly path: string; readonly assets: { readonly js: Assets; readonly css: Assets } }[];
+  readonly shared: readonly { readonly name: string; readonly singleton: boolean; readonly assets: { readonly js: Assets } }[];
+};
+
+async function verify(target: string, container: string, expose: string) {
   const directory = path.join(dist, target);
-  const manifest = JSON.parse(await readFile(path.join(directory, "mf-manifest.json"), "utf8"));
+  const manifest: RemoteManifest = JSON.parse(await readFile(path.join(directory, "mf-manifest.json"), "utf8"));
   if (manifest.name !== container) throw new Error(`${target}: container is '${manifest.name}', expected '${container}'.`);
   const exposed = manifest.exposes.find((entry) => entry.path === expose);
   if (exposed === undefined) throw new Error(`${target}: manifest does not expose '${expose}'.`);

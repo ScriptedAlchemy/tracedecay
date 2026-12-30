@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 
 // The CLI executes Effect's original JavaScript. Leave the development sources,
 // declarations and source maps out of the private runtime in the npm archive.
-export async function stageEffectRuntime(manifest, destination) {
+export async function stageEffectRuntime(manifest: string, destination: string) {
   const source = dirname(manifest);
   await mkdir(destination);
   await Promise.all([

@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionName, distributionTarget, installDistribution, pinnedVariants, stagingPrefix, targetKey }
   from '../../distribution.ts';
-import { checkDistribution, isolationCheck, qualifyDistribution } from '../../qualification.mjs';
+import { checkDistribution, isolationCheck, qualifyDistribution } from '../../qualification.ts';
 
 // Local rehearsal of the packaged canary in .github/tools/remote-canary/pack.sh:
 // the same npm archive layout, offline npm install and pinned install, then the
@@ -26,7 +26,7 @@ const ready = Boolean(t3 && candidate.pin && (candidate.archive || candidate.dir
 const run = promisify(execFile);
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const distributionScript = new URL('../../distribution.ts', import.meta.url).pathname;
-const qualificationScript = new URL('../../qualification.mjs', import.meta.url).pathname;
+const qualificationScript = new URL('../../qualification.ts', import.meta.url).pathname;
 const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), '../lib/node_modules/npm/bin/npm-cli.js');
 const restrictedPath = '/usr/bin:/bin';
 
@@ -186,9 +186,10 @@ test.skipIf(!ready)('the canary installs offline on a clean consumer with no Nod
 
 test.skipIf(!ready)('two projects share one verified install without changing it', { timeout: 300000 }, async () => {
   assert.ok(candidateInstall, 'Run the clean install first.');
-  const directory = candidateInstall;
+  const directory = candidateInstall, { pin } = candidate;
+  assert.ok(pin);
   const before = await tree(directory);
-  const receipts = await Promise.all([1, 2].map(() => qualifyDistribution(directory, candidate.pin)));
+  const receipts = await Promise.all([1, 2].map(() => qualifyDistribution(directory, pin)));
   for (const receipt of receipts) {
     assert.equal(receipt.result, 'pass');
     assert.notEqual(receipt.query.sourceDigest, receipt.isolation.peer.sourceDigest);

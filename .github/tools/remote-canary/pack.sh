@@ -11,7 +11,7 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/td-pack.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/package"
 seed="$stage/seed"
-node plugin/t3/package.mjs "$T3_ROOT" "$seed" --target darwin-arm64
+node plugin/t3/package.ts "$T3_ROOT" "$seed" --target darwin-arm64
 pin=$(shasum -a 256 "$seed/federation-artifacts.json" | cut -d' ' -f1)
 bash .github/tools/remote-canary/qualify.sh "$seed" "$pin" "$out"
 cat > "$stage/package/package.json" <<JSON
@@ -77,6 +77,6 @@ if [[ $# == 2 ]]; then
   mv "$installed" "$qualified/companion"
   cp "$out/"{manifest.sha256,node-receipt.json,electron-receipt.json} "$qualified/"
   sdk_pin=$(cut -d' ' -f1 "$RUNNER_TEMP/feature-sdk-archive/SHA256SUMS")
-  node plugin/t3/release-candidate.mjs record "$qualified" darwin-arm64 "$sdk_pin"
+  node plugin/t3/release-candidate.ts record "$qualified" darwin-arm64 "$sdk_pin"
 fi
 printf 'TraceDecay %s\nT3 %s\nManifest SHA-256 %s\n' "$GITHUB_SHA" "$T3_PIN_SHA" "$pin"

@@ -13,7 +13,7 @@ import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/f
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
-import { bundleWorker } from '../../bundleWorker.mjs';
+import { bundleWorker } from '../../bundleWorker.ts';
 import { createReader } from '../../engine.mjs';
 import { CodeLineageResult, readCodeLineage } from '../../src/lineage/definition.ts';
 import { codeLineage, queryCodeLineage } from '../../src/lineage/host.ts';

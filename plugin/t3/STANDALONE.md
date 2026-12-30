@@ -29,7 +29,7 @@ platform archive holds its files under `package/`, and the MCPB holds the same
 files under `server/`. On npm, `@tracedecay/standalone-<os>-<cpu>` holds the same
 files, and `@tracedecay/standalone` is a small launcher that depends on all four
 at its exact version. npm installs the one that matches. The launcher runs it in
-process, or names the missing or unsupported platform. `package-npm.mjs` makes
+process, or names the missing or unsupported platform. `package-npm.ts` makes
 both from the tested tarball. On Linux and Apple silicon macOS, `install.sh` verifies
 the archive and links `tracedecay` to the unpacked package; see the
 [user guide](../../docs/USER-GUIDE.md#installing-tracedecay). An MCPB host
@@ -49,7 +49,7 @@ inside the staged package so npm includes the bundled Effect runtime.
 
 ```sh
 out=$(mktemp -d)
-node plugin/t3/package-standalone.mjs "$out/package"
+node plugin/t3/package-standalone.ts "$out/package"
 (cd "$out/package" && npm pack --pack-destination "$out" --ignore-scripts --offline)
 ```
 
@@ -69,6 +69,10 @@ loads no Effect code. Configured hooks load a separate capture bundle that
 includes only the parts of Effect they use. The installed CLI runs without
 a T3 checkout or daemon. In the examples below, replace
 `node plugin/t3/standalone.ts` with the installed executable.
+
+Node reads no TypeScript below `node_modules`, so the package holds JavaScript.
+`standalone.ts`, `hook.ts`, `hookCapture.ts` and `application.ts` are bundled
+into files of the same names that end in `.mjs`.
 
 ## Impact and decisions
 

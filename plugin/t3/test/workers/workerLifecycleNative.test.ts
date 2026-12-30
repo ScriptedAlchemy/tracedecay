@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, test, rs } from '@rstest/core';
 import { pathToFileURL } from 'node:url';
 import * as Effect from 'effect/Effect';
-import { bundleWorker } from '../../bundleWorker.mjs';
+import { bundleWorker } from '../../bundleWorker.ts';
 import { folderMark } from '../../src/core/repositoryMark.ts';
 import { queryCheckout } from '../../src/core/standaloneIdentity.ts';
 import { nativeAddon } from '../engineResources.mjs';

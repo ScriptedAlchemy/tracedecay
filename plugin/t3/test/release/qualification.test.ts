@@ -7,7 +7,7 @@ import { test } from '@rstest/core';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { companionName, hostTarget, pinnedVariants, targetKey } from '../../distribution.ts';
 import { checkDistribution, expectedImpact, expectedQuery, isolationCheck, probeRuntime, qualifyDistribution, receiptKind, requireQualified, requiredChecks }
-  from '../../qualification.mjs';
+  from '../../qualification.ts';
 import { traceDecayRelease } from '../../src/release.ts';
 
 const sha256 = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
