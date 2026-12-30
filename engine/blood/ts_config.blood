@@ -14,10 +14,10 @@ priv fn ts_add_config(mut modules: TsModules, dir: str, settings: [TsSetting]) {
     for setting in settings {
         match setting.kind {
             5 if setting.value.starts_with(".") =>
-                modules.configs[id].parents.push(ts_parent(ts_join(dir, setting.value))),
+                modules.configs[id].parents.push(module_parent(module_join(dir, setting.value))),
             6 => {
                 // Aliases use their file's baseUrl. Bare imports use the directory's first baseUrl.
-                alias_base = ts_join(dir, setting.value)
+                alias_base = module_join(dir, setting.value)
                 if modules.configs[id].base.is_none() { modules.configs[id].base = .Some(alias_base.clone()) }
             },
             8 => source = .Some(setting.value.clone()),
@@ -36,7 +36,7 @@ priv fn ts_add_config(mut modules: TsModules, dir: str, settings: [TsSetting]) {
             modules.configs[id].aliases.push(TsPattern { pattern: setting.key.clone(), targets: Vec.new() })
         }
         let last = modules.configs[id].aliases.len() - 1
-        modules.configs[id].aliases[last].targets.push(ts_join(alias_base, setting.value))
+        modules.configs[id].aliases[last].targets.push(module_join(alias_base, setting.value))
     }
 }
 
@@ -92,7 +92,7 @@ priv fn ts_alias(modules: TsModules, config: u64, specifier: str, mut project: b
 
 priv fn ts_base(modules: TsModules, config: u64, specifier: str) -> Option<u64> {
     ts_search_configs(modules, config) { current =>
-        if current.base is .Some(base) { ts_probe(modules, ts_join(base, specifier)) }
+        if current.base is .Some(base) { ts_probe(modules, module_join(base, specifier)) }
         else { .None }
     }
 }

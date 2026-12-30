@@ -1,14 +1,14 @@
 namespace engine
 
 test "TypeScript joins fold relative dots and clamp at the project root" {
-    assert ts_parent("package.json") == ""
-    assert ts_parent("a/b/c.ts") == "a/b"
-    assert ts_join("packages/app/src", "../foo.helpers") == "packages/app/foo.helpers"
-    assert ts_join("src", "./lib") == "src/lib"
-    assert ts_join("src", "../../escape") == "escape"
-    assert ts_join("", "./index") == "index"
-    assert ts_join("src", ts_join("manual/webpack", "../../webpack")) == "src/webpack"
-    assert ts_join("包//src/", "/./../组件//é") == "包/组件/é"
+    assert module_parent("package.json") == ""
+    assert module_parent("a/b/c.ts") == "a/b"
+    assert module_join("packages/app/src", "../foo.helpers") == "packages/app/foo.helpers"
+    assert module_join("src", "./lib") == "src/lib"
+    assert module_join("src", "../../escape") == "escape"
+    assert module_join("", "./index") == "index"
+    assert module_join("src", module_join("manual/webpack", "../../webpack")) == "src/webpack"
+    assert module_join("包//src/", "/./../组件//é") == "包/组件/é"
 }
 
 test "TypeScript resolves exact files before JS substitutions, appended extensions and directory indexes" {

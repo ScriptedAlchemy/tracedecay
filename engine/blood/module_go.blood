@@ -1,0 +1,114 @@
+namespace engine
+
+priv struct GoModuleRoot { path: str, dir: str }
+
+priv struct GoPackageIndex {
+    modules: Vec<GoModuleRoot>
+    dirs: Map<str, Vec<u64>>
+    packages: Map<u64, str>
+    tails: Set<str>
+}
+
+priv fn go_last_component(path: str) -> str {
+    let slash = std.text.rfind(path, "/") catch { std.NotFound { .. } => return path.clone(), }
+    path[slash + 1..path.len()].clone()
+}
+
+priv fn go_package_index(files: [ModuleFile], admit: u64 -> bool) -> Option<GoPackageIndex> {
+    let index = GoPackageIndex { modules: Vec.new(), dirs: Map.new(), packages: Map.new(), tails: Set.new() }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        if files[i].language != 2 { continue }
+        if files[i].path == "go.mod" || files[i].path.ends_with("/go.mod") {
+            for symbol in files[i].symbols {
+                if symbol.kind != "module" { continue }
+                index.modules.push(GoModuleRoot { path: symbol.name.clone(), dir: files[i].dir.clone() })
+                break
+            }
+            continue
+        }
+        module_push(mut index.dirs, files[i].dir, i)
+        for symbol in files[i].symbols {
+            if symbol.kind == "go_package" { index.packages.insert(i, symbol.name.clone()) }
+        }
+    }
+    if index.modules.is_empty() {
+        // Two paths share a slash-delimited suffix exactly when their last components match.
+        for i in 0..index.dirs.len() {
+            if i % 64 == 0 && !admit(0) { return .None }
+            let tail = go_last_component(index.dirs.keys_view()[i])
+            let _ = index.tails.insert(move tail)
+        }
+    }
+    index.modules.sort_by { a, b =>
+        if a.path.len() != b.path.len() { b.path.len().cmp(a.path.len()) }
+        else if a.path != b.path { a.path.cmp(b.path) }
+        else { a.dir.cmp(b.dir) }
+    }
+    .Some(move index)
+}
+
+priv fn go_package_dir(index: GoPackageIndex, specifier: str) -> ModuleTarget {
+    for module in index.modules {
+        if !specifier.starts_with(module.path) { continue }
+        let end = module.path.len()
+        if end < specifier.len() && specifier.byte(end) != '/' { continue }
+        let dir = if end == specifier.len() { module.dir.clone() }
+                  else { module_join(module.dir, specifier[end + 1..specifier.len()].clone()) }
+        if !index.dirs.contains(dir) { return .Unresolved }
+        return .Dir(move dir)
+    }
+    if index.modules.is_empty() && index.tails.contains(go_last_component(specifier)) {
+        return .Unresolved
+    }
+    .External
+}
+
+priv fn go_import_source(index: GoPackageIndex, specifier: str) -> u64 {
+    let .Dir(dir) = go_package_dir(index, specifier) else { return std.u64.MAX }
+    let .Some(sources) = index.dirs.get_view_str(dir) else { return std.u64.MAX }
+    sources[0]
+}
+
+priv fn go_package_function(index: GoPackageIndex, files: [ModuleFile], dir: str,
+                            package: Option<str>, name: str) -> Option<ModuleTarget> {
+    let .Some(sources) = index.dirs.get_view_str(dir) else { return .None }
+    let found: Option<ModuleTarget> = .None
+    for source in sources {
+        if package is .Some(expected) {
+            let .Some(actual) = index.packages.get_view(source) else { continue }
+            if actual != expected { continue }
+        }
+        let .Some(member) = module_member(files, source, files[source].path, name, std.u64.MAX) else { continue }
+        let .Symbol(home, ordinal) = member else { continue }
+        if files[home].symbols[ordinal].kind != "function" { continue }
+        if found.is_some() { return .Some(.Unresolved) }
+        found = .Some(.Symbol(home, ordinal))
+    }
+    found
+}
+
+priv fn go_module_call(index: GoPackageIndex, files: [ModuleFile], file: u64,
+                       segments: [str]) -> Option<ModuleTarget> {
+    if segments.len() == 1 {
+        let package = index.packages.lookup(file)
+        let found = go_package_function(index, files, files[file].dir, package, segments[0])
+        for row in files[file].imports {
+            if !row.glob { continue }
+            let .Dir(dir) = go_package_dir(index, row.specifier) else { continue }
+            let .Some(target) = go_package_function(index, files, dir, .None, segments[0]) else { continue }
+            if found.is_some() { return .Some(.Unresolved) }
+            found = .Some(move target)
+        }
+        return found
+    }
+    if segments.len() != 2 { return .None }
+    let rows = module_named(files[file], segments[0])
+    if rows.is_empty() { return .None }
+    if rows.len() != 1 { return .Some(.Unresolved) }
+    let target = go_package_dir(index, files[file].imports[rows[0]].specifier)
+    if target is .Dir(dir) {
+        return .Some(go_package_function(index, files, dir, .None, segments[1]) ?? .Unresolved)
+    }
+    .Some(move target)
+}

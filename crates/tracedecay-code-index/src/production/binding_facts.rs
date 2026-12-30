@@ -1,4 +1,4 @@
-//! TypeScript binding evidence in file order. Each string ends at an exclusive
+//! Module binding evidence in file order. Each string ends at an exclusive
 //! byte offset in `words`, including empty fields and unused trailing fields.
 
 use tracedecay_code_extraction::{ImportNamespaceV1, TypeScriptReceiverV1, TypeScriptTypeRowV1};
@@ -12,7 +12,7 @@ use crate::chunks::{
 pub(super) type Charge<'a> = dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), Error> + 'a;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum TsRequest {
+pub(super) enum BindingRequest {
     Imports,
     References,
 }
@@ -28,7 +28,7 @@ pub(super) fn checkpoint_at(
 }
 
 #[repr(C)]
-pub(super) struct TsFact {
+pub(super) struct BindingFact {
     pub(super) tag: u64,
     pub(super) a: u64,
     pub(super) b: u64,
@@ -39,12 +39,43 @@ pub(super) struct TsFact {
     pub(super) z: u64,
 }
 
-pub(super) fn pack_facts<T: ResolutionFileV1>(
+pub(super) fn push_fact(
+    words: &mut Vec<u8>,
+    facts: &mut Vec<BindingFact>,
+    tag: u64,
+    fields: [&str; 4],
+    [x, y, z]: [u64; 3],
+    charge: &mut Charge<'_>,
+    control: &dyn CodeIndexExecutionControlV1,
+) -> Result<(), Error> {
+    checkpoint_at(facts.len(), control)?;
+    reserve_resolution_vec(facts, 1, charge)?;
+    let mut ends = [0; 4];
+    for (end, field) in ends.iter_mut().zip(fields) {
+        reserve_resolution_vec(words, field.len(), charge)?;
+        words.extend_from_slice(field.as_bytes());
+        *end = words.len() as u64;
+    }
+    let [a, b, c, d] = ends;
+    facts.push(BindingFact {
+        tag,
+        a,
+        b,
+        c,
+        d,
+        x,
+        y,
+        z,
+    });
+    Ok(())
+}
+
+pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
     files: &[T],
-    request: TsRequest,
+    request: BindingRequest,
     keys: &[(&str, &str)],
     words: &mut Vec<u8>,
-    facts: &mut Vec<TsFact>,
+    facts: &mut Vec<BindingFact>,
     charge: &mut Charge<'_>,
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<(), Error> {
@@ -57,27 +88,8 @@ pub(super) fn pack_facts<T: ResolutionFileV1>(
                 ))
             })
     };
-    let mut push = |tag, fields: [&str; 4], [x, y, z]: [u64; 3]| -> Result<(), Error> {
-        checkpoint_at(facts.len(), control)?;
-        reserve_resolution_vec(facts, 1, charge)?;
-        let mut ends = [0; 4];
-        for (end, field) in ends.iter_mut().zip(fields) {
-            reserve_resolution_vec(words, field.len(), charge)?;
-            words.extend_from_slice(field.as_bytes());
-            *end = words.len() as u64;
-        }
-        let [a, b, c, d] = ends;
-        facts.push(TsFact {
-            tag,
-            a,
-            b,
-            c,
-            d,
-            x,
-            y,
-            z,
-        });
-        Ok(())
+    let mut push = |tag, fields: [&str; 4], numbers| {
+        push_fact(words, facts, tag, fields, numbers, charge, control)
     };
     for (index, file) in files.iter().enumerate() {
         checkpoint_at(index, control)?;
@@ -111,7 +123,7 @@ pub(super) fn pack_facts<T: ResolutionFileV1>(
                 | (u64::from(binding.is_public) << 2)
                 | (u64::from(binding.is_glob) << 3)
                 // The reference pass needs the import table but no per-import answers.
-                | (u64::from(request == TsRequest::Imports) << 4);
+                | (u64::from(request == BindingRequest::Imports) << 4);
             let space = match binding.namespace {
                 ImportNamespaceV1::Value => 0,
                 ImportNamespaceV1::Type => 1,
@@ -124,7 +136,7 @@ pub(super) fn pack_facts<T: ResolutionFileV1>(
                 [query_index, flags, space],
             )?;
         }
-        if request == TsRequest::Imports {
+        if request == BindingRequest::Imports {
             continue;
         }
         for row in rows.typescript_types() {
@@ -168,4 +180,25 @@ pub(super) fn pack_facts<T: ResolutionFileV1>(
         }
     }
     Ok(())
+}
+/// `(parent directory, file name)` of a project-relative path; the root's
+/// parent is `""`.
+pub(super) fn split_parent(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+/// Languages whose calls bind through this index.
+pub(super) fn is_module_import_language(language: &str) -> bool {
+    matches!(language, "python" | "go" | "java" | "ruby")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_parent;
+
+    #[test]
+    fn split_parent_treats_root_files_as_children_of_the_empty_directory() {
+        assert_eq!(split_parent("package.json"), ("", "package.json"));
+        assert_eq!(split_parent("a/b/c.ts"), ("a/b", "c.ts"));
+    }
 }

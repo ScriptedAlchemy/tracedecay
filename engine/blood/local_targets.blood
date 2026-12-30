@@ -166,8 +166,7 @@ priv fn local_target_flags(language: u32, reference: FileRef, target: FileSymbol
             flags |= TARGET_ENCLOSING_SCOPE
         }
     } else if language == LOCAL_JAVA && reference.arguments != std.u64.MAX && target.arity != std.u64.MAX {
-        let accepts = if target.variadic { reference.arguments + 1 >= target.arity }
-                      else { reference.arguments == target.arity }
+        let accepts = accepts_arguments(target.arity, target.variadic, reference.arguments)
         if !accepts { flags |= TARGET_ARITY_MISMATCH }
     }
     flags

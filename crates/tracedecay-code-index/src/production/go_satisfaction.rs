@@ -12,7 +12,8 @@ use crate::chunks::{CodeIndexGoMethodSetRowV1, CodeIndexUnresolvedReferenceV1};
 use crate::lineage::LineageSymbolRecordV1;
 
 use super::CodeIndexProductionErrorV1;
-use super::module_resolution::{ModuleImportIndexV1, split_parent};
+use super::binding_facts::split_parent;
+use super::module_resolution::BindingIndex;
 use super::resident_bytes::edge_endpoint_heap_bytes;
 use super::resolution_view::{
     ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_map, reserve_resolution_vec,
@@ -211,11 +212,15 @@ impl<'a> Input<'a> {
 
     fn pack<T: ResolutionFileV1>(
         files: &'a [T],
-        modules: &ModuleImportIndexV1<'_, T>,
+        modules: &BindingIndex,
         charge: &mut Charge<'_>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
         let mut input = Self::default();
-        for file in files.iter().filter(|file| file.language() == "go") {
+        for (file_index, file) in files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| file.language() == "go")
+        {
             let file = file.binding()?;
             if file.go_method_sets().is_empty() {
                 continue;
@@ -228,17 +233,21 @@ impl<'a> Input<'a> {
                 .map_or("", |symbol| symbol.simple_name.as_str());
             let dir = append(&mut input.text, split_parent(file.logical_path()).0, charge)?;
             let package = append(&mut input.text, package, charge)?;
-            for import in file
+            for (ordinal, import) in file
                 .imports()
                 .iter()
-                .filter(|row| !row.is_glob && !row.is_public)
+                .enumerate()
+                .filter(|(_, row)| !row.is_glob && !row.is_public)
             {
                 let Some(local) = import.local_name.as_deref() else {
                     continue;
                 };
                 reserve_resolution_vec(&mut input.imports, 1, charge)?;
-                let project = modules.go_project_package_dir(&import.module_specifier);
-                let path = project.as_deref().unwrap_or(&import.module_specifier);
+                let target = modules.import(file_index, ordinal)?.target;
+                let project = files
+                    .get(target as usize)
+                    .map(|file| split_parent(file.logical_path()).0);
+                let path = project.unwrap_or(&import.module_specifier);
                 input.imports.push(GoImport {
                     local: append(&mut input.text, local, charge)?,
                     path: append(&mut input.text, path, charge)?,
@@ -379,7 +388,7 @@ unsafe extern "C" fn emit(
 
 pub(super) fn go_satisfaction_charged<T: ResolutionFileV1>(
     files: &[T],
-    modules: &ModuleImportIndexV1<'_, T>,
+    modules: &BindingIndex,
     charge: &mut Charge<'_>,
 ) -> Result<GoSatisfactionV1, CodeIndexProductionErrorV1> {
     const { assert!(size_of::<usize>() == size_of::<u64>()) };

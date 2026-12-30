@@ -58,20 +58,20 @@ use super::{
     },
 };
 
+mod binding_facts;
 mod go_satisfaction;
 mod helpers;
 mod materialization;
+mod module_facts;
 mod module_resolution;
 mod records;
 mod resolution_view;
-mod typescript_facts;
-mod typescript_modules;
 pub use helpers::generation_language_revisions_are_current;
 use helpers::*;
 use materialization::Materialization;
+use module_resolution::{BindingIndex, Group};
 pub(crate) use records::Records;
 use resolution_view::ResolutionFileV1;
-use typescript_modules::TypeScriptModuleIndexV1;
 mod ignored_sources;
 use ignored_sources::IgnoredSourceRosterV1;
 pub use ignored_sources::{
@@ -922,7 +922,7 @@ impl CodeIndexPublishedGenerationV1 {
         CodeIndexProductionErrorV1,
     > {
         checkpoint(control)?;
-        let modules = TypeScriptModuleIndexV1::imports(&self.files, control)?;
+        let typescript = BindingIndex::imports(&self.files, Group::TypeScript, control)?;
         let has_imports = |language: &str| {
             self.files
                 .iter()
@@ -936,9 +936,7 @@ impl CodeIndexPublishedGenerationV1 {
                 ))
             })
             .transpose()?;
-        let python = has_imports("python")
-            .then(|| module_resolution::ModuleImportIndexV1::new(&self.files))
-            .transpose()?;
+        let python = BindingIndex::imports(&self.files, Group::Modules, control)?;
         Ok(
             import_evidence::ordered_imports(self.files.iter().map(AsRef::as_ref)).map(
                 move |(index, ordinal, binding)| {
@@ -955,15 +953,13 @@ impl CodeIndexPublishedGenerationV1 {
                             symbol: Some(symbol),
                         }));
                     }
-                    if let Some(index) = &python
-                        && language == "python"
-                    {
-                        return index.python_import_target(binding).map(Some);
-                    }
-                    if !crate::chunks::is_typescript_family(language) {
-                        return Ok(None);
-                    }
-                    let answer = modules.answer(index, ordinal)?;
+                    let answer = match language {
+                        "python" => python.import(index, ordinal)?,
+                        language if crate::chunks::is_typescript_family(language) => {
+                            typescript.import(index, ordinal)?
+                        }
+                        _ => return Ok(None),
+                    };
                     let path = self
                         .files
                         .get(answer.target as usize)

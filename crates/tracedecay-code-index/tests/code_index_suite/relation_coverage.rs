@@ -7,6 +7,7 @@ use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
 use tracedecay_domain::{RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId};
 
 use crate::cross_file_import_calls::publish_fixture_tree;
+use crate::production_orchestration::ActiveControl;
 use crate::support::unbound_calls_naming;
 
 const EVENTS_TS: &str = r#"export class Logger {
@@ -1028,4 +1029,105 @@ fn rust_reexports_preserve_import_sites_and_real_calls() {
         ],
         "raw adjacency retains module-owned re-export sites for dependencies and rename"
     );
+}
+
+#[test]
+fn python_forwarding_keeps_the_direct_dependency_and_leaf_occurrence() {
+    let graph = sealed_graph_of(&[
+        ("pkg/leaf.py", "def emit(): return 7\n"),
+        ("pkg/__init__.py", "from .leaf import emit as entry\n"),
+        (
+            "app/use.py",
+            "from pkg import entry\ndef launch(): return entry()\n",
+        ),
+    ]);
+    assert_eq!(graph.callers("pkg/leaf.py::emit"), ["app/use.py::launch"]);
+    let targets = graph
+        .generation
+        .import_targets(&ActiveControl)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(targets.len(), graph.generation.imports().len());
+    let (_, target) = graph
+        .generation
+        .imports()
+        .iter()
+        .zip(targets)
+        .find(|(row, _)| row.logical_path == "app/use.py")
+        .unwrap();
+    let target = target.expect("forwarded Python import");
+    assert_eq!(target.path, Some("pkg/__init__.py"));
+    assert_eq!(target.symbol, Some(graph.symbol("pkg/leaf.py::emit")));
+}
+
+#[test]
+fn go_longest_module_path_beats_the_parent_directory_candidate() {
+    let graph = sealed_graph_of(&[
+        ("go.mod", "module example.org/root\n"),
+        ("nested/go.mod", "module example.org/root/sub\n"),
+        ("nested/util/run.go", "package util\nfunc Start() {}\n"),
+        ("sub/util/run.go", "package util\nfunc Start() {}\n"),
+        (
+            "app/use.go",
+            "package app\nimport \"example.org/root/sub/util\"\nfunc Launch() { util.Start() }\n",
+        ),
+    ]);
+    assert_eq!(
+        graph.callers("nested/util/run.go::Start"),
+        ["app/use.go::Launch"]
+    );
+    assert!(graph.callers("sub/util/run.go::Start").is_empty());
+}
+
+#[test]
+fn java_named_static_import_wins_but_competing_globs_leave_a_gap() {
+    let graph = sealed_graph_of(&[
+        (
+            "tools/A.java",
+            "package tools; public class A { public static void fire() {} }\n",
+        ),
+        (
+            "tools/B.java",
+            "package tools; public class B { public static void fire() {} }\n",
+        ),
+        (
+            "app/Call.java",
+            "package app; import static tools.A.*; import static tools.B.*; class Call { void clash() { fire(); } }\n",
+        ),
+        (
+            "app/User.java",
+            "package app; import static tools.A.fire; import static tools.B.*; class User { void launch() { fire(); } }\n",
+        ),
+    ]);
+    assert_eq!(
+        graph.callers("tools/A.java::A::fire"),
+        ["app/User.java::User::launch"]
+    );
+    assert!(graph.callers("tools/B.java::B::fire").is_empty());
+    assert!(graph.callees_partial("app/Call.java::Call::clash"));
+}
+
+#[test]
+fn ruby_require_cycle_excludes_unloaded_constants() {
+    let graph = sealed_graph_of(&[
+        (
+            "app/use.rb",
+            "require_relative \"../lib/a\"\ndef launch\n  Tools.emit()\nend\n",
+        ),
+        ("lib/a.rb", "require_relative \"b\"\n"),
+        (
+            "lib/b.rb",
+            "require_relative \"a\"\nmodule Tools\n  def self.emit()\n  end\nend\n",
+        ),
+        (
+            "other/tools.rb",
+            "module Tools\n  def self.emit()\n  end\nend\n",
+        ),
+    ]);
+    assert_eq!(
+        graph.callers("lib/b.rb::Tools::emit"),
+        ["app/use.rb::launch"]
+    );
+    assert!(graph.callers("other/tools.rb::Tools::emit").is_empty());
 }

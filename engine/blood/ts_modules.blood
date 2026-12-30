@@ -54,7 +54,7 @@ priv fn ts_mapping_path(dir: str, path: str) -> str {
         start += 2
     }
     if start == path.len() || path[start..path.len()] == "." { return dir.clone() }
-    ts_join(dir, path[start..path.len()].clone())
+    module_join(dir, path[start..path.len()].clone())
 }
 
 priv fn ts_add_mapping(mut modules: TsModules, dir: str, source: str, output: str) {
@@ -65,9 +65,9 @@ priv fn ts_add_mapping(mut modules: TsModules, dir: str, source: str, output: st
 
 priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> u64 {
     if specifier.is_empty() { return TS_UNRESOLVED }
-    let dir = ts_parent(path)
+    let dir = module_parent(path)
     if specifier == "." || specifier == ".." || specifier.starts_with("./") || specifier.starts_with("../") {
-        let published = ts_join(dir, specifier)
+        let published = module_join(dir, specifier)
         if ts_probe(modules, published) is .Some(index) { return index }
         return ts_declared_source(modules, published) ?? TS_UNRESOLVED
     }
@@ -100,22 +100,17 @@ priv fn ts_register(mut modules: TsModules, file: TsUnit, text: [u8], mut at: u6
         let .Some(value) = file_word(text, mut at, row.value) else { return false }
         settings.push(TsSetting { kind: row.kind, key: move key, value: move value })
     }
-    let dir = ts_parent(path)
+    let dir = module_parent(path)
     if file.kind == 1 { ts_add_package(mut modules, dir, settings) }
     else { ts_add_config(mut modules, dir, settings) }
     true
-}
-
-priv fn ts_bytes(count: u64, width: u64) -> u64 {
-    if count != 0 && width > std.u64.MAX / count { return std.u64.MAX }
-    count * width
 }
 
 // Charge the tables before building them. A config may repeat its directory
 // and baseUrl in every alias, even when the input encodes them only once.
 priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], queries: [TsQuery],
                            admit: u64 -> bool) -> u64 {
-    let bytes = add_charge(std.mem.size_of<TsModules>(), ts_bytes(queries.len(), 8))
+    let bytes = add_charge(std.mem.size_of<TsModules>(), binding_bytes(queries.len(), 8))
     let at = 0u64
     let first = 0u64
     let stars = 0u64
@@ -158,14 +153,14 @@ priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], queri
             longest = std.num.max(longest, length)
             at = row.value
         }
-        bytes = add_charge(bytes, ts_bytes(aliases, base))
+        bytes = add_charge(bytes, binding_bytes(aliases, base))
         first = file.values
     }
     if first != values.len() { return 0 }
     // Settings and nested vectors coexist during registration. Push grows
     // a new vector to at least four slots, even for a single fallback.
-    bytes = add_charge(bytes, ts_bytes(at, 4))
-    bytes = add_charge(bytes, ts_bytes(values.len(), std.mem.size_of<TsSetting>() + 4 * std.mem.size_of<str>()))
+    bytes = add_charge(bytes, binding_bytes(at, 4))
+    bytes = add_charge(bytes, binding_bytes(values.len(), std.mem.size_of<TsSetting>() + 4 * std.mem.size_of<str>()))
     let query = 0u64
     for i in 0..queries.len() {
         if i % 64 == 0 && !admit(0) { return 0 }
@@ -177,8 +172,8 @@ priv fn ts_workspace_bytes(text: [u8], files: [TsUnit], values: [TsValue], queri
     if at != text.len() { return 0 }
     // Only one probe is live. Its join can split every other byte into
     // a separate path component, with doubled capacity during growth.
-    let probe = add_charge(ts_bytes(stars + 1, query), ts_bytes(3, longest))
-    add_charge(bytes, ts_bytes(probe, std.mem.size_of<str>() + 4))
+    let probe = add_charge(binding_bytes(stars + 1, query), binding_bytes(3, longest))
+    add_charge(bytes, binding_bytes(probe, std.mem.size_of<str>() + 4))
 }
 
 priv fn ts_module_batch(text: [u8], files: [TsUnit], values: [TsValue], queries: [TsQuery],

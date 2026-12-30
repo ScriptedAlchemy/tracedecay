@@ -34,7 +34,7 @@ priv fn ts_resolve_package(modules: TsModules, package: TsPackage, subpath: str)
             if ts_package_path(modules, package.dir, entry) is .Some(found) { return .Some(found) }
         }
         if ts_probe(modules, package.dir) is .Some(found) { return .Some(found) }
-        return ts_probe(modules, ts_join(package.dir, "src"))
+        return ts_probe(modules, module_join(package.dir, "src"))
     }
 
     let key = "./$subpath"
@@ -45,8 +45,8 @@ priv fn ts_resolve_package(modules: TsModules, package: TsPackage, subpath: str)
             if ts_package_path(modules, package.dir, entry) is .Some(found) { return .Some(found) }
         }
     }
-    if ts_probe(modules, ts_join(package.dir, subpath)) is .Some(found) { return .Some(found) }
-    ts_probe(modules, ts_join(ts_join(package.dir, "src"), subpath))
+    if ts_probe(modules, module_join(package.dir, subpath)) is .Some(found) { return .Some(found) }
+    ts_probe(modules, module_join(module_join(package.dir, "src"), subpath))
 }
 
 priv fn ts_workspace(modules: TsModules, specifier: str, mut project: bool) -> Option<u64> {

@@ -16,14 +16,11 @@ use crate::chunks::{
     rust_ufcs_impl_type_name,
 };
 use crate::lineage::LineageSymbolRecordV1;
-use crate::production::module_resolution::{
-    ImportBindingOutcomeV1, ModuleImportIndexV1, caller_scope, is_module_import_language,
-};
+use crate::production::binding_facts::is_module_import_language;
 use crate::production::resolution_view::{
     FileSymbolsByNameV1, ResolutionFileFactsV1, ResolutionFileV1, SymbolsByNameV1,
     reserve_resolution_map, reserve_resolution_vec,
 };
-use crate::production::typescript_modules::TypeScriptModuleIndexV1;
 
 /// Pin one descriptor registry to the languages this generation can actually
 /// index. The same registry instance shape is used by intake, generation
@@ -292,7 +289,7 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
         })
     };
     let by_name = FileSymbolsByNameV1::new_charged(files, &mut charge)?;
-    let mut modules = ResolutionModulesV1::new_charged(files, &mut charge, control)?;
+    let modules = ResolutionModulesV1::new_charged(files, &mut charge, control)?;
     let index_bytes = retained;
     let mut edges = Vec::new();
     let mut gaps = Vec::new();
@@ -332,7 +329,6 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
                 })
             },
         )?;
-        modules.release_file_memo(index);
         ambiguous_name_drops = ambiguous_name_drops.saturating_add(drops);
         let mut cumulative = index_bytes
             .saturating_add(output_bytes)
@@ -382,11 +378,8 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
                 })?)
             })
         };
-        let satisfaction = super::go_satisfaction::go_satisfaction_charged(
-            files,
-            modules.modules()?,
-            &mut charge,
-        )?;
+        let satisfaction =
+            super::go_satisfaction::go_satisfaction_charged(files, &modules.modules, &mut charge)?;
         reserve_resolution_vec(&mut edges, satisfaction.edges.len(), &mut charge)?;
         reserve_resolution_vec(&mut gaps, satisfaction.gaps.len(), &mut charge)?;
         edges.extend(satisfaction.edges);
@@ -485,101 +478,23 @@ where
     Ok(selected)
 }
 
-/// The module facts resolution consults beside symbols by name, each built
-/// from the file set the first time a reference needs it: a file set whose
-/// references are all Rust never reads a TypeScript manifest or a Python
-/// module.
-pub(crate) struct ResolutionModulesV1<'f, T> {
-    files: &'f [T],
+pub(crate) struct ResolutionModulesV1 {
     rust: RustFileIndexV1,
-    typescript: OnceLock<TypeScriptModuleIndexV1>,
-    modules: OnceLock<ModuleImportIndexV1<'f, T>>,
-    module_initialization: Mutex<()>,
+    typescript: BindingIndex,
+    modules: BindingIndex,
 }
 
-impl<'f, T: ResolutionFileV1> ResolutionModulesV1<'f, T> {
-    pub(crate) fn new(files: &'f [T]) -> Result<Self, CodeIndexProductionErrorV1> {
-        Ok(Self {
-            files,
-            rust: RustFileIndexV1::new(files)?,
-            typescript: OnceLock::new(),
-            modules: OnceLock::new(),
-            module_initialization: Mutex::new(()),
-        })
-    }
-
-    pub(super) fn new_charged(
-        files: &'f [T],
+impl ResolutionModulesV1 {
+    pub(super) fn new_charged<T: ResolutionFileV1>(
+        files: &[T],
         charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
-        let modules = Self {
-            files,
+        Ok(Self {
             rust: RustFileIndexV1::new_charged(files, charge)?,
-            typescript: OnceLock::new(),
-            modules: OnceLock::new(),
-            module_initialization: Mutex::new(()),
-        };
-        let mut needs_typescript = false;
-        let mut needs_modules = false;
-        for (index, file) in files.iter().enumerate() {
-            if index.is_multiple_of(64) {
-                checkpoint(control)?;
-            }
-            let facts = file.binding()?;
-            needs_typescript |=
-                is_typescript_family(file.language()) && !facts.unresolved_references().is_empty();
-            needs_modules |= (is_module_import_language(file.language())
-                && !facts.unresolved_references().is_empty())
-                || !facts.go_method_sets().is_empty();
-        }
-        if needs_typescript {
-            let index = TypeScriptModuleIndexV1::new_charged(files, charge, control)?;
-            let _ = modules.typescript.set(index);
-        }
-        if needs_modules {
-            let index = ModuleImportIndexV1::new_charged(files, charge)?;
-            let _ = modules.modules.set(index);
-        }
-        Ok(modules)
-    }
-
-    pub(super) fn release_file_memo(&mut self, index: usize) {
-        if let Some(modules) = self.modules.get_mut() {
-            modules.release_file_memo(index);
-        }
-    }
-
-    fn typescript(&self) -> Result<&TypeScriptModuleIndexV1, CodeIndexProductionErrorV1> {
-        if let Some(index) = self.typescript.get() {
-            return Ok(index);
-        }
-        let _guard = self.module_initialization.lock().map_err(|_| {
-            CodeIndexProductionErrorV1::Contract(
-                "resolution module initialization lock poisoned".to_owned(),
-            )
-        })?;
-        if let Some(index) = self.typescript.get() {
-            return Ok(index);
-        }
-        let index = TypeScriptModuleIndexV1::new(self.files)?;
-        Ok(self.typescript.get_or_init(|| index))
-    }
-
-    fn modules(&self) -> Result<&ModuleImportIndexV1<'f, T>, CodeIndexProductionErrorV1> {
-        if let Some(index) = self.modules.get() {
-            return Ok(index);
-        }
-        let _guard = self.module_initialization.lock().map_err(|_| {
-            CodeIndexProductionErrorV1::Contract(
-                "resolution module initialization lock poisoned".to_owned(),
-            )
-        })?;
-        if let Some(index) = self.modules.get() {
-            return Ok(index);
-        }
-        let index = ModuleImportIndexV1::new(self.files)?;
-        Ok(self.modules.get_or_init(|| index))
+            typescript: BindingIndex::references(files, Group::TypeScript, charge, control)?,
+            modules: BindingIndex::references(files, Group::Modules, charge, control)?,
+        })
     }
 }
 
@@ -588,7 +503,7 @@ impl<'f, T: ResolutionFileV1> ResolutionModulesV1<'f, T> {
 /// workspace-package specifier that reaches no indexed file, or a module that
 /// does not define the imported name (a default import, an `export { x }` of
 /// a name the module neither declares nor imports from project code).
-/// Python, Go, Java, and Ruby: see [`ModuleImportIndexV1::call_gaps_charged`].
+/// Other languages report their gaps directly with each call decision.
 /// These are the sites `callers` and `file_dependents` must disclose as gaps;
 /// an import of an external dependency is not one of them.
 /// `selection`, when given, limits the sites decided to its references.
@@ -600,7 +515,11 @@ pub(crate) fn unresolved_import_calls<T>(
 where
     T: ResolutionFileV1,
 {
-    let modules = ResolutionModulesV1::new(files)?;
+    let modules = ResolutionModulesV1::new_charged(
+        files,
+        &mut |_| Ok(()),
+        &UninterruptibleCodeIndexControlV1,
+    )?;
     unresolved_import_calls_with_modules(
         files,
         by_simple_name,
@@ -613,21 +532,23 @@ where
 pub(super) fn unresolved_import_calls_with_modules<T: ResolutionFileV1>(
     files: &[T],
     by_simple_name: &dyn SymbolsByNameV1,
-    modules: &ResolutionModulesV1<'_, T>,
+    modules: &ResolutionModulesV1,
     selection: Option<&ReferenceSelectionV1>,
     charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
 ) -> Result<Vec<CodeIndexUnresolvedReferenceV1>, CodeIndexProductionErrorV1> {
     let selected = selected_references(files, selection)?;
-    let mut unresolved = if selected
-        .iter()
-        .any(|(index, _, _)| is_module_import_language(files[*index].language()))
-    {
-        modules
-            .modules()?
-            .call_gaps_charged(selected.iter().map(|&(file, _, row)| (file, row)), charge)?
-    } else {
-        Vec::new()
-    };
+    let mut unresolved = Vec::new();
+    for &(index, ordinal, reference) in &selected {
+        if is_module_import_language(files[index].language())
+            && modules.modules.reference(index, ordinal)?.missing_import()
+        {
+            reserve_resolution_vec(&mut unresolved, 1, charge)?;
+            charge(ResolutionMemoryChangeV1::Retain(
+                super::resident_bytes::unresolved_heap_bytes(reference),
+            ))?;
+            unresolved.push(reference.clone());
+        }
+    }
     let mut receiver_gaps = HashSet::new();
     for (index, ordinal, reference) in selected {
         if !is_typescript_family(files[index].language())
@@ -636,7 +557,7 @@ pub(super) fn unresolved_import_calls_with_modules<T: ResolutionFileV1>(
         {
             continue;
         }
-        let answer = modules.typescript()?.answer(index, ordinal)?;
+        let answer = modules.typescript.reference(index, ordinal)?;
         // A missing import is always a gap. An unproven receiver is disclosed
         // once per caller and member when the project contains that name.
         let missing = if answer.possible_receiver_gap()
@@ -668,7 +589,7 @@ pub(super) fn unresolved_import_calls_with_modules<T: ResolutionFileV1>(
 fn resolve_one_file_cross_file_references<T>(
     files: &[T],
     by_simple_name: &dyn SymbolsByNameV1,
-    modules: &ResolutionModulesV1<'_, T>,
+    modules: &ResolutionModulesV1,
     index: usize,
     picks: Option<&[usize]>,
     charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
@@ -704,20 +625,24 @@ where
             reference.kind,
             reference.argument_count,
             reference.ambiguous_local,
-            caller_scope(files[index].language(), reference),
         );
-        let ts = if is_typescript_family(files[index].language()) && !reference.ambiguous_local {
-            Some(modules.typescript()?.answer(index, ordinal)?)
+        let module_language = is_module_import_language(files[index].language());
+        let binding = if reference.ambiguous_local {
+            None
+        } else if module_language {
+            Some(modules.modules.reference(index, ordinal)?)
+        } else if is_typescript_family(files[index].language()) {
+            Some(modules.typescript.reference(index, ordinal)?)
         } else {
             None
         };
-        let (resolved, ambiguous) = if let Some(answer) = ts
-            && (answer.is_receiver() || !reference.reference_name.contains("::"))
+        let (resolved, ambiguous) = if let Some(answer) = binding
+            && (module_language || answer.is_receiver() || !reference.reference_name.contains("::"))
         {
             let target = answer.file as usize;
             let bound = answer
                 .occurrence(files)?
-                .filter(|_| answer.is_receiver() || target != index)
+                .filter(|_| module_language || answer.is_receiver() || target != index)
                 .map(|id| ReferenceResolutionV1::Bound(target, vec![id]));
             (bound, false)
         } else if let Some(resolved) = resolved_references.get(&cache_key) {
@@ -734,7 +659,6 @@ where
                     index,
                     reference,
                     &mut ambiguous,
-                    charge,
                 )?;
                 (resolved, ambiguous)
             };
@@ -802,14 +726,7 @@ pub(super) fn take_seal_reference_resolutions() -> usize {
 }
 
 type ResolvedReferenceCacheV1<'a> = HashMap<
-    (
-        usize,
-        &'a str,
-        RelationEdgeKindV1,
-        Option<u32>,
-        bool,
-        Option<&'a SymbolOccurrenceId>,
-    ),
+    (usize, &'a str, RelationEdgeKindV1, Option<u32>, bool),
     (Option<ReferenceResolutionV1>, bool),
 >;
 
@@ -844,11 +761,10 @@ fn cross_file_target_kind_is_compatible<T: ResolutionFileV1>(
 fn resolve_cross_file_reference<T>(
     files: &[T],
     by_simple_name: &dyn SymbolsByNameV1,
-    modules: &ResolutionModulesV1<'_, T>,
+    modules: &ResolutionModulesV1,
     index: usize,
     reference: &CodeIndexUnresolvedReferenceV1,
     ambiguous: &mut bool,
-    charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
 ) -> Result<Option<ReferenceResolutionV1>, CodeIndexProductionErrorV1>
 where
     T: ResolutionFileV1,
@@ -858,23 +774,6 @@ where
     }
     let rust = &modules.rust;
     let source = &files[index];
-    // These languages bind one exact module member through their own import
-    // and package rules, never by name matching.
-    if is_module_import_language(source.language()) {
-        return Ok(
-            match modules.modules()?.call_outcome(index, reference, charge)? {
-                Some(ImportBindingOutcomeV1::Bound(target_index, symbol)) => Some(
-                    ReferenceResolutionV1::Bound(target_index, vec![symbol.occurrence.clone()]),
-                ),
-                Some(
-                    ImportBindingOutcomeV1::External
-                    | ImportBindingOutcomeV1::Unresolved
-                    | ImportBindingOutcomeV1::ValueMember,
-                )
-                | None => None,
-            },
-        );
-    }
     if source.language() == "rust"
         && reference.kind == RelationEdgeKindV1::Calls
         && reference.reference_name.contains('.')

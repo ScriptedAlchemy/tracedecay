@@ -357,8 +357,7 @@ pub(super) fn unresolved_calls_for_edges_charged<T: ResolutionFileV1>(
         })
     };
     let by_name = FileSymbolsByNameV1::new_charged(files, &mut charge)?;
-    let mut modules =
-        super::helpers::ResolutionModulesV1::new_charged(files, &mut charge, control)?;
+    let modules = super::helpers::ResolutionModulesV1::new_charged(files, &mut charge, control)?;
     let mut rows = 0_usize;
     let mut check_row = || -> Result<(), CodeIndexProductionErrorV1> {
         if rows.is_multiple_of(64) {
@@ -462,7 +461,6 @@ pub(super) fn unresolved_calls_for_edges_charged<T: ResolutionFileV1>(
             super::resident_bytes::unresolved_heap_bytes,
         ));
         calls.extend(result);
-        modules.release_file_memo(index);
     }
     drop(owners);
     drop(routed);

@@ -135,28 +135,6 @@ pub(super) fn reserve_resolution_map<K: Eq + Hash, V>(
     settle_replacement(before, replacement, actual, charge)
 }
 
-pub(super) fn reserve_resolution_set<T: Eq + Hash>(
-    values: &mut std::collections::HashSet<T>,
-    charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    if values.len() < values.capacity() {
-        return Ok(());
-    }
-    let requested = values.capacity().checked_add(1).ok_or_else(|| {
-        CodeIndexProductionErrorV1::Contract("resolution set capacity overflowed".to_owned())
-    })?;
-    let capacity = super::resident_bytes::hash_table_capacity::<T>(requested)?;
-    let before = super::resident_bytes::hash_table_bytes::<T>(values.capacity());
-    let replacement = super::resident_bytes::hash_table_bytes::<T>(capacity);
-    charge(ResolutionMemoryChangeV1::Retain(replacement))?;
-    if let Err(error) = values.try_reserve(capacity - values.len()) {
-        charge(ResolutionMemoryChangeV1::Release(replacement))?;
-        return Err(allocation_error(error));
-    }
-    let actual = super::resident_bytes::hash_table_bytes::<T>(values.capacity());
-    settle_replacement(before, replacement, actual, charge)
-}
-
 pub(crate) trait ResolutionFileFactsV1: Send + Sync {
     fn logical_path(&self) -> &str;
     fn language(&self) -> &str;

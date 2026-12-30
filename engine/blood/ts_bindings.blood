@@ -34,14 +34,6 @@ priv struct TsReceiver { kind: u64, name: str, target: u64 }
 @derive(Copy)
 priv enum TsOutcome { Bound(u64, u64), External, Missing, ValueMember, Interrupted }
 
-// Each header starts a file. Four exclusive UTF-8 ends precede each
-// variant's numeric fields. Import and reference rows own answer slots.
-@repr(C) @derive(Copy)
-pub struct TsFact { tag: u64, a: u64, b: u64, c: u64, d: u64, x: u64, y: u64, z: u64 }
-
-@repr(C) @derive(Copy)
-pub struct TsAnswer { status: u64, target: u64, file: u64, symbol: u64 }
-
 priv fn ts_scope() -> TsScope {
     TsScope { path: "", imports: Vec.new(), symbols: Vec.new(), names: Map.new(),
               methods: Set.new(), returns: Map.new(), receivers: Map.new() }
@@ -64,8 +56,8 @@ priv fn ts_local(scope: TsScope, name: str, kind: u64) -> Option<u64> {
     found
 }
 
-priv fn ts_answer(outcome: TsOutcome, target: u64, receiver: bool, originals: [u64]) -> Option<TsAnswer> {
-    let answer = TsAnswer { status: 0, target, file: std.u64.MAX, symbol: std.u64.MAX }
+priv fn ts_answer(outcome: TsOutcome, target: u64, receiver: bool, originals: [u64]) -> Option<BindingAnswer> {
+    let answer = BindingAnswer { status: 0, target, file: std.u64.MAX, symbol: std.u64.MAX }
     match outcome {
         .Bound(file, symbol) => { answer.status = 1; answer.file = originals[file]; answer.symbol = symbol },
         .External => answer.status = 2,
@@ -79,11 +71,11 @@ priv fn ts_answer(outcome: TsOutcome, target: u64, receiver: bool, originals: [u
 }
 
 priv fn ts_reference(world: [TsScope], file: u64, site: ReferenceSite, name: str, path: bool,
-                     originals: [u64], admit: u64 -> bool) -> Option<TsAnswer> {
+                     originals: [u64], admit: u64 -> bool) -> Option<BindingAnswer> {
     if world[file].receivers.lookup(site) is .Some(proof) && proof is .Some(receiver) {
         return ts_answer(ts_resolve_receiver(world, file, receiver, name, admit), TS_UNRESOLVED, true, originals)
     }
-    let absent = TsAnswer { status: 0, target: TS_UNRESOLVED, file: std.u64.MAX, symbol: std.u64.MAX }
+    let absent = BindingAnswer { status: 0, target: TS_UNRESOLVED, file: std.u64.MAX, symbol: std.u64.MAX }
     if name.contains("::") { return .Some(absent) }
     let dot = std.bytes.find(name, 0, name.len(), ".")
     if dot < name.len() && (!path || site.kind != REFERENCE_CALL) { return .Some(absent) }
@@ -105,7 +97,7 @@ priv fn ts_declare(mut scope: TsScope, move symbol: TsSymbol) {
 }
 
 priv fn ts_read_scope(mut scope: TsScope, mut ranks: Map<str, u64>, paths: [u64],
-                      row: TsFact, words: [u8], mut at: u64) -> bool {
+                      row: BindingFact, words: [u8], mut at: u64) -> bool {
     let .Some(a) = file_word(words, mut at, row.a) else { return false }
     let .Some(b) = file_word(words, mut at, row.b) else { return false }
     let .Some(c) = file_word(words, mut at, row.c) else { return false }
@@ -145,11 +137,11 @@ priv fn ts_read_scope(mut scope: TsScope, mut ranks: Map<str, u64>, paths: [u64]
 
 // A forward import can reach the last file, so seal every scope before
 // resolving any row. The second pass borrows references in their input order.
-priv fn ts_bind(mut paths: [u64], words: [u8], facts: [TsFact], mut answers: [TsAnswer],
+priv fn ts_bind(mut paths: [u64], words: [u8], facts: [BindingFact], mut answers: [BindingAnswer],
                 admit: u64 -> bool) -> u32 {
     let count = 0u64
     let slots = 0u64
-    let bytes = add_charge(ts_bytes(words.len(), 3), ts_bytes(paths.len(), 8))
+    let bytes = add_charge(binding_bytes(words.len(), 3), binding_bytes(paths.len(), 8))
     for i in 0..facts.len() {
         if i % 64 == 0 && !admit(0) { return 0 }
         let row = facts[i]
@@ -164,7 +156,7 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [TsFact], mut answers: [Ts
         else if row.tag != 9 { bytes = add_charge(bytes, 2 * std.mem.size_of<TsReceiver>() + 192) }
     }
     if slots != answers.len() { return 0 }
-    bytes = add_charge(bytes, ts_bytes(count, std.mem.size_of<TsScope>()))
+    bytes = add_charge(bytes, binding_bytes(count, std.mem.size_of<TsScope>()))
     if bytes == std.u64.MAX || (bytes > 0 && !admit(bytes)) { return 0 }
     // Keep one scope per TypeScript source, even when the project contains
     // many other languages. Reject paths without a matching source header.
@@ -234,11 +226,11 @@ priv fn ts_bind(mut paths: [u64], words: [u8], facts: [TsFact], mut answers: [Ts
 
 @export("td_ts_bindings")
 pub fn td_ts_bindings(text: [u8], files: [TsUnit], values: [TsValue], queries: [TsQuery],
-                       words: [u8], facts: [TsFact], mut answers: [TsAnswer], context: u64, check: u64) -> u32 {
+                       words: [u8], facts: [BindingFact], mut answers: [BindingAnswer], context: u64, check: u64) -> u32 {
     if context == 0 || check == 0 { return 0 }
     provide { std.Unsafe } {
         provide { Materializer } {
-            if queries.len() > 0 && Materializer.charge(check, context, ts_bytes(queries.len(), 8)) != 1 { return 0 }
+            if queries.len() > 0 && Materializer.charge(check, context, binding_bytes(queries.len(), 8)) != 1 { return 0 }
             let paths = Vec.filled(queries.len(), TS_UNRESOLVED)
             if queries.len() > 0 && ts_module_batch(text, files, values, queries, mut paths,
                                { bytes => Materializer.charge(check, context, bytes) == 1 }) != 1 { return 0 }
