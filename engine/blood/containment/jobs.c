@@ -2,7 +2,7 @@
 // the parser report one node that ends far behind its source, at each place in
 // turn where Blood asks for an end. Some of them slice the source by it and
 // trap. After every trap the published generation answers as before, and its
-// files can be reused.
+// files can be reused. An index without memory for its answer loses nothing either.
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -211,6 +211,25 @@ static uint64_t supply(const File *files, size_t count) {
     return inputs;
 }
 
+// Every value that Blood shares by handle has one of 65,536 slots of the process.
+static uint64_t slots[65536];
+
+static size_t take_slots(size_t limit) {
+    size_t taken = 0;
+    while (taken < limit && (slots[taken] = td_pool_open()) != 0) taken++;
+    return taken;
+}
+
+static void free_slots(size_t taken) {
+    while (taken > 0) td_pool_drop(slots[--taken], 0);
+}
+
+static size_t spare_slots(void) {
+    size_t spare = take_slots(sizeof slots / sizeof *slots);
+    free_slots(spare);
+    return spare;
+}
+
 static Outcome index_files(const File *files, size_t count) {
     Job job = {.entry = td_job_index};
     job.request.files = supply(files, count);
@@ -318,6 +337,30 @@ static size_t trap_syntax(void) {
     }
 }
 
+// An index that runs out of slots at each place in turn is refused, keeps the
+// generation before it and gives back every slot that it had.
+static size_t refuse_slots(void) {
+    const File kept[] = {library, wrapped}, all[] = {library, wrapped, added};
+    finished(index_files(kept, 2), "an index of the kept files");
+    const char *before = facts();
+    size_t spare = spare_slots();
+    for (size_t left = 0;; left++) {
+        Job job = {.entry = td_job_index};
+        job.request.files = supply(all, 3);
+        size_t taken = take_slots(spare - 1 - left);
+        Outcome outcome = run(job, INDEX);
+        free_slots(taken);
+        if (outcome.status == FINISHED) {
+            finished(index_files(kept, 2), "an index of the kept files");
+            check(spare_slots() == spare, "an index gives its slots back", NULL);
+            return left;
+        }
+        check(strstr(outcome.text, "trapped") == NULL, "a refusal is no trap", outcome.text);
+        check(strcmp(facts(), before) == 0, "the generation answers as before", outcome.text);
+        check(spare_slots() == spare, "a refused index gives its slots back", outcome.text);
+    }
+}
+
 // `answer` with every `.txt` as `.cpp`.
 static const char *as_source(const char *answer) {
     char *renamed = strdup(answer);
@@ -366,11 +409,12 @@ static void trap_account(size_t *indexed, size_t *disk) {
 int main(void) {
     engine_EngineScope scope = {text("fixture.trap"), text("repository.fixture"), text("checkout")};
     check(td_open_engine(&scope, &owner), "the engine opens", NULL);
-    size_t index = trap_index(), read = trap_syntax(), indexed = 0, disk = 0;
+    size_t index = trap_index(), read = trap_syntax(), refused = refuse_slots(), indexed = 0, disk = 0;
     trap_account(&indexed, &disk);
     printf("contained traps: %zu in an index, %zu in a syntax read, %zu in an indexed file of an account and %zu in one on disk\n",
            index, read, indexed, disk);
-    check(index && read && indexed && disk, "every place has a trap", NULL);
+    printf("an index was refused at %zu places without a slot\n", refused);
+    check(index && read && refused && indexed && disk, "every place has a trap or a refusal", NULL);
 
     enum { CLOSE = 1, FINALIZE = 2 };
     td_signal_job(owner, CLOSE);
