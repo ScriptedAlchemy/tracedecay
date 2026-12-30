@@ -15,14 +15,9 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::fmt::Write as _;
-use std::time::Instant;
 
 use sha2::{Digest, Sha256};
-use tracedecay_code_extraction::incremental::{ParseChangedRange, ParsePoint};
-use tracedecay_code_extraction::parsed_extraction::{
-    ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionResetReason,
-    ParsedExtractionScope,
-};
+use tracedecay_code_extraction::ExtractionArtifactV1;
 use tracedecay_code_extraction::{
     BashExtractor, BatchExtractor, CExtractor, CSharpExtractor, ClojureExtractor, CobolExtractor,
     CppExtractor, DartExtractor, DockerfileExtractor, ElixirExtractor, ErlangExtractor,
@@ -187,15 +182,14 @@ fn python_fixture() -> String {
     source
 }
 
-/// Retained-tree walk over a plain grammar: the parse text is the source.
+/// Tree walk over a plain grammar: the parse text is the source.
 fn extract_parsed(
     extractor: &dyn LanguageExtractor,
     file_path: &str,
     source: &str,
     tree: &Tree,
-    scope: ParsedExtractionScope<'_>,
-) -> ParsedExtractionArtifactV1 {
-    extractor.extract_parsed_artifact_prepared(file_path, source, source, tree, scope)
+) -> ExtractionArtifactV1 {
+    extractor.extract_parsed_artifact_prepared(file_path, source, source, tree)
 }
 
 fn parse_with_grammar(key: &str, source: &str) -> Tree {
@@ -218,13 +212,12 @@ fn signature_rows(result: &ExtractionResult) -> Vec<(String, Option<String>)> {
     rows
 }
 
-/// Digest canonical extraction rows while excluding runtime-only timing fields.
+/// The pins come from the previous extractor's serialized rows with only the
+/// retired node metadata removed. Keep row order and every retained field exact.
+/// Exclude elapsed time on both sides.
 fn canonical_digest(result: &ExtractionResult) -> String {
     let mut stable = result.clone();
     stable.duration_ms = 0;
-    for node in &mut stable.nodes {
-        node.updated_at = 0;
-    }
     let encoded = serde_json::to_vec(&stable).expect("serialize canonical extraction rows");
     Sha256::digest(encoded)
         .iter()
@@ -260,26 +253,6 @@ fn call_bindings(result: &ExtractionResult) -> Vec<(&str, &str)> {
         .collect()
 }
 
-/// A byte range covering the small trailing item that starts at `needle`,
-/// shaped as one incremental changed region.
-fn trailing_region(source: &str, needle: &str) -> ParseChangedRange {
-    let start_byte = source.find(needle).expect("fixture contains trailing item");
-    let start_row = source[..start_byte].bytes().filter(|b| *b == b'\n').count();
-    let end_row = source.bytes().filter(|b| *b == b'\n').count();
-    ParseChangedRange {
-        start_byte,
-        end_byte: source.len(),
-        start_position: ParsePoint {
-            row: start_row,
-            column: 0,
-        },
-        end_position: ParsePoint {
-            row: end_row,
-            column: 0,
-        },
-    }
-}
-
 /// Drive `extract` and `extract_parsed` (full document) on the same source,
 /// assert both walks agree on every signature string, and return the parsed
 /// walk plus the bytes it allocated.
@@ -288,28 +261,21 @@ fn extract_both_and_compare(
     file_path: &str,
     source: &str,
     grammar_key: &str,
-) -> (ParsedExtractionArtifactV1, usize) {
+) -> (ExtractionArtifactV1, usize) {
     let full = extractor.extract_artifact(file_path, source).result;
     assert!(full.errors.is_empty(), "extract errors: {:?}", full.errors);
 
     let tree = parse_with_grammar(grammar_key, source);
-    let (parsed, walk_bytes) = measure_allocation(|| {
-        extract_parsed(
-            extractor,
-            file_path,
-            source,
-            &tree,
-            ParsedExtractionScope::FullDocument,
-        )
-    });
+    let (parsed, walk_bytes) =
+        measure_allocation(|| extract_parsed(extractor, file_path, source, &tree));
     assert!(
-        parsed.artifact.result.errors.is_empty(),
+        parsed.result.errors.is_empty(),
         "extract_parsed errors: {:?}",
-        parsed.artifact.result.errors
+        parsed.result.errors
     );
     assert_eq!(
         signature_rows(&full),
-        signature_rows(&parsed.artifact.result),
+        signature_rows(&parsed.result),
         "extract and extract_parsed must emit identical signature strings"
     );
     (parsed, walk_bytes)
@@ -321,24 +287,19 @@ fn rust_hot_walk_owns_only_signature_prefixes() {
     let (parsed, walk_bytes) = extract_both_and_compare(&RustExtractor, "hot.rs", &source, "rust");
 
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::Function, "hot_path"),
+        signature_of(&parsed.result, NodeKind::Function, "hot_path"),
         "pub fn hot_path(seed: u64) -> u64"
     );
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::Struct, "Marker"),
+        signature_of(&parsed.result, NodeKind::Struct, "Marker"),
         "pub struct Marker;"
     );
     let hot = parsed
-        .artifact
         .result
         .nodes
         .iter()
         .find(|node| node.name == "hot_path")
         .expect("hot_path node");
-    assert_eq!(
-        hot.docstring.as_deref(),
-        Some("Hot fixture: tiny header, huge body.")
-    );
     assert!(!hot.is_async);
 
     assert!(
@@ -356,33 +317,21 @@ fn typescript_hot_walk_owns_only_signature_prefixes() {
         extract_both_and_compare(&TypeScriptExtractor, "hot.ts", &source, "typescript");
 
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::Function, "hotPath"),
+        signature_of(&parsed.result, NodeKind::Function, "hotPath"),
         "function hotPath(seed: number): number"
     );
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::ArrowFunction, "hotArrow"),
+        signature_of(&parsed.result, NodeKind::ArrowFunction, "hotArrow"),
         "hotArrow = (seed: number): number =>"
     );
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::ArrowFunction, "hotExpr"),
+        signature_of(&parsed.result, NodeKind::ArrowFunction, "hotExpr"),
         "hotExpr = (seed: number): string =>"
     );
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::TypeAlias, "MarkerAlias"),
+        signature_of(&parsed.result, NodeKind::TypeAlias, "MarkerAlias"),
         "type MarkerAlias = number;"
     );
-    let hot = parsed
-        .artifact
-        .result
-        .nodes
-        .iter()
-        .find(|node| node.name == "hotPath")
-        .expect("hotPath node");
-    assert_eq!(
-        hot.docstring.as_deref(),
-        Some("Hot fixture: tiny header, huge body.")
-    );
-
     assert!(
         walk_bytes < source.len(),
         "typescript walk allocated {walk_bytes} bytes for a {} byte source; \
@@ -398,33 +347,21 @@ fn python_hot_walk_owns_only_signature_prefixes() {
         extract_both_and_compare(&PythonExtractor, "hot.py", &source, "python");
 
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::Function, "hot_path"),
+        signature_of(&parsed.result, NodeKind::Function, "hot_path"),
         "def hot_path(seed)"
     );
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::Function, "hot_inline"),
+        signature_of(&parsed.result, NodeKind::Function, "hot_inline"),
         "def hot_inline(seed)"
     );
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::Class, "Marker"),
+        signature_of(&parsed.result, NodeKind::Class, "Marker"),
         "class Marker"
     );
     assert_eq!(
-        signature_of(&parsed.artifact.result, NodeKind::Method, "tiny"),
+        signature_of(&parsed.result, NodeKind::Method, "tiny"),
         "def tiny(self)"
     );
-    let hot = parsed
-        .artifact
-        .result
-        .nodes
-        .iter()
-        .find(|node| node.name == "hot_path")
-        .expect("hot_path node");
-    assert_eq!(
-        hot.docstring.as_deref(),
-        Some("Hot fixture: tiny header, huge body.")
-    );
-
     assert!(
         walk_bytes < source.len(),
         "python walk allocated {walk_bytes} bytes for a {} byte source; \
@@ -433,327 +370,40 @@ fn python_hot_walk_owns_only_signature_prefixes() {
     );
 }
 
-/// Rust and Python changed-region walks do not depend on module-wide
-/// receiver bindings, so a tiny item must still allocate by that item.
 #[test]
-fn incremental_walk_of_tiny_item_pays_only_for_that_item() {
-    struct Case {
-        extractor: &'static dyn LanguageExtractor,
-        file_path: &'static str,
-        grammar_key: &'static str,
-        source: String,
-        needle: &'static str,
-        expected_kind: NodeKind,
-        expected_name: &'static str,
-        expected_signature: &'static str,
-    }
-    let cases = [
-        Case {
-            extractor: &RustExtractor,
-            file_path: "hot.rs",
-            grammar_key: "rust",
-            source: rust_fixture(),
-            needle: "pub struct Marker;",
-            expected_kind: NodeKind::Struct,
-            expected_name: "Marker",
-            expected_signature: "pub struct Marker;",
-        },
-        Case {
-            extractor: &PythonExtractor,
-            file_path: "hot.py",
-            grammar_key: "python",
-            source: python_fixture(),
-            needle: "class Marker:",
-            expected_kind: NodeKind::Class,
-            expected_name: "Marker",
-            expected_signature: "class Marker",
-        },
-    ];
-
-    for case in cases {
-        let tree = parse_with_grammar(case.grammar_key, &case.source);
-        let region = trailing_region(&case.source, case.needle);
-        let regions = [region];
-        let (parsed, walk_bytes) = measure_allocation(|| {
-            case.extractor.extract_parsed_artifact_prepared(
-                case.file_path,
-                &case.source,
-                &case.source,
-                &tree,
-                ParsedExtractionScope::ChangedRegions(&regions),
-            )
-        });
-        println!(
-            "{}: incremental walk allocated {walk_bytes} bytes for a {} byte source",
-            case.file_path,
-            case.source.len()
-        );
-        assert!(
-            parsed.artifact.result.errors.is_empty(),
-            "{}: errors {:?}",
-            case.file_path,
-            parsed.artifact.result.errors
-        );
-        assert_eq!(
-            signature_of(
-                &parsed.artifact.result,
-                case.expected_kind,
-                case.expected_name
-            ),
-            case.expected_signature,
-            "{}",
-            case.file_path
-        );
-        assert!(
-            walk_bytes < case.source.len(),
-            "{}: incremental walk allocated {walk_bytes} bytes for a {} byte source; \
-             it must not copy the whole file to re-extract one tiny item",
-            case.file_path,
-            case.source.len()
-        );
-    }
-}
-
-/// TypeScript receiver proof depends on module bindings outside the edited
-/// item. Its reset reuses the supplied tree and pays for one complete
-/// extraction, with no extra document copy or second extraction pass.
-#[test]
-fn typescript_changed_region_reset_costs_one_canonical_file_walk() {
-    let source = typescript_fixture();
-    let tree = parse_with_grammar("typescript", &source);
-    let (full, full_bytes) = measure_allocation(|| {
-        TypeScriptExtractor.extract_parsed_artifact_prepared(
-            "hot.ts",
-            &source,
-            &source,
-            &tree,
-            ParsedExtractionScope::FullDocument,
-        )
-    });
-    let regions = [trailing_region(&source, "export type MarkerAlias")];
-    let (reset, reset_bytes) = measure_allocation(|| {
-        TypeScriptExtractor.extract_parsed_artifact_prepared(
-            "hot.ts",
-            &source,
-            &source,
-            &tree,
-            ParsedExtractionScope::ChangedRegions(&regions),
-        )
-    });
-    assert_eq!(
-        reset.disposition,
-        ParsedExtractionDisposition::Reset {
-            reason: ParsedExtractionResetReason::ModuleBindingsChanged,
-        }
-    );
-    assert_eq!(
-        canonical_digest(&reset.artifact.result),
-        canonical_digest(&full.artifact.result)
-    );
-    assert_eq!(
-        reset.artifact.typescript_types,
-        full.artifact.typescript_types
-    );
-    assert_eq!(
-        reset.metrics.visited_top_level_nodes,
-        full.metrics.visited_top_level_nodes
-    );
-    assert_eq!(reset.metrics.visited_bytes, full.metrics.visited_bytes);
-    assert!(
-        reset_bytes <= full_bytes,
-        "retained-tree reset allocated {reset_bytes} bytes; one full walk allocated {full_bytes}"
-    );
-}
-
-/// Representative changed-region extractors must retain the caller's
-/// source during a one-line incremental walk. The fixed allowance covers the
-/// canonical file/item rows; the variable allowance scales only with bytes in
-/// the selected syntax node, never with the 1–2 MiB source.
-#[test]
-fn representative_language_walks_allocate_by_changed_region() {
-    struct Case {
-        tier: &'static str,
-        extractor: &'static dyn LanguageExtractor,
-        file_path: &'static str,
-        grammar_key: &'static str,
-        source: String,
-        needle: &'static str,
-        expected_digest: &'static str,
-    }
-
-    let cases = [
-        Case {
-            tier: "lite",
-            extractor: &GoExtractor,
-            file_path: "region.go",
-            grammar_key: "go",
-            source: regional_fixture("func tiny() int { return 1 }\n"),
-            needle: "func tiny",
-            expected_digest: "7bc4d1d7e778bf2c40976672e63f12a7c5817dd8d8c34c28129105988dafef3c",
-        },
-        Case {
-            tier: "full",
-            extractor: &HaskellExtractor,
-            file_path: "Region.hs",
-            grammar_key: "haskell",
-            source: regional_fixture("tiny = 1\n"),
-            needle: "tiny =",
-            expected_digest: "f395f8ee10318640159cd719d4f3769e0927295902473e66a154238d1d4e6c14",
-        },
-    ];
-
-    let mut over_budget = Vec::new();
-    for case in cases {
-        assert!(
-            (1_000_000..=2_000_000).contains(&case.source.len()),
-            "{} fixture must remain 1–2 MiB, got {} bytes",
-            case.file_path,
-            case.source.len()
-        );
-        let cold = case
-            .extractor
-            .extract_artifact(case.file_path, &case.source)
-            .result;
-        assert!(
-            cold.errors.is_empty(),
-            "{} cold errors: {:?}",
-            case.file_path,
-            cold.errors
-        );
-        let tree = parse_with_grammar(case.grammar_key, &case.source);
-        let region = trailing_region(&case.source, case.needle);
-        let regions = [region];
-        let (incremental, walk_bytes) = measure_allocation(|| {
-            extract_parsed(
-                case.extractor,
-                case.file_path,
-                &case.source,
-                &tree,
-                ParsedExtractionScope::ChangedRegions(&regions),
-            )
-        });
-        assert!(
-            incremental.artifact.result.errors.is_empty(),
-            "{} incremental errors: {:?}",
-            case.file_path,
-            incremental.artifact.result.errors
-        );
-
-        // Informational timing: best of a few repeat walks smooths scheduler
-        // noise. A changed-region walk of one tiny trailing item must not pay
-        // for the megabyte of padding ahead of it.
-        let best_walk_time = (0..10)
-            .map(|_| {
-                let started = Instant::now();
-                let repeat = extract_parsed(
-                    case.extractor,
-                    case.file_path,
-                    &case.source,
-                    &tree,
-                    ParsedExtractionScope::ChangedRegions(&regions),
-                );
-                let elapsed = started.elapsed();
-                assert!(repeat.artifact.result.errors.is_empty());
-                elapsed
-            })
-            .min()
-            .expect("at least one timed walk");
-
-        let cold_digest = canonical_digest(&cold);
-        let incremental_digest = canonical_digest(&incremental.artifact.result);
-        println!(
-            "{} ({}): source={} visited={} allocated={} best region walk {best_walk_time:?} digest={cold_digest}",
-            case.file_path,
-            case.tier,
-            case.source.len(),
-            incremental.metrics.visited_bytes,
-            walk_bytes,
-        );
-        assert_eq!(
-            cold_digest, incremental_digest,
-            "{} cold and incremental canonical rows differ",
-            case.file_path
-        );
-        assert_eq!(
-            cold_digest, case.expected_digest,
-            "{} canonical row bytes changed",
-            case.file_path
-        );
-
-        let budget = REGIONAL_BASE_BUDGET + incremental.metrics.visited_bytes * 32;
-        if walk_bytes > budget {
-            over_budget.push(format!(
-                "{} ({}) allocated {walk_bytes} bytes for a {} byte source and {} visited bytes; \
-                 budget is {budget} bytes",
-                case.file_path,
-                case.tier,
-                case.source.len(),
-                incremental.metrics.visited_bytes,
-            ));
-        }
-    }
-    assert!(over_budget.is_empty(), "{}", over_budget.join("\n"));
-}
-
-/// Bash rebuilds its document-spanning script module after an edit. The
-/// reset walk must borrow the caller's source and still bind script-level
-/// calls that sit outside the selected region.
-#[test]
-fn bash_changed_region_reset_walk_does_not_copy_source() {
+fn bash_script_walk_borrows_source_and_binds_top_level_calls() {
     let source = regional_fixture("kept() { echo kept; }\nkept\ntiny() { echo tiny; }\n");
     let cold = BashExtractor.extract_artifact("region.sh", &source).result;
     let tree = parse_with_grammar("bash", &source);
-    let region = trailing_region(&source, "tiny()");
-    let (incremental, walk_bytes) = measure_allocation(|| {
-        extract_parsed(
-            &BashExtractor,
-            "region.sh",
-            &source,
-            &tree,
-            ParsedExtractionScope::ChangedRegions(&[region]),
-        )
-    });
-
-    assert_eq!(
-        incremental.disposition,
-        ParsedExtractionDisposition::Reset {
-            reason: ParsedExtractionResetReason::ChangedRootIdentity,
-        }
-    );
-    assert_eq!(incremental.metrics.visited_bytes, source.len());
+    let (parsed, walk_bytes) =
+        measure_allocation(|| extract_parsed(&BashExtractor, "region.sh", &source, &tree));
     assert!(
         walk_bytes < source.len(),
-        "Bash reset walk allocated {walk_bytes} bytes for a {} byte source",
+        "Bash walk allocated {walk_bytes} bytes for a {} byte source",
         source.len()
     );
     assert!(
-        incremental
-            .artifact
+        parsed
             .result
             .nodes
             .iter()
             .any(|node| node.kind == NodeKind::Function && node.name == "kept"),
-        "reset walk must re-extract kept, which sits outside the selected region"
+        "the script walk must include kept"
     );
-    let mut calls = call_bindings(&incremental.artifact.result);
+    let mut calls = call_bindings(&parsed.result);
     calls.sort_unstable();
     assert_eq!(
         calls,
         [("kept", "echo"), ("region", "kept"), ("tiny", "echo")]
     );
+    assert_eq!(canonical_digest(&cold), canonical_digest(&parsed.result));
     assert_eq!(
         canonical_digest(&cold),
-        canonical_digest(&incremental.artifact.result)
-    );
-    assert_eq!(
-        canonical_digest(&cold),
-        "76508d90a7d59faee962e7f556d49f80c06953c2ea3891516131bf65ee871437"
+        "8a54dccfdcf177759e96988427767220e613aa3e4ec94f28c1560c3457ed3b37"
     );
 }
 
-/// One migrated language: extractor, fixture item, grammar, and the canonical
-/// row digest pinned from the pre-cutover (owned-source) extractor so the
-/// borrowed-source walk is proven byte-identical, not merely self-consistent.
+/// Each fixture checks the borrowed walk against an independent reference digest.
 struct MigratedLanguageCase {
     extractor: &'static dyn LanguageExtractor,
     file_path: &'static str,
@@ -761,19 +411,33 @@ struct MigratedLanguageCase {
     /// Prefix for every padding line; `" "` is bare blank space.
     line_prefix: &'static str,
     trailing_item: &'static str,
-    needle: &'static str,
     expected_digest: &'static str,
 }
 
 const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
+    MigratedLanguageCase {
+        extractor: &GoExtractor,
+        file_path: "region.go",
+        grammar_key: "go",
+        line_prefix: " ",
+        trailing_item: "func tiny() int { return 1 }\n",
+        expected_digest: "bc609b910ba0cde6a37b21ae9a06bf24dc27ad34b0ba9353ac9f9a2173507e36",
+    },
+    MigratedLanguageCase {
+        extractor: &HaskellExtractor,
+        file_path: "Region.hs",
+        grammar_key: "haskell",
+        line_prefix: " ",
+        trailing_item: "tiny = 1\n",
+        expected_digest: "c6e1955425fdf61297bcaf3140644dc89caeee766ea00fd877ebb4f42b90a063",
+    },
     MigratedLanguageCase {
         extractor: &SqlExtractor,
         file_path: "region.sql",
         grammar_key: "sql",
         line_prefix: " ",
         trailing_item: "CREATE TABLE tiny (id INT);\n",
-        needle: "tiny",
-        expected_digest: "eb785bfcbe2a1c569ead6b50e9a088d29110bb48240ae61720682e1459494a89",
+        expected_digest: "a6ac004b1c27269502134a8a0e2d83d1944f9d035a4a8eb2bd71421d04d00951",
     },
     MigratedLanguageCase {
         extractor: &TomlExtractor,
@@ -781,8 +445,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "toml",
         line_prefix: " ",
         trailing_item: "tiny = 1\n",
-        needle: "tiny",
-        expected_digest: "fae8928972c74e4920b3180ca177c1e0990363080a3ea90798f975bc93c73bea",
+        expected_digest: "0622673ed073cf7e28b6180148fc2d8a31f1d1077940f28bafd78b198c5fa941",
     },
     MigratedLanguageCase {
         extractor: &RExtractor,
@@ -790,8 +453,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "r",
         line_prefix: " ",
         trailing_item: "tiny <- function() 1\n",
-        needle: "tiny",
-        expected_digest: "cb77befd3f1d6c632e7bcfdca28b68ef7d01d7d46f1e94f89003ee593c5980ed",
+        expected_digest: "b51cb6b91d1404926ef26710c9d700d2ea9634dd34f052647c1ba1c63f90f302",
     },
     MigratedLanguageCase {
         extractor: &LeanExtractor,
@@ -799,8 +461,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "lean",
         line_prefix: " ",
         trailing_item: "def tiny : Nat := 1\n",
-        needle: "tiny",
-        expected_digest: "4213eefb07f0be0a1ef26542a9693a44d8ac4abd7eb1e17f6b7502a1e08b14d7",
+        expected_digest: "b2a621872cc7d397f1b629473b337cfd0cd0880fea8ecef78ea1c32ef8b40aa1",
     },
     MigratedLanguageCase {
         extractor: &QuintExtractor,
@@ -808,8 +469,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "quint",
         line_prefix: " ",
         trailing_item: "module Tiny {}\n",
-        needle: "module Tiny",
-        expected_digest: "30e8c89a82ae13015b58f33a0b891b9aa8f6133019569d14b064e6d6d090cf72",
+        expected_digest: "34d70122267a8a59ce8229c69a3051c33c01a96019de3c1d7e9abd823ec4c559",
     },
     MigratedLanguageCase {
         extractor: &ErlangExtractor,
@@ -817,8 +477,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "erlang",
         line_prefix: " ",
         trailing_item: "tiny() -> ok.\n",
-        needle: "tiny",
-        expected_digest: "5acd060968a2e002e322536fb9f219fae55ec838bc29621f14f3598b12a28a03",
+        expected_digest: "31981b209b48b97de8f135a0e6c4cf6d5ad55e8453b77f8432875af3db5d4f61",
     },
     MigratedLanguageCase {
         extractor: &JuliaExtractor,
@@ -826,8 +485,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "julia",
         line_prefix: " ",
         trailing_item: "function tiny(); return 1; end\n",
-        needle: "tiny",
-        expected_digest: "6584016258527dff63e8ba31b502b0ee2f8bb1fed820541350e3cd2b3339630a",
+        expected_digest: "5e83e8bd83f98327238078c80c2bdade2c63765bbc26e268233e1c324f3da9a7",
     },
     MigratedLanguageCase {
         extractor: &BatchExtractor,
@@ -835,8 +493,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "batch",
         line_prefix: " ",
         trailing_item: ":tiny\n",
-        needle: "tiny",
-        expected_digest: "93c349e85e7a377e55d2233792f9ef2aeab55a1b6261250926d3cbcc7cc8fd98",
+        expected_digest: "5e4d42e331f3ae0b2b9bc58c96efd146bb2c387ac0d342fa68a943bdcc111555",
     },
     MigratedLanguageCase {
         extractor: &PowerShellExtractor,
@@ -844,8 +501,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "powershell",
         line_prefix: " ",
         trailing_item: "function tiny { return 1 }\n",
-        needle: "tiny",
-        expected_digest: "78528b4d222753db5f385e5cedee33b44b9fefda4a86c74395083c3fdc683097",
+        expected_digest: "79086039af921f7368a727607cf5311099fd6dc8e0a41d4d9a32d7f6e4d58433",
     },
     MigratedLanguageCase {
         extractor: &ClojureExtractor,
@@ -853,8 +509,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "clojure",
         line_prefix: " ",
         trailing_item: "(defn tiny [] 1)\n",
-        needle: "tiny",
-        expected_digest: "9c5888f25cf5e45228e5f828461f96e2b97b4950cee959fcaf5c3e2102cd152c",
+        expected_digest: "01ca5f4563307cfe02e05b7eacacc9dead3b8ae6aded5363e4f409b010f2d652",
     },
     MigratedLanguageCase {
         extractor: &MsBasic2Extractor,
@@ -862,8 +517,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "msbasic2",
         line_prefix: " ",
         trailing_item: "10 LET TINY = 1\n",
-        needle: "TINY",
-        expected_digest: "2335ed1c3b35e63ab1c279ef286da13e402835c887a58a40bc936373b226d501",
+        expected_digest: "8668963fe963e88223ceca25ec1d088a8dc9e6d4c42cdc401437fa3737545ed5",
     },
     MigratedLanguageCase {
         extractor: &WgslExtractor,
@@ -871,8 +525,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "wgsl",
         line_prefix: "//",
         trailing_item: "fn tiny() -> i32 { return 1; }\n",
-        needle: "tiny",
-        expected_digest: "ce459f22ce582bb2dad9739151e524aca66a1e36ecbc6fc3b394c558c13eb94a",
+        expected_digest: "b6c2e607166671674e7c329051876c6cbb989934ee415388559ffb6541bfb8e7",
     },
     MigratedLanguageCase {
         extractor: &LuaExtractor,
@@ -880,8 +533,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "lua",
         line_prefix: " ",
         trailing_item: "function tiny() return 1 end\n",
-        needle: "tiny",
-        expected_digest: "fee0ccb554104e532c371846873749ec1d9c280f3e3dc82eca28235919ea106d",
+        expected_digest: "2ecdb0af52e0ab55d97bbd690dbdc211f91f2198cf894b93502d46df71080d73",
     },
     MigratedLanguageCase {
         extractor: &FSharpExtractor,
@@ -889,8 +541,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "fsharp",
         line_prefix: " ",
         trailing_item: "let tiny () = 1\n",
-        needle: "tiny",
-        expected_digest: "54b157be731f5eecdffc9618d983153bd0ad6ba29a667a17ec12e22c347cd8e2",
+        expected_digest: "dbbf51d2eb889f0e9181757088403997476638fb0b0b1db96ec4841c474b6e72",
     },
     MigratedLanguageCase {
         extractor: &OcamlExtractor,
@@ -898,8 +549,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "ocaml",
         line_prefix: " ",
         trailing_item: "let tiny () = 1\n",
-        needle: "tiny",
-        expected_digest: "a07acacdc216260172b7b91fd53762cfca3ab60ee44a616266ece5a9ab35e7ea",
+        expected_digest: "5a424f5516879c0776a31914845c779de97f64eb5625358cc3562307ce9721d9",
     },
     MigratedLanguageCase {
         extractor: &ElixirExtractor,
@@ -907,8 +557,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "elixir",
         line_prefix: " ",
         trailing_item: "defmodule Tiny do end\n",
-        needle: "Tiny",
-        expected_digest: "635fe5b81842415a9ad1a0abebd3292b7151f0ad35127f6aabf2ab6f22c04c89",
+        expected_digest: "3109459aa0d15120f2a3d38820d368aefecd898ca33758fcc0445933f7b61611",
     },
     MigratedLanguageCase {
         extractor: &HlslExtractor,
@@ -916,8 +565,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "hlsl",
         line_prefix: " ",
         trailing_item: "float tiny() { return 1.0; }\n",
-        needle: "tiny",
-        expected_digest: "794cb11d4ffbdcaea114ca7c88f8b86276832e69bf75009720e0e01f9b44c764",
+        expected_digest: "36c965e81ab42ca45d0cf3b814a86f35a667dfcd37f04dd1348078c3be0564f2",
     },
     MigratedLanguageCase {
         extractor: &GwBasicExtractor,
@@ -925,8 +573,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "gwbasic",
         line_prefix: " ",
         trailing_item: "10 DEF FNTINY(X)=X\n",
-        needle: "FNTINY",
-        expected_digest: "a5bb1e3dc8a9f76d6cecc9ac987bfbdce9b0d66aaeed0182f49df0de7deae5e8",
+        expected_digest: "f2a6a9642078d0fc20ca4b37976492cf53381128d7aab67ec42f417c403e1424",
     },
     MigratedLanguageCase {
         extractor: &DockerfileExtractor,
@@ -934,8 +581,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "dockerfile",
         line_prefix: " ",
         trailing_item: "FROM scratch AS tiny\n",
-        needle: "tiny",
-        expected_digest: "e8d3a694fa2c8cbf7746b7e9b4624645b564cab47abe30aaede8b48dff44fb2d",
+        expected_digest: "3bbc25e2ddcaf860528a0738a29cb5b5bc73a1512b437cf6d28fe1c619a15e13",
     },
     MigratedLanguageCase {
         extractor: &CobolExtractor,
@@ -943,8 +589,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "cobol",
         line_prefix: " ",
         trailing_item: "IDENTIFICATION DIVISION. PROGRAM-ID. TINY.\n",
-        needle: "TINY",
-        expected_digest: "7ae517bcbdeda6c086512c8854faf8783c4d6d8f7228cd8646ed3dcef0d4caeb",
+        expected_digest: "a361e869185dac838c0b317b5f66a2851ebbd8599abb54979e8d8575d4ff6a17",
     },
     MigratedLanguageCase {
         extractor: &CppExtractor,
@@ -952,8 +597,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "cpp",
         line_prefix: " ",
         trailing_item: "int tiny() { return 1; }\n",
-        needle: "tiny",
-        expected_digest: "dcae6b64462957ca9cc03c0593df76fa04111bbf23f6b96507ca55c80921fa90",
+        expected_digest: "a2ebe52003154a9255320875c7e1e7a073791789a5e3f33b6522d61f8ad01f89",
     },
     MigratedLanguageCase {
         extractor: &QBasicExtractor,
@@ -961,8 +605,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "qbasic",
         line_prefix: " ",
         trailing_item: "CONST TINY = 1\n",
-        needle: "TINY",
-        expected_digest: "fa30286354331be598710c7880a38178778d2156898f15960d3abcc30564f296",
+        expected_digest: "121667005e917846f24eb2b923c98db1d26d1a28c0e8fe97e0a02e6376d50df2",
     },
     MigratedLanguageCase {
         extractor: &GlslExtractor,
@@ -970,8 +613,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "glsl",
         line_prefix: " ",
         trailing_item: "float tiny() { return 1.0; }\n",
-        needle: "tiny",
-        expected_digest: "3d6548d007779c84a810ceaef9f0561e7bc540e9646c7a35815ad1c53e87b18b",
+        expected_digest: "1d0597c9b43dbc6713413b1806a05b2dc347f7d81e27ca8a2908f61155643e01",
     },
     MigratedLanguageCase {
         extractor: &RubyExtractor,
@@ -979,8 +621,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "ruby",
         line_prefix: " ",
         trailing_item: "def tiny; 1; end\n",
-        needle: "tiny",
-        expected_digest: "4cbd5715b26ea0a8b892f6712fd03af55ae72d3d978f53719620cd7dbb4d388b",
+        expected_digest: "5e9a180f85c588cec27391e9c5dcfb60cb5220c35fccca41d6bd5117c85e6dd2",
     },
     MigratedLanguageCase {
         extractor: &PerlExtractor,
@@ -988,8 +629,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "perl",
         line_prefix: " ",
         trailing_item: "sub tiny { return 1; }\n",
-        needle: "tiny",
-        expected_digest: "c08db2249671262e7feddc1762924811f8ffb2c2f8b4aa32113fc3b824ac7f49",
+        expected_digest: "e11cc67396c751b6c0dd278c68d87028d26a5aafdd76c84d3d1399a040ece40e",
     },
     MigratedLanguageCase {
         extractor: &ProtoExtractor,
@@ -997,8 +637,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "protobuf",
         line_prefix: "//",
         trailing_item: "syntax = \"proto3\";\nmessage Tiny { int32 value = 1; }\n",
-        needle: "syntax",
-        expected_digest: "55dcd5eb9525b1e78abbf7b63eb6ef79c8f4bf34b69da57c8ec240be3b348237",
+        expected_digest: "4ad26628519c1deb474d8ed6102489b318c966700bd0d5e79c570f1ba71077f4",
     },
     MigratedLanguageCase {
         extractor: &MarkdownExtractor,
@@ -1006,8 +645,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "markdown",
         line_prefix: " ",
         trailing_item: "# Tiny\n",
-        needle: "Tiny",
-        expected_digest: "2364955171e61ad437bcd892ab0498a81ac95624200f566fd94c2181f8dce887",
+        expected_digest: "4e6121b937c7a32bf703ac5a3fe128cb9780f932111a975469fe5ccfbcd8cf3e",
     },
     MigratedLanguageCase {
         extractor: &ZigExtractor,
@@ -1015,8 +653,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "zig",
         line_prefix: " ",
         trailing_item: "pub fn tiny() void {}\n",
-        needle: "fn tiny",
-        expected_digest: "9f4475a7ef2967ce0dfc9544a9937787abef1b85d7528118067997508c843ff3",
+        expected_digest: "2b7fa9f7004f824448f83e92cf85725fc1d8922ccadae9771c6436df287d3cdb",
     },
     MigratedLanguageCase {
         extractor: &FortranExtractor,
@@ -1024,8 +661,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "fortran",
         line_prefix: " ",
         trailing_item: "program tiny; end program tiny\n",
-        needle: "program tiny",
-        expected_digest: "4d49d15a9297ada3d94e14094ae7a54bb75f6593fdbab37dd1af2b6235a83cd5",
+        expected_digest: "9913ab8410e2290d7932c46290e9ab21a71c609b6007f5377d079c17e491c6f5",
     },
     MigratedLanguageCase {
         extractor: &NixExtractor,
@@ -1033,8 +669,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "nix",
         line_prefix: " ",
         trailing_item: "{ tiny = x: x; }\n",
-        needle: "tiny =",
-        expected_digest: "020992eb30b57b524f271c5bba3bc3ce57a7f1cad2639f934b5f1b0d595bfa4b",
+        expected_digest: "5631136d43acbb21adf48747f023573ec0070bec775f2066d65ca7c5c072fac3",
     },
     MigratedLanguageCase {
         extractor: &PhpExtractor,
@@ -1042,8 +677,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "php",
         line_prefix: " ",
         trailing_item: "<?php function tiny() {}\n",
-        needle: "function tiny",
-        expected_digest: "2d7ce0b11cc025ea076c2b8d9106c7faa7073f8701a3b63e7f20ae347a53c181",
+        expected_digest: "4fec1376e640d2cbfc90972221643ceed074481f239568f44973ad82530b28be",
     },
     MigratedLanguageCase {
         extractor: &ObjcExtractor,
@@ -1051,8 +685,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "objc",
         line_prefix: " ",
         trailing_item: "int tiny(void) { return 1; }\n",
-        needle: "int tiny",
-        expected_digest: "80a6c3ef467e6de33e9dad8e528f20b03bbda86b5384a432935299b23ccd372f",
+        expected_digest: "55c51ff2c42c98f129376342ced4fc6c8ca27bed807cea9a1f478b17c438cb19",
     },
     MigratedLanguageCase {
         extractor: &PascalExtractor,
@@ -1060,8 +693,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "pascal",
         line_prefix: " ",
         trailing_item: "program Tiny; begin end.\n",
-        needle: "program Tiny",
-        expected_digest: "f9e0cfb050a55c3236dff04a96fb1a827335e6db63ee302327992937a276fab6",
+        expected_digest: "3a7826c326bf95b459bbff41fff91d224bc638e6fc2a081d0843dd4d3a293832",
     },
     MigratedLanguageCase {
         extractor: &SwiftExtractor,
@@ -1069,8 +701,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "swift",
         line_prefix: " ",
         trailing_item: "func tiny() {}\n",
-        needle: "func tiny",
-        expected_digest: "0d17d79e9664bd14851802c65d2e025c6a6649912d004fee1fc7915347a0cee3",
+        expected_digest: "60a73a98302c82a9f47d8932e181ee10fe7ff2b6ce9a8a07f190ab499b707711",
     },
     MigratedLanguageCase {
         extractor: &JavaExtractor,
@@ -1078,8 +709,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "java",
         line_prefix: " ",
         trailing_item: "public class Tiny {}\n",
-        needle: "class Tiny",
-        expected_digest: "60c39eaa78fefca1ea9ff6f61e4ed6c5d3df2b75003fd9d28640f91e40ac5c02",
+        expected_digest: "8322b536ff78ca1abfd004127af1ddeb7532f807f6510e4bea7c3e5906367ef7",
     },
     MigratedLanguageCase {
         extractor: &CExtractor,
@@ -1087,8 +717,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "c",
         line_prefix: " ",
         trailing_item: "int tiny(void) { return 1; }\n",
-        needle: "int tiny",
-        expected_digest: "25231cd58d0a20d9b43668f68abd43843e880cb54fad1a731f8a8f8038c73f4f",
+        expected_digest: "c3f4365c804cb93f3212a996cb6ec963539088d560a79e381360cfe053b4cf2e",
     },
     MigratedLanguageCase {
         extractor: &VbNetExtractor,
@@ -1096,8 +725,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "vbnet",
         line_prefix: " ",
         trailing_item: "Class Tiny : End Class\n",
-        needle: "Class Tiny",
-        expected_digest: "38f0d0f067ee1209bd7527b4a0a37c5956a4d65dee3e4401326681b0d6f1be2c",
+        expected_digest: "6ed000e96a823ff94d16457a9329a00c3482511771d8654481ab52b447b8b903",
     },
     MigratedLanguageCase {
         extractor: &ScalaExtractor,
@@ -1105,8 +733,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "scala",
         line_prefix: " ",
         trailing_item: "def tiny(x: Int): Int = x + 1\n",
-        needle: "def tiny",
-        expected_digest: "ebc4206fe4a50338c50fe1fc6fbd7d6bdc795f211fd1e06fcd934c7dee7603c4",
+        expected_digest: "3f4c5752a3a8dd16f6d8573af10e58daf88e00e03f103873fe55f13255d97e32",
     },
     MigratedLanguageCase {
         extractor: &KotlinExtractor,
@@ -1114,8 +741,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "kotlin",
         line_prefix: " ",
         trailing_item: "fun tiny() {}\n",
-        needle: "fun tiny",
-        expected_digest: "6a727abfc33f76c983c21fecd6012328a73bef1c029d9c5370cb25ce413548f3",
+        expected_digest: "527d73458a4cb72635ad82841faca3a4d01bbd75e7a89577d716682e8a37d466",
     },
     MigratedLanguageCase {
         extractor: &CSharpExtractor,
@@ -1123,8 +749,7 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "c_sharp",
         line_prefix: " ",
         trailing_item: "public class Tiny {}\n",
-        needle: "class Tiny",
-        expected_digest: "773a57c682b0f73ad0d5758fa34e881b1de7fc6ab83cccaa8dad12104bc3859c",
+        expected_digest: "6159dd5250de972adb71758ce4f8a8e934096a9c4d079f254fcbb851de3afd08",
     },
     MigratedLanguageCase {
         extractor: &DartExtractor,
@@ -1132,22 +757,14 @@ const MIGRATED_LANGUAGE_CASES: &[MigratedLanguageCase] = &[
         grammar_key: "dart",
         line_prefix: " ",
         trailing_item: "void tiny() {}\n",
-        needle: "void tiny",
-        expected_digest: "ba74d8802688a67296de718fc5b93c5cd55c5b882af7cb845b744e9014bd0c13",
+        expected_digest: "7f3db96be6ab8e54a95302c1de2203b556a38d16c5c19a41f203dfe1c829dacc",
     },
 ];
 
-/// Every extractor migrated to borrowed source must (a) emit canonical rows
-/// byte-identical to the pre-cutover extractor (pinned digest), (b) agree
-/// between cold and incremental walks, and (c) allocate by changed region,
-/// not by the 1–2 MiB source, on a one-line incremental walk.
+/// Large inputs with one small declaration must preserve canonical bytes
+/// without allocating a second copy of the document.
 #[test]
-fn every_migrated_language_walk_allocates_by_changed_region() {
-    assert_eq!(
-        MIGRATED_LANGUAGE_CASES.len(),
-        41,
-        "the migrated-language table must cover all 41 extractors"
-    );
+fn parsed_walks_preserve_canonical_rows_and_borrow_source() {
     let mut failures = Vec::new();
     for case in MIGRATED_LANGUAGE_CASES {
         let source = regional_fixture_padded(case.line_prefix, case.trailing_item);
@@ -1162,43 +779,23 @@ fn every_migrated_language_walk_allocates_by_changed_region() {
             .extract_artifact(case.file_path, &source)
             .result;
         let tree = parse_with_grammar(case.grammar_key, &source);
-        let region = trailing_region(&source, case.needle);
-        let regions = [region];
-        let (incremental, walk_bytes) = measure_allocation(|| {
-            extract_parsed(
-                case.extractor,
-                case.file_path,
-                &source,
-                &tree,
-                ParsedExtractionScope::ChangedRegions(&regions),
-            )
-        });
+        let (parsed, walk_bytes) =
+            measure_allocation(|| extract_parsed(case.extractor, case.file_path, &source, &tree));
         let cold_digest = canonical_digest(&cold);
-        let incremental_digest = canonical_digest(&incremental.artifact.result);
-        // Grammars that expose the whole file as one node make `visited`
-        // equal the source, so the walk must also stay under half the source
-        // or a full-file copy would pass on the visited allowance alone.
-        let budget =
-            (REGIONAL_BASE_BUDGET + incremental.metrics.visited_bytes * 32).min(source.len() / 2);
-        println!(
-            "{}: source={} visited={} allocated={} budget={budget} digest={cold_digest}",
-            case.file_path,
-            source.len(),
-            incremental.metrics.visited_bytes,
-            walk_bytes,
-        );
+        let parsed_digest = canonical_digest(&parsed.result);
+        let budget = (REGIONAL_BASE_BUDGET + case.trailing_item.len() * 32).min(source.len() / 2);
         if !cold.errors.is_empty() {
             failures.push(format!("{} cold errors: {:?}", case.file_path, cold.errors));
         }
-        if !incremental.artifact.result.errors.is_empty() {
+        if !parsed.result.errors.is_empty() {
             failures.push(format!(
-                "{} incremental errors: {:?}",
-                case.file_path, incremental.artifact.result.errors
+                "{} parsed errors: {:?}",
+                case.file_path, parsed.result.errors
             ));
         }
-        if cold_digest != incremental_digest {
+        if cold_digest != parsed_digest {
             failures.push(format!(
-                "{} cold and incremental canonical rows differ",
+                "{} cold and parsed canonical rows differ",
                 case.file_path
             ));
         }
@@ -1210,11 +807,10 @@ fn every_migrated_language_walk_allocates_by_changed_region() {
         }
         if walk_bytes > budget {
             failures.push(format!(
-                "{} allocated {walk_bytes} bytes for a {} byte source and {} visited bytes; \
+                "{} allocated {walk_bytes} bytes for a {} byte source; \
                  budget is {budget} bytes",
                 case.file_path,
                 source.len(),
-                incremental.metrics.visited_bytes,
             ));
         }
     }

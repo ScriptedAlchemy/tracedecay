@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use tracedecay_code_extraction::{GoMethodSetRowV1, GoTypeTokenV1};
 use tracedecay_domain::{CanonicalRelationEdgeV1, EdgeAuthorityV1, NodeKind, RelationEdgeKindV1};
 
-use crate::chunks::CodeIndexGoMethodSetRowV1;
+use crate::chunks::{CodeIndexGoMethodSetRowV1, IndexedFileV1};
 use crate::lineage::LineageSymbolRecordV1;
 
 use super::CodeIndexProductionErrorV1;
@@ -15,7 +16,7 @@ use super::binding_facts::split_parent;
 use super::module_resolution::BindingIndex;
 use super::resident_bytes::edge_endpoint_heap_bytes;
 use super::resolution_view::{
-    ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_map, reserve_resolution_vec,
+    ResolutionMemoryChangeV1, reserve_resolution_map, reserve_resolution_vec,
 };
 
 // String and array offsets are exclusive ends in file, import, fact, token order.
@@ -199,8 +200,8 @@ impl<'a> Input<'a> {
         Ok(())
     }
 
-    fn pack<T: ResolutionFileV1>(
-        files: &'a [T],
+    fn pack(
+        files: &'a [Arc<IndexedFileV1>],
         modules: &BindingIndex,
         charge: &mut Charge<'_>,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
@@ -208,22 +209,21 @@ impl<'a> Input<'a> {
         for (file_index, file) in files
             .iter()
             .enumerate()
-            .filter(|(_, file)| file.language() == "go")
+            .filter(|(_, file)| file.language.as_str() == "go")
         {
-            let file = file.binding()?;
-            if file.go_method_sets().is_empty() {
+            if file.go_method_sets.is_empty() {
                 continue;
             }
             reserve_resolution_vec(&mut input.files, 1, charge)?;
             let package = file
-                .symbols()
+                .symbols
                 .iter()
                 .find(|symbol| symbol.kind == NodeKind::GoPackage.as_str())
                 .map_or("", |symbol| symbol.simple_name.as_str());
-            let dir = append(&mut input.text, split_parent(file.logical_path()).0, charge)?;
+            let dir = append(&mut input.text, split_parent(&file.logical_path).0, charge)?;
             let package = append(&mut input.text, package, charge)?;
             for (ordinal, import) in file
-                .imports()
+                .imports
                 .iter()
                 .enumerate()
                 .filter(|(_, row)| !row.is_glob && !row.is_public)
@@ -235,7 +235,7 @@ impl<'a> Input<'a> {
                 let target = modules.import(file_index, ordinal)?.target;
                 let project = files
                     .get(target as usize)
-                    .map(|file| split_parent(file.logical_path()).0);
+                    .map(|file| split_parent(&file.logical_path).0);
                 let path = project.unwrap_or(&import.module_specifier);
                 input.imports.push(GoImport {
                     local: append(&mut input.text, local, charge)?,
@@ -245,13 +245,13 @@ impl<'a> Input<'a> {
             }
             let mut symbols = HashMap::new();
             let mut map_bytes = 0;
-            for symbol in file.symbols() {
+            for symbol in &file.symbols {
                 reserve_resolution_map(&mut symbols, &mut |change| {
                     change.apply_with(&mut map_bytes, |_| charge(change))
                 })?;
                 symbols.insert(&symbol.occurrence, Declaration::Unpacked(symbol));
             }
-            for bound in file.go_method_sets() {
+            for bound in &file.go_method_sets {
                 if let Some(slot) = symbols.get_mut(&bound.occurrence) {
                     input.push_row(bound, slot, charge)?;
                 }
@@ -328,8 +328,8 @@ unsafe extern "C" fn emit(context: usize, interface: u64, named: u64) -> u32 {
     0
 }
 
-pub(super) fn go_satisfaction_charged<T: ResolutionFileV1>(
-    files: &[T],
+pub(super) fn go_satisfaction_charged(
+    files: &[Arc<IndexedFileV1>],
     modules: &BindingIndex,
     charge: &mut Charge<'_>,
 ) -> Result<Vec<CanonicalRelationEdgeV1>, CodeIndexProductionErrorV1> {

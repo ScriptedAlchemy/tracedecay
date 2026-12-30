@@ -287,16 +287,3 @@ class MyClass {
         .collect();
     assert_eq!(annot_refs.len(), 3, "expected 3 Annotates refs");
 }
-
-#[test]
-fn test_scala_scaladoc() {
-    let result = extract(
-        "/** A greeting object. */\nobject Greeter {\n  /** Says hi. */\n  def hi(): String = \"hi\"\n}",
-    );
-    let obj = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::ScalaObject)
-        .unwrap();
-    assert!(obj.docstring.as_ref().unwrap().contains("greeting"));
-}

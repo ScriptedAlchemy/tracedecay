@@ -1,0 +1,156 @@
+namespace engine
+
+// Turns a tape into JavaScript values on the thread that owns the environment.
+// The table matches `answer_values` in node_api.c. Each call answers with a
+// napi_status, and the first failure ends the conversion.
+@repr(C)
+pub struct AnswerValues {
+    text: u64
+    number: u64
+    flag: u64
+    record: u64
+    list: u64
+    element: u64
+    open: u64
+    close: u64
+}
+
+extern service AnswerApi {
+    @indirect priv fn text(call: u64, env: u64, text: [u8], mut out: u64) -> i32;
+    @indirect priv fn number(call: u64, env: u64, value: u32, mut out: u64) -> i32;
+    @indirect priv fn flag(call: u64, env: u64, value: bool, mut out: u64) -> i32;
+    @indirect priv fn record(call: u64, env: u64, keys: [u64], values: [u64], mut out: u64) -> i32;
+    @indirect priv fn list(call: u64, env: u64, count: u64, mut out: u64) -> i32;
+    @indirect priv fn element(call: u64, env: u64, list: u64, index: u64, value: u64) -> i32;
+    @indirect priv fn open(call: u64, env: u64, mut scope: u64) -> i32;
+    @indirect priv fn close(call: u64, env: u64, scope: u64) -> i32;
+}
+
+// Handles of these rows are freed together, so a long list does not keep one
+// handle for each of its values.
+priv const HANDLE_PAGE: u64 = 256
+
+// The key handles belong to the scope of the whole conversion.
+priv struct ShapeKeys {
+    handles: Vec<u64>
+    spans: Vec<RowSpan>
+}
+
+priv fn load_keys(api: AnswerValues, env: u64, mut keys: ShapeKeys) -> i32 needs { AnswerApi } {
+    for shape in 0..SHAPE_COUNT {
+        let start = keys.handles.len()
+        for name in shape_keys(shape) {
+            let handle = 0u64
+            let status = AnswerApi.text(api.text, env, name, mut handle)
+            if status != 0 { return status }
+            keys.handles.push(handle)
+        }
+        keys.spans.push(RowSpan { start, end: keys.handles.len() })
+    }
+    0
+}
+
+priv fn cell_value(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, cells: [u64],
+                   mut at: u64, mut out: u64) -> i32 needs { AnswerApi } {
+    let cell = cells[at]
+    at += 1
+    let body = cell >> 3
+    match cell & 7 {
+        0 => {
+            out = 0
+            0
+        },
+        1 => {
+            let span = keys.spans[body]
+            let count = span.end - span.start
+            let values = [0u64; 14]
+            for i in 0..count {
+                let value = 0u64
+                let status = cell_value(api, env, keys, tape, cells, mut at, mut value)
+                if status != 0 { return status }
+                values[i] = value
+            }
+            AnswerApi.record(api.record, env, keys.handles[span.start..span.end], values[0..count], mut out)
+        },
+        2 => list_value(api, env, keys, tape, tape.lists[body], mut out),
+        3 => {
+            let start = body >> TEXT_BITS
+            let length = body & ((1u64 << TEXT_BITS) - 1)
+            AnswerApi.text(api.text, env, tape.text[start..start + length], mut out)
+        },
+        4 => AnswerApi.number(api.number, env, body.to_u32(), mut out),
+        5 => AnswerApi.flag(api.flag, env, body != 0, mut out),
+        _ => -1,
+    }
+}
+
+priv fn page_values(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, list: TapeList, array: u64,
+                    first: u64, last: u64, mut at: u64) -> i32 needs { AnswerApi } {
+    for i in first..last {
+        let value = 0u64
+        let status = cell_value(api, env, keys, tape, list.cells, mut at, mut value)
+        if status != 0 { return status }
+        let stored = AnswerApi.element(api.element, env, array, i, value)
+        if stored != 0 { return stored }
+    }
+    0
+}
+
+// Node aborts when a scope stays open, so each one closes on failure as well.
+priv fn list_value(api: AnswerValues, env: u64, keys: ShapeKeys, tape: Tape, list: TapeList,
+                   mut out: u64) -> i32 needs { AnswerApi } {
+    let status = AnswerApi.list(api.list, env, list.count, mut out)
+    if status != 0 { return status }
+    let at = 0u64
+    let first = 0u64
+    while first < list.count {
+        let last = std.num.min(first + HANDLE_PAGE, list.count)
+        let scope = 0u64
+        let opened = AnswerApi.open(api.open, env, mut scope)
+        if opened != 0 { return opened }
+        let filled = page_values(api, env, keys, tape, list, out, first, last, mut at)
+        let closed = AnswerApi.close(api.close, env, scope)
+        if filled != 0 { return filled }
+        if closed != 0 { return closed }
+        first = last
+    }
+    0
+}
+
+priv fn tape_value(api: AnswerValues, env: u64, tape: Tape, mut out: u64) -> i32 needs { AnswerApi } {
+    let keys = ShapeKeys { handles: Vec.new(), spans: Vec.new() }
+    let status = load_keys(api, env, mut keys)
+    if status != 0 { return status }
+    let at = 0u64
+    cell_value(api, env, keys, tape, tape.root, mut at, mut out)
+}
+
+priv fn publish_tape(move tape: Tape) -> u64 {
+    match std.hot.try_box_new_shared<Tape>(move tape) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+}
+
+// Without a handle, `vacant` names the answer of a generation that indexed no
+// file. The result is a napi_status, or -1 for a handle that is not live.
+@export("td_answer_value")
+pub fn answer_value(api: AnswerValues, env: u64, handle: u64, vacant: u32, mut out: u64) -> i32 {
+    if env == 0 { return -1 }
+    provide { std.Unsafe } {
+        provide { AnswerApi } {
+            if handle == 0 { return tape_value(api, env, vacant_tape(vacant), mut out) }
+            let value = 0u64
+            let status = std.hot.try_with_box<Tape, i32>(handle, {
+                tape => tape_value(api, env, tape, mut value)
+            }) ?? -1
+            out = value
+            status
+        }
+    }
+}
+
+@export("td_release_answer")
+pub fn release_answer(handle: u64) {
+    if handle != 0 { let _released = std.hot.try_box_drop<Tape>(handle) }
+}

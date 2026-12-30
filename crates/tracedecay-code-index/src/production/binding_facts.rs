@@ -1,14 +1,18 @@
 //! Module binding evidence in file order. Each string ends at an exclusive
 //! byte offset in `words`, including empty fields and unused trailing fields.
 
+use std::sync::Arc;
+
 use tracedecay_code_extraction::{
     ImportModuleKindV1, ImportNamespaceV1, ImportReexportScopeV1, TypeScriptReceiverV1,
     TypeScriptTypeRowV1,
 };
 
-use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_vec};
+use super::resolution_view::{ResolutionMemoryChangeV1, reserve_resolution_vec};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
-use crate::chunks::{CodeIndexImportEvidenceV1, is_module_constant, is_typescript_family};
+use crate::chunks::{
+    CodeIndexImportEvidenceV1, IndexedFileV1, is_module_constant, is_typescript_family,
+};
 
 pub(super) type Charge<'a> = dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), Error> + 'a;
 
@@ -109,8 +113,8 @@ pub(super) fn pack_import(
 }
 
 /// Returns whether any row names a module for Blood to resolve.
-pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
-    files: &[T],
+pub(super) fn pack_typescript_facts(
+    files: &[Arc<IndexedFileV1>],
     request: BindingRequest,
     words: &mut Vec<u8>,
     facts: &mut Vec<BindingFact>,
@@ -123,12 +127,11 @@ pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
     };
     for (index, file) in files.iter().enumerate() {
         checkpoint_at(index, control)?;
-        if !is_typescript_family(file.language()) {
+        if !is_typescript_family(file.language.as_str()) {
             continue;
         }
-        let rows = file.binding()?;
-        push(0, [file.logical_path(), "", "", ""], [index as u64, 0, 0])?;
-        for symbol in rows.symbols() {
+        push(0, [&file.logical_path, "", "", ""], [index as u64, 0, 0])?;
+        for symbol in &file.symbols {
             push(
                 1,
                 [
@@ -146,14 +149,14 @@ pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
         }
         // The reference pass needs the import table but no per-import answers.
         let emit = request == BindingRequest::Imports;
-        modules |= !rows.imports().is_empty();
-        for binding in rows.imports() {
+        modules |= !file.imports.is_empty();
+        for binding in &file.imports {
             pack_import(binding, emit, &mut push)?;
         }
         if emit {
             continue;
         }
-        for row in rows.typescript_types() {
+        for row in &file.typescript_types {
             let occurrence = row.occurrence.as_str();
             match &row.row {
                 TypeScriptTypeRowV1::ReceiverCall { span, receiver } => {
@@ -184,7 +187,7 @@ pub(super) fn pack_typescript_facts<T: ResolutionFileV1>(
                 }
             }
         }
-        for reference in rows.unresolved_references() {
+        for reference in &file.unresolved_references {
             let name = reference.reference_name.as_str();
             let kind = reference.kind as u64;
             let span = reference.evidence_span;

@@ -77,7 +77,7 @@ needs { SyntaxWalkTree, ItemOutput } {
                 let id = cpp_field(child, "name")
                 if id.id == 0 { continue }
                 let name = cpp_text(source, id)
-                let flags = IT_COMMENT | IT_SIGNATURE | go_visibility(name, properties)
+                let flags = IT_SIGNATURE | go_visibility(name, properties)
                 let signature = item_trim_bytes(source[cpp_start(child)..cpp_end(child)])
                 if !item_emit(s, child, IT_ABSTRACT_METHOD, flags, name, signature, "") { return false }
             },
@@ -102,7 +102,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         let kind = if alias || body.id == 0 { IT_ALIAS }
                    else if recovery_kind(body, "struct_type") { IT_STRUCT }
                    else { IT_INTERFACE_TYPE }
-        let flags = IT_SCOPE | IT_COMMENT | go_visibility(name, properties)
+        let flags = IT_SCOPE | go_visibility(name, properties)
         let signature = ""
         if kind == IT_ALIAS || brace < end {
             flags |= IT_SIGNATURE

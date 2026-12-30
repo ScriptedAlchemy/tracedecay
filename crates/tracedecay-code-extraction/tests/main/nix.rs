@@ -37,29 +37,6 @@ fn test_nix_nested_functions() {
 }
 
 #[test]
-fn test_nix_docstrings() {
-    let result = extract_sample();
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(
-        docs,
-        [
-            ("defaultPort", "Default port for the service."),
-            ("maxRetries", "Maximum retry count."),
-            ("log", "Formats a log message."),
-            ("mkConnection", "Builds a connection configuration."),
-            ("networking", "Networking utilities."),
-            ("mkPool", "Creates a connection pool."),
-            ("validateConfig", "Validates a connection config."),
-            ("service", "Package definition."),
-        ]
-    );
-}
-
-#[test]
 fn test_nix_call_sites() {
     let result = extract_sample();
     let call_refs: Vec<_> = result

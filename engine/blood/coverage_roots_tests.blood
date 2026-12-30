@@ -1,8 +1,7 @@
 namespace engine
 
-// Two indexed occurrences and one marker without an indexed chunk. Bits 0..2
-// make an indexed node callable, 2..4 put it on a test path and 4..7 mark each
-// ordinal as a test marker. Bits 7..11 annotate 0->1, 1->0, 2->0 and 2->1.
+// Two symbols and one that is only ever a marker. Bits 0..2 make a symbol
+// callable, 2..4 put it on a test path and 4..7 mark each one as a test marker. Bits 7..11 annotate 0->1, 1->0, 2->0 and 2->1.
 @derive(Copy)
 priv struct CoverageRoots {}
 
@@ -51,7 +50,7 @@ priv fn correct_coverage_roots(state: u64) -> bool {
         }
     }
     let roots = Vec.new<u64>()
-    if coverage_roots(2, flags, annotations, { => 1 }, mut roots) != 1 { return false }
+    if coverage_roots(flags, annotations, { => 1 }, mut roots) != 1 { return false }
 
     let unindexed = present(state, 6)
     let first = present(state, 0) && (present(state, 2) ||
@@ -70,27 +69,18 @@ test "coverage roots match every flag and annotation combination" {
     assert space.states_len() == 2048
 }
 
-test "an ordinal without an indexed chunk is never a root" {
-    let flags = [2u8, 7]
-    let annotations = [0u64, 1]
-    let roots = Vec.new<u64>()
-    assert coverage_roots(1, flags, annotations, { => 1 }, mut roots) == 1
-    assert roots.is_empty()
-}
-
 test "malformed root inputs are refused" {
     let flags = [1u8, 2]
     let none = Vec.new<u64>()
     let roots = Vec.new<u64>()
-    assert coverage_roots(3, flags, none, { => 1 }, mut roots) == 0
     let odd = [1u64]
-    assert coverage_roots(2, flags, odd, { => 1 }, mut roots) == 0
+    assert coverage_roots(flags, odd, { => 1 }, mut roots) == 0
     let bad_source = [2u64, 0]
-    assert coverage_roots(2, flags, bad_source, { => 1 }, mut roots) == 0
+    assert coverage_roots(flags, bad_source, { => 1 }, mut roots) == 0
     let bad_target = [1u64, 2]
-    assert coverage_roots(2, flags, bad_target, { => 1 }, mut roots) == 0
+    assert coverage_roots(flags, bad_target, { => 1 }, mut roots) == 0
     let bad_flags = [8u8, 0]
-    assert coverage_roots(2, bad_flags, none, { => 1 }, mut roots) == 0
+    assert coverage_roots(bad_flags, none, { => 1 }, mut roots) == 0
     assert roots.is_empty()
 }
 
@@ -100,7 +90,7 @@ test "cancellation at every root checkpoint is reported" {
     let annotations = [1u64, 0]
     let checks = 0u64
     let complete = Vec.new<u64>()
-    let finished = coverage_roots(2, flags, annotations, { =>
+    let finished = coverage_roots(flags, annotations, { =>
         checks += 1
         1
     }, mut complete)
@@ -109,7 +99,7 @@ test "cancellation at every root checkpoint is reported" {
     for stop in 0..checks {
         let seen = 0u64
         let roots = Vec.new<u64>()
-        let status = coverage_roots(2, flags, annotations, { =>
+        let status = coverage_roots(flags, annotations, { =>
             seen += 1
             if seen == stop + 1 { 0 } else { 1 }
         }, mut roots)

@@ -2,7 +2,7 @@ use super::worker_tests::{worker_config, worker_id};
 use super::*;
 use sha2::Digest as _;
 use std::sync::Arc;
-use tracedecay_domain::{LanguageId, ProjectionKeyV1, ProjectionKindV1};
+use tracedecay_domain::{LanguageId, UtcMicros};
 use tracedecay_process_resources::resident_memory::{
     ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
@@ -21,30 +21,25 @@ fn occurrence(path: &str, source: &[u8]) -> FileOccurrenceId {
     ))
 }
 
-fn request_capturing(
-    files: &[(&str, &str, &str)],
-    capture: &[&str],
-    sealed_at: i64,
-) -> CodeIndexBuildRequestV1 {
-    let mut request = request(files, sealed_at);
+fn request_capturing(files: &[(&str, &str, &str)], capture: &[&str]) -> CodeIndexBuildRequestV1 {
+    let mut request = request(files);
     request.captured_files.retain(|captured| {
         request.snapshot.files.iter().any(|file| {
             file.file_occurrence_id == captured.file_occurrence_id
                 && capture.contains(&file.logical_path.as_str())
         })
     });
-    request.changed_files = capture.iter().map(|path| (*path).to_owned()).collect();
     request
 }
 
-pub(super) fn request(files: &[(&str, &str, &str)], sealed_at: i64) -> CodeIndexBuildRequestV1 {
+pub(super) fn request(files: &[(&str, &str, &str)]) -> CodeIndexBuildRequestV1 {
     let mut rows = files
         .iter()
         .map(|(path, language, source)| CodeSnapshotFileV1 {
             file_occurrence_id: occurrence(path, source.as_bytes()),
             logical_path: (*path).to_owned(),
             language: Some(worker_id::<LanguageId>(language)),
-            content_digest: content_digest(source.as_bytes()),
+            content_digest: ContentDigest::of_bytes(source.as_bytes()),
             disposition: SnapshotFileDispositionV1::Present,
         })
         .collect::<Vec<_>>();
@@ -66,7 +61,7 @@ pub(super) fn request(files: &[(&str, &str, &str)], sealed_at: i64) -> CodeIndex
             worktree: None,
             reference: None,
             source_revision: None,
-            content_identity: content_digest(&identity),
+            content_identity: ContentDigest::of_bytes(&identity),
             captured_at: UtcMicros(1_000_000),
             files: rows,
             omitted_sources: Vec::new(),
@@ -78,61 +73,60 @@ pub(super) fn request(files: &[(&str, &str, &str)], sealed_at: i64) -> CodeIndex
                 source_bytes: Arc::from(source.as_bytes()),
             })
             .collect(),
-        changed_files: BTreeSet::new(),
-        invalidations: BTreeSet::new(),
-        ignored_source_admissions: Vec::new(),
-        repository_parse_identity: CodeIndexRepositoryParseIdentityV1 {
-            include_submodules: false,
-            tree: None,
-            dirty: tracedecay_domain::RepositoryDirtyStateV1::Dirty,
-        },
-        target_projection_key: ProjectionKeyV1 {
-            kind: ProjectionKindV1::Lexical,
-            schema_revision: "lexical.v1".to_owned(),
-            profile_digest: worker_id(&format!("sha256:{}", "a".repeat(64))),
-        },
-        sealed_at: UtcMicros(sealed_at),
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Answers {
-    chunks: Vec<(String, String)>,
-    symbols: Vec<String>,
-    edges: Vec<CanonicalRelationEdgeV1>,
-    unresolved: Vec<crate::chunks::CodeIndexUnresolvedReferenceV1>,
-    imports: Vec<crate::chunks::CodeIndexImportEvidenceV1>,
-    statistics: CodeIndexGenerationStatisticsV1,
-    coverage: CoverageSummaryV1,
+/// The identity commits to the snapshot, the languages present and the pinned
+/// revisions. A build without a parent must keep it.
+#[test]
+fn a_first_build_keeps_its_exact_generation_id() {
+    let mixed = [
+        ("app/main.py", "python", "from app.util import go\n\ngo()\n"),
+        ("app/util.py", "python", "def go():\n    return 1\n"),
+        ("src/lib.rs", RUST, "pub struct Holder;\n"),
+    ];
+    let ids = [&mixed[..], &mixed[2..]].map(|files| {
+        CodeIndexProductionOwnerV1::new(worker_config())
+            .unwrap()
+            .build(request(files), None, &UninterruptibleCodeIndexControlV1)
+            .unwrap()
+            .generation_id()
+            .to_string()
+    });
+    assert_eq!(
+        ids,
+        [
+            "generation.v1.68e73d87.00000001.ee42e23d57bd9bcd5fbfa0329c2b8187a821ea9d91e60f7de7354f2a81150dce",
+            "generation.v1.68e73d87.00000001.8dafbb29ac8432e6d6a2eec273bf17bf78293f70496f5ed4bdddff5d6ca3060c",
+        ]
+    );
 }
 
-fn answers(generation: &CodeIndexPublishedGenerationV1) -> Answers {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Answers {
+    symbols: Vec<(LineageSymbolRecordV1, FileOccurrenceId)>,
+    edges: Vec<CanonicalRelationEdgeV1>,
+    abstentions: Vec<CodeIndexEdgeAbstentionV1>,
+    unresolved: Vec<CodeIndexUnresolvedReferenceV1>,
+    imports: Vec<CodeIndexImportEvidenceV1>,
+}
+
+pub(super) fn answers(generation: &CodeIndexPublishedGenerationV1) -> Answers {
     Answers {
-        chunks: generation
-            .chunks()
-            .chunks()
-            .iter()
-            .map(|chunk| {
-                (
-                    chunk.id.as_str().to_owned(),
-                    chunk.content_digest.as_str().to_owned(),
-                )
-            })
-            .collect(),
         symbols: generation
             .symbols()
             .symbols
             .iter()
-            .map(|symbol| symbol.occurrence.as_str().to_owned())
+            .zip(generation.symbol_spans())
+            .map(|(symbol, (file, _))| (symbol.record.as_ref().clone(), file.clone()))
             .collect(),
         edges: generation.edges().to_vec(),
+        abstentions: generation.edge_abstentions().to_vec(),
         unresolved: generation
             .unresolved_references()
             .map(|(_, reference)| reference.clone())
             .collect(),
         imports: generation.imports().to_vec(),
-        statistics: generation.generation_statistics().expect("statistics"),
-        coverage: *generation.coverage(),
     }
 }
 
@@ -160,31 +154,25 @@ fn assert_increment_matches_cold(
 ) -> CodeIndexPublishedGenerationV1 {
     let owner = CodeIndexProductionOwnerV1::new(worker_config()).unwrap();
     let control = &UninterruptibleCodeIndexControlV1;
-    let parent = owner
-        .build(request(before, 1100000), None, control)
-        .unwrap();
+    let parent = owner.build(request(before), None, control).unwrap();
     let changed = after
         .iter()
         .filter(|file| !before.contains(file))
         .map(|f| f.0)
         .collect::<Vec<_>>();
     let child = owner
-        .build(
-            request_capturing(after, &changed, 1200000),
-            Some(&parent),
-            control,
-        )
+        .build(request_capturing(after, &changed), Some(&parent), control)
         .unwrap();
     let cold = CodeIndexProductionOwnerV1::new(worker_config())
         .unwrap()
-        .build(request(after, 1200000), None, control)
+        .build(request(after), None, control)
         .unwrap();
     assert_eq!(answers(&child), answers(&cold));
     for file in parent.files.iter() {
         if let Some(reused) = child
             .files
             .iter()
-            .find(|f| f.extraction.file_occurrence_id == file.extraction.file_occurrence_id)
+            .find(|f| f.file_occurrence_id == file.file_occurrence_id)
         {
             assert!(Arc::ptr_eq(file, reused));
         }
@@ -214,11 +202,7 @@ fn rust_tree<'a>(util: &'a str, main: &'a str) -> Vec<(&'a str, &'a str, &'a str
 #[test]
 fn a_comment_on_a_called_module_reseals_over_the_parent() {
     let edited = format!("{UTIL}// probe line\n");
-    let sparse = assert_increment_matches_cold(&rust_tree(UTIL, MAIN), &rust_tree(&edited, MAIN));
-    assert!(
-        sparse.projection().request().changes.reused_count > 0,
-        "carried chunks are reused"
-    );
+    assert_increment_matches_cold(&rust_tree(UTIL, MAIN), &rust_tree(&edited, MAIN));
 }
 
 #[test]
@@ -317,24 +301,40 @@ fn ambiguous_rust_tree<'a>(main: &'a str, b: &'a str) -> Vec<(&'a str, &'a str, 
 const AMBIGUOUS_CALL: &str = "mod a; pub fn run() -> u32 { crate::a::choice() }";
 const NO_AMBIGUOUS_CALL: &str = "mod a; pub fn run() -> u32 { 0 }";
 
-#[test]
-fn ambiguity_census_tracks_edited_references() {
-    let empty = ambiguous_rust_tree(NO_AMBIGUOUS_CALL, "pub fn choice() -> u32 { 1 }");
-    let called = ambiguous_rust_tree(AMBIGUOUS_CALL, "pub fn choice() -> u32 { 1 }");
-    let added = assert_increment_matches_cold(&empty, &called);
-    assert_eq!(added.statistics.ambiguous_name_drops, 1);
-    let removed = assert_increment_matches_cold(&called, &empty);
-    assert_eq!(removed.statistics.ambiguous_name_drops, 0);
+/// Whether `run` calls something and whether it keeps `choice` unbound.
+fn choice_calls(generation: &CodeIndexPublishedGenerationV1) -> (bool, bool) {
+    let run = &generation
+        .symbols()
+        .symbols
+        .iter()
+        .find(|symbol| symbol.qualified_name == "src/main.rs::run")
+        .expect("fixture caller")
+        .occurrence;
+    let bound = generation
+        .edges()
+        .iter()
+        .any(|edge| edge.from_occurrence == *run && edge.kind == RelationEdgeKindV1::Calls);
+    (bound, leaves_unbound(generation, run, "crate::a::choice"))
 }
 
 #[test]
-fn ambiguity_census_tracks_carried_references() {
-    let unique = ambiguous_rust_tree(AMBIGUOUS_CALL, "pub fn different() -> u32 { 2 }");
-    let ambiguous = ambiguous_rust_tree(AMBIGUOUS_CALL, "pub fn choice() -> u32 { 1 }");
-    let added = assert_increment_matches_cold(&unique, &ambiguous);
-    assert_eq!(added.statistics.ambiguous_name_drops, 1);
-    let removed = assert_increment_matches_cold(&ambiguous, &unique);
-    assert_eq!(removed.statistics.ambiguous_name_drops, 0);
+fn an_ambiguous_target_unbinds_edited_and_carried_calls() {
+    let one = "pub fn different() -> u32 { 2 }";
+    let two = "pub fn choice() -> u32 { 1 }";
+    let absent = ambiguous_rust_tree(NO_AMBIGUOUS_CALL, two);
+    let unique = ambiguous_rust_tree(AMBIGUOUS_CALL, one);
+    let ambiguous = ambiguous_rust_tree(AMBIGUOUS_CALL, two);
+    for (before, after, expected) in [
+        (&absent, &ambiguous, (false, true)),
+        (&ambiguous, &absent, (false, false)),
+        (&unique, &ambiguous, (false, true)),
+        (&ambiguous, &unique, (true, false)),
+    ] {
+        assert_eq!(
+            choice_calls(&assert_increment_matches_cold(before, after)),
+            expected
+        );
+    }
 }
 
 #[test]
@@ -359,8 +359,7 @@ export function reassigned() { captured.execute(); }
                 "export class Worker { execute() {} }\nexport class Alternate { execute() {} }\n",
             ),
         ],
-        1_100_000,
-),None,&UninterruptibleCodeIndexControlV1).unwrap();
+    ),None,&UninterruptibleCodeIndexControlV1).unwrap();
     for (caller_name, reference, expected) in [
         (
             "main.ts::stable",
@@ -487,22 +486,19 @@ fn typescript_factory_return_edits_rebind_unchanged_receivers() {
 
     let owner = CodeIndexProductionOwnerV1::new(worker_config()).unwrap();
     let control = &UninterruptibleCodeIndexControlV1;
-    let first = owner
-        .build(request(&tree(FACTORY), 1100000), None, control)
-        .unwrap();
+    let first = owner.build(request(&tree(FACTORY)), None, control).unwrap();
     assert_receiver(&first, Some("workers.ts::Worker::execute"));
     let caller_file = first
         .files
         .iter()
-        .find(|file| file.authority.logical_path == "main.ts")
+        .find(|file| file.logical_path == "main.ts")
         .unwrap()
-        .extraction
         .file_occurrence_id
         .clone();
     let changed = FACTORY
         .replace("Promise<Created>", "Promise<Changed>")
         .replace("new Created()", "new Changed()");
-    let changed_request = request_capturing(&tree(&changed), &["factory.ts"], 1_200_000);
+    let changed_request = request_capturing(&tree(&changed), &["factory.ts"]);
 
     let second = owner.build(changed_request, Some(&first), control).unwrap();
     assert_receiver(&second, Some("workers.ts::Alternate::execute"));
@@ -510,20 +506,19 @@ fn typescript_factory_return_edits_rebind_unchanged_receivers() {
         second
             .files
             .iter()
-            .find(|file| file.authority.logical_path == "main.ts")
+            .find(|file| file.logical_path == "main.ts")
             .unwrap()
-            .extraction
             .file_occurrence_id,
         caller_file
     );
 
     let cold = CodeIndexProductionOwnerV1::new(worker_config())
         .unwrap()
-        .build(request(&tree(&changed), 1200000), None, control)
+        .build(request(&tree(&changed)), None, control)
         .unwrap();
     assert_eq!(answers(&second), answers(&cold));
     let unsupported = changed.replace("Promise<Changed>", "Promise<Created | Changed>");
-    let unsupported_request = request_capturing(&tree(&unsupported), &["factory.ts"], 1_300_000);
+    let unsupported_request = request_capturing(&tree(&unsupported), &["factory.ts"]);
 
     let third = owner
         .build(unsupported_request, Some(&second), control)
@@ -531,7 +526,7 @@ fn typescript_factory_return_edits_rebind_unchanged_receivers() {
     assert_receiver(&third, None);
 }
 #[test]
-fn local_shadowing_keeps_ambiguous_references_and_the_generic_census() {
+fn local_shadowing_keeps_ambiguous_references() {
     let clear =
         "import { scale } from './lib';\nexport function clear(): number { return scale(1); }\n";
     let shadowed = "import { scale } from './lib';\ndescribe('scope', () => {\n  function scale(x: number) { return x; }\n  function scale(x: number) { return x + 1; }\n  it('shadowed', () => { scale(1); });\n});\nexport function clear(): number { return scale(1); }\n";
@@ -555,7 +550,6 @@ fn local_shadowing_keeps_ambiguous_references_and_the_generic_census() {
 
     for (from, to, expected_ambiguous) in [(clear, shadowed, 1), (shadowed, clear, 0)] {
         let generation = assert_increment_matches_cold(&tree(from), &tree(to));
-        assert_eq!(generation.statistics.ambiguous_name_drops, 0);
         assert_eq!(
             generation
                 .unresolved_references()
@@ -583,14 +577,14 @@ fn reuse_requires_matching_scope_content_language_and_occurrence() {
     let owner = CodeIndexProductionOwnerV1::new(worker_config()).unwrap();
     let control = &UninterruptibleCodeIndexControlV1;
     let tree = [("config.h", "c", "// shared header\n")];
-    let parent = owner.build(request(&tree, 1100000), None, control).unwrap();
-    let missing = request_capturing(&tree, &[], 1200000);
+    let parent = owner.build(request(&tree), None, control).unwrap();
+    let missing = request_capturing(&tree, &[]);
     let mut foreign = missing.clone();
     foreign.snapshot.worktree = Some(worker_id("other-checkout"));
     let mut changed_id = missing.clone();
     changed_id.snapshot.files[0].file_occurrence_id = worker_id("another-occurrence");
-    let changed_language = request_capturing(&[("config.h", "cpp", tree[0].2)], &[], 1200000);
-    let changed_content = request_capturing(&[("config.h", "c", "// new header\n")], &[], 1200000);
+    let changed_language = request_capturing(&[("config.h", "cpp", tree[0].2)], &[]);
+    let changed_content = request_capturing(&[("config.h", "c", "// new header\n")], &[]);
     for rejected in [foreign, changed_id, changed_language, changed_content] {
         assert!(matches!(
             owner.build(rejected, Some(&parent), control),

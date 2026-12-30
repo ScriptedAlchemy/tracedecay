@@ -64,9 +64,8 @@ pub struct SealedSymbol {
 }
 
 @repr(C) @derive(Copy)
-pub struct SealedChunk {
+pub struct SealedSpan {
     file: ReportText
-    symbol: ReportText
     start: u64
     end: u64
 }
@@ -259,49 +258,39 @@ needs { std.Unsafe } fails { SealError } {
     if symbols.len() != count { fail .Refused }
 }
 
-// Chunks of one symbol may arrive in any order but must share a file.
-priv fn widen_anchor(anchor: Anchor, slot: u32, start: u64, end: u64, length: u64) -> Option<Anchor> {
+priv fn symbol_anchor(slot: u32, start: u64, end: u64, length: u64) -> Option<Anchor> {
     if start > end || end > length || length > std.u32.MAX.to_u64() { return .None }
-    let first = start.to_u32()
-    let last = end.to_u32()
-    if anchor.file_slot == 0 {
-        return .Some(Anchor { file_slot: slot, start: first, end: last, site_slot: 0, after_last: 0 })
-    }
-    if anchor.file_slot != slot { return .None }
-    .Some(Anchor { file_slot: slot, start: std.num.min(anchor.start, first), end: std.num.max(anchor.end, last),
-        site_slot: 0, after_last: 0 })
+    .Some(Anchor { file_slot: slot, start: start.to_u32(), end: end.to_u32(), site_slot: 0, after_last: 0 })
 }
 
-// Each file's symbols form a chain of one-based ordinals from its head.
-priv fn place_chunks(files: [SealedFile], paths: Occurrences, known: Occurrences, address: u64,
-                     mut flags: [u8], mut heads: [u32], mut next: [u32],
-                     read: (mut [SealedChunk]) -> u64, check: () -> u32)
+// One row per symbol, in symbol order. Each file's symbols form a chain of
+// one-based ordinals from its head.
+priv fn place_symbols(files: [SealedFile], paths: Occurrences, address: u64,
+                      mut flags: [u8], mut heads: [u32], mut next: [u32],
+                      read: (mut [SealedSpan]) -> u64, check: () -> u32)
 needs { std.Unsafe } fails { SealError } {
     let anchors = std.ffi.MutPtr.from_raw<Anchor>(address)
-    let batch = [SealedChunk { file: absent_text(), symbol: absent_text(), start: 0, end: 0 }; 128]
+    let batch = [SealedSpan { file: absent_text(), start: 0, end: 0 }; 128]
+    let id = 0u64
     loop {
         if check() == 0 { fail .Interrupted }
         let count = read(mut batch)
-        if count > batch.len() { fail .Refused }
+        if count > batch.len() || count > next.len() - id { fail .Refused }
         for i in 0..count {
             let row = batch[i]
-            if row.symbol.address == 0 { continue }
             let .Some(file) = find_occurrence(paths, row.file) else { fail .File }
             if !files[file].present { fail .File }
-            // Only published symbols have ordinals in this generation.
-            let .Some(id) = find_occurrence(known, row.symbol) else { continue }
+            let .Some(anchor) = symbol_anchor(file.to_u32() + 1, row.start, row.end, files[file].source.length)
+                else { fail .Anchors }
             if files[file].test_file { flags[id] = flags[id] | 2 }
-            let before = anchors.read_at(id)
-            let .Some(after) = widen_anchor(before, file.to_u32() + 1, row.start, row.end,
-                files[file].source.length) else { fail .Anchors }
-            anchors.write_at(id, after)
-            if before.file_slot == 0 {
-                next[id] = heads[file]
-                heads[file] = id.to_u32() + 1
-            }
+            anchors.write_at(id, anchor)
+            next[id] = heads[file]
+            id += 1
+            heads[file] = id.to_u32()
         }
         if count < batch.len() { break }
     }
+    if id != next.len() { fail .Refused }
 }
 
 priv fn whitespace(byte: u8) -> bool { byte == 32 || (byte >= 9 && byte <= 13) }

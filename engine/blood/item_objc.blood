@@ -39,7 +39,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let start = cpp_start(node)
     let end = cpp_end(node)
     let stop = if body.id != 0 { cpp_start(body) } else { std.bytes.find_byte(source, start, end, '{') }
-    let flags = IT_COMMENT | IT_SCOPE
+    let flags = IT_SCOPE
     let signature = if body.id != 0 || stop < end {
         flags |= IT_SIGNATURE
         item_trim_bytes(source[start..stop])
@@ -73,7 +73,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             break
         }
     }
-    item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE | IT_COMMENT, alias,
+    item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, alias,
               shader_signature(source, node, .Declaration), "")
 }
 
@@ -95,9 +95,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     let signature = if body.id != 0 {
         item_trim_bytes(source[cpp_start(node)..cpp_start(body)])
     } else { shader_signature(source, node, .Function) }
-    let flags = IT_SIGNATURE | IT_COMMENT
-    if kind == IT_METHOD { flags |= IT_PARENT_COMMENT }
-    if !item_measured(s, source, node, kind, flags, name, signature, "", node, 22) { return false }
+    let flags = IT_SIGNATURE
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     item_walk(s, compound, [], { site, tag =>
         match tag {
             "call_expression" => {
@@ -147,7 +146,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv fn objc_container(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let name = item_name(source, item_child(node, "identifier"))
-    if !item_emit(s, node, kind, IT_SIGNATURE | IT_COMMENT | IT_SCOPE,
+    if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE,
                   name, item_first_line(source, node), "") { return false }
     if kind != IT_IMPL && !objc_conformance(s, source, node, kind) { return false }
     for i in 0..cpp_count(node).to_u64() {
@@ -158,7 +157,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             },
             "method_declaration" if kind != IT_IMPL => {
                 let method = item_name(source, item_child(child, "identifier"))
-                if !item_emit(s, child, IT_METHOD, IT_SIGNATURE | IT_COMMENT, method,
+                if !item_emit(s, child, IT_METHOD, IT_SIGNATURE, method,
                               shader_signature(source, child, .Declaration), "") { return false }
             },
             "implementation_definition" if kind == IT_IMPL => {
@@ -196,7 +195,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             if kind == "declaration" && decl.id == 0 { return true }
             let name = item_name(source, item_child(decl, "identifier"))
             if kind == "function_definition" { return objc_definition(s, source, node, IT_FUNCTION, name) }
-            item_emit(s, node, IT_FUNCTION, IT_SIGNATURE | IT_COMMENT, name,
+            item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name,
                       shader_signature(source, node, .Declaration), "")
         },
         _ => true,

@@ -51,26 +51,6 @@ fn test_qbasic_call_sites() {
 }
 
 #[test]
-fn test_qbasic_docstrings() {
-    let result = extract_fixture();
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(
-        docs,
-        [
-            ("LogMessage", "Logs a message with the given level."),
-            ("ValidateConfig", "Validates the configuration."),
-            ("ConnectServer", "Connects to the remote server."),
-            ("DisconnectServer", "Disconnects from the server."),
-            ("IsConnected", "Checks if connected."),
-        ]
-    );
-}
-
-#[test]
 fn test_qbasic_signatures() {
     let result = extract_fixture();
 

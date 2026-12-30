@@ -1,0 +1,197 @@
+namespace engine
+
+// Every identity is the SHA-256 of one canonical JSON value. Arrays keep their
+// order, object keys ascend, no space separates tokens and text stays UTF-8.
+// Only quotes, backslashes and bytes below 32 are escaped.
+//
+// Text reaches the hash in batches, so no caller holds a whole document. A
+// finished writer is ready for the next value and keeps its buffer.
+priv struct Canonical {
+    hash: std.crypto.Sha256
+    text: std.bytes.Bytes
+    // The last key written to each open object.
+    keys: Vec<str>
+    follows: bool
+}
+
+priv const CANONICAL_BATCH: u64 = 4096
+priv const DIGEST_TAG: [u8; 7] = b"sha256:"
+priv const SYMBOL_TAG: [u8; 10] = b"symbol.v1."
+
+priv fn canonical() -> Canonical {
+    Canonical {
+        hash: std.crypto.Sha256.new(),
+        text: std.bytes.Bytes.with_capacity(CANONICAL_BATCH),
+        keys: [],
+        follows: false,
+    }
+}
+
+priv fn canonical_bytes(mut c: Canonical, bytes: [u8]) {
+    if c.text.len() + bytes.len() > CANONICAL_BATCH {
+        c.hash.update(c.text)
+        c.text.clear()
+        if bytes.len() >= CANONICAL_BATCH {
+            c.hash.update(bytes)
+            return
+        }
+    }
+    c.text.push_bytes(bytes)
+}
+
+priv fn canonical_quoted(mut c: Canonical, text: [u8]) {
+    canonical_bytes(mut c, b"\"")
+    let start = 0u64
+    for i in 0..text.len() {
+        let byte = text[i]
+        if byte >= 32 && byte != '"' && byte != '\\' { continue }
+        canonical_bytes(mut c, text[start..i])
+        std.json.push_escape_byte(mut c.text, byte)
+        start = i + 1
+    }
+    canonical_bytes(mut c, text[start..])
+    canonical_bytes(mut c, b"\"")
+}
+
+priv fn canonical_next(mut c: Canonical) {
+    if c.follows { canonical_bytes(mut c, b",") }
+    c.follows = true
+}
+
+priv fn canonical_text(mut c: Canonical, text: [u8]) {
+    canonical_next(mut c)
+    canonical_quoted(mut c, text)
+}
+
+priv fn canonical_null(mut c: Canonical) {
+    canonical_next(mut c)
+    canonical_bytes(mut c, b"null")
+}
+
+priv fn canonical_number(mut c: Canonical, value: u64) {
+    canonical_next(mut c)
+    c.text.push_u64(value)
+}
+
+priv fn canonical_array(mut c: Canonical) {
+    canonical_next(mut c)
+    canonical_bytes(mut c, b"[")
+    c.follows = false
+}
+
+priv fn canonical_array_end(mut c: Canonical) {
+    canonical_bytes(mut c, b"]")
+    c.follows = true
+}
+
+priv fn canonical_object(mut c: Canonical) {
+    canonical_next(mut c)
+    canonical_bytes(mut c, b"{")
+    c.keys.push("")
+    c.follows = false
+}
+
+// Name the next value. A key out of order would hash to a digest that no other
+// writer gives, so it traps.
+priv fn canonical_key(mut c: Canonical, key: str) {
+    let open = c.keys.len() - 1
+    assert c.keys[open] < key
+    c.keys[open] = key.clone()
+    canonical_next(mut c)
+    canonical_quoted(mut c, key)
+    canonical_bytes(mut c, b":")
+    c.follows = false
+}
+
+priv fn canonical_object_end(mut c: Canonical) {
+    c.keys.truncate(c.keys.len() - 1)
+    canonical_bytes(mut c, b"}")
+    c.follows = true
+}
+
+priv fn canonical_digest(mut c: Canonical) -> [u8; 71] {
+    c.hash.update(c.text)
+    let digest = c.hash.finish()
+    c.hash.reset()
+    c.text.clear()
+    c.keys.clear()
+    c.follows = false
+    tagged_sha256(digest)
+}
+
+priv fn tagged_sha256(digest: [u8; 32]) -> [u8; 71] {
+    let text = [0u8; 71]
+    for i in 0..7 { text[i] = DIGEST_TAG[i] }
+    for i in 0..32 {
+        let byte = digest[i].to_u64()
+        text[7 + 2 * i] = std.enc.hex_digit_lower(byte >> 4)
+        text[8 + 2 * i] = std.enc.hex_digit_lower(byte & 15)
+    }
+    text
+}
+
+priv fn content_digest(source: [u8]) -> [u8; 71] {
+    tagged_sha256(std.crypto.sha256(source))
+}
+
+priv fn file_occurrence_id(mut c: Canonical, repository: [u8], path: [u8], content: [u8]) -> [u8; 71] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"node.source.v2")
+    canonical_text(mut c, repository)
+    canonical_text(mut c, path)
+    canonical_text(mut c, content)
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
+// A file without a registered language is listed under its own identity.
+priv fn omitted_occurrence_id(mut c: Canonical, repository: [u8], path: [u8], content: [u8]) -> [u8; 71] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"node.omitted-source.v1")
+    canonical_text(mut c, repository)
+    canonical_text(mut c, path)
+    canonical_text(mut c, content)
+    canonical_text(mut c, b"unsupported_language")
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
+priv fn file_identity(mut c: Canonical, repository: [u8], path: [u8]) -> [u8; 71] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"tracedecay.code-file-identity.v1")
+    canonical_array(mut c)
+    canonical_text(mut c, repository)
+    canonical_text(mut c, path)
+    canonical_array_end(mut c)
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
+// `occurrence` counts the file's earlier symbols of the same name and kind.
+priv fn symbol_identity(mut c: Canonical, file: [u8], qualified: [u8], kind: [u8], occurrence: u32) -> [u8; 71] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"tracedecay.code-symbol-identity.v1")
+    canonical_array(mut c)
+    canonical_text(mut c, file)
+    canonical_text(mut c, qualified)
+    canonical_text(mut c, kind)
+    canonical_number(mut c, occurrence.to_u64())
+    canonical_array_end(mut c)
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
+priv fn symbol_occurrence_id(mut c: Canonical, file_occurrence: [u8], symbol: [u8]) -> [u8; 81] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"tracedecay.code-symbol-occurrence.v1")
+    canonical_array(mut c)
+    canonical_text(mut c, file_occurrence)
+    canonical_text(mut c, symbol)
+    canonical_array_end(mut c)
+    canonical_array_end(mut c)
+    let digest = canonical_digest(mut c)
+    let id = [0u8; 81]
+    for i in 0..10 { id[i] = SYMBOL_TAG[i] }
+    for i in 0..71 { id[10 + i] = digest[i] }
+    id
+}

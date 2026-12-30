@@ -5,8 +5,8 @@ use std::marker::PhantomData;
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
 
 use napi::Result;
 
@@ -74,8 +74,6 @@ unsafe extern "C" {
         destroy: u64,
     ) -> u32;
     fn td_job_expired(address: usize) -> bool;
-    fn td_control_open() -> usize;
-    fn td_control_close(address: usize);
     fn td_job_checkpoint(address: usize, load: usize) -> u32;
     fn td_control_is_cancelled(address: usize, load: usize) -> u32;
     fn blood_last_trap_code() -> i32;
@@ -240,107 +238,11 @@ impl Drop for EngineHandle {
     }
 }
 
-#[repr(C)]
-#[derive(Default)]
-pub(crate) struct RefreshDirectory {
-    head: usize,
-}
-
-unsafe extern "C" {
-    fn td_register_refresh(directory: *mut RefreshDirectory, ticket: u64, cell: usize) -> bool;
-    fn td_retire_refresh(directory: *mut RefreshDirectory, cell: usize);
-    fn td_cancel_refresh(
-        directory: *mut RefreshDirectory,
-        ticket: u64,
-        load: usize,
-        cas: usize,
-    ) -> u32;
-}
-
-impl RefreshDirectory {
-    pub(crate) fn cancel(&mut self, ticket: u32) -> Result<()> {
-        // SAFETY: the directory lock excludes retirement until the CAS returns.
-        match checked(unsafe {
-            td_cancel_refresh(
-                self,
-                ticket.into(),
-                load_byte as *const () as usize,
-                exchange_byte as *const () as usize,
-            )
-        })? {
-            1 | 2 => Ok(()),
-            _ => Err(native_error("invalid Blood refresh signal")),
-        }
-    }
-}
-
-/// Keep the registered cell alive through the last worker access. Dropping
-/// a task that never reached compute must also withdraw its registration.
-pub struct RefreshControl {
-    cell: JobCell,
-    directory: Option<Arc<Mutex<RefreshDirectory>>>,
-}
-
-impl RefreshControl {
-    pub(crate) fn register(directory: Arc<Mutex<RefreshDirectory>>, ticket: u32) -> Result<Self> {
-        let cell = JobCell::new()?;
-        {
-            let mut entries = directory.lock().map_err(native_error)?;
-            // SAFETY: the guard below removes this cell before its destructor runs.
-            if !checked(unsafe { td_register_refresh(&mut *entries, ticket.into(), cell.0) })? {
-                return Err(native_error("cannot allocate Blood refresh ticket"));
-            }
-        }
-        Ok(Self {
-            cell,
-            directory: Some(directory),
-        })
-    }
-
-    pub(crate) fn cell(&self) -> &JobCell {
-        &self.cell
-    }
-
-    pub(crate) fn finish(&mut self) -> Result<()> {
-        let Some(directory) = &self.directory else {
-            return Ok(());
-        };
-        let mut entries = directory.lock().map_err(native_error)?;
-        // SAFETY: the directory is exclusively borrowed and this cell is live.
-        checked(unsafe { td_retire_refresh(&mut *entries, self.cell.0) })?;
-        drop(entries);
-        self.directory = None;
-        Ok(())
-    }
-}
-
-impl Drop for RefreshControl {
-    fn drop(&mut self) {
-        let Some(directory) = &self.directory else {
-            return;
-        };
-        let mut entries = directory
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // SAFETY: removal by cell identity is idempotent, including after replacement.
-        unsafe { td_retire_refresh(&mut *entries, self.cell.0) }
-    }
-}
-
-pub(crate) struct JobCell(usize, Option<u64>);
+pub(crate) struct JobCell(usize, u64);
 
 impl JobCell {
-    pub(crate) fn new() -> Result<Self> {
-        // SAFETY: the returned allocation is unique and owned by this handle.
-        let address = checked(unsafe { td_control_open() })?;
-        if address == 0 {
-            return Err(native_error("cannot allocate Blood job control"));
-        }
-        Ok(Self(address, None))
-    }
-
     fn from_engine(address: usize, lifecycle: u64) -> Self {
-        Self(address, Some(lifecycle))
+        Self(address, lifecycle)
     }
 
     pub(crate) fn checkpoint(&self) -> Result<u32> {
@@ -366,19 +268,14 @@ impl JobCell {
 
 impl Drop for JobCell {
     fn drop(&mut self) {
-        if let Some(lifecycle) = self.1 {
-            // SAFETY: the pending bridge drops this engine cell on the JS
-            // thread after every worker borrow has ended.
-            unsafe {
-                td_retire_job(
-                    lifecycle,
-                    destroy as *const () as u64,
-                    drop_providers as *const () as u64,
-                )
-            }
-        } else {
-            // SAFETY: the last word refresh handle is gone.
-            unsafe { td_control_close(self.0) }
+        // SAFETY: the pending bridge drops this engine cell on the JS
+        // thread after every worker borrow has ended.
+        unsafe {
+            td_retire_job(
+                self.1,
+                destroy as *const () as u64,
+                drop_providers as *const () as u64,
+            )
         }
     }
 }

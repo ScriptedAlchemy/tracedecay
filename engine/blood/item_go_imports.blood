@@ -109,7 +109,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             if !path.is_empty() {
                 if line > std.u32.MAX.to_u64() || end - start > std.u32.MAX.to_u64() { return false }
                 let signature = item_trim_bytes(source[start..end])
-                return ItemOutput.send(s.emit, s.context, IT_GO_MANIFEST, line.to_u32(), (end - start).to_u32(),
+                return ItemOutput.send(IT_GO_MANIFEST, line.to_u32(), (end - start).to_u32(),
                                        [root], path, signature, "", "", []) == 1
             }
         }

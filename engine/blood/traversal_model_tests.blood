@@ -188,44 +188,63 @@ test "a refused or interrupted order leaves the shared row untouched" {
     assert broken[0] == 0 && broken[1] == 7
 }
 
-priv fn closed_state() -> GraphState {
-    GraphState { selected: 0, selected_count: 0, imports: 0, import_count: 0,
-        member_source: 0, member_target: 0, incoming: false, dependencies: false }
+// Only a query with imports or relations calls the host.
+priv fn silent_records() -> SealedRecords {
+    SealedRecords { context: 0, files: 0, symbols: 0, relations: 0, references: 0, imports: 0, control: 0, check: 0 }
 }
 
-test "a selection walk accepts only single-symbol reports and stops early only for a path" {
-    for code in 0..8 {
-        let step = SelectionWalk { report: code.to_u32(), seed: 2, budget: 5, argument: 7, direct: false,
-            incoming: true, dependencies: true }
-        let .Some(kind) = selection_kind(step.report) else {
-            assert code == 1 || code == 2 || code == 5 || code == 7
-            continue
+test "a reference view records the seed's file and other views do not" {
+    provide { std.Unsafe } {
+        provide { RecordCalls } {
+            let anchors = [empty_anchor(); 2]
+            anchors[1].file_slot = 3
+            let files = Vec.new<FileEntry>()
+            let declarations = Vec.new<Declaration>()
+            let labels = Vec.new<SymbolLabel>()
+            let words = Vec.new<u64>()
+            let classes = Vec.new<u8>()
+            let view = SealedView { files, declarations, labels, anchors, pairs: words, classes, slots: words,
+                tests: words, limited: false, imports: 0, records: silent_records() }
+            for follow in [FOLLOW_CALLS, FOLLOW_DEPENDENCIES, FOLLOW_REFERENCES] {
+                let plan = GraphPlan { follow, incoming: true, near: false, imports: true, modules: false }
+                let graph = open_graph(view, plan, 1)?
+                assert graph.selected.len() == 0 && graph.imports.len() == 0 && !graph.open_import
+                assert graph.incoming && graph.dependencies == (follow != FOLLOW_CALLS)
+                let member = membership_edge(graph)
+                assert member.is_some() == (follow == FOLLOW_REFERENCES)
+                let .Some(id) = member else { continue }
+                let .Some(edge) = graph_edge(id, view.pairs, graph) else {
+                    assert false
+                    return
+                }
+                assert edge.source == 5 && edge.target == 2 && edge.evidence == MEMBER_EVIDENCE
+            }
         }
-        let q = selection_request(kind, step, 2)
-        assert q.total == 1
-        assert q.stop == (if code == 4 { 7u64 } else { std.u64.MAX })
-        assert q.depth == 2 && q.budget == 5 && q.incoming && q.follow_imports
     }
 }
 
-// An empty generation never reaches a host callback.
-test "graph state records membership, refuses a second table and closes twice" {
-    let pairs = Vec.new<u64>()
-    let classes = Vec.new<u8>()
-    let anchors = [empty_anchor(); 2]
-    anchors[1].file_slot = 3
-    let view = GraphView { near: 0, reference: 2, kind: 3, incoming: true, anchored: true }
-    let graph = closed_state()
-    assert open_graph(view, pairs, classes, anchors, 0, 0, mut graph) == 1
-    assert graph.selected == 0 && graph.selected_count == 0
-    assert graph.member_source == 5 && graph.member_target == 2
-    assert graph.incoming && graph.dependencies
-    close_graph(mut graph)
-    close_graph(mut graph)
-    assert graph.selected == 0 && graph.imports == 0
-    let occupied = closed_state()
-    occupied.imports = 8
-    assert open_graph(view, pairs, classes, anchors, 0, 0, mut occupied) == 0
-    assert attach_imports(mut occupied, 0, 0, 0, anchors, false, 0, 0) == 3
-    assert occupied.imports == 8 && occupied.member_source == 0
+test "a graph edge shows the name and site of its own evidence" {
+    provide { std.Unsafe } {
+        let module = literal(c"./a", 3)
+        let binding = literal(c"run", 3)
+        let none = absent_text()
+        let row = ImportRecord { specifier: module, name: binding, language: none, target_path: none, target: none,
+            file: 1, target_file: 2, symbol: 1, start: 9, end: 12, statement_start: 4, statement_end: 20,
+            statement: true, side_effect: false, checked: true, public_binding: false, type_only: false }
+        let graph = QueryGraph { selected: [1u32], imports: [
+                ImportLink { source: 1, target: 0, ordinal: 0, start: 0, forwards: false, named: true },
+                ImportLink { source: 1, target: 3, ordinal: 0, start: 4, forwards: false, named: true },
+                ImportLink { source: 1, target: 3, ordinal: 0, start: 4, forwards: false, named: false },
+            ], sealed: [row], member_source: 0, member_target: 0, incoming: true, dependencies: true, open_import: false }
+        let pairs = [0u64, 0x100000002]
+        let .Some(relation) = graph_edge(0, pairs, graph) else { assert false; return }
+        assert relation.source == 2 && relation.target == 0 && relation.ordinal == 1 && relation.evidence == RELATION_EVIDENCE
+        let .Some(named) = graph_edge(1, pairs, graph) else { assert false; return }
+        assert named.start == 9 && same_build_text(named.name, binding)
+        let .Some(whole) = graph_edge(2, pairs, graph) else { assert false; return }
+        assert whole.start == 4 && same_build_text(whole.name, module)
+        let .Some(long) = graph_edge(3, pairs, graph) else { assert false; return }
+        assert long.name.address == 0
+        assert graph_edge(4, pairs, graph) is .None
+    }
 }

@@ -1,7 +1,7 @@
 namespace engine
 
 // Three snapshot files are each absent, new or shared with the parent. The
-// remaining two bits select the window width and an incremental parent.
+// remaining bit selects the window width.
 // Each case is refused at every provider step in turn, then allowed to finish.
 @derive(Copy)
 priv struct BuildCases {}
@@ -9,12 +9,12 @@ priv struct BuildCases {}
 impl verify.Model<u64, u64> for BuildCases {
     fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
     fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state == 0 { for input in 1..109 { out.push(input) } }
+        if state == 0 { for input in 1..55 { out.push(input) } }
     }
     fn step(_m: Self, _state: u64, input: u64) -> Option<u64> { .Some(input) }
     fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
         if state == 0 { return }
-        for stop in 0..42 {
+        for stop in 0..36 {
             if !build_case(state - 1, stop) {
                 broken.push(verify.FailureId.invariant("materialization",
                     .Custom("incorrect plan, charge, sequence or cleanup")))
@@ -34,12 +34,10 @@ priv fn build_event(step: BuildStep, mut cost: [BuildCost]) -> u64 {
         .Charge(bytes) => CHARGE_EVENT + bytes,
         .Extract { start, end, slots } => 100 + start * 10 + end + (slots - BUILD_TABLE - start * 8) * 1000,
         .Measure(slot) => {
-            cost[0] = BuildCost { retained: 10, temporary: 0, chunks: 2, symbols: 3 }
+            cost[0] = BuildCost { retained: 10, symbols: 3 }
             200 + (slot - BUILD_TABLE) / 8
         },
-        .Commit { slot, fresh, completed } => {
-            300 + (slot - BUILD_TABLE) / 8 * 100 + completed * 10 + if fresh { 1u64 } else { 0u64 }
-        },
+        .Commit { slot, completed } => 300 + (slot - BUILD_TABLE) / 8 * 100 + completed * 10,
         .Settle => 2,
         .Resolve => 3,
         .Relate => {
@@ -47,28 +45,19 @@ priv fn build_event(step: BuildStep, mut cost: [BuildCost]) -> u64 {
             4
         },
         .Index => 5,
-        .SealManifest => 6,
-        .DeriveLineage => {
-            cost[0].retained = 4
-            cost[0].temporary = 200
-            7
-        },
-        .SealLineage => 8,
-        .Assemble => 9,
+        .Assemble => 6,
         .Weigh => {
             cost[0].retained = 900
-            10
+            7
         },
-        .Validate => 11,
-        .Finish => 12,
+        .Finish => 8,
     }
 }
 
 // The complete event order is written out here, independently of the cursor
 // arithmetic and ledger that the production transaction uses.
-priv fn expected_build(shared: [bool], workers: u64, incremental: bool) -> Vec<u64> {
+priv fn expected_build(n: u64, workers: u64) -> Vec<u64> {
     let trace = Vec.new<u64>()
-    let n = shared.len()
     let bytes = 51 + n * 8
     trace.push(CHARGE_EVENT + bytes)
     for i in 0..n {
@@ -80,35 +69,22 @@ priv fn expected_build(shared: [bool], workers: u64, incremental: bool) -> Vec<u
         trace.push(1)
         trace.push(200 + i)
         trace.push(CHARGE_EVENT + bytes)
-        trace.push(300 + i * 100 + (i + 1) * 10 + if shared[i] { 0u64 } else { 1u64 })
+        trace.push(300 + i * 100 + (i + 1) * 10)
     }
     for event in [2u64, 1, 3, 1, 4] { trace.push(event) }
-    // The relations, then two and three handles per file with a header each.
-    bytes += 7 + 2 + n * 40
+    // The relations, then three symbol rows per file and one header.
+    bytes += 7 + 1 + n * 48
     trace.push(CHARGE_EVENT + bytes)
-    for event in [5u64, 1, 6] { trace.push(event) }
-    if incremental {
-        bytes += 4
-        trace.push(7)
-        trace.push(CHARGE_EVENT + bytes + 200)
-        trace.push(8)
-        trace.push(CHARGE_EVENT + bytes)
-    } else {
-        trace.push(CHARGE_EVENT + bytes + 1)
-        trace.push(8)
-    }
-    for event in [9u64, 10, 10900, 1, 11, 12, 1] { trace.push(event) }
+    for event in [5u64, 1, 6, 7, 10900, 1, 8, 1] { trace.push(event) }
     trace
 }
 
 priv fn build_case(input: u64, stop: u64) -> bool {
     let workers = 1 + input % 2
-    let incremental = (input / 2) % 2 == 1
-    let digits = input / 4
+    let digits = input / 2
     let sources = Vec.new<BuildSource>()
     let shared = Vec.new<bool>()
     let origins = Vec.new<u64>()
-    let carried = 0u64
     for i in 0..3 {
         let kind = digits % 3
         digits /= 3
@@ -118,7 +94,6 @@ priv fn build_case(input: u64, stop: u64) -> bool {
         if kind != 0 {
             shared.push(same)
             origins.push(i)
-            if same { carried += 1 }
         }
     }
     let rows = plan_sources(sources)
@@ -137,14 +112,13 @@ priv fn build_case(input: u64, stop: u64) -> bool {
     let allocated = 0u64
     let destroyed = 0u64
     let released = 0u64
-    let limits = BuildLimits { workers: workers, snapshot: 50, header: 1, incremental: incremental }
+    let limits = BuildLimits { workers: workers, snapshot: 50, header: 1 }
     let result = build_generation(rows, limits, { size =>
         allocated += size
         BUILD_TABLE
     }, { step, ledger, mut cost =>
         let lent = trace.len() > 0 && n > 0 && !assembled
         if ledger.files != (if lent { BUILD_TABLE } else { 0 }) { consistent = false }
-        if step is .SealManifest && ledger.shared != carried { consistent = false }
         trace.push(build_event(step, mut cost))
         if trace.len() == stop { return false }
         match step {
@@ -157,7 +131,7 @@ priv fn build_case(input: u64, stop: u64) -> bool {
         for i in 0..slots.len() { placed.push(slots[i] - address) }
     }, { address, count => destroyed += address * 100 + count }, { address => released += address })
 
-    let expected = expected_build(shared, workers, incremental)
+    let expected = expected_build(n, workers)
     let finished = stop == 0 || stop > expected.len()
     let length = if finished { expected.len() } else { stop }
     if !consistent || trace.len() != length { return false }
@@ -184,7 +158,7 @@ priv fn build_case(input: u64, stop: u64) -> bool {
 
 test "materialization charges, orders and releases every prefix exactly once" {
     let space = verify.spec<BuildCases, u64, u64>(BuildCases {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 109
+    assert space.is_exhausted() && space.states_len() == 55
 }
 
 test "only a present file with a fully matching parent keeps its extraction" {
@@ -201,7 +175,7 @@ test "only a present file with a fully matching parent keeps its extraction" {
 
 test "a refused allocation or comparison never seals the table" {
     let rows = [BuildRow { source: 0, parent: 0 }, BuildRow { source: 1, parent: 0 }]
-    let limits = BuildLimits { workers: 2, snapshot: 0, header: 0, incremental: false }
+    let limits = BuildLimits { workers: 2, snapshot: 0, header: 0 }
     let steps = 0u64
     let destroyed = 0u64
     let released = 0u64
@@ -225,6 +199,6 @@ test "a refused allocation or comparison never seals the table" {
 test "charges saturate instead of wrapping" {
     assert add_charge(std.u64.MAX - 2, 5) == std.u64.MAX
     assert add_charge(3, 4) == 7
-    assert handle_table_bytes(24, 2) == 40
-    assert handle_table_bytes(24, std.u64.MAX) == std.u64.MAX
+    assert row_table_bytes(24, 2, HANDLE_BYTES) == 40
+    assert row_table_bytes(24, std.u64.MAX, HANDLE_BYTES) == std.u64.MAX
 }

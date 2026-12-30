@@ -1,13 +1,5 @@
 namespace engine
 
-priv fn clojure_doc(text: str) -> str {
-    let start: u64 = 0
-    let end = text.len()
-    while start < end && text.byte(start) == '"' { start += 1 }
-    while end > start && text.byte(end - 1) == '"' { end -= 1 }
-    text[start..end].clone()
-}
-
 priv fn clojure_is_call(head: str) -> bool {
     match head {
         "defn" | "defn-" | "defmacro" | "def" | "defonce" | "ns" => false,
@@ -77,20 +69,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         return item_emit(s, node, kind, IT_SIGNATURE, name, signature, "")
     }
     let flags = IT_SIGNATURE
-    let doc = ""
-    if SyntaxWalkTree.first_child(s.cursor) {
-        loop {
-            let child = SyntaxWalkTree.current_node(s.cursor)
-            if recovery_kind(child, "str_lit") {
-                doc = clojure_doc(cpp_text(source, child))
-                flags = flags | IT_DOC
-                break
-            }
-            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
-        }
-        if !SyntaxWalkTree.parent(s.cursor) { return false }
-    }
-    if !item_emit(s, node, kind, flags, name, signature, doc) { return false }
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     clojure_calls(s, source, 2)
 }
 
@@ -101,9 +80,4 @@ test "Clojure call references exclude binding forms but include type and import 
     for head in ["defrecord", "require", "map", "clojure.core/defn"] {
         assert clojure_is_call(head)
     }
-}
-
-test "Clojure docstrings preserve interior whitespace and quotes" {
-    assert clojure_doc("\"  λ \\\"x\\\" \n\"") == "  λ \\\"x\\\" \n"
-    assert clojure_doc("\"\"") == ""
 }

@@ -48,15 +48,6 @@ class Base {
         .collect();
     assert_eq!(classes.len(), 1);
     assert_eq!(classes[0].name, "Base");
-    assert!(
-        classes[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Base class"),
-        "docstring: {:?}",
-        classes[0].docstring
-    );
 }
 
 #[test]
@@ -209,14 +200,6 @@ protocol Serializable {
         .collect();
     assert_eq!(ifaces.len(), 1);
     assert_eq!(ifaces[0].name, "Serializable");
-    assert!(
-        ifaces[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Serializable"),
-        "protocol should have docstring"
-    );
 
     // Protocol functions should be methods.
     let methods: Vec<_> = result
@@ -302,32 +285,6 @@ func main() {
     assert!(
         call_refs.iter().any(|r| r.reference_name == "greet"),
         "should find greet call"
-    );
-}
-
-#[test]
-fn test_swift_docstrings() {
-    let source = r#"/// Initializes the system.
-func setup() {}
-"#;
-    let extractor = SwiftExtractor;
-    let result = extractor.extract_artifact("doc.swift", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    assert_eq!(fns.len(), 1);
-    assert!(
-        fns[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Initializes the system"),
-        "docstring: {:?}",
-        fns[0].docstring
     );
 }
 

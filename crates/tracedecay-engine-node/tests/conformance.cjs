@@ -1083,6 +1083,88 @@ test('Python imports survive call removal and rebind only to a current declarati
   assert.equal(changed.targetSymbol, undefined);
 });
 
+test('facts, selections and reach keep their property order and leave absent values out', async t => {
+  const engine = new CodeEngine('fixture.project', 'fixture.worktree');
+  t.after(() => engine.close());
+  await engine.index([
+    { path: 'a.ts', source: 'export function target() { return 1; }\nexport class Box { run() { return target(); } }\n' },
+    { path: 'b.ts', source: 'import "./a";\nimport { target as t, gone } from "./a";\nimport lost from "nowhere";\n' +
+      'export function caller(box: any) { t(); box.run(); absent(); }\n' },
+    { path: 'c.rs', source: 'fn plain() {}\n#[test]\nfn checks() { plain(); }\n' },
+  ]);
+  const json = value => JSON.stringify(value);
+  const keys = value => Object.keys(value).join(' ');
+  const facts = await engine.facts(true);
+  const symbol = name => facts.symbols.find(row => row.name === name);
+  const { id, identity, ...rest } = symbol('checks');
+  assert.match(id, /^symbol\.v1\.sha256:[0-9a-f]{64}$/);
+  assert.match(identity, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(keys(symbol('checks')).slice(0, 12), 'id identity ');
+  const shown = { name: 'checks', qualifiedName: 'c.rs::checks', kind: 'function', path: 'c.rs',
+    startLine: 3, endLine: 3, startByte: 14, endByte: 47, visibility: 'private', test: true, signature: 'fn checks()' };
+  assert.equal(json(rest), json(shown));
+  assert.equal(keys(facts), 'notRead files symbols relations imports unresolved');
+  assert.equal(keys(facts.files[0]), 'path digest language');
+  assert.equal(json(facts.relations.find(row => row.source === symbol('run').id)), json({ source: symbol('run').id,
+    target: symbol('target').id, kind: 'calls', authority: 'syntax_exact', startByte: 73, endByte: 79 }));
+  assert.equal(json(facts.unresolved.find(row => row.name === 'absent')), json({ source: symbol('caller').id,
+    name: 'absent', kind: 'calls', startByte: 134, endByte: 140 }));
+  const whole = { statementStart: 14, statementEnd: 54 };
+  assert.equal(json(facts.imports), json([
+    { path: 'b.ts', specifier: './a', moduleChecked: true, startByte: 0, targetPath: 'a.ts', statementStart: 0, statementEnd: 13 },
+    { path: 'b.ts', specifier: './a', moduleChecked: true, startByte: 23, targetPath: 'a.ts', targetSymbol: symbol('target').id,
+      importedName: 'target', ...whole },
+    { path: 'b.ts', specifier: './a', moduleChecked: true, startByte: 36, targetPath: 'a.ts', importedName: 'gone', ...whole },
+    { path: 'b.ts', specifier: 'nowhere', moduleChecked: true, startByte: 62, importedName: 'default',
+      statementStart: 55, statementEnd: 82 },
+  ]));
+  assert.equal(json((await engine.facts()).imports[1]),
+    json({ path: 'b.ts', specifier: './a', moduleChecked: false, startByte: 23, importedName: 'target' }));
+  for (const [name, property] of Object.entries(Object.getOwnPropertyDescriptors(facts.symbols[0]))) {
+    assert.deepEqual([property.writable, property.enumerable, property.configurable], [true, true, true], name);
+  }
+
+  const always = 'summary state symbols candidates nodes files relations unresolved unresolvedImports truncated unresolvedTruncated';
+  const select = (...args) => engine.selectProjectCodeV1(...args);
+  const status = await select('status', 1, 1);
+  assert.equal(keys(status), always);
+  assert.equal(keys(status.summary), 'nodes edges files pending indexedLanguages');
+  const callers = await select('callers', 50, 2, 'a.ts', 'run', { member: { exact: 'box.run', suffix: '_box.run' } });
+  assert.equal(keys(callers), always + ' memberCalls');
+  assert.equal(keys(callers.memberCalls), 'sources sameNameCount incompleteSources truncated');
+  assert.equal(json(callers.memberCalls.sources[0]), json(symbol('caller')));
+  // A selection never claims that a declaration is a test.
+  assert.equal(json((await select('symbols', 50, 1, 'c.rs', 'checks')).symbols), json([{ id, identity, ...shown, test: false }]));
+  const references = await select('references', 50, 1, 'a.ts', 'target');
+  assert.equal(json(references.relations.slice(2)), json([
+    { source: 'file:b.ts', target: symbol('target').id, kind: 'imports', authority: 'name_resolved', startByte: 23, endByte: 23, name: 'target' },
+    { source: 'file:a.ts', target: symbol('target').id, kind: 'contains', authority: 'file_membership', startByte: 0, endByte: 0 },
+  ]));
+  const affected = await select('affected', 50, 3, 'c.rs');
+  assert.equal(keys(affected), always + ' symbolGroups');
+  assert.equal(json(affected.symbolGroups), json([
+    { symbol: symbol('plain').id, callers: [id], tests: [id] }, { symbol: id, callers: [], tests: [] },
+  ]));
+  const path = await select('path', 50, 3, 'c.rs', 'checks', { to: { name: 'plain' } });
+  assert.equal(keys(path), always + ' pathSearch');
+  assert.equal(json(path.pathSearch), json({ found: true, visitedSymbols: 2, walkTruncated: false }));
+  assert.equal(json((await select('path', 50, 3, 'c.rs', 'checks', { to: { name: 'none' } })).pathSearch),
+    json({ found: false, visitedSymbols: 0, walkTruncated: false, unresolvedEndpoint: 'to' }));
+  assert.equal(json(await engine.reached('callers', 1, 2, 'c.rs', 'plain')), json([
+    { path: 'c.rs', name: 'plain', qualifiedName: 'c.rs::plain', kind: 'function', visibility: 'private', hop: 0 },
+    { path: 'c.rs', name: 'checks', qualifiedName: 'c.rs::checks', kind: 'function', visibility: 'private', hop: 1 },
+  ]));
+
+  // Answers own their values, so a new generation leaves them alone.
+  const before = json([facts, callers]);
+  await engine.index([{ path: 'z.ts', source: 'export const other = 1;' }]);
+  assert.equal(json([facts, callers]), before);
+
+  await engine.index([{ path: 'x.ts', source: 'x'.repeat(1024 * 1024 + 1) }]);
+  assert.equal(keys(await select('symbols', 1, 1, 'x.ts')), always);
+  assert.deepEqual(await engine.reached('callers', 1, 1, 'x.ts', 'target'), []);
+});
+
 test('native status returns the retained census without graph rows and rejects selectors', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   t.after(() => engine.close());

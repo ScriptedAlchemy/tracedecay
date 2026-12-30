@@ -36,43 +36,9 @@ priv fn basic_routine(s: ItemSink, source: [u8], lines: Vec<BasicLine>, routine:
     let last = lines[routine.end - 1].node
     let name = basic_routine_name(lines[routine.first].comment, properties)
     let signature = "GOSUB ${lines[routine.body].number}"
-    let doc = ""
-    for i in routine.first..routine.body {
-        if i > routine.first { doc.push("\n") }
-        doc.push(lines[i].comment)
-    }
-
-    let metrics = [0u32; 8]
-    metrics[ANALYSIS_SLOT] = COMPLEXITY_COMPLETE
-    let remaining = s.budget
-    for i in routine.body..routine.end {
-        if remaining == 0 { metrics[ANALYSIS_SLOT] = COMPLEXITY_EXHAUSTED; break }
-        remaining -= 1
-        if s.dialect == 41 {
-            let ok = item_walk(s, lines[i].node, [], { _site, kind =>
-                if remaining == 0 { metrics[ANALYSIS_SLOT] = COMPLEXITY_EXHAUSTED; return false }
-                remaining -= 1
-                match kind {
-                    "if_statement" => { metrics[0] += 1 },
-                    "for_statement" | "while_statement" => { metrics[1] += 1 },
-                    "return_statement" => { metrics[2] += 1 },
-                    _ => (),
-                }
-                true
-            })
-            if !ok && metrics[ANALYSIS_SLOT] != COMPLEXITY_EXHAUSTED { return false }
-        } else {
-            match lines[i].kind {
-                "if_statement" => { metrics[0] += 1 },
-                "for_statement" => { metrics[1] += 1 },
-                "return_statement" => { metrics[2] += 1 },
-                _ => (),
-            }
-        }
-    }
-    let flags = IT_END_BODY | IT_DOC | IT_SIGNATURE | IT_SCOPE
-    if ItemOutput.send(s.emit, s.context, IT_FUNCTION, flags, 0, [first, last],
-                       name, signature, doc, "", metrics) != 1 { return false }
+    let flags = IT_END_BODY | IT_SIGNATURE | IT_SCOPE
+    if ItemOutput.send(IT_FUNCTION, flags, 0, [first, last],
+                       name, signature, "", "", []) != 1 { return false }
     for i in routine.body..routine.end {
         if !basic_calls(s, source, lines[i].node) { return false }
     }

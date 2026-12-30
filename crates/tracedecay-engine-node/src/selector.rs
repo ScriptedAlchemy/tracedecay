@@ -11,21 +11,11 @@ use tracedecay_domain::{SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::Roster;
 use crate::declarations::{Anchor, Census, Declaration, QueryWindow, Store, SymbolLabel};
-use crate::facts::{File, Reference, Relation, Symbol};
-use crate::traversal::{Direction, Follow, Graph, Node, Walk};
 use crate::{Control, blood, native_error, production_error};
 
-pub(crate) const VISIT_LIMIT: usize = 2000;
+mod answer;
 
-unsafe extern "C" {
-    fn td_selection_reach(operation: u32, has_target: bool) -> u32;
-}
-
-mod dependencies;
-mod dispatch;
-mod execution;
-
-pub(crate) use execution::SelectionHost;
+pub use answer::Answer;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
@@ -65,98 +55,13 @@ pub(crate) struct Query {
     pub depth: u32,
 }
 
-#[napi(object, object_from_js = false)]
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct Summary {
     pub nodes: u32,
     pub edges: u32,
     pub files: u32,
     pub pending: u32,
     pub indexed_languages: Vec<String>,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Selection {
-    pub summary: Summary,
-    pub state: String,
-    // Declarations behind either identifier list below.
-    pub symbols: Vec<Symbol>,
-    pub candidates: Vec<String>,
-    // Admission order. A `file:` identifier names a file in `files`.
-    pub nodes: Vec<String>,
-    pub files: Vec<File>,
-    pub relations: Vec<Relation>,
-    pub unresolved: Vec<Reference>,
-    pub member_calls: Option<MemberCalls>,
-    pub symbol_groups: Option<Vec<SymbolGroup>>,
-    pub path_search: Option<PathSearch>,
-    pub unresolved_imports: bool,
-    pub truncated: bool,
-    /// Only `unresolved` left rows out.
-    pub unresolved_truncated: bool,
-}
-
-impl Selection {
-    /// The answer before any declaration is admitted. Only a census is
-    /// complete without one.
-    pub(crate) fn empty(summary: Summary, operation: Operation) -> Self {
-        let state = if operation == Operation::Status {
-            "not-required"
-        } else {
-            "unavailable"
-        };
-        Self {
-            summary,
-            state: state.to_owned(),
-            symbols: Vec::new(),
-            candidates: Vec::new(),
-            nodes: Vec::new(),
-            files: Vec::new(),
-            relations: Vec::new(),
-            unresolved: Vec::new(),
-            member_calls: None,
-            symbol_groups: None,
-            path_search: None,
-            unresolved_imports: false,
-            truncated: false,
-            unresolved_truncated: false,
-        }
-    }
-}
-
-#[napi(object, object_from_js = false)]
-pub struct SymbolGroup {
-    pub symbol: String,
-    pub callers: Vec<String>,
-    pub tests: Vec<String>,
-}
-
-#[napi(object, object_from_js = false)]
-#[derive(Default)]
-pub struct PathSearch {
-    pub found: bool,
-    pub visited_symbols: u32,
-    pub walk_truncated: bool,
-    pub unresolved_endpoint: Option<String>,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct MemberCalls {
-    pub sources: Vec<Symbol>,
-    pub same_name_count: u32,
-    pub incomplete_sources: Vec<String>,
-    pub truncated: bool,
-}
-
-/// A declaration that a walk arrives at, `hop` steps from where it started.
-#[napi(object, object_from_js = false)]
-pub struct Reached {
-    pub path: String,
-    pub name: String,
-    pub qualified_name: String,
-    pub kind: String,
-    pub visibility: String,
-    pub hop: u32,
 }
 
 pub(crate) struct GenerationIndex {
@@ -173,23 +78,14 @@ pub(crate) enum TestRoots {
 }
 
 impl TestRoots {
-    fn contains(bits: &[u64], id: usize) -> bool {
-        bits.get(id / 64)
-            .is_some_and(|word| word & (1 << (id % 64)) != 0)
-    }
-
     pub(crate) fn limited(&self) -> bool {
         matches!(self, Self::Limited(_))
     }
 
-    pub(crate) fn confirmed(&self, id: usize) -> bool {
-        matches!(self, Self::Current(bits) if Self::contains(bits, id))
-    }
-
-    pub(crate) fn potential(&self, id: usize) -> Option<bool> {
+    fn words(&self) -> &[u64] {
         match self {
-            Self::Limited(bits) => Some(Self::contains(bits, id)),
-            Self::Current(_) => None,
+            Self::Current(bits) => bits,
+            Self::Limited(bits) => bits,
         }
     }
 
@@ -271,20 +167,12 @@ impl GenerationIndex {
         ))
     }
 
-    fn selectable(&self, index: usize) -> Option<&Anchor> {
-        self.store.anchor(index)
-    }
-
     pub(crate) fn graph_inputs(&self) -> (&[u64], &[u8], &[Anchor]) {
         (
             self.store.pairs(),
             self.store.classes(),
             self.store.anchor_slots(),
         )
-    }
-
-    pub(crate) fn reference_slots(&self) -> &[u64] {
-        self.store.reference_slots()
     }
 
     pub(crate) fn ordinal(&self, id: &SymbolOccurrenceId) -> Option<usize> {
@@ -295,28 +183,12 @@ impl GenerationIndex {
             .ok()
     }
 
-    /// Files order first by the reader's locale rank, then by path.
-    pub(crate) fn place(&self, node: Node) -> Option<(u32, &str)> {
-        let file = match node {
-            Node::File(file) => file,
-            Node::Symbol(id) => self.store.anchor(id)?.file(),
-        };
-        Some((
-            self.store.rank(file),
-            &self.sealed.snapshot().files[file].logical_path,
-        ))
-    }
-
     pub(crate) fn declarations(&self) -> &[Declaration] {
         self.store.declarations()
     }
 
     pub(crate) fn labels(&self) -> &[SymbolLabel] {
         self.store.labels()
-    }
-
-    pub(crate) fn indexed_count(&self) -> u32 {
-        self.summary.files
     }
 
     pub(crate) fn admitted(&self, path: &str) -> bool {
@@ -327,10 +199,6 @@ impl GenerationIndex {
         self.store.admitted(file)
     }
 
-    pub(crate) fn file_of(&self, symbol: usize) -> Option<usize> {
-        Some(self.store.anchor(symbol)?.file())
-    }
-
     pub(crate) fn file(&self, path: &str) -> Option<usize> {
         self.sealed
             .snapshot()
@@ -339,67 +207,11 @@ impl GenerationIndex {
             .ok()
     }
 
-    // Accounting needs only ordinals inside the frontier. The public query
-    // also returns boundary declarations, independently of the display limit.
-    pub(crate) fn with_reached<T>(
-        &self,
-        query: &Query,
-        control: &Control,
-        accounting: bool,
-        consume: impl FnOnce(Walk<'_>) -> Result<T>,
-    ) -> Result<T> {
-        // SAFETY: only scalar values cross the ABI.
-        let plan = blood::checked(unsafe {
-            td_selection_reach(query.operation as u32, query.to.is_some())
-        })?;
-        if plan > 3 {
-            return Err(native_error("invalid Blood query outcome"));
-        }
-        let selector = query
-            .to
-            .as_ref()
-            .filter(|_| plan & 1 != 0)
-            .unwrap_or(&query.selector);
-        let follow = if plan & 2 != 0 {
-            Follow::Dependencies
-        } else {
-            Follow::Calls
-        };
-        let window = self.window(selector, query.ranges.is_some())?;
-        let graph = Graph::collect(self, Direction::Incoming, follow, None, control)?;
-        graph.with_rows(control, |rows| {
-            rows.with_walk(
-                &window,
-                query.ranges.as_deref().unwrap_or_default(),
-                query.depth,
-                accounting,
-                control,
-                consume,
-            )
-        })
-    }
-
-    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
-        self.with_reached(query, control, false, |walk| {
-            let mut rows = Vec::with_capacity(walk.visited().len());
-            for (node, hop) in walk.visited() {
-                control.checkpoint()?;
-                let Node::Symbol(id) = node else { continue };
-                let Some((path, _)) = self.location(id) else {
-                    continue;
-                };
-                let row = &self.sealed.symbols().symbols[id];
-                rows.push(Reached {
-                    path: path.to_owned(),
-                    name: row.simple_name.clone(),
-                    qualified_name: row.qualified_name.clone(),
-                    kind: row.kind.clone(),
-                    visibility: row.visibility.clone(),
-                    hop,
-                });
-            }
-            Ok(rows)
-        })
+    /// The source selector, then the end of a path.
+    fn windows<'a>(&self, query: &'a Query) -> Result<Vec<QueryWindow<'a>>> {
+        let source = self.window(&query.selector, query.ranges.is_some());
+        let target = query.to.as_ref().map(|to| self.window(to, false));
+        std::iter::once(source).chain(target).collect()
     }
 
     fn window<'a>(&self, selector: &'a Selector, restricted: bool) -> Result<QueryWindow<'a>> {
@@ -419,5 +231,68 @@ impl GenerationIndex {
             selector.name.as_deref(),
             restricted,
         ))
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct SelectorShape {
+    has_path: bool,
+    has_name: bool,
+    has_line: bool,
+    name_units: usize,
+    line: u32,
+}
+
+impl From<&Selector> for SelectorShape {
+    fn from(selector: &Selector) -> Self {
+        Self {
+            has_path: selector.path.is_some(),
+            has_name: selector.name.is_some(),
+            has_line: selector.line.is_some(),
+            name_units: selector
+                .name
+                .as_ref()
+                .map_or(0, |s| s.encode_utf16().count()),
+            line: selector.line.unwrap_or_default(),
+        }
+    }
+}
+
+#[repr(C)]
+struct QueryShape {
+    source: SelectorShape,
+    target: SelectorShape,
+    operation: u32,
+    limit: u32,
+    depth: u32,
+    has_target: bool,
+    has_ranges: bool,
+    has_member: bool,
+}
+
+unsafe extern "C" {
+    fn td_valid_query(shape: &QueryShape, ranges: *const LineRange, count: usize) -> bool;
+}
+
+impl Query {
+    pub(crate) fn valid(&self) -> Result<bool> {
+        let ranges = self.ranges.as_deref().unwrap_or_default();
+        let shape = QueryShape {
+            source: (&self.selector).into(),
+            target: self
+                .to
+                .as_ref()
+                .map(SelectorShape::from)
+                .unwrap_or_default(),
+            operation: self.operation as u32,
+            limit: u32::try_from(self.limit).map_err(native_error)?,
+            depth: self.depth,
+            has_target: self.to.is_some(),
+            has_ranges: self.ranges.is_some(),
+            has_member: self.member.is_some(),
+        };
+        // SAFETY: the read-only shape and ranges are borrowed only during validation.
+        blood::checked(unsafe { td_valid_query(&shape, ranges.as_ptr(), ranges.len()) })
     }
 }

@@ -9,7 +9,6 @@ members = [
 exclude = [
     ".worktrees",
     ".codex-worktrees",
-    "patches/tokensave-medium-treesitters",
 ]
 resolver = "3"
 
@@ -22,7 +21,6 @@ version = "1.0.0-beta.161"
 
 [workspace.dependencies]
 schemars = "1.2.1"
-criterion = "0.8"
 hex = "0.4"
 libc = "0.2"
 serde = "1"
@@ -33,7 +31,6 @@ tempfile = "3"
 thiserror = "2"
 toml = "1"
 tree-sitter = "0.27.3"
-tree-sitter-rust = "0.24"
 windows-sys = "0.61"
 
 [profile.bench]
@@ -103,18 +100,3 @@ opt-level = 2
 # Sealing hashes multi-megabyte sources; unoptimized hashing dominates the suites.
 [profile.perf.package.sha2]
 opt-level = 3
-
-# The upstream Rust grammar rejects `#[cfg(...)]` attributes on
-# struct-destructuring fields. Our fork carries tree-sitter/tree-sitter-rust#301
-# on top of upstream master (branch `tracedecay/struct-pattern-attrs-v2`), and
-# every `tree-sitter-rust` consumer in the graph resolves to it until upstream
-# merges #301 and releases it.
-[patch.crates-io]
-tree-sitter-rust = { git = "https://github.com/ScriptedAlchemy/tree-sitter-rust", rev = "d737577441bf238d18be428ee6207779a55140aa" }
-# Kotlin uses arborium-kotlin across all tiers; the medium bundle must not
-# link tree-sitter-kotlin-sg's duplicate parse table.
-tokensave-medium-treesitters = { path = "patches/tokensave-medium-treesitters" }
-# tree-sitter-perl 1.1.2 lists `tree-sitter` ^0.26 as a normal dependency;
-# upstream master moves it to dev-dependencies with grammar sources identical
-# to 1.1.2. Unpublished, so pin that commit until a release ships it.
-tree-sitter-perl = { git = "https://github.com/ganezdragon/tree-sitter-perl", rev = "5b97493ce70686e22ec8b9ea261437147e342b49" }

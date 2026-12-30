@@ -1,0 +1,189 @@
+namespace engine
+
+// The sealed records whose text still lives in Rust. One call lends one batch
+// of rows. Every span stays readable until the query returns, because the
+// query borrows the generation. A zero address is an absent text.
+@repr(C) @derive(Copy)
+pub struct SealedRecords {
+    context: u64
+    files: u64
+    symbols: u64
+    relations: u64
+    references: u64
+    imports: u64
+    control: u64
+    check: u64
+}
+
+@repr(C) @derive(Copy)
+pub struct FileRecord {
+    path: ReportText
+    digest: ReportText
+    language: ReportText
+}
+
+// The label table already holds the names, the kind and the first line.
+@repr(C) @derive(Copy)
+pub struct SymbolRecord {
+    occurrence: ReportText
+    identity: ReportText
+    signature: ReportText
+    visibility: ReportText
+    lines: u32
+}
+
+// Kinds are RELATION_* bits.
+@repr(C) @derive(Copy)
+pub struct RelationRecord {
+    kind: u64
+    start: u64
+    end: u64
+    authority: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct ReferenceRecord {
+    name: ReportText
+    kind: u64
+    start: u64
+    end: u64
+}
+
+// File and symbol slots are one-based. Zero is no file or no symbol. The host
+// lends the enclosing statement and the language of a checked import only.
+@repr(C) @derive(Copy)
+pub struct ImportRecord {
+    specifier: ReportText
+    name: ReportText
+    language: ReportText
+    target_path: ReportText
+    target: ReportText
+    file: u64
+    target_file: u64
+    symbol: u64
+    start: u64
+    end: u64
+    statement_start: u64
+    statement_end: u64
+    statement: bool
+    side_effect: bool
+    checked: bool
+    public_binding: bool
+    type_only: bool
+}
+
+extern service RecordCalls {
+    @indirect priv fn files(callback: u64, context: u64, ordinals: [u64], mut rows: [FileRecord]) -> u32;
+    @indirect priv fn symbols(callback: u64, context: u64, ordinals: [u64], mut rows: [SymbolRecord]) -> u32;
+    @indirect priv fn relations(callback: u64, context: u64, ordinals: [u64], mut rows: [RelationRecord]) -> u32;
+    @indirect priv fn references(callback: u64, context: u64, ordinals: [u64], mut rows: [ReferenceRecord]) -> u32;
+    @indirect priv fn imports(callback: u64, context: u64, ordinals: [u64], mut rows: [ImportRecord]) -> u32;
+    @indirect priv fn check(callback: u64, control: u64) -> u32;
+}
+
+// The tables of one sealed generation, borrowed for one query.
+priv struct SealedView {
+    files: [FileEntry]
+    declarations: [Declaration]
+    labels: [SymbolLabel]
+    anchors: [Anchor]
+    pairs: [u64]
+    classes: [u8]
+    slots: [u64]
+    tests: [u64]
+    limited: bool
+    imports: u64
+    records: SealedRecords
+}
+
+priv const RECORD_PAGE: u64 = 256
+
+priv fn alive(records: SealedRecords) -> u32 needs { RecordCalls } {
+    RecordCalls.check(records.check, records.control)
+}
+
+priv fn keep_alive(records: SealedRecords) needs { RecordCalls } fails { Stop } {
+    if alive(records) == 0 { fail .Refused }
+}
+
+priv fn lend_files(records: SealedRecords, ordinals: [u64]) -> Vec<FileRecord>
+needs { RecordCalls } fails { Stop } {
+    let none = absent_text()
+    let rows = Vec.filled(ordinals.len(), FileRecord { path: none, digest: none, language: none })
+    if ordinals.len() != 0 && RecordCalls.files(records.files, records.context, ordinals, mut rows) != 1 {
+        fail .Refused
+    }
+    rows
+}
+
+priv fn lend_symbols(records: SealedRecords, ordinals: [u64]) -> Vec<SymbolRecord>
+needs { RecordCalls } fails { Stop } {
+    let none = absent_text()
+    let rows = Vec.filled(ordinals.len(), SymbolRecord {
+        occurrence: none, identity: none, signature: none, visibility: none, lines: 0
+    })
+    if ordinals.len() != 0 && RecordCalls.symbols(records.symbols, records.context, ordinals, mut rows) != 1 {
+        fail .Refused
+    }
+    rows
+}
+
+priv fn lend_relations(records: SealedRecords, ordinals: [u64]) -> Vec<RelationRecord>
+needs { RecordCalls } fails { Stop } {
+    let rows = Vec.filled(ordinals.len(), RelationRecord { kind: 0, start: 0, end: 0, authority: 0 })
+    if ordinals.len() != 0 && RecordCalls.relations(records.relations, records.context, ordinals, mut rows) != 1 {
+        fail .Refused
+    }
+    rows
+}
+
+// Ordinals must ascend. The host skips forward through its rows.
+priv fn lend_references(records: SealedRecords, ordinals: [u64]) -> Vec<ReferenceRecord>
+needs { RecordCalls } fails { Stop } {
+    let rows = Vec.filled(ordinals.len(), ReferenceRecord { name: absent_text(), kind: 0, start: 0, end: 0 })
+    if ordinals.len() != 0 && RecordCalls.references(records.references, records.context, ordinals, mut rows) != 1 {
+        fail .Refused
+    }
+    rows
+}
+
+priv fn try_references(records: SealedRecords, ordinals: [u64]) -> Option<Vec<ReferenceRecord>>
+needs { RecordCalls } {
+    let rows = lend_references(records, ordinals) catch { Stop.Refused => return .None }
+    .Some(move rows)
+}
+
+// The host resolves targets in sealed order, so a query reads every import
+// once, from the first.
+priv fn lend_imports(records: SealedRecords, ordinals: [u64]) -> Vec<ImportRecord>
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let none = absent_text()
+    let rows = Vec.filled(ordinals.len(), ImportRecord {
+        specifier: none, name: none, language: none, target_path: none, target: none,
+        file: 0, target_file: 0, symbol: 0, start: 0, end: 0, statement_start: 0, statement_end: 0,
+        statement: false, side_effect: false, checked: false, public_binding: false, type_only: false,
+    })
+    if ordinals.len() != 0 && RecordCalls.imports(records.imports, records.context, ordinals, mut rows) != 1 {
+        fail .Refused
+    }
+    for row in mut rows { settle_statement(mut row) }
+    rows
+}
+
+priv fn ordinal_range(start: u64, end: u64) -> Vec<u64> {
+    let ordinals = Vec.with_capacity<u64>(end - start)
+    for i in start..end { ordinals.push(i) }
+    ordinals
+}
+
+// UTF-16 units of a UTF-8 text.
+priv fn text_units(text: ReportText) -> u64 needs { std.Unsafe } {
+    if text.length == 0 { return 0 }
+    let bytes = std.ffi.Ptr.from_raw<u8>(text.address)
+    let units = 0u64
+    for i in 0..text.length {
+        let byte = bytes.read_at(i)
+        if byte & 0xc0 != 0x80 { units += if byte >= 0xf0 { 2u64 } else { 1u64 } }
+    }
+    units
+}

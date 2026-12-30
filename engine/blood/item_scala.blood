@@ -1,21 +1,5 @@
 namespace engine
 
-priv fn scala_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
-    let prev = item_prev_named(node)
-    while prev.id != 0 {
-        match complexity_child_kind(prev) {
-            "block_comment" => {
-                let text = cpp_text(source, prev)
-                if text.starts_with("/**") { return .Some(item_clean_doc(text)) }
-            },
-            "comment" => (),
-            _ => break,
-        }
-        prev = item_prev_named(prev)
-    }
-    .None
-}
-
 priv fn scala_signature(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     let start = cpp_start(node)
     let end = cpp_end(node)
@@ -346,7 +330,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn scala_declaration(s: ItemSink, source: [u8], node: TSNode, children: Vec<TSNode>,
-                          kind: u32, measured: bool) -> bool
+                          kind: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let field = kind == IT_VAL_FIELD || kind == IT_VAR_FIELD
     let ident = cpp_field(node, "name")
@@ -355,14 +339,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     let signature = if field { item_first_line(source, node) }
                     else if kind == IT_ALIAS { item_trim(cpp_text(source, node)) }
                     else { scala_signature(source, node) }
-    let doc = scala_doc(source, node)
     let flags = IT_SIGNATURE | scala_visibility(s, source, children)
-    if doc.is_some() { flags |= IT_DOC }
-    let emitted = if measured {
-        item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 9)
-    } else {
-        item_emit(s, node, kind, flags, name, signature, doc ?? "")
-    }
+    let emitted = item_emit(s, node, kind, flags, name, signature, "")
     emitted && (kind == IT_ALIAS || scala_annotations(s, source, children))
 }
 
@@ -415,7 +393,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         _ => if scala_case(source, children) { IT_CASE_CLASS }
              else if scope != .File { IT_INNER_CLASS } else { IT_CLASS },
     }
-    if !scala_declaration(s, source, node, children, kind, false) { return false }
+    if !scala_declaration(s, source, node, children, kind) { return false }
     if kind != IT_ENUM && !scala_extends(s, source, node) { return false }
     if kind != IT_SCALA_OBJECT && !scala_generics(s, source, node, children) { return false }
     if tag == "class_definition" && !scala_fields(s, source, node) { return false }
@@ -441,19 +419,19 @@ needs { SyntaxWalkTree, ItemOutput } {
         "simple_enum_case" | "full_enum_case" if cases => scala_variant(s, source, node),
         "function_definition" => {
             let kind = if scope == .File { IT_FUNCTION } else { IT_METHOD }
-            scala_declaration(s, source, node, item_children(s, node), kind, true) &&
+            scala_declaration(s, source, node, item_children(s, node), kind) &&
                 scala_calls(s, source, node, cpp_field(node, "body"), members)
         },
         "function_declaration" => {
             let kind = if scope == .Trait { IT_ABSTRACT_METHOD } else { IT_METHOD }
-            scala_declaration(s, source, node, item_children(s, node), kind, false)
+            scala_declaration(s, source, node, item_children(s, node), kind)
         },
         "val_definition" | "val_declaration" | "var_definition" | "var_declaration" => {
             let kind = if tag.starts_with("val_") { IT_VAL_FIELD } else { IT_VAR_FIELD }
-            scala_declaration(s, source, node, item_children(s, node), kind, false) &&
+            scala_declaration(s, source, node, item_children(s, node), kind) &&
                 scala_calls(s, source, node, cpp_field(node, "value"), members)
         },
-        "type_definition" => scala_declaration(s, source, node, item_children(s, node), IT_ALIAS, false),
+        "type_definition" => scala_declaration(s, source, node, item_children(s, node), IT_ALIAS),
         _ => scala_children(s, source, node, scope, cases && tag == "enum_case_definitions",
                             mut members, mut pending),
     }

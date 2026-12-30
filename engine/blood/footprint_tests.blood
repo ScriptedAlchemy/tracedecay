@@ -11,14 +11,6 @@ test "owned blocks extend the running total and saturate" {
     assert owned_bytes(0, [OwnedBlock { count: max, stride: 2 }, OwnedBlock { count: 1, stride: 1 }]) == max
 }
 
-test "a tree charges its first leaf, splits and internal nodes" {
-    assert tree_bytes(0, 24) == 0
-    assert tree_bytes(1, 24) == 280 && tree_bytes(5, 24) == 280
-    assert tree_bytes(6, 24) == 560
-    assert tree_bytes(16, 24) == 1216
-    assert tree_bytes(std.u64.MAX, 24) == std.u64.MAX
-}
-
 test "a table charges padded entries, control bytes and one trailing group" {
     assert table_bytes(0, map_entry(32, 16)) == 0
     assert table_bytes(3, map_entry(32, 16)) == 148 && table_bytes(3, map_entry(32, 8)) == 140
@@ -37,32 +29,4 @@ test "capacity classes follow entry size and refuse impossible layouts" {
     assert table_capacity(8, entry) == 14 && table_capacity(14, entry) == 14
     assert table_capacity(15, entry) == 28 && table_capacity(29, entry) == 56
     assert table_capacity(LOOKUP_LIMIT, entry) == 0 && table_capacity(std.u64.MAX, entry) == 0
-}
-
-test "a grown table holds its entries at every bucket boundary" {
-    let entry = map_entry(32, 16)
-    assert grown_table_bytes(0, entry) == 0 && grown_table_bytes(3, entry) == 148
-    assert grown_table_bytes(4, entry) == 280 && grown_table_bytes(7, entry) == 280
-    assert grown_table_bytes(8, entry) == 544 && grown_table_bytes(14, entry) == 544
-    assert grown_table_bytes(std.u64.MAX, entry) == std.u64.MAX
-}
-
-priv fn capability_layout() -> CapabilityLayout {
-    CapabilityLayout { lookup: map_entry(32, 16), descriptor: 200, identifiers: 48, string: 24, emitted: 10, manifest: 9 }
-}
-
-test "capability workspace charges the clone, rosters and emission once each" {
-    assert capability_workspace(0, capability_layout(), { _, mut row => row.len() == 0 }) == 259
-    let bytes = capability_workspace(1, capability_layout(), { _, mut row =>
-        row[0] = LanguageFootprint { language: 4, revision: 3, pins: 2, aliases: 1, alias_bytes: 5,
-            extensions: 0, extension_bytes: 0, roots: 1, root_bytes: 6 }
-        true
-    })
-    // 259 fixed, 150 for the language, two rosters of 576, and two
-    // descriptors with one pair of handles.
-    assert bytes == 259 + 150 + 2 * 576 + 416
-}
-
-test "a refused language leaves the workspace unaffordable" {
-    assert capability_workspace(2, capability_layout(), { index, mut row => index == 0 && row.len() == 1 }) == std.u64.MAX
 }

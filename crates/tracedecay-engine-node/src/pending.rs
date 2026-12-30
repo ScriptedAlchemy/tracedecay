@@ -8,7 +8,7 @@ use napi::{Error, Result, Status, sys};
 
 use crate::blood::Job;
 
-type Operation<T, J> = Box<dyn FnOnce(&mut J) -> Result<T> + Send + 'static>;
+type Operation<T> = Box<dyn FnOnce(&mut Job) -> Result<T> + Send + 'static>;
 type RunCallback = unsafe extern "C" fn(*mut c_void);
 type ConvertCallback =
     unsafe extern "C" fn(sys::napi_env, *mut c_void, *mut sys::napi_value) -> u32;
@@ -25,24 +25,24 @@ unsafe extern "C" {
     ) -> u32;
 }
 
-struct Request<T, J> {
-    job: J,
-    operation: Option<Operation<T, J>>,
+struct Request<T> {
+    job: Job,
+    operation: Option<Operation<T>>,
     result: Option<Result<T>>,
 }
 
 /// A promise whose worker closure and result remain owned by its queue request.
-pub struct Pending<T, J = Job> {
-    request: Box<Request<T, J>>,
+pub struct Pending<T> {
+    request: Box<Request<T>>,
 }
 
-impl<T: ToNapiValue + Send + 'static, J: Send + 'static> Pending<T, J> {
+impl<T: ToNapiValue + Send + 'static> Pending<T> {
     pub(super) fn new(
-        job: J,
-        operation: impl FnOnce(&mut J) -> Result<T> + Send + 'static,
+        job: Job,
+        operation: impl FnOnce(&mut Job) -> Result<T> + Send + 'static,
     ) -> Self {
         fn require_send<U: Send>() {}
-        require_send::<Request<T, J>>();
+        require_send::<Request<T>>();
         Self {
             request: Box::new(Request {
                 job,
@@ -64,13 +64,13 @@ unsafe fn reject(env: sys::napi_env, error: Error, output: *mut sys::napi_value)
     }
 }
 
-unsafe extern "C" fn run<T, J>(request: *mut c_void) {
+unsafe extern "C" fn run<T>(request: *mut c_void) {
     if request.is_null() {
         return;
     }
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the queue keeps this request live for the worker callback.
-        let request = unsafe { &mut *request.cast::<Request<T, J>>() };
+        let request = unsafe { &mut *request.cast::<Request<T>>() };
         let Some(operation) = request.operation.take() else {
             return;
         };
@@ -79,7 +79,7 @@ unsafe extern "C" fn run<T, J>(request: *mut c_void) {
     if let Err(payload) = outcome {
         std::mem::forget(payload);
         // SAFETY: the request remains live until the JS-thread release callback.
-        let request = unsafe { &mut *request.cast::<Request<T, J>>() };
+        let request = unsafe { &mut *request.cast::<Request<T>>() };
         request.result.get_or_insert_with(|| {
             Err(Error::new(
                 Status::GenericFailure,
@@ -89,7 +89,7 @@ unsafe extern "C" fn run<T, J>(request: *mut c_void) {
     }
 }
 
-unsafe extern "C" fn convert<T: ToNapiValue, J>(
+unsafe extern "C" fn convert<T: ToNapiValue>(
     env: sys::napi_env,
     request: *mut c_void,
     output: *mut sys::napi_value,
@@ -101,7 +101,7 @@ unsafe extern "C" fn convert<T: ToNapiValue, J>(
     unsafe { *output = std::ptr::null_mut() };
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: conversion runs on the JS thread before request release.
-        let request = unsafe { &mut *request.cast::<Request<T, J>>() };
+        let request = unsafe { &mut *request.cast::<Request<T>>() };
         let Some(result) = request.result.take() else {
             return 0;
         };
@@ -127,20 +127,20 @@ unsafe extern "C" fn convert<T: ToNapiValue, J>(
     }
 }
 
-unsafe extern "C" fn release<T, J>(request: *mut c_void) {
+unsafe extern "C" fn release<T>(request: *mut c_void) {
     if request.is_null() {
         return;
     }
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the queue transfers ownership of this request exactly once.
-        unsafe { drop(Box::from_raw(request.cast::<Request<T, J>>())) };
+        unsafe { drop(Box::from_raw(request.cast::<Request<T>>())) };
     }));
     if let Err(payload) = outcome {
         std::mem::forget(payload);
     }
 }
 
-impl<T: ToNapiValue + Send + 'static, J: Send + 'static> ToNapiValue for Pending<T, J> {
+impl<T: ToNapiValue + Send + 'static> ToNapiValue for Pending<T> {
     unsafe fn to_napi_value(env: sys::napi_env, pending: Self) -> Result<sys::napi_value> {
         let request = Box::into_raw(pending.request);
         let mut promise = std::ptr::null_mut();
@@ -151,9 +151,9 @@ impl<T: ToNapiValue + Send + 'static, J: Send + 'static> ToNapiValue for Pending
             td_node_queue(
                 env,
                 request.cast(),
-                run::<T, J>,
-                convert::<T, J>,
-                release::<T, J>,
+                run::<T>,
+                convert::<T>,
+                release::<T>,
                 &mut promise,
             )
         };

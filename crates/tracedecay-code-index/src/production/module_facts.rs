@@ -1,15 +1,17 @@
+use std::sync::Arc;
+
 use tracedecay_domain::RelationEdgeKindV1;
 
 use super::binding_facts::{BindingFact, Charge, checkpoint_at, pack_import, push_fact};
-use super::resolution_view::{ResolutionFileFactsV1, ResolutionFileV1};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error};
+use crate::chunks::IndexedFileV1;
 
-pub(super) fn needs_import_answers(file: &dyn ResolutionFileFactsV1, dependencies: bool) -> bool {
-    dependencies || (file.language() == "go" && !file.go_method_sets().is_empty())
+pub(super) fn needs_import_answers(file: &IndexedFileV1, dependencies: bool) -> bool {
+    dependencies || (file.language.as_str() == "go" && !file.go_method_sets.is_empty())
 }
 
-pub(super) fn pack_module_facts<T: ResolutionFileV1>(
-    files: &[T],
+pub(super) fn pack_module_facts(
+    files: &[Arc<IndexedFileV1>],
     dependencies: bool,
     words: &mut Vec<u8>,
     facts: &mut Vec<BindingFact>,
@@ -21,7 +23,7 @@ pub(super) fn pack_module_facts<T: ResolutionFileV1>(
     };
     for (index, file) in files.iter().enumerate() {
         checkpoint_at(index, control)?;
-        let language = file.language();
+        let language = file.language.as_str();
         let code = match language {
             "python" => 1,
             "go" if !dependencies => 2,
@@ -29,16 +31,11 @@ pub(super) fn pack_module_facts<T: ResolutionFileV1>(
             "ruby" if !dependencies => 4,
             _ => continue,
         };
-        let rows = file.binding()?;
-        push(
-            0,
-            [file.logical_path(), "", "", ""],
-            [index as u64, code, 0],
-        )?;
+        push(0, [&file.logical_path, "", "", ""], [index as u64, code, 0])?;
         // Only Ruby needs caller identities to recover lexical nesting.
         let ruby = language == "ruby";
-        let arities = rows.callable_arities();
-        for symbol in rows.symbols() {
+        let arities = &file.callable_arities;
+        for symbol in &file.symbols {
             let arity = arities
                 .binary_search_by(|row| row.occurrence.cmp(&symbol.occurrence))
                 .ok()
@@ -58,14 +55,14 @@ pub(super) fn pack_module_facts<T: ResolutionFileV1>(
                 ],
             )?;
         }
-        let emit = needs_import_answers(rows, dependencies);
-        for binding in rows.imports() {
+        let emit = needs_import_answers(file, dependencies);
+        for binding in &file.imports {
             pack_import(binding, emit, &mut push)?;
         }
         if dependencies {
             continue;
         }
-        for reference in rows.unresolved_references() {
+        for reference in &file.unresolved_references {
             push(
                 3,
                 [

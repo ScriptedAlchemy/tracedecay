@@ -1,0 +1,46 @@
+namespace engine
+
+// The pinned Rust grammar reports a Rust 2024 safe modifier as an ERROR.
+// After visibility it belongs to the item. Otherwise it precedes the item
+// in the declaration list. Only unsafe extern blocks admit this modifier.
+priv fn rust_safe_modifier(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    let next = cpp_next(node)
+    while recovery_kind(next, "line_comment") || recovery_kind(next, "block_comment") {
+        next = cpp_next(next)
+    }
+    let owner = cpp_parent(node)
+    if recovery_kind(owner, "declaration_list") {
+        if !recovery_kind(next, "function_signature_item") && !recovery_kind(next, "static_item") {
+            return false
+        }
+        next = cpp_child(next, 0)
+    } else {
+        if !recovery_kind(owner, "function_signature_item") && !recovery_kind(owner, "static_item") {
+            return false
+        }
+        owner = cpp_parent(owner)
+        if !recovery_kind(owner, "declaration_list") { return false }
+    }
+    if !recovery_kind(next, "fn") && !recovery_kind(next, "static") { return false }
+    let block = cpp_parent(owner)
+    recovery_kind(block, "foreign_mod_item") && recovery_kind(cpp_child(block, 0), "unsafe")
+}
+
+priv fn repair_rust(cursor: u64, source: [u8], mut output: [u8]) -> u32
+needs { SyntaxWalkTree } {
+    let status = 1u32
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        if node.id == 0 { return 0 }
+        if cpp_error(node) {
+            if cpp_text(source, node) != "safe" || !rust_safe_modifier(node) { return 1 }
+            grammar_blank(mut output, cpp_start(node), cpp_end(node))
+            status = 2
+        } else if cpp_damaged(node) && SyntaxWalkTree.first_child(cursor) {
+            continue
+        }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return status }
+        }
+    }
+}

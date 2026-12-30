@@ -1,15 +1,10 @@
 //! Every extractor walks syntax recursively. Generated code can nest deeper
 //! than any stack, so a file has to lose its deepest part, not the process.
 
-use tracedecay_code_extraction::LanguageRegistry;
 use tracedecay_code_extraction::depth::{EXTRACTION_STACK_BYTES, MAX_TREE_DEPTH};
-use tracedecay_code_extraction::incremental::{
-    ParseCompleteness, ParseDocumentIdentity, ParseError, ParseLimits, ParsePartialReason,
-    RetainedParseDocument,
-};
+use tracedecay_code_extraction::incremental::{ParseError, ParsePartialReason, parse_and_extract};
 use tracedecay_code_extraction::syntax::{SyntaxFailure, read_syntax};
-use tracedecay_domain::RepositoryDirtyStateV1;
-use tracedecay_domain::test_fixtures::id;
+use tracedecay_code_extraction::{LanguageRegistry, RustExtractor};
 
 const LEVELS: usize = 6_000;
 
@@ -27,17 +22,10 @@ fn on_a_quarter_of_a_worker_stack<T: Send + 'static>(
         .expect("no extractor overflows its stack")
 }
 
-fn identity(path: &str) -> ParseDocumentIdentity {
-    ParseDocumentIdentity::Repository {
-        project_id: id("project.deep"),
-        repository_id: id("repository.deep"),
-        worktree_id: None,
-        reference: None,
-        commit: None,
-        tree: None,
-        dirty: RepositoryDirtyStateV1::Clean,
-        logical_path: path.to_owned(),
-    }
+fn incomplete(source: &str) -> Vec<ParsePartialReason> {
+    parse_and_extract(&RustExtractor, "rust", "src/deep.rs", source, &|| true)
+        .expect("parse")
+        .incomplete
 }
 
 /// Source around one deep expression, with a declaration after it.
@@ -174,43 +162,14 @@ fn a_long_scala_line_after_an_outdent_keeps_its_siblings() {
 }
 
 #[test]
-fn a_retained_parse_says_what_was_nested_too_deeply_and_recovers_when_it_is_gone() {
-    on_a_quarter_of_a_worker_stack("retained", || {
-        let deep = format!(
-            "fn deep() {{ let a = {}; }}\nfn after() {{}}\n",
-            parenthesized(LEVELS)
+fn a_parse_says_what_was_nested_too_deeply() {
+    on_a_quarter_of_a_worker_stack("cut", || {
+        let source = |inner: &str| format!("fn deep() {{ let a = {inner}; }}\nfn after() {{}}\n");
+        assert_eq!(
+            incomplete(&source(&parenthesized(LEVELS))),
+            [ParsePartialReason::NestedTooDeeply]
         );
-        let open = |source: &str| {
-            RetainedParseDocument::open(
-                identity("src/deep.rs"),
-                "rust",
-                source,
-                ParseLimits::default(),
-            )
-            .expect("parse")
-        };
-        let partial = ParseCompleteness::Partial {
-            reasons: vec![ParsePartialReason::NestedTooDeeply],
-        };
-        let (mut document, report) = open(&deep);
-        assert_eq!(report.completeness, partial);
-        let unchanged = document
-            .reparse(identity("src/deep.rs"), deep.clone())
-            .expect("noop");
-        assert_eq!(unchanged.completeness, partial);
-        // The next edit starts again from the author's bytes.
-        let shallow = "fn deep() { let a = (1 + 1); }\nfn after() {}\n";
-        let report = document
-            .reparse(identity("src/deep.rs"), shallow)
-            .expect("edit");
-        assert_eq!(report.completeness, ParseCompleteness::Complete);
-        // An ordinary file that grows too deep is cut as well.
-        let (mut document, report) = open(shallow);
-        assert_eq!(report.completeness, ParseCompleteness::Complete);
-        let report = document
-            .reparse(identity("src/deep.rs"), deep)
-            .expect("deep edit");
-        assert_eq!(report.completeness, partial);
+        assert!(incomplete(&source("(1 + 1)")).is_empty());
     });
 }
 
@@ -404,39 +363,19 @@ fn a_leaf_at_the_depth_limit_is_kept_but_its_parent_would_be_cut() {
     // The integer is four edges below the root before adding parentheses:
     // source_file → function_item → block → let_declaration → integer_literal.
     let at_limit = MAX_TREE_DEPTH - 4;
-    let completeness = |levels| {
-        let source = format!(
+    let nested = |levels| {
+        incomplete(&format!(
             "fn deep() {{ let a = {}1{}; }}\n",
             "(".repeat(levels),
             ")".repeat(levels)
-        );
-        let (_, report) = RetainedParseDocument::open(
-            identity("src/deep.rs"),
-            "rust",
-            source,
-            ParseLimits::default(),
-        )
-        .expect("parse");
-        report.completeness
+        ))
     };
-    assert_eq!(completeness(at_limit), ParseCompleteness::Complete);
-    assert_eq!(
-        completeness(at_limit + 1),
-        ParseCompleteness::Partial {
-            reasons: vec![ParsePartialReason::NestedTooDeeply],
-        }
-    );
+    assert!(nested(at_limit).is_empty());
+    assert_eq!(nested(at_limit + 1), [ParsePartialReason::NestedTooDeeply]);
 }
 
 #[test]
 fn an_ordinary_depth_is_left_alone() {
     let source = format!("fn deep() {{ let a = {}; }}\n", parenthesized(400));
-    let parsed = RetainedParseDocument::open(
-        identity("src/deep.rs"),
-        "rust",
-        source,
-        ParseLimits::default(),
-    )
-    .expect("parse");
-    assert_eq!(parsed.1.completeness, ParseCompleteness::Complete);
+    assert!(incomplete(&source).is_empty());
 }

@@ -19,7 +19,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let sites = Vec.new<TSNode>()
     sites.push(list)
     if structs.lookup_str(name) is .Some(declaration) { sites.push(declaration) }
-    ItemOutput.send(s.emit, s.context, IT_RECEIVES, 0, 0, sites, name, "", "", "", []) == 1 &&
+    ItemOutput.send(IT_RECEIVES, 0, 0, sites, name, "", "", "", []) == 1 &&
         go_signature(s, source, node, name, type_params)
 }
 
@@ -64,11 +64,11 @@ needs { SyntaxWalkTree, ItemOutput } {
             let kind = if method { IT_STRUCT_METHOD } else { IT_FUNCTION }
             let identifier = if method { "field_identifier" } else { "identifier" }
             let name = item_name(source, item_find_child(s, node, [identifier]))
-            let flags = IT_COMMENT | IT_SIGNATURE | go_visibility(name, properties)
+            let flags = IT_SIGNATURE | go_visibility(name, properties)
             let start = cpp_start(node)
             let stop = std.bytes.find_byte(source, start, cpp_end(node), '{')
             let signature = item_trim_bytes(source[start..stop])
-            if !item_measured(s, source, node, kind, flags, name, signature, "", node, 3) {
+            if !item_emit(s, node, kind, flags, name, signature, "") {
                 return false
             }
             if method {

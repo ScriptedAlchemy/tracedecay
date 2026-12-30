@@ -1,71 +1,163 @@
 namespace engine
 
-priv struct CompiledLanguage {
+priv struct ParserLanguage {
+    name: str
     id: str
-    aliases: Vec<str>
-    extensions: Vec<str>
-    roots: Vec<str>
+    dialect: u32
     grammar: u32
     extractor: u32
     members: bool
+    roots: Vec<str>
+    extensions: Vec<std.ffi.CStr>
 }
 
-priv fn language_roots(id: str) -> Vec<str> {
-    match id {
-        "rust" => ["Cargo.toml"],
-        "go" => ["go.mod"],
-        "java" => ["build.gradle", "pom.xml"],
-        "scala" => ["build.sbt"],
-        "kotlin" => ["build.gradle.kts", "settings.gradle.kts"],
-        "typescript" => ["package.json", "tsconfig.json"],
-        "python" => ["pyproject.toml", "setup.py"],
-        "c" => ["Makefile"],
-        "cpp" => ["CMakeLists.txt"],
-        "php" => ["composer.json"],
-        "ruby" => ["Gemfile"],
-        "dart" => ["pubspec.yaml"],
-        "elixir" => ["mix.exs"],
-        "erlang" => ["rebar.config"],
-        "haskell" => ["cabal.project", "stack.yaml"],
-        "ocaml" => ["dune-project"],
-        "clojure" => ["deps.edn", "project.clj"],
-        "julia" => ["Project.toml"],
-        "nix" => ["flake.nix"],
-        "zig" => ["build.zig"],
-        "swift" => ["Package.swift"],
-        "perl" => ["Makefile.PL", "cpanfile"],
-        "r" => ["DESCRIPTION"],
-        _ => [],
+priv fn language(name: str, id: str, dialect: u32, grammar: u32, extractor: u32, members: bool,
+                 move roots: Vec<str>, move extensions: Vec<std.ffi.CStr>) -> ParserLanguage {
+    ParserLanguage { name: name.clone(), id: id.clone(), dialect, grammar, extractor, members,
+        roots: move roots, extensions: move extensions }
+}
+
+// Stable ordinals select the compiled subset. Dialects are shared by Metal
+// and C++, the BASIC variants and the embedded TypeScript adapters.
+priv fn parser_language(ordinal: u32) -> Option<ParserLanguage> {
+    let row = match ordinal {
+        1 => language("Rust", "rust", 46, 1, 24, true, ["Cargo.toml"], [std.ffi.cstr_static("rs")]),
+        2 => language("Go", "go", 45, 1, 13, true, ["go.mod"],
+            [std.ffi.cstr_static("go"), std.ffi.cstr_static("mod")]),
+        3 => language("Java", "java", 27, 1, 10, true, ["build.gradle", "pom.xml"],
+            [std.ffi.cstr_static("java")]),
+        4 => language("Scala", "scala", 21, 2, 9, true, ["build.sbt"],
+            [std.ffi.cstr_static("scala"), std.ffi.cstr_static("sc")]),
+        5 => language("TypeScript", "typescript", 47, 1, 22, true, ["package.json", "tsconfig.json"],
+            [std.ffi.cstr_static("ts"), std.ffi.cstr_static("tsx"), std.ffi.cstr_static("mts"),
+             std.ffi.cstr_static("cts"), std.ffi.cstr_static("js"), std.ffi.cstr_static("jsx"),
+             std.ffi.cstr_static("mjs"), std.ffi.cstr_static("cjs")]),
+        6 => language("Python", "python", 34, 1, 11, true, ["pyproject.toml", "setup.py"],
+            [std.ffi.cstr_static("py")]),
+        7 => language("C", "c", 25, 1, 8, true, ["Makefile"],
+            [std.ffi.cstr_static("c"), std.ffi.cstr_static("h")]),
+        8 => language("C++", "cpp", 30, 1, 9, true, ["CMakeLists.txt"],
+            [std.ffi.cstr_static("cpp"), std.ffi.cstr_static("cc"), std.ffi.cstr_static("cxx"),
+             std.ffi.cstr_static("hpp"), std.ffi.cstr_static("hxx"), std.ffi.cstr_static("hh")]),
+        9 => language("C#", "csharp", 26, 1, 8, true, [], [std.ffi.cstr_static("cs")]),
+        10 => language("Kotlin", "kotlin", 20, 1, 9, true, ["build.gradle.kts", "settings.gradle.kts"],
+            [std.ffi.cstr_static("kt"), std.ffi.cstr_static("kts")]),
+        11 => language("Swift", "swift", 22, 1, 9, true, ["Package.swift"], [std.ffi.cstr_static("swift")]),
+        12 => language("Svelte", "svelte", 47, 1, 18, true, [], [std.ffi.cstr_static("svelte")]),
+        13 => language("Astro", "astro", 47, 1, 18, true, [], [std.ffi.cstr_static("astro")]),
+        14 => language("Dart", "dart", 15, 1, 8, true, ["pubspec.yaml"], [std.ffi.cstr_static("dart")]),
+        15 => language("Pascal", "pascal", 24, 1, 8, true, [],
+            [std.ffi.cstr_static("pas"), std.ffi.cstr_static("pp"), std.ffi.cstr_static("dpr"),
+             std.ffi.cstr_static("lpr")]),
+        16 => language("PHP", "php", 16, 1, 8, true, ["composer.json"], [std.ffi.cstr_static("php")]),
+        17 => language("Ruby", "ruby", 28, 1, 9, true, ["Gemfile"], [std.ffi.cstr_static("rb")]),
+        18 => language("Bash", "bash", 31, 1, 7, false, [],
+            [std.ffi.cstr_static("sh"), std.ffi.cstr_static("bash")]),
+        19 => language("Protobuf", "protobuf", 43, 1, 9, false, [], [std.ffi.cstr_static("proto")]),
+        20 => language("PowerShell", "powershell", 12, 1, 7, false, [],
+            [std.ffi.cstr_static("ps1"), std.ffi.cstr_static("psm1")]),
+        21 => language("Nix", "nix", 19, 1, 7, false, ["flake.nix"], [std.ffi.cstr_static("nix")]),
+        22 => language("VB.NET", "vbnet", 23, 1, 7, true, [], [std.ffi.cstr_static("vb")]),
+        23 => language("Lua", "lua", 18, 1, 9, true, [], [std.ffi.cstr_static("lua")]),
+        24 => language("Zig", "zig", 14, 1, 7, true, ["build.zig"], [std.ffi.cstr_static("zig")]),
+        25 => language("Objective-C", "objc", 17, 1, 8, true, [],
+            [std.ffi.cstr_static("m"), std.ffi.cstr_static("mm")]),
+        26 => language("Perl", "perl", 33, 1, 7, true, ["Makefile.PL", "cpanfile"],
+            [std.ffi.cstr_static("pl"), std.ffi.cstr_static("pm")]),
+        27 => language("Batch", "batch", 32, 1, 7, false, [],
+            [std.ffi.cstr_static("bat"), std.ffi.cstr_static("cmd")]),
+        28 => language("Fortran", "fortran", 13, 1, 7, false, [],
+            [std.ffi.cstr_static("f90"), std.ffi.cstr_static("f95"), std.ffi.cstr_static("f03"),
+             std.ffi.cstr_static("f08"), std.ffi.cstr_static("f18"), std.ffi.cstr_static("f"),
+             std.ffi.cstr_static("for")]),
+        29 => language("COBOL", "cobol", 29, 1, 7, false, [],
+            [std.ffi.cstr_static("cob"), std.ffi.cstr_static("cbl"), std.ffi.cstr_static("cpy")]),
+        30 => language("MS BASIC 2.0", "msbasic2", 42, 1, 8, false, [], [std.ffi.cstr_static("bas")]),
+        31 => language("GW-BASIC", "gwbasic", 41, 1, 8, false, [], [std.ffi.cstr_static("gw")]),
+        32 => language("QBasic", "qbasic", 40, 1, 8, false, [], [std.ffi.cstr_static("qb")]),
+        33 => language("QuickBASIC", "quickbasic", 40, 1, 8, false, [],
+            [std.ffi.cstr_static("bi"), std.ffi.cstr_static("bm")]),
+        34 => language("Quint", "quint", 38, 1, 7, false, [], [std.ffi.cstr_static("qnt")]),
+        35 => language("Dockerfile", "dockerfile", 39, 1, 7, false, [],
+            [std.ffi.cstr_static("dockerfile"), std.ffi.cstr_static("Dockerfile")]),
+        36 => language("GLSL", "glsl", 1, 1, 8, false, [],
+            [std.ffi.cstr_static("glsl"), std.ffi.cstr_static("vert"), std.ffi.cstr_static("frag"),
+             std.ffi.cstr_static("geom"), std.ffi.cstr_static("comp"), std.ffi.cstr_static("tesc"),
+             std.ffi.cstr_static("tese")]),
+        37 => language("WGSL", "wgsl", 3, 1, 7, false, [], [std.ffi.cstr_static("wgsl")]),
+        38 => language("HLSL", "hlsl", 2, 1, 7, false, [],
+            [std.ffi.cstr_static("hlsl"), std.ffi.cstr_static("fx")]),
+        39 => language("Metal", "metal", 30, 1, 9, false, [], [std.ffi.cstr_static("metal")]),
+        40 => language("Markdown", "markdown", 49, 1, 7, true, [],
+            [std.ffi.cstr_static("md"), std.ffi.cstr_static("markdown")]),
+        41 => language("JSON", "json", 35, 1, 8, false, [], [std.ffi.cstr_static("json")]),
+        42 => language("R", "r", 11, 1, 7, true, ["DESCRIPTION"],
+            [std.ffi.cstr_static("r"), std.ffi.cstr_static("R")]),
+        43 => language("SQL", "sql", 44, 2, 9, false, [], [std.ffi.cstr_static("sql")]),
+        44 => language("Julia", "julia", 10, 1, 7, true, ["Project.toml"], [std.ffi.cstr_static("jl")]),
+        45 => language("Haskell", "haskell", 6, 1, 7, true, ["cabal.project", "stack.yaml"],
+            [std.ffi.cstr_static("hs"), std.ffi.cstr_static("lhs")]),
+        46 => language("OCaml", "ocaml", 5, 1, 7, true, ["dune-project"],
+            [std.ffi.cstr_static("ml"), std.ffi.cstr_static("mli")]),
+        47 => language("Clojure", "clojure", 9, 1, 7, true, ["deps.edn", "project.clj"],
+            [std.ffi.cstr_static("clj"), std.ffi.cstr_static("cljs"), std.ffi.cstr_static("cljc")]),
+        48 => language("Erlang", "erlang", 8, 1, 7, true, ["rebar.config"],
+            [std.ffi.cstr_static("erl"), std.ffi.cstr_static("hrl")]),
+        49 => language("Elixir", "elixir", 7, 1, 7, true, ["mix.exs"],
+            [std.ffi.cstr_static("ex"), std.ffi.cstr_static("exs")]),
+        50 => language("F#", "fsharp", 4, 1, 7, true, [],
+            [std.ffi.cstr_static("fs"), std.ffi.cstr_static("fsi"), std.ffi.cstr_static("fsx")]),
+        51 => language("Lean", "lean", 37, 1, 7, false, [], [std.ffi.cstr_static("lean")]),
+        52 => language("TOML", "toml", 36, 1, 7, false, [], [std.ffi.cstr_static("toml")]),
+        _ => return .None,
     }
+    .Some(move row)
 }
 
-priv fn compiled_language(id: str, name: str) -> CompiledLanguage {
+@derive(std.Json)
+priv struct LanguageFlags {
+    extraction: bool
+    structural_search: bool
+    outline: bool
+    rewrite: bool
+    analyzer_routing: bool
+    lsp_projection: bool
+}
+
+@derive(std.Json)
+priv struct CompiledLanguage {
+    language: str
+    descriptor_revision: str
+    grammar_revision: str
+    extractor_revision: str
+    aliases: Vec<str>
+    extensions: Vec<str>
+    root_markers: Vec<str>
+    expando: str
+    stable_member_spans: bool
+    capabilities: LanguageFlags
+}
+
+priv fn compiled_language(row: ParserLanguage) -> CompiledLanguage fails { std.Malformed } {
+    let id = row.id.clone()
+    let name = std.text.ascii_lower_str(row.name)
+    let extensions = Vec.new<str>()
+    for extension in row.extensions { extensions.push(std.text.ascii_lower_str(extension.to_str()?)) }
+    extensions.sort()
+    extensions.dedup()
     let aliases: Vec<str> = [name.clone(), id.clone()]
     if id == "typescript" { aliases.push("javascript") }
     aliases.sort()
     aliases.dedup()
-    let grammar: u32 = match id { "scala" | "sql" => 2, _ => 1 }
-    let extractor: u32 = match id {
-        "rust" => 24,
-        "typescript" => 22,
-        "svelte" | "astro" => 18,
-        "go" => 13,
-        "python" => 11,
-        "java" => 10,
-        "cpp" | "metal" | "ruby" | "protobuf" | "kotlin" | "lua" | "scala" | "sql" | "swift" => 9,
-        "json" | "dart" | "csharp" | "php" | "gwbasic" | "msbasic2" |
-        "c" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 8,
-        _ => 7,
+    CompiledLanguage {
+        language: id.clone(), descriptor_revision: "descriptor.$id.v1",
+        grammar_revision: "grammar.tree-sitter.$id.v${row.grammar}",
+        extractor_revision: "extractor.$id.v${row.extractor}",
+        aliases: move aliases, extensions: move extensions, root_markers: row.roots.clone(),
+        expando: "mark_generated", stable_member_spans: row.members,
+        capabilities: LanguageFlags { extraction: true, structural_search: true,
+            outline: true, rewrite: true, analyzer_routing: false, lsp_projection: false },
     }
-    let members = match id {
-        "markdown" | "rust" | "go" | "java" | "scala" | "typescript" | "python" |
-        "c" | "cpp" | "csharp" | "kotlin" | "swift" | "svelte" | "astro" | "dart" |
-        "php" | "ruby" | "lua" | "zig" | "objc" | "perl" | "haskell" | "ocaml" |
-        "clojure" | "erlang" | "elixir" | "fsharp" | "julia" | "r" | "pascal" | "vbnet" => true,
-        _ => false,
-    }
-    CompiledLanguage { id: id.clone(), aliases: move aliases, extensions: [], roots: language_roots(id),
-        grammar, extractor, members }
 }
 
 // The grammar that parses `path` as the named language. TypeScript has one
@@ -109,82 +201,76 @@ pub fn td_parser_grammar(language: [u8], path: [u8], mut key: [u8]) -> u64 {
     grammar.len()
 }
 
-// Each extension has already passed through the parser's first-claim dispatch.
-// Case variants can still collapse to one extension in the descriptor.
-priv fn compiled_languages(text: [u8], ends: [u64]) -> Option<Vec<CompiledLanguage>> {
-    if ends.len() % 3 != 0 { return .None }
-    let languages = Vec.new<CompiledLanguage>()
-    let slots = Map.new<str, u64>()
-    let at = 0u64
-    for i in 0..(ends.len() / 3) {
-        let .Some(id) = file_word(text, mut at, ends[i * 3]) else { return .None }
-        let .Some(name) = file_word(text, mut at, ends[i * 3 + 1]) else { return .None }
-        let .Some(extension) = file_word(text, mut at, ends[i * 3 + 2]) else { return .None }
-        if id.is_empty() || name.is_empty() || extension.is_empty() { return .None }
-        let slot = if slots.lookup(id) is .Some(index) { index } else {
-            let next = languages.len()
-            languages.push(compiled_language(id, name))
-            slots.insert(move id, next)
-            next
-        }
-        languages[slot].extensions.push(move extension)
-    }
-    if at != text.len() { return .None }
-    for language in mut languages {
-        language.extensions.sort()
-        language.extensions.dedup()
-    }
-    .Some(move languages)
-}
-
 extern service LanguageSink {
-    @indirect priv fn field(callback: u64, context: u64, kind: u32, value: [u8]) -> u32;
-    @indirect priv fn finish(callback: u64, context: u64, id: [u8], grammar: u32, extractor: u32, members: bool) -> u32;
+    @indirect priv fn register(callback: u64, context: u64, name: [u8], id: [u8],
+        ordinal: u32, dialect: u32, sites: bool, extension: u64) -> u32;
+    @indirect priv fn descriptors(callback: u64, context: u64, json: [u8]) -> u32;
 }
 
-@export("td_compiled_languages")
-pub fn td_compiled_languages(text: [u8], ends: [u64], context: u64, field: u64, finish: u64) -> u32 {
-    if context == 0 || field == 0 || finish == 0 { return 0 }
-    let .Some(languages) = compiled_languages(text, ends) else { return 0 }
+priv fn language_sites(name: str) -> bool {
+    match name {
+        "Svelte" | "Astro" | "Markdown" | "JSON" | "TOML" => false,
+        _ => true,
+    }
+}
+
+// Only literal C strings cross the lifetime of the registration callback.
+@export("td_register_parsers")
+pub fn td_register_parsers(enabled: [u32], context: u64, callback: u64) -> u32 {
+    if context == 0 || callback == 0 { return 0 }
     provide { std.Unsafe } {
         provide { LanguageSink } {
-            for row in languages {
-                for alias in row.aliases {
-                    if LanguageSink.field(field, context, 1, alias) != 1 { return 0 }
-                }
+            for ordinal in enabled {
+                let .Some(row) = parser_language(ordinal) else { return 0 }
                 for extension in row.extensions {
-                    if LanguageSink.field(field, context, 2, extension) != 1 { return 0 }
+                    if LanguageSink.register(callback, context, row.name, row.id, ordinal, row.dialect,
+                        language_sites(row.name), extension.as_ptr()) != 1 { return 0 }
                 }
-                for root in row.roots {
-                    if LanguageSink.field(field, context, 3, root) != 1 { return 0 }
-                }
-                if LanguageSink.finish(finish, context, row.id, row.grammar,
-                                       row.extractor, row.members) != 1 { return 0 }
             }
             1
         }
     }
 }
 
-priv const PIN_GRAMMAR_LANGUAGE: u32 = 1
-priv const PIN_GRAMMAR_REVISION: u32 = 2
-priv const PIN_EXTRACTOR_LANGUAGE: u32 = 4
-priv const PIN_EXTRACTOR_REVISION: u32 = 8
-priv const PIN_MEMBER_SPANS: u32 = 16
-
-// A stale pin anywhere invalidates the generation, even after a member-capable
-// descriptor. Both ordered revision lists must cover exactly this snapshot.
-@export("td_language_capabilities")
-pub fn language_capabilities(registry_matches: bool, count: u64, grammars: u64, extractors: u64,
-                             rows: [u32]) -> u32 {
-    if !registry_matches || count != grammars || count != extractors { return 1 }
-    if rows.len() != count { return 0 }
-    let required = PIN_GRAMMAR_LANGUAGE | PIN_GRAMMAR_REVISION | PIN_EXTRACTOR_LANGUAGE | PIN_EXTRACTOR_REVISION
-    let result = 2u32
-    for facts in rows {
-        if facts > (required | PIN_MEMBER_SPANS) { return 0 }
-        if facts & required != required { return 1 }
-        if facts & PIN_MEMBER_SPANS != 0 { result = 3 }
+@export("td_compiled_languages")
+pub fn td_compiled_languages(enabled: [u32], context: u64, callback: u64) -> u32 {
+    if context == 0 || callback == 0 { return 0 }
+    let rows = Vec.new<CompiledLanguage>()
+    for ordinal in enabled {
+        let .Some(row) = parser_language(ordinal) else { return 0 }
+        let descriptor = compiled_language(row) catch { std.Malformed { .. } => return 0 }
+        rows.push(move descriptor)
     }
-    result
+    let json = std.json.encode(rows)
+    provide { std.Unsafe } {
+        provide { LanguageSink } { LanguageSink.descriptors(callback, context, json) }
+    }
+}
+
+// Relative module syntax follows the importing visitor. In particular, a
+// Rust root must end at a segment boundary and Python counts leading dots.
+priv fn relative_import(dialect: u32, module: str) -> bool {
+    match dialect {
+        46 => module == "crate" || module == "self" || module == "super" ||
+              module.starts_with("crate::") || module.starts_with("self::") || module.starts_with("super::"),
+        27 => false,
+        34 => module.starts_with("."),
+        _ => module == "." || module == ".." || module.starts_with("./") || module.starts_with("../"),
+    }
+}
+
+@export("td_import_module_kind")
+pub fn td_import_module_kind(language: [u8], specifier: [u8]) -> u32 {
+    let id = std.text.from_utf8_slice(language) catch { std.Malformed { .. } => return 0 }
+    let module = std.text.from_utf8_slice(specifier) catch { std.Malformed { .. } => return 0 }
+    let dialect: u32 = match id {
+        "rust" => 46,
+        "java" => 27,
+        "python" => 34,
+        "typescript" | "tsx" | "javascript" | "astro" | "svelte" => 47,
+        "go" => 45,
+        "ruby" => 28,
+        _ => return 0,
+    }
+    if relative_import(dialect, module) { 2 } else { 1 }
 }

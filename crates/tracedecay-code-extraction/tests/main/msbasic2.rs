@@ -34,27 +34,6 @@ fn test_msbasic2_gosub_calls() {
 }
 
 #[test]
-fn test_msbasic2_docstrings() {
-    let result = extract_fixture();
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(
-        docs,
-        [
-            (
-                "LOG_A_MESSAGE",
-                "LOG A MESSAGE\nPARAMS: L$=LEVEL, M$=MESSAGE"
-            ),
-            ("CONNECT_TO_SERVER", "CONNECT TO SERVER"),
-            ("DISCONNECT", "DISCONNECT"),
-        ]
-    );
-}
-
-#[test]
 fn test_msbasic2_subroutine_signatures() {
     let result = extract_fixture();
 

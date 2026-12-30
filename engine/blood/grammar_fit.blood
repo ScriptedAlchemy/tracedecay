@@ -26,32 +26,18 @@ priv fn grammar_alnum(byte: u8) -> bool {
 priv fn grammar_tail(byte: u8) -> bool { (byte & 0xc0) == 0x80 }
 
 // Probe with an empty output, then edit a fresh copy only if needed.
-// Scanners always read the original bytes so both passes agree.
-@export("td_fit_grammar")
-pub fn td_fit_grammar(kind: u32, source: [u8], mut output: [u8]) -> u32 {
+@export("td_component_script")
+pub fn td_component_script(svelte: bool, source: [u8], mut output: [u8]) -> u32 {
     if output.len() != 0 && output.len() != source.len() { return 0 }
-    let changed = match kind {
-        1 => fit_markdown(source, mut output),
-        2 => fit_kotlin(source, mut output),
-        3 => fit_python(source, mut output),
-        4 => fit_ruby(source, mut output),
-        5 => fit_perl(source, mut output),
-        6 => fit_component(source, mut output, false),
-        7 => fit_component(source, mut output, true),
-        _ => return 0,
-    }
-    if changed { 2 } else { 1 }
+    if fit_component(source, mut output, svelte) { 2 } else { 1 }
 }
 
-test "grammar fitting rejects unknown kinds and partial or oversized buffers" {
+test "component masks reject partial or oversized buffers" {
     let source = [62u8; 201]
-    let probe = Vec.new<u8>()
     let short = [62u8; 200]
     let long = [62u8; 202]
-    assert td_fit_grammar(0, source, mut probe) == 0
-    assert td_fit_grammar(8, source, mut probe) == 0
-    assert td_fit_grammar(1, source, mut short) == 0
-    assert td_fit_grammar(1, source, mut long) == 0
+    assert td_component_script(false, source, mut short) == 0
+    assert td_component_script(true, source, mut long) == 0
     assert short[0] == '>' && long[0] == '>'
 }
 

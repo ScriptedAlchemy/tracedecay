@@ -18,10 +18,18 @@ impl verify.Model<u64, u64> for SelectionCases {
     }
 }
 
-// Questions only the fake host answers, so a driver can observe it.
-priv const HAS_RELATION: u32 = 100
-priv const CAP_COUNT: u32 = 101
-priv const HOST_SOUND: u32 = 102
+priv fn picked(limit: u64, members: bool) -> Picked { nothing_picked(result_storage(limit, members)) }
+
+priv fn call_edge(source: u64, target: u64, ordinal: u64) -> GraphEdge {
+    GraphEdge { source, target, evidence: RELATION_EVIDENCE, ordinal, start: 0, name: absent_text() }
+}
+
+// Anchors of one file. A hidden symbol has no site.
+priv fn one_file(count: u64, hidden: u64) -> Vec<Anchor> {
+    let anchors = Vec.filled(count, sited(1))
+    if hidden < count { anchors[hidden].site_slot = 0 }
+    anchors
+}
 
 priv fn selection_case(input: u64) -> bool {
     let limit = 1 + input / 125
@@ -29,50 +37,42 @@ priv fn selection_case(input: u64) -> bool {
     // Node keys. Symbol 3 cannot be rendered.
     let sources = [0u64, 2, 4, 4, 2]
     let targets = [2u64, 4, 4, 0, 6]
-    let storage = result_storage(limit, false)
-    let nodes = Set.new<u64>()
-    let relations = Set.new<u64>()
-    let files = Vec.new<u64>()
-    let truncations = Vec.new<u64>()
-    let broken = Vec.new<u64>()
-    drive_chain(digits, limit, mut storage, { question, a, _b, mut words =>
-        if question == ASK_RENDERABLE { return if a == 3 { 2 } else { 1 } }
-        if question == HAS_RELATION { return if relations.contains(a) { 1 } else { 2 } }
-        if question == HOST_SOUND {
-            return if broken.len() == 0 && files.len() <= 1 && nodes.len() <= a && relations.len() <= a { 1 } else { 2 }
+    let anchors = one_file(4, 3)
+    let out = picked(limit, false)
+    for _ in 0..3 {
+        let id = digits % 5
+        digits /= 5
+        out.truncated = false
+        let complete = connect(id, call_edge(sources[id], targets[id], id), anchors, mut out) catch {
+            Stop.Refused => return false
         }
-        if question == CAP_COUNT { words[0] = truncations.len() }
-        else if question == ASK_FILE_OF { words[0] = 1 }
-        else if question == ASK_EDGE {
-            words[0] = sources[a]
-            words[1] = targets[a]
-            words[2] = RELATION_EVIDENCE
-        } else if question == WRITE_FILE { files.push(a) }
-        else if question == WRITE_NODE {
-            if a == 3 || nodes.contains(a * 2) { broken.push(a) }
-            nodes.insert(a * 2)
-        } else if question == WRITE_RELATION {
-            if relations.contains(a) || !nodes.contains(sources[a]) || !nodes.contains(targets[a]) { broken.push(a) }
-            relations.insert(a)
-        } else if question == WRITE_TRUNCATED { truncations.push(a) }
-        1
-    })
+        // An edge is shown, or its absence is reported.
+        if complete == out.truncated || complete != shows_edge(out, id) { return false }
+    }
+    sound_selection(out, limit, sources, targets)
 }
 
-priv fn drive_chain(digits: u64, limit: u64, mut storage: [u64], ask: (u32, u64, u64, mut [u64]) -> u32) -> bool {
-    let left = digits
-    let word = [0u64; 1]
-    for _ in 0..3 {
-        let edge = left % 5
-        left /= 5
-        let _counted = ask(CAP_COUNT, 0, 0, mut word)
-        let before = word[0]
-        let complete = connect(edge, mut storage, ask) catch { Stop.Refused => return false }
-        if complete != (ask(HAS_RELATION, edge, 0, mut word) == 1) { return false }
-        let _recounted = ask(CAP_COUNT, 0, 0, mut word)
-        if complete == (word[0] != before) { return false }
+priv fn shows_edge(out: Picked, id: u64) -> bool {
+    for edge in out.relations {
+        if edge.ordinal == id { return true }
     }
-    ask(HOST_SOUND, limit, 0, mut word) == 1
+    false
+}
+
+priv fn sound_selection(out: Picked, limit: u64, sources: [u64], targets: [u64]) -> bool {
+    if out.files.len() > 1 || out.nodes.len() > limit || out.relations.len() > limit { return false }
+    if out.symbols.len() != out.nodes.len() { return false }
+    let nodes = Set.new<u64>()
+    for i in 0..out.nodes.len() {
+        // Symbol 3 is hidden, and every node cites its declaration.
+        if out.nodes[i] == 6 || out.symbols[i] * 2 != out.nodes[i] || !nodes.insert(out.nodes[i]) { return false }
+    }
+    let shown = Set.new<u64>()
+    for edge in out.relations {
+        if !shown.insert(edge.ordinal) { return false }
+        if !nodes.contains(sources[edge.ordinal]) || !nodes.contains(targets[edge.ordinal]) { return false }
+    }
+    true
 }
 
 test "admitted evidence is complete, unique, bounded and reports every cap" {
@@ -81,142 +81,187 @@ test "admitted evidence is complete, unique, bounded and reports every cap" {
 }
 
 test "a route that does not fit publishes no path result" {
+    let anchors = one_file(2, 9)
     for limit in [1u64, 2] {
-        let storage = result_storage(limit, false)
-        let paths = Vec.new<u64>()
-        let route = [0u64]
-        let status = admit_path(0, false, 2, true, route, mut storage, { question, a, _b, mut words =>
-            if question == ASK_FILE_OF { words[0] = 1 }
-            else if question == ASK_EDGE {
-                words[0] = 0
-                words[1] = 2
-                words[2] = RELATION_EVIDENCE
-            } else if question == WRITE_PATH { paths.push(a) }
-            1
-        })?
+        let out = picked(limit, false)
+        let status = admit_path(0, false, 2, [WalkRoute { key: 2, start: 0, end: 1 }], [0u64],
+            { id => .Some(call_edge(0, 2, id)) }, anchors, mut out)?
         assert status == (if limit == 1 { 2u32 } else { 1u32 })
-        assert paths.len() == (if limit == 1 { 0u64 } else { 1u64 })
+        assert out.path.is_some() == (limit == 2)
+        assert out.truncated == (limit == 1)
     }
 }
 
 // Symbol 2 calls symbol 1, which calls the seed. Both are tests, and only
 // the longer route fails to fit two nodes.
 test "a group lists direct callers first and only tests whose whole route fits" {
-    let edges = Vec.new<u64>()
+    let empty = Vec.new<u64>()
     let callers = [0u64]
     let steps = [0u64, 0, 1]
     let routes = [WalkRoute { key: 2, start: 0, end: 1 }, WalkRoute { key: 4, start: 1, end: 3 }]
+    let anchors = one_file(3, 9)
     for limit in [2u64, 3] {
         for direct in [false, true] {
-            let storage = result_storage(limit, false)
-            let rows = Vec.new<u64>()
-            let status = admit_walk(.Tests, 0, direct, false, 3, edges, routes, steps, callers, mut storage, { question, a, _b, mut words =>
-                if question == ASK_FILE_OF { words[0] = 1 }
-                else if question == ASK_EDGE {
-                    words[0] = (a + 1) * 2
-                    words[1] = a * 2
-                    words[2] = RELATION_EVIDENCE
-                } else if question == WRITE_GROUP || question == WRITE_CALLER || question == WRITE_TEST ||
-                          question == WRITE_TRUNCATED {
-                    rows.push(a * 100 + question.to_u64())
-                }
-                1
-            })?
-            assert status == 1
-            assert rows[0] == 28
-            let at = 1u64
-            if direct {
-                assert rows[at] == 129
-                at += 1
-            }
-            assert rows[at] == 130
-            assert rows[at + 1] == (if limit == 2 { 21u64 } else { 230u64 })
-            assert rows.len() == at + 2
+            let out = picked(limit, false)
+            let status = admit_walk(.Tests, 0, direct, false, 3, empty, routes, steps, callers,
+                { id => .Some(call_edge((id + 1) * 2, id * 2, id)) }, anchors, mut out)?
+            assert status == 1 && out.groups.len() == 1 && out.groups[0].symbol == 0
+            assert out.groups[0].callers.len() == (if direct { 1u64 } else { 0u64 })
+            if direct { assert out.groups[0].callers[0] == 2 }
+            assert out.groups[0].tests.len() == limit - 1 && out.groups[0].tests[0] == 2
+            if limit == 3 { assert out.groups[0].tests[1] == 4 }
+            assert out.truncated == (limit == 2)
         }
     }
+}
+
+test "only calls count as direct callers and each is listed once" {
+    let anchors = one_file(3, 9)
+    let out = picked(5, false)
+    let empty = Vec.new<u64>()
+    // Two sites in symbol 1, an import of the seed, then symbol 2.
+    let _status = admit_walk(.Tests, 0, true, false, 3, empty, [], empty, [0u64, 1, 2, 3], { id =>
+        let edge = call_edge(if id == 3 { 4 } else { 2 }, 0, id)
+        if id == 2 { edge.evidence = IMPORT_EVIDENCE }
+        .Some(edge)
+    }, anchors, mut out)?
+    assert out.groups[0].callers == [2u64, 4] && out.relations.len() == 3
 }
 
 test "an empty route reaches its own seed and a reach report is refused" {
     let empty = Vec.new<u64>()
-    let routes = [WalkRoute { key: 0, start: 0, end: 0 }]
+    let anchors = one_file(1, 9)
     for kind in [Report.Path, Report.Reach] {
-        let storage = result_storage(1, false)
-        let paths = Vec.new<u64>()
-        let status = admit_walk(kind, 0, false, false, 1, empty, routes, empty, empty, mut storage, { question, a, b, mut words =>
-            if question == ASK_FILE_OF { words[0] = 1 }
-            else if question == WRITE_PATH { paths.push(a * 10 + b) }
-            1
-        }) catch { Stop.Refused => 0 }
+        let out = picked(1, false)
+        let status = admit_walk(kind, 0, false, false, 1, empty, [WalkRoute { key: 0, start: 0, end: 0 }], empty, empty,
+            { _ => .None }, anchors, mut out) catch { Stop.Refused => 0 }
         assert status == (if kind == .Path { 1u32 } else { 0u32 })
-        assert paths.len() == (if kind == .Path { 1u64 } else { 0u64 })
-        if kind == .Path { assert paths[0] == 11 }
+        if out.path is .Some(path) { assert kind == .Path && path.found && path.visited == 1 && !path.truncated }
+        else { assert kind == .Reach }
     }
 }
 
-test "one hidden candidate withholds an endpoint and a cap keeps the total" {
-    let cited = Vec.new<u64>()
-    let truncations = Vec.new<u64>()
-    check_endpoints({ question, a, _b, mut words =>
-        if question == ASK_RENDERABLE { return if a == 3 { 2 } else { 1 } }
-        if question == ASK_FILE_OF { words[0] = 1 }
-        else if question == WRITE_CANDIDATE { cited.push(a) }
-        else if question == WRITE_TRUNCATED { truncations.push(a) }
-        1
-    })?
-    assert cited == [1u64, 2] && truncations.len() == 1
+test "evidence outside the graph refuses the whole report" {
+    let empty = Vec.new<u64>()
+    let anchors = one_file(1, 9)
+    let out = picked(5, false)
+    let status = admit_walk(.Edges, 0, false, false, 1, [7u64], [], empty, empty,
+        { _ => .None }, anchors, mut out) catch { Stop.Refused => 0 }
+    assert status == 0 && out.relations.len() == 0
 }
 
-priv fn check_endpoints(ask: (u32, u64, u64, mut [u64]) -> u32) fails { Stop } {
-    let storage = result_storage(2, false)
+test "one hidden candidate withholds an endpoint and a cap keeps the total" {
+    let anchors = one_file(4, 3)
+    let out = picked(2, false)
     let reply = [0u64; 2]
     let hidden = [1u32, 3]
-    assert consume_candidates(SOURCE, std.u32.MAX, 2, hidden, 2, mut reply, mut storage, ask)? == 2
-    assert reply[0] == 0
+    assert consume_candidates(SOURCE, std.u32.MAX, 2, hidden, 2, anchors, mut reply, mut out)? == 2
+    assert reply[0] == 0 && out.candidates.len() == 0 && !out.truncated
     let shown = [1u32, 2]
-    assert consume_candidates(SOURCE, std.u32.MAX, 2, shown, 5, mut reply, mut storage, ask)? == 1
+    assert consume_candidates(SOURCE, std.u32.MAX, 2, shown, 5, anchors, mut reply, mut out)? == 1
     assert reply[0] == 5 && reply[1] == 1
+    assert out.candidates == [1u64, 2] && out.truncated
+}
+
+test "a listed file stays visible without a matching declaration" {
+    let out = picked(2, false)
+    let reply = [0u64; 2]
+    let none = Vec.new<u32>()
+    assert consume_candidates(LIST, 4, 2, none, 0, one_file(1, 9), mut reply, mut out)? == 1
+    assert out.files == [4u64] && out.nodes.len() == 0 && !out.truncated
 }
 
 test "each traversal mode names one view and unknown modes are refused" {
     for mode in 0..16u64 {
-        let known = mode == 1 || mode == 2 || mode == 3 || mode == 5 || mode == 9
-        match walk_plan(mode, 1) {
-            .Some(plan) => assert known && (plan & 1) == (if mode == 5 { 1u64 } else { 0u64 }) && (plan & 8) == 8,
-            .None => assert !known,
+        for depth in 1..3u32 {
+            let known = mode == 1 || mode == 2 || mode == 3 || mode == 5 || mode == 9
+            let .Some(plan) = walk_plan(mode, depth) else {
+                assert !known
+                continue
+            }
+            assert known && plan.graph.incoming == (mode != 5) && plan.graph.near == (depth == 1)
+            let follow = if mode == 2 { FOLLOW_DEPENDENCIES } else if mode == 3 { FOLLOW_REFERENCES } else { FOLLOW_CALLS }
+            assert plan.graph.follow == follow
+            assert plan.graph.imports == (mode == 2 || mode == 3) && plan.graph.modules == (mode == 2)
+            assert plan.report == (if mode == 9 { Report.Tests } else if mode == 2 { .Dependencies } else { .Edges })
         }
     }
 }
 
-test "member calls count anchored namesakes and list each calling source once" {
-    let storage = result_storage(2, true)
-    let anchors = [sited(1), sited(2), sited(0), sited(3), sited(4), sited(5)]
-    // Bound, two sites in symbol 1, another name, a hidden source, symbol 3.
-    let slots = [std.u64.MAX, 2, 2, 2, 3, 4]
-    let writes = Vec.new<u64>()
-    provide { std.Unsafe } {
-        trace_members(slots, anchors, mut storage, { question, a, _b, mut words =>
-            if question == ASK_MEMBER_SITE {
-                words[0] = 10
-                words[1] = 12
-                return if a == 3 { 2 } else { 1 }
-            }
-            if question >= WRITE_FAILURE { writes.push(a * 100 + question.to_u64()) }
-            1
-        })?
-    }
-    // Three namesakes, then each source followed by its file.
-    assert writes == [333u64, 134, 122, 334, 222]
-    assert apply_result(mut storage, 8, 2, 2, 0, 0) == 3 && apply_result(mut storage, 8, 3, 2, 0, 0) == 2
-}
+priv fn literal(text: std.ffi.CStr, length: u64) -> ReportText { ReportText { address: text.as_ptr(), length } }
 
-priv fn trace_members(slots: [u64], anchors: [Anchor], mut storage: [u64],
-                      ask: (u32, u64, u64, mut [u64]) -> u32) needs { std.Unsafe } fails { Stop } {
-    let method = c"method"
-    let run = c"run"
-    let kind = ReportText { address: method.as_ptr(), length: 6 }
-    let simple = ReportText { address: run.as_ptr(), length: 3 }
-    let labels = [SymbolLabel { simple, qualified: simple, kind, start: 0, test_callback: false }; 6]
+priv fn member_labels() -> Vec<SymbolLabel> {
+    let kind = literal(c"method", 6)
+    let simple = literal(c"run", 3)
+    let labels = Vec.filled(6, SymbolLabel { simple, qualified: simple, kind, start: 0, test_callback: false })
     labels[4].kind = simple
     labels[5].simple = kind
-    member_calls(0, slots, anchors, labels, true, mut storage, ask)?
+    labels
+}
+
+test "only anchored methods of the same name are namesakes" {
+    provide { std.Unsafe } {
+        let anchors = [sited(1), sited(2), sited(0), sited(3), sited(4), sited(5)]
+        assert count_namesakes(0, anchors, member_labels(), { => 1 })? == .Some(3)
+        // A declaration that is no method has none to count.
+        assert count_namesakes(4, anchors, member_labels(), { => 1 })? is .None
+        let refused = false
+        let _count = count_namesakes(0, anchors, member_labels(), { => 0 }) catch {
+            Stop.Refused => {
+                refused = true
+                .None
+            }
+        }
+        assert refused
+    }
+}
+
+priv fn member_row(name: ReportText, kind: u64, start: u64) -> ReferenceRecord {
+    ReferenceRecord { name, kind, start, end: start + 2 }
+}
+
+test "member calls match the receiver pattern and list each source once" {
+    provide { std.Unsafe } {
+        let anchors = [sited(1), sited(2), sited(0), sited(3), sited(4), sited(5)]
+        // Bound, two sites in symbol 1, another name, a type use, an enclosing
+        // span, then symbol 3.
+        let slots = [std.u64.MAX, 2, 2, 2, 3, 2, 4]
+        let call = literal(c"box.run", 7)
+        let other = literal(c"box.runs", 8)
+        let out = picked(2, true)
+        collect_members(slots, anchors, call, literal(c"_box.run", 8), mut out, { ordinals =>
+            let rows = Vec.new<ReferenceRecord>()
+            for ordinal in ordinals {
+                rows.push(if ordinal == 3 { member_row(other, RELATION_CALLS, 10) }
+                    else if ordinal == 4 { member_row(call, RELATION_USES, 10) }
+                    else if ordinal == 5 { member_row(call, RELATION_CALLS, 0) }
+                    else if ordinal == 6 { member_row(literal(c"my_box.run", 10), RELATION_CALLS, 10) }
+                    else { member_row(call, RELATION_CALLS, 10) })
+            }
+            .Some(move rows)
+        }, { => 1 })?
+        assert out.member_sources == [1u64, 3] && out.files == [1u64, 2] && !out.members_truncated
+        assert apply_result(mut out.seen, 8, 2, 2, 0, 0) == 3 && apply_result(mut out.seen, 8, 3, 2, 0, 0) == 2
+    }
+}
+
+test "member calls stop at their cap and at a refused read" {
+    provide { std.Unsafe } {
+        let anchors = [sited(1)]
+        let call = literal(c"box.run", 7)
+        let slots = Vec.filled(201, 1u64)
+        let out = picked(1, true)
+        collect_members(slots, anchors, call, call, mut out,
+            { ordinals => .Some(Vec.filled(ordinals.len(), member_row(call, RELATION_CALLS, 10))) }, { => 1 })?
+        assert out.members_truncated && out.member_sources == [0u64]
+        for lent in [false, true] {
+            let empty = picked(1, true)
+            let refused = false
+            collect_members(slots, anchors, call, call, mut empty, { ordinals =>
+                if !lent { return .None }
+                .Some(Vec.filled(ordinals.len(), member_row(call, RELATION_CALLS, 10)))
+            }, { => if lent { 0 } else { 1 } }) catch { Stop.Refused => { refused = true } }
+            assert refused && empty.member_sources.len() == 0
+        }
+    }
 }

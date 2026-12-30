@@ -10,11 +10,6 @@ needs { SyntaxWalkTree, ItemOutput } {
     })
 }
 
-priv fn ocaml_doc(text: str) -> str {
-    if !text.contains("@doc") && !text.contains("@ocaml.doc") { return "" }
-    item_trim(std.text.trim_matches(std.text.trim_matches(text, "["), "]"))
-}
-
 priv fn ocaml_binding(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let pattern = cpp_field(node, "pattern")
@@ -25,16 +20,14 @@ needs { SyntaxWalkTree, ItemOutput } {
     } else if !recovery_kind(pattern, "identifier") { return true }
 
     let name = cpp_text(source, ident)
-    let prev = item_prev_named(node)
-    let doc = if recovery_kind(prev, "attribute") { ocaml_doc(cpp_text(source, prev)) } else { "" }
     let signature = item_first_line(source, node)
     let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
     let body = cpp_field(node, "body")
     if cpp_field(node, "parameters").id == 0 &&
        !recovery_kind(body, "fun_expression") && !recovery_kind(body, "function_expression") {
-        return item_emit(s, node, IT_CONST, flags, name, signature, doc)
+        return item_emit(s, node, IT_CONST, flags, name, signature, "")
     }
-    if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc, node, 27) {
+    if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") {
         return false
     }
     ocaml_calls(s, source, body)
@@ -95,10 +88,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
-test "OCaml opens use one module word and attributes retain the documentation marker" {
+test "OCaml opens use one module word" {
     assert ocaml_open_name("open\u{2003}Map.Tools;; extra") == "Map.Tools"
     assert ocaml_open_name("open") == "?"
-    assert ocaml_doc("[[@ocaml.doc \"text\"]]") == "@ocaml.doc \"text\""
-    assert ocaml_doc("[@doc test]") == "@doc test"
-    assert ocaml_doc("[@other test]") == ""
 }

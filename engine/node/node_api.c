@@ -46,7 +46,7 @@ static napi_status define_value(napi_env env, napi_value target, const char *key
 
 // Node owns the backing store, even for an empty result or a host that
 // refuses external ArrayBuffers. Copy before any subsequent Node call.
-static napi_status typed_array(napi_env env, const void *data, size_t count,
+napi_status td_node_typed_array(napi_env env, const void *data, size_t count,
                                bool wide, napi_value *out) {
   size_t width = wide ? sizeof(uint32_t) : 1;
   if (count > SIZE_MAX / width || (count && !data)) return napi_invalid_arg;
@@ -64,7 +64,7 @@ static struct {
   __typeof__(napi_create_object) *object;
   __typeof__(napi_create_array_with_length) *array;
   __typeof__(define_value) *define;
-  __typeof__(typed_array) *typed;
+  __typeof__(td_node_typed_array) *typed;
 } values;
 
 const void *td_node_values(void) { return &values; }
@@ -80,7 +80,7 @@ bool td_node_load(void) {
   values.object = loaded.napi_create_object;
   values.array = loaded.napi_create_array_with_length;
   values.define = define_value;
-  values.typed = typed_array;
+  values.typed = td_node_typed_array;
   return true;
 }
 
@@ -191,4 +191,69 @@ uint32_t td_node_queue(napi_env env, void *request, void (*run)(void *),
     return 0;
   }
   return 1;
+}
+
+// Values of one engine answer, built on the owning JS thread. Blood calls these
+// through a table that matches AnswerValues in the engine. The table is
+// constant, so any number of environments can share it.
+static napi_status answer_text(napi_env env, const char *text, size_t length, napi_value *out) {
+  return td_node_api.napi_create_string_utf8(env, length ? text : "", length, out);
+}
+
+static napi_status answer_number(napi_env env, uint32_t value, napi_value *out) {
+  return td_node_api.napi_create_uint32(env, value, out);
+}
+
+static napi_status answer_flag(napi_env env, bool value, napi_value *out) {
+  return td_node_api.napi_get_boolean(env, value, out);
+}
+
+// A property without a value is left out of the object.
+static napi_status answer_record(napi_env env, const napi_value *keys, size_t key_count,
+                                 const napi_value *values, size_t count, napi_value *out) {
+  napi_property_descriptor rows[16] = {0};
+  size_t used = 0;
+  if (key_count != count || count > sizeof rows / sizeof *rows) return napi_invalid_arg;
+  napi_status status = td_node_api.napi_create_object(env, out);
+  if (status != napi_ok) return status;
+  for (size_t i = 0; i < count; i++) {
+    if (!values[i]) continue;
+    rows[used].name = keys[i];
+    rows[used].value = values[i];
+    rows[used++].attributes = napi_default_jsproperty;
+  }
+  return td_node_api.napi_define_properties(env, *out, used, rows);
+}
+
+static napi_status answer_list(napi_env env, size_t count, napi_value *out) {
+  return td_node_api.napi_create_array_with_length(env, count, out);
+}
+
+static napi_status answer_element(napi_env env, napi_value list, uint64_t index, napi_value value) {
+  return td_node_api.napi_set_element(env, list, (uint32_t)index, value);
+}
+
+static napi_status answer_open(napi_env env, napi_handle_scope *scope) {
+  return td_node_api.napi_open_handle_scope(env, scope);
+}
+
+static napi_status answer_close(napi_env env, napi_handle_scope scope) {
+  return td_node_api.napi_close_handle_scope(env, scope);
+}
+
+const void *td_answer_values(void) {
+  static const struct {
+    __typeof__(answer_text) *text;
+    __typeof__(answer_number) *number;
+    __typeof__(answer_flag) *flag;
+    __typeof__(answer_record) *record;
+    __typeof__(answer_list) *list;
+    __typeof__(answer_element) *element;
+    __typeof__(answer_open) *open;
+    __typeof__(answer_close) *close;
+  } answer_values = {
+      answer_text, answer_number,  answer_flag, answer_record,
+      answer_list, answer_element, answer_open, answer_close,
+  };
+  return &answer_values;
 }

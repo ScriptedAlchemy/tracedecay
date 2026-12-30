@@ -28,43 +28,6 @@ priv fn rs_attrs(node: TSNode) -> u32 needs { SyntaxWalkTree, ItemOutput } {
     SyntaxWalkTree.node_start_point(move first).row
 }
 
-priv fn rs_clean_comment(text: str) -> str needs { SyntaxWalkTree, ItemOutput } {
-    if text.starts_with("//") {
-        let start: u64 = if text.starts_with("///") || text.starts_with("//!") { 3 } else { 2 }
-        if start < text.len() && text.byte(start) == ' ' { start += 1 }
-        return text[start..text.len()].clone()
-    }
-    if text.len() < 4 || !text.starts_with("/*") || !text.ends_with("*/") { return text.clone() }
-    let cleaned = ""
-    for raw in text[2..text.len() - 2].lines() {
-        let line = item_trim(raw)
-        let start: u64 = if line.starts_with("* ") { 2 } else if line.starts_with("*") { 1 } else { 0 }
-        cleaned.push(line[start..line.len()])
-        cleaned.push("\n")
-    }
-    item_trim(cleaned)
-}
-
-priv fn rs_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree, ItemOutput } {
-    let comments = Vec.new<str>()
-    let current = node
-    loop {
-        let .Some(prev) = rs_previous_metadata(current) else { break }
-        current = prev
-        if recovery_kind(prev, "attribute_item") { continue }
-        let text = item_trim_bytes(source[cpp_start(prev)..cpp_end(prev)])
-        comments.push(rs_clean_comment(text))
-    }
-    if comments.is_empty() { return .None }
-    let doc = ""
-    for i in 0..comments.len() {
-        if i != 0 { doc.push("\n") }
-        doc.push(comments[comments.len() - 1 - i])
-    }
-    let trimmed = item_trim(doc)
-    if trimmed.is_empty() { .None } else { .Some(move trimmed) }
-}
-
 priv fn rs_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let current = node

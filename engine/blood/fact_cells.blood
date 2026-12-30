@@ -1,0 +1,81 @@
+namespace engine
+
+// Rows that facts and selections both show.
+
+priv fn file_cells(mut out: TapeList, mut tape: Tape, path: u64, row: FileRecord)
+needs { std.Unsafe } fails { Stop } {
+    // Sealing requires a language for every file that can be shown.
+    if row.language.address == 0 { fail .Refused }
+    let digest = text_cell(mut tape, row.digest)
+    let language = text_cell(mut tape, row.language)
+    put_record(mut out, SHAPE_FILE, [path, digest, language])
+}
+
+@derive(Copy)
+priv struct SymbolCells {
+    id: u64
+    path: u64
+    signature: u64
+    tested: u64
+    potential: u64
+}
+
+priv fn symbol_cells(mut out: TapeList, mut tape: Tape, label: SymbolLabel, anchor: Anchor,
+                     row: SymbolRecord, cells: SymbolCells) needs { std.Unsafe } {
+    let identity = text_cell(mut tape, row.identity)
+    let name = text_cell(mut tape, label.simple)
+    let qualified = text_cell(mut tape, label.qualified)
+    let kind = text_cell(mut tape, label.kind)
+    let visibility = text_cell(mut tape, row.visibility)
+    put_record(mut out, SHAPE_SYMBOL, [
+        cells.id, identity, name, qualified, kind, cells.path,
+        number_cell(label.start + 1), number_cell(label.start + row.lines),
+        number_cell(anchor.start), number_cell(anchor.end),
+        visibility, cells.tested, cells.signature, cells.potential,
+    ])
+}
+
+@derive(Copy)
+priv struct RelationCells {
+    source: u64
+    target: u64
+    kind: u64
+    authority: u64
+    start: u32
+    end: u32
+    name: u64
+}
+
+priv fn relation_cells(mut out: TapeList, cells: RelationCells) {
+    put_record(mut out, SHAPE_RELATION, [
+        cells.source, cells.target, cells.kind, cells.authority,
+        number_cell(cells.start), number_cell(cells.end), cells.name,
+    ])
+}
+
+priv fn reference_cells(mut out: TapeList, source: u64, name: u64, kind: u64, start: u64, end: u64) {
+    put_record(mut out, SHAPE_REFERENCE, [
+        source, name, kind, number_cell(start.to_u32()), number_cell(end.to_u32()),
+    ])
+}
+
+// Relations repeat a few spellings. Each is stored once for the whole answer.
+priv struct RelationWords {
+    kinds: Vec<u64>
+    authorities: Vec<u64>
+}
+
+priv fn relation_words(mut tape: Tape) -> RelationWords {
+    let words = RelationWords { kinds: Vec.new(), authorities: Vec.new() }
+    for bit in 0..9u64 { words.kinds.push(word_cell(mut tape, kind_name(1u64 << bit))) }
+    for authority in 1..7u32 { words.authorities.push(word_cell(mut tape, authority_word(authority))) }
+    words
+}
+
+priv fn kind_cell(words: RelationWords, kind: u64) -> u64 {
+    for bit in 0..words.kinds.len() {
+        if kind == 1u64 << bit { return words.kinds[bit] }
+    } else { CELL_ABSENT }
+}
+
+priv fn authority_cell(words: RelationWords, authority: u32) -> u64 { words.authorities[authority.to_u64() - 1] }

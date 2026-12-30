@@ -89,36 +89,6 @@ mod quickbasic_tests {
     }
 
     #[test]
-    fn test_quickbasic_complexity() {
-        let result = extract_fixture();
-        let get_status = result
-            .nodes
-            .iter()
-            .find(|n| n.kind == NodeKind::Function && n.name == "GetStatus")
-            .expect("GetStatus function not found");
-        assert_eq!(get_status.branches, 1);
-    }
-
-    #[test]
-    fn test_quickbasic_docstrings() {
-        let result = extract_fixture();
-        let docs: Vec<(&str, &str)> = result
-            .nodes
-            .iter()
-            .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-            .collect();
-        assert_eq!(
-            docs,
-            [
-                ("InitSystem", "Initializes the system."),
-                ("Shutdown", "Shuts down the system."),
-                ("GetStatus", "Returns the current status."),
-                ("LogInit", "Logs initialization.")
-            ]
-        );
-    }
-
-    #[test]
     fn test_quickbasic_contains_edges() {
         let result = extract_fixture();
         assert_eq!(

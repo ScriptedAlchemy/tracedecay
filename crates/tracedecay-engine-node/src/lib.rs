@@ -19,7 +19,6 @@ use tracedecay_process_resources::resident_memory::{
 };
 
 mod accounts;
-mod blobs;
 mod blood;
 mod capture;
 mod declarations;
@@ -27,18 +26,16 @@ mod facts;
 mod generation;
 mod pending;
 mod selector;
-mod traversal;
-mod words;
 
 use accounts::Account;
 use blood::Job;
 use capture::{
     DiscoveryFile, MAX_PATH_BYTES, SourceFile, owned_string, source_files, validate_path,
 };
-use facts::{Facts, Syntax};
+use facts::Syntax;
 use generation::{Generation, Impact, Indexed, Outline, build_generation, outline};
 use pending::Pending;
-use selector::{Operation, Query, Reached, Selection, Selector};
+use selector::{Answer, Operation, Query, Selector};
 
 static RESIDENT_MEMORY: OnceLock<Arc<ProcessResidentMemoryV1>> = OnceLock::new();
 
@@ -194,18 +191,23 @@ impl Job {
 
 unsafe extern "C" {
     fn td_node_load() -> bool;
+    fn words_host_register(env: sys::napi_env, exports: sys::napi_value) -> bool;
     fn rank_host_register(env: sys::napi_env, exports: sys::napi_value) -> bool;
 }
 
 // SAFETY: LazyLock serializes initialization of the shared Node-API function table.
 static NODE_API_LOADED: LazyLock<bool> = LazyLock::new(|| unsafe { td_node_load() });
 
-/// Adds `rankBatch`, which runs in C and Blood, to this addon's exports.
+/// Register the Node-API classes and functions implemented in C and Blood.
 #[napi(module_exports)]
-pub fn register_rank_host(exports: Object<'_>, env: Env) -> Result<()> {
+pub fn register_node_host(exports: Object<'_>, env: Env) -> Result<()> {
     // SAFETY: both handles belong to this registration call, and the host
     // resolves its Node-API functions before it uses them.
-    if *NODE_API_LOADED && unsafe { rank_host_register(env.raw(), exports.raw()) } {
+    if !*NODE_API_LOADED || !unsafe { words_host_register(env.raw(), exports.raw()) } {
+        return Err(native_error("cannot register word classes"));
+    }
+    // SAFETY: the same environment and exports are still live.
+    if unsafe { rank_host_register(env.raw(), exports.raw()) } {
         Ok(())
     } else {
         Err(native_error("cannot register rankBatch"))
@@ -314,7 +316,7 @@ impl CodeEngine {
     }
 
     #[napi]
-    pub fn facts(&self, resolve_imports: Option<bool>) -> Result<Pending<Facts>> {
+    pub fn facts(&self, resolve_imports: Option<bool>) -> Result<Pending<Answer>> {
         let job = self.start()?;
         let resolve_imports = resolve_imports.unwrap_or(false);
         Ok(Pending::new(job, move |job| {
@@ -345,7 +347,7 @@ impl CodeEngine {
         path: Option<JsString<'_>>,
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
-    ) -> Result<Pending<Selection>> {
+    ) -> Result<Pending<Answer>> {
         let query = project_query(operation, limit, depth, path, name, filter)?;
         let job = self.start()?;
         Ok(Pending::new(job, move |job| {
@@ -366,7 +368,7 @@ impl CodeEngine {
         path: Option<JsString<'_>>,
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
-    ) -> Result<Pending<Vec<Reached>>> {
+    ) -> Result<Pending<Answer>> {
         let query = project_query(operation, limit, depth, path, name, filter)?;
         let job = self.start()?;
         Ok(Pending::new(job, move |job| {
@@ -391,7 +393,7 @@ impl CodeEngine {
         path: Option<JsString<'_>>,
         name: Option<JsString<'_>>,
         filter: Option<Object<'_>>,
-        hosted: Option<Vec<words::CheckoutSource>>,
+        hosted: Option<Vec<accounts::CheckoutSource>>,
     ) -> Result<Pending<Account>> {
         let query = project_query(operation, 1, depth, path, name, filter)?;
         let job = self.start()?;

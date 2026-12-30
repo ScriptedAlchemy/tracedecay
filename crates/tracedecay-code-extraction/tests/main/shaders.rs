@@ -63,7 +63,7 @@ void main() { shade(1.0); }
 
 #[cfg(feature = "lang-wgsl")]
 #[test]
-fn wgsl_keeps_attribute_arguments_in_signatures_and_names_in_docs() {
+fn wgsl_keeps_attribute_arguments_in_signatures() {
     let source = r#"type Scalar = f32;
 struct Params { gain: Scalar, }
 @group(0) @binding(1) var<uniform> params: Params;
@@ -90,12 +90,6 @@ fn prepare(gain: Scalar) { workgroupBarrier(); }
             ),
         ]
     );
-    let docs: Vec<_> = result
-        .nodes
-        .iter()
-        .filter_map(|node| Some((node.name.as_str(), node.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(docs, [("main", "@compute @workgroup_size")]);
     assert_eq!(
         edge_pairs(&result, EdgeKind::Contains),
         [

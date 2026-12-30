@@ -80,41 +80,6 @@ fn a_deep_receiver_never_becomes_a_bare_call() {
 }
 
 #[test]
-fn test_lua_docstrings() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
-    let result = LuaExtractor.extract_artifact("sample.lua", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(
-        docs,
-        [
-            ("MAX_RETRIES", "Maximum number of retries."),
-            ("DEFAULT_PORT", "Default port for connections."),
-            (
-                "log",
-                "Logs a message with the given level.\n\
-                 @param level string The log level\n\
-                 @param message string The message to log"
-            ),
-            (
-                "new",
-                "Creates a new Connection.\n\
-                 @param host string The host to connect to\n\
-                 @param port number The port number\n\
-                 @return Connection"
-            ),
-            ("connect", "Connects to the remote host."),
-            ("disconnect", "Disconnects from the remote host."),
-            ("isConnected", "Checks if the connection is active."),
-        ]
-    );
-}
-
-#[test]
 fn test_lua_local_function_is_private() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.lua").unwrap();
     let extractor = LuaExtractor;

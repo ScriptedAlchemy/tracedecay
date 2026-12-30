@@ -38,7 +38,6 @@ pub struct BuildLimits {
     workers: u64
     snapshot: u64
     header: u64
-    incremental: bool
 }
 
 // Providers may borrow the file table until assembly takes it over. Retained
@@ -48,17 +47,12 @@ pub struct BuildLedger {
     files: u64
     count: u64
     retained: u64
-    shared: u64
-    chunks: u64
     symbols: u64
 }
 
-// Temporary bytes coexist with the retained ones only while rows are moved.
 @repr(C) @derive(Copy)
 pub struct BuildCost {
     retained: u64
-    temporary: u64
-    chunks: u64
     symbols: u64
 }
 
@@ -77,14 +71,9 @@ pub struct BuildProvider {
     settle: u64
     resolve: u64
     relate: u64
-    index_chunks: u64
-    index_symbols: u64
-    seal_manifest: u64
-    derive_lineage: u64
-    seal_lineage: u64
+    index: u64
     assemble: u64
     weigh: u64
-    validate: u64
     finish: u64
 }
 
@@ -95,7 +84,7 @@ extern service Materializer {
     @indirect priv fn extract(callback: u64, context: u64, jobs: [BuildJob], slots: u64) -> u32;
     @indirect priv fn share(callback: u64, context: u64, parent: u64, slot: u64) -> u32;
     @indirect priv fn measure(callback: u64, context: u64, slot: u64, mut cost: [BuildCost]) -> u32;
-    @indirect priv fn commit(callback: u64, context: u64, slot: u64, fresh: bool, completed: u64, total: u64) -> u32;
+    @indirect priv fn commit(callback: u64, context: u64, slot: u64, completed: u64, total: u64) -> u32;
     @indirect priv fn stage(callback: u64, context: u64, ledger: [BuildLedger], mut cost: [BuildCost]) -> u32;
 }
 
@@ -105,22 +94,19 @@ priv enum BuildStep {
     Charge(u64)
     Extract { start: u64, end: u64, slots: u64 }
     Measure(u64)
-    Commit { slot: u64, fresh: bool, completed: u64 }
+    Commit { slot: u64, completed: u64 }
     Settle
     Resolve
     Relate
     Index
-    SealManifest
-    DeriveLineage
-    SealLineage
     Assemble
     Weigh
-    Validate
     Finish
 }
 
-// Every row is one Arc handle.
+// A file row is one Arc handle. A symbol row adds the ordinal of its file.
 priv const HANDLE_BYTES: u64 = 8
+priv const SYMBOL_ROW_BYTES: u64 = 16
 
 priv fn add_charge(retained: u64, bytes: u64) -> u64
 ensures { total => total >= retained }
@@ -128,9 +114,7 @@ ensures { total => total >= retained }
     retained + std.num.min(bytes, std.u64.MAX - retained)
 }
 
-priv fn handle_table_bytes(header: u64, rows: u64) -> u64 {
-    add_charge(header, std.num.min(rows, std.u64.MAX / HANDLE_BYTES) * HANDLE_BYTES)
-}
+priv fn row_table_bytes(header: u64, rows: u64, stride: u64) -> u64 { add_charge(header, binding_bytes(rows, stride)) }
 
 priv fn build_key(text: ReportText) -> SourcePath {
     SourcePath { address: text.address, length: text.length, input: 0 }
@@ -224,7 +208,7 @@ priv fn prepare_plan(count: u64, prior: u64, charge: u64 -> bool, check: () -> b
 }
 
 priv fn no_cost() -> BuildCost {
-    BuildCost { retained: 0, temporary: 0, chunks: 0, symbols: 0 }
+    BuildCost { retained: 0, symbols: 0 }
 }
 
 priv fn measure_step(step: BuildStep, ledger: BuildLedger,
@@ -278,12 +262,9 @@ requires workers > 0
             let slot = ledger.files + i * HANDLE_BYTES
             let .Some(file) = measure_step(.Measure(slot), ledger, run) else { return false }
             ledger.retained = add_charge(ledger.retained, file.retained)
-            ledger.chunks += file.chunks
             ledger.symbols += file.symbols
             if !perform(.Charge(ledger.retained), ledger, run) { return false }
-            let fresh = rows[i].parent == 0
-            if !fresh { ledger.shared += 1 }
-            let accepted: BuildStep = .Commit { slot: slot, fresh: fresh, completed: i + 1 }
+            let accepted: BuildStep = .Commit { slot: slot, completed: i + 1 }
             if !perform(accepted, ledger, run) { return false }
         }
         start = end
@@ -316,19 +297,6 @@ priv fn arrange_files(address: u64, count: u64, compare: (u64, u64) -> u32,
     true
 }
 
-// Source and destination rows coexist during the move. Nested values are
-// transferred once, so only the source array is charged on top.
-priv fn seal_derived(derive: BuildStep, seal: BuildStep, mut ledger: BuildLedger,
-                     run: (BuildStep, BuildLedger, mut [BuildCost]) -> bool) -> bool {
-    let .Some(rows) = measure_step(derive, ledger, run) else { return false }
-    let retained = add_charge(ledger.retained, rows.retained)
-    if !perform(.Charge(add_charge(retained, rows.temporary)), ledger, run) { return false }
-    if !perform(seal, ledger, run) { return false }
-    if !perform(.Charge(retained), ledger, run) { return false }
-    ledger.retained = retained
-    true
-}
-
 // Assembly is the only step that takes the file table. Later refusals leave
 // the candidate with its provider, which has never published it.
 priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger, mut assembled: bool,
@@ -340,23 +308,11 @@ priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger, mut assemb
     let .Some(relations) = measure_step(.Relate, ledger, run) else { return false }
     ledger.retained = add_charge(ledger.retained, relations.retained)
 
-    // The aggregate chunk and symbol tables are admitted before they exist.
-    ledger.retained = add_charge(ledger.retained, handle_table_bytes(limits.header, ledger.chunks))
-    ledger.retained = add_charge(ledger.retained, handle_table_bytes(limits.header, ledger.symbols))
+    // The symbol table is admitted before it exists.
+    ledger.retained = add_charge(ledger.retained, row_table_bytes(limits.header, ledger.symbols, SYMBOL_ROW_BYTES))
     if !perform(.Charge(ledger.retained), ledger, run) { return false }
     if !perform(.Index, ledger, run) { return false }
     if !perform(.Check, ledger, run) { return false }
-    if !perform(.SealManifest, ledger, run) { return false }
-
-    if limits.incremental {
-        if !seal_derived(.DeriveLineage, .SealLineage, mut ledger, run) { return false }
-    } else {
-        // Without a parent the lineage table is empty but keeps its header.
-        ledger.retained = add_charge(ledger.retained, limits.header)
-        if !perform(.Charge(ledger.retained), ledger, run) { return false }
-        if !perform(.SealLineage, ledger, run) { return false }
-    }
-
     if !perform(.Assemble, ledger, run) { return false }
     assembled = true
     ledger.files = 0
@@ -365,7 +321,6 @@ priv fn seal_generation(limits: BuildLimits, mut ledger: BuildLedger, mut assemb
     ledger.retained = generation.retained
     if !perform(.Charge(ledger.retained), ledger, run) { return false }
     if !perform(.Check, ledger, run) { return false }
-    if !perform(.Validate, ledger, run) { return false }
     if !perform(.Finish, ledger, run) { return false }
     perform(.Check, ledger, run)
 }
@@ -375,8 +330,8 @@ priv fn build_generation(rows: [BuildRow], limits: BuildLimits, allocate: u64 ->
                          compare: (u64, u64) -> u32, arrange: (u64, [u64]) -> (),
                          destroy: (u64, u64) -> (), release: u64 -> ()) -> SealResult {
     if limits.workers == 0 || rows.len() > std.i64.MAX.to_u64() / HANDLE_BYTES { return .Invalid }
-    let retained = add_charge(limits.snapshot, handle_table_bytes(limits.header, rows.len()))
-    let ledger = BuildLedger { files: 0, count: rows.len(), retained: retained, shared: 0, chunks: 0, symbols: 0 }
+    let retained = add_charge(limits.snapshot, row_table_bytes(limits.header, rows.len(), HANDLE_BYTES))
+    let ledger = BuildLedger { files: 0, count: rows.len(), retained: retained, symbols: 0 }
     if !perform(.Charge(retained), ledger, run) { return .Incomplete }
     let address = 0u64
     if rows.len() > 0 {
@@ -404,26 +359,14 @@ priv fn place_files(address: u64, slots: [u64]) needs { std.Unsafe } {
     for i in 0..handles.len() { table.write_at(i, handles[i]) }
 }
 
-@derive(Copy, Eq)
-priv enum BuildIndex { Chunks, Symbols }
-
-// Chunk ordering may grow the reservation above its reference array. Both
-// providers release their scratch even if they refuse the index.
-priv fn index_tables(ledger: BuildLedger, charge: u64 -> bool,
-                     index: (BuildIndex, BuildLedger) -> bool) -> bool {
-    for table in [BuildIndex.Chunks, BuildIndex.Symbols] {
-        let words = match table {
-            .Chunks => ledger.count,
-            .Symbols => if ledger.symbols < 2 { 0u64 } else { ledger.symbols },
-        }
-        if words > std.u64.MAX / HANDLE_BYTES { return false }
-        let work = ledger
-        work.retained = add_charge(ledger.retained, words * HANDLE_BYTES)
-        if !charge(work.retained) { return false }
-        let ready = index(table, work)
-        if !charge(ledger.retained) || !ready { return false }
-    }
-    true
+// Ordering symbols takes one ordinal each on top of the ledger. Refusal
+// returns that scratch too.
+priv fn index_symbols(ledger: BuildLedger, charge: u64 -> bool, index: BuildLedger -> bool) -> bool {
+    let work = ledger
+    if ledger.symbols > 1 { work.retained = add_charge(ledger.retained, binding_bytes(ledger.symbols, HANDLE_BYTES)) }
+    if !charge(work.retained) { return false }
+    let ready = index(work)
+    charge(ledger.retained) && ready
 }
 
 priv fn run_provider(provider: BuildProvider, rows: [BuildRow], step: BuildStep, ledger: BuildLedger,
@@ -438,30 +381,22 @@ priv fn run_provider(provider: BuildProvider, rows: [BuildRow], step: BuildStep,
                 { slot => RecordProvider.destroy(provider.destroy, slot, 1) })
         },
         .Measure(slot) => return Materializer.measure(provider.measure, provider.context, slot, mut cost) == 1,
-        .Commit { slot, fresh, completed } => {
-            return Materializer.commit(provider.commit, provider.context, slot, fresh, completed, ledger.count) == 1
+        .Commit { slot, completed } => {
+            return Materializer.commit(provider.commit, provider.context, slot, completed, ledger.count) == 1
         },
         .Settle => provider.settle,
         .Resolve => provider.resolve,
         .Relate => provider.relate,
         .Index => {
-            return index_tables(ledger,
+            return index_symbols(ledger,
                 { bytes => Materializer.charge(provider.charge, provider.context, bytes) == 1 },
-                { table, work =>
-                    let stage = match table {
-                        .Chunks => provider.index_chunks,
-                        .Symbols => provider.index_symbols,
-                    }
+                { work =>
                     let scratch = [no_cost(); 1]
-                    Materializer.stage(stage, provider.context, [work], mut scratch) == 1
+                    Materializer.stage(provider.index, provider.context, [work], mut scratch) == 1
                 })
         },
-        .SealManifest => provider.seal_manifest,
-        .DeriveLineage => provider.derive_lineage,
-        .SealLineage => provider.seal_lineage,
         .Assemble => provider.assemble,
         .Weigh => provider.weigh,
-        .Validate => provider.validate,
         .Finish => provider.finish,
     }
     Materializer.stage(callback, provider.context, [ledger], mut cost) == 1
@@ -501,137 +436,5 @@ pub fn materialize_generation(count: u64, prior: u64, limits: BuildLimits, provi
                 .Incomplete => 3,
             }
         }
-    }
-}
-
-test "a denied planning reservation prevents even the first identity read" {
-    provide { std.Unsafe } {
-        let requested = 0u64
-        let reads = 0u64
-        let plan = prepare_plan(1, 1, { bytes =>
-            requested = bytes
-            false
-        }, { => true }, { _parent, _first, mut _batch =>
-            reads += 1
-            false
-        })
-        assert plan.is_none() && reads == 0
-        assert requested == 72 + 16 + 32
-    }
-}
-
-test "matching checkpoints each batch and releases its temporary storage" {
-    provide { std.Unsafe } {
-        let text = c"a"
-        let key = ReportText { address: text.as_ptr(), length: 1 }
-        let file = BuildIdentity { path: key, occurrence: key, content: key, language: key, present: true }
-        for cancel in [true, false] {
-            let charges = Vec.new<u64>()
-            let checks = 0u64
-            let reads = 0u64
-            let result = prepare_plan(129, 1, { bytes =>
-                charges.push(bytes)
-                true
-            }, { =>
-                checks += 1
-                !cancel || checks < 3
-            }, { parent, first, mut batch =>
-                assert parent == (reads == 0)
-                assert first == if parent { 0 } else { reads - 1 }
-                for i in 0..batch.len() {
-                    batch[i] = file
-                    batch[i].present = parent || first + i == 0 || first + i == 128
-                }
-                reads += batch.len()
-                true
-            })
-            assert checks == 3 && charges.len() == 2
-            assert charges[0] == 72 + 128 * 16 + 129 * 32
-            if cancel {
-                assert result.is_none() && reads == 129 && charges[1] == 0
-            } else {
-                let .Some(plan) = result else { assert false; return }
-                assert reads == 130 && charges[1] == 129 * 32
-                assert plan.rows.len() == 2 && plan.occurrences.len() == 2
-                assert plan.rows[0].source == 0 && plan.rows[0].parent == 1
-                assert plan.rows[1].source == 128 && plan.rows[1].parent == 1
-            }
-        }
-    }
-}
-
-test "a reused occurrence still needs the same path, content and language" {
-    provide { std.Unsafe } {
-        let a = c"a"
-        let b = c"b"
-        let first = ReportText { address: a.as_ptr(), length: 1 }
-        let second = ReportText { address: b.as_ptr(), length: 1 }
-        let left = BuildIdentity { path: second, occurrence: first, content: first, language: first, present: true }
-        let right = BuildIdentity { path: first, occurrence: second, content: first, language: first, present: true }
-        let parents = [left, right]
-        let rows = plan_sources([match_source(right, parents), match_source(left, parents)])
-        assert rows.len() == 2 && rows[0].parent == 2 && rows[1].parent == 1
-        let earlier = right
-        earlier.occurrence = first
-        let miss = plan_sources([match_source(earlier, [right])])
-        assert miss.len() == 1 && miss[0].parent == 0
-        for field in 0..4 {
-            let changed = right
-            match field {
-                0 => { changed.path = second },
-                1 => { changed.occurrence = first },
-                2 => { changed.content = second },
-                _ => { changed.language = second },
-            }
-            let fresh = plan_sources([match_source(changed, parents)])
-            assert fresh.len() == 1 && fresh[0].parent == 0
-        }
-    }
-}
-
-test "a refused mixed window drops only the successfully shared slots" {
-    let rows = [
-        BuildRow { source: 0, parent: 2 },
-        BuildRow { source: 2, parent: 0 },
-        BuildRow { source: 3, parent: 1 },
-    ]
-    for stop in 0..3 {
-        let dropped = Vec.new<u64>()
-        let batches = 0u64
-        let ready = extract_window(rows, 64, { parent, slot =>
-            assert (parent == 1 && slot == 64) || (parent == 0 && slot == 80)
-            parent == 1 || stop != 0
-        }, { jobs =>
-            batches += 1
-            assert jobs.len() == 1 && jobs[0].source == 2 && jobs[0].offset == 1
-            stop == 2
-        }, { slot => dropped.push(slot) })
-        assert ready == (stop == 2)
-        assert batches == if stop == 0 { 0 } else { 1 }
-        if stop == 0 { assert dropped.len() == 1 && dropped[0] == 64 }
-        if stop == 1 { assert dropped.len() == 2 && dropped[0] == 64 && dropped[1] == 80 }
-        if stop == 2 { assert dropped.is_empty() }
-    }
-}
-
-test "index scratch is returned on refusal before any next table can start" {
-    let ledger = BuildLedger { files: 64, count: 3, retained: 100, shared: 0, chunks: 2, symbols: 4 }
-    for stop in 0..3 {
-        let charges = Vec.new<u64>()
-        let ready = index_tables(ledger, { bytes =>
-            charges.push(bytes)
-            true
-        }, { table, work =>
-            if table == .Chunks {
-                assert work.retained == 124
-                return stop != 0
-            }
-            assert work.retained == 132
-            stop == 2
-        })
-        assert ready == (stop == 2)
-        assert charges.len() == if stop == 0 { 2 } else { 4 }
-        assert charges[0] == 124 && charges[1] == 100
-        if stop > 0 { assert charges[2] == 132 && charges[3] == 100 }
     }
 }

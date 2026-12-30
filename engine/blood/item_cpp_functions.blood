@@ -96,7 +96,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let found = cpp_declarator_name(s, source, decl)
     let missing = found.is_none()
     let name = (found ?? "<anonymous>").clone()
-    let flags = IT_SIGNATURE | IT_COMMENT | access
+    let flags = IT_SIGNATURE | access
     let kind = IT_FUNCTION
     let special = false
     if owner is .Some(record) {
@@ -117,7 +117,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
     let signature = cpp_signature(s, source, node)
     if definition || owner.is_some() {
-        if !item_measured(s, source, node, kind, flags, name, signature, "", node, 7) { return false }
+        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     } else if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     if !special && !cpp_annotations(s, source, node) { return false }
     if !definition { return true }

@@ -23,16 +23,6 @@ fn kind_names(result: &ExtractionResult, kind: NodeKind) -> Vec<&str> {
         .collect()
 }
 
-fn docstring_of<'a>(result: &'a ExtractionResult, kind: NodeKind, name: &str) -> Option<&'a str> {
-    result
-        .nodes
-        .iter()
-        .find(|n| n.kind == kind && n.name == name)
-        .unwrap_or_else(|| panic!("{kind:?} {name} not extracted"))
-        .docstring
-        .as_deref()
-}
-
 fn ref_names(result: &ExtractionResult, kind: EdgeKind) -> Vec<&str> {
     result
         .unresolved_refs
@@ -269,10 +259,6 @@ fn test_fixture_python() {
         .iter()
         .find(|n| n.kind == NodeKind::Function && n.name == "log")
         .unwrap();
-    assert_eq!(
-        log_fn.docstring.as_deref(),
-        Some("Log a message to stdout.")
-    );
 
     // Decorator
     let decorators: Vec<_> = result
@@ -300,17 +286,6 @@ fn test_fixture_python() {
             .nodes
             .iter()
             .any(|n| n.kind == NodeKind::Class && n.name == "Pool")
-    );
-
-    // Docstring on class
-    let conn = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Class && n.name == "Connection")
-        .unwrap();
-    assert_eq!(
-        conn.docstring.as_deref(),
-        Some("Manages a network connection.")
     );
 
     // Methods, with the nested Config class owned by Connection
@@ -451,11 +426,6 @@ fn test_fixture_c() {
     assert_eq!(set_err.visibility, Visibility::Private);
 
     assert_eq!(
-        docstring_of(&result, NodeKind::Function, "point_distance"),
-        Some("Compute the distance between two points.")
-    );
-
-    assert_eq!(
         ref_names(&result, EdgeKind::Calls),
         [
             "sqrt",
@@ -581,8 +551,6 @@ fn test_fixture_cpp() {
         ["area", "perimeter"]
     );
     assert_eq!(kind_names(&result, NodeKind::Enum), ["Color"]);
-    // `} // namespace geom` trails code two lines above, so it documents nothing.
-    assert_eq!(docstring_of(&result, NodeKind::Enum, "Color"), None);
     assert_eq!(kind_names(&result, NodeKind::Union), ["Number"]);
     assert_eq!(kind_names(&result, NodeKind::Typedef), ["EntityId"]);
     assert_eq!(
@@ -1335,11 +1303,6 @@ fn test_fixture_swift() {
         ["name", "port", "connected", "isConnected", "x", "y"]
     );
 
-    assert_eq!(
-        docstring_of(&result, NodeKind::Class, "Base"),
-        Some("Base class with shared functionality.")
-    );
-
     // Inheritance: Connection extends Base
     assert_eq!(ref_names(&result, EdgeKind::Extends), ["Base"]);
     assert_eq!(
@@ -1428,17 +1391,6 @@ fn test_fixture_bash() {
         .collect();
     assert_eq!(uses.len(), 1, "expected 1 Use node, got {}", uses.len());
     assert_eq!(uses[0].name, "./utils.sh");
-
-    // Docstrings
-    let log_fn = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Function && n.name == "log")
-        .unwrap();
-    assert_eq!(
-        log_fn.docstring.as_deref(),
-        Some("Logs a message with timestamp.")
-    );
 
     assert_eq!(
         ref_names(&result, EdgeKind::Calls),
@@ -1542,21 +1494,6 @@ fn test_fixture_lua() {
     assert!(methods.iter().any(|n| n.name == "isConnected"));
     assert!(methods.iter().any(|n| n.name == "acquire"));
     assert!(methods.iter().any(|n| n.name == "release"));
-
-    // Docstrings
-    let lua_log_fn = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Function && n.name == "log")
-        .unwrap();
-    assert_eq!(
-        lua_log_fn.docstring.as_deref(),
-        Some(
-            "Logs a message with the given level.\n\
-             @param level string The log level\n\
-             @param message string The message to log"
-        )
-    );
 
     assert_eq!(
         ref_names(&result, EdgeKind::Calls),
@@ -1729,14 +1666,6 @@ fn test_fixture_zig() {
         "processConnections should be pub"
     );
 
-    // Docstrings
-    let point = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Struct && n.name == "Point")
-        .unwrap();
-    assert_eq!(point.docstring.as_deref(), Some("A 2D point."));
-
     assert_eq!(
         ref_names(&result, EdgeKind::Calls),
         [
@@ -1872,15 +1801,6 @@ fn test_fixture_proto() {
         contained_children(&result, "ConnectionService"),
         ["Connect", "Disconnect", "HealthCheck"]
     );
-
-    assert_eq!(
-        docstring_of(&result, NodeKind::ProtoMessage, "Endpoint"),
-        Some("A network endpoint.")
-    );
-    assert_eq!(
-        docstring_of(&result, NodeKind::Enum, "LogLevel"),
-        Some("Represents the log level.")
-    );
 }
 
 // ── Nix ─────────────────────────────────────────────────────────────────────
@@ -1938,14 +1858,6 @@ fn test_fixture_nix() {
     assert!(
         fns.iter().any(|f| f.name == "validateConfig"),
         "validateConfig not found"
-    );
-
-    // Docstrings
-    let log_fn = fns.iter().find(|f| f.name == "log").unwrap();
-    assert_eq!(log_fn.docstring.as_deref(), Some("Formats a log message."));
-    assert_eq!(
-        docstring_of(&result, NodeKind::Module, "networking"),
-        Some("Networking utilities.")
     );
 
     assert_eq!(
@@ -2109,11 +2021,6 @@ fn test_fixture_vbnet() {
     assert_eq!(contained_children(&result, "Point"), ["X", "Y", "Distance"]);
     assert_eq!(contained_children(&result, "Helpers"), ["LogMessage"]);
 
-    assert_eq!(
-        docstring_of(&result, NodeKind::Class, "Base"),
-        Some("Base class with shared functionality.")
-    );
-
     // Inheritance: Connection extends Base
     assert!(
         result
@@ -2195,15 +2102,6 @@ fn test_fixture_powershell() {
     assert_eq!(names(&uses), ["ActiveDirectory", r".\Utils.ps1"]);
 
     assert_eq!(
-        docstring_of(&result, NodeKind::Function, "Write-Log"),
-        Some(
-            ".SYNOPSIS\n    Logs a message with the given level.\n\
-             .PARAMETER Level\n    The log level.\n\
-             .PARAMETER Message\n    The message to log."
-        )
-    );
-
-    assert_eq!(
         ref_names(&result, EdgeKind::Calls),
         [
             "Write-Host",
@@ -2276,17 +2174,6 @@ fn test_fixture_batch() {
     assert_eq!(consts.len(), 2, "expected 2 consts, got {}", consts.len());
     assert!(consts.iter().any(|n| n.name == "MAX_RETRIES"));
     assert!(consts.iter().any(|n| n.name == "DEFAULT_PORT"));
-
-    // Docstrings
-    let log_fn = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Function && n.name == "Log")
-        .unwrap();
-    assert_eq!(
-        log_fn.docstring.as_deref(),
-        Some("Logs a message with timestamp.")
-    );
 
     assert_eq!(
         ref_names(&result, EdgeKind::Calls),
@@ -2400,21 +2287,6 @@ fn test_fixture_perl() {
     assert!(methods.iter().any(|n| n.name == "acquire"));
     assert!(methods.iter().any(|n| n.name == "release"));
 
-    // Docstrings
-    let log_fn = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Function && n.name == "log_message")
-        .unwrap();
-    assert_eq!(
-        log_fn.docstring.as_deref(),
-        Some("Logs a message with the given level.")
-    );
-    assert_eq!(
-        docstring_of(&result, NodeKind::Const, "MAX_RETRIES"),
-        Some("Maximum number of retries.")
-    );
-
     assert_eq!(
         ref_names(&result, EdgeKind::Calls),
         [
@@ -2507,17 +2379,6 @@ fn test_fixture_objc() {
             .any(|n| n.kind == NodeKind::Class && n.name == "Connection")
     );
 
-    // Docstring on Base class
-    let base = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Class && n.name == "Base")
-        .unwrap();
-    assert_eq!(
-        base.docstring.as_deref(),
-        Some("Base class with shared functionality.")
-    );
-
     assert_eq!(kind_names(&result, NodeKind::Impl), ["Base", "Connection"]);
     assert_eq!(
         kind_names(&result, NodeKind::Property),
@@ -2561,15 +2422,6 @@ fn test_fixture_objc() {
             .nodes
             .iter()
             .any(|n| n.kind == NodeKind::Function && n.name == "logMessage")
-    );
-    let log_fn = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Function && n.name == "logMessage")
-        .unwrap();
-    assert_eq!(
-        log_fn.docstring.as_deref(),
-        Some("Top-level C function for logging.")
     );
 
     // Base extends NSObject and Connection extends Base; both conform to
@@ -2710,13 +2562,6 @@ fn test_fixture_fortran() {
         "is_connected not found"
     );
 
-    // Docstrings
-    let log_msg = fns.iter().find(|f| f.name == "log_message").unwrap();
-    assert_eq!(
-        log_msg.docstring.as_deref(),
-        Some("Logs a message with the given level.")
-    );
-
     // Use imports
     assert!(
         result
@@ -2845,13 +2690,6 @@ fn test_fixture_cobol() {
         "WS-HOST field not found"
     );
 
-    // Docstrings
-    let validate = fns.iter().find(|f| f.name == "VALIDATE-CONFIG").unwrap();
-    assert_eq!(
-        validate.docstring.as_deref(),
-        Some("Validates the configuration.")
-    );
-
     // PERFORM targets
     assert_eq!(
         ref_names(&result, EdgeKind::Calls),
@@ -2932,20 +2770,6 @@ fn test_fixture_msbasic2() {
         "DISCONNECT not found"
     );
 
-    // Docstrings
-    let log_fn = fns.iter().find(|f| f.name == "LOG_A_MESSAGE").unwrap();
-    assert_eq!(
-        log_fn.docstring.as_deref(),
-        Some("LOG A MESSAGE\nPARAMS: L$=LEVEL, M$=MESSAGE")
-    );
-
-    // Complexity: CONNECT_TO_SERVER has a FOR loop
-    let connect_fn = fns.iter().find(|f| f.name == "CONNECT_TO_SERVER").unwrap();
-    assert!(
-        connect_fn.loops >= 1,
-        "CONNECT_TO_SERVER should have >= 1 loop"
-    );
-
     // GOSUB targets are line numbers
     assert_eq!(
         ref_names(&result, EdgeKind::Calls),
@@ -3004,23 +2828,6 @@ fn test_fixture_gwbasic() {
             "CONNECT_TO_SERVER",
             "DISCONNECT",
         ]
-    );
-
-    // Docstrings
-    let validate_fn = fns
-        .iter()
-        .find(|f| f.name == "VALIDATE_CONFIGURATION")
-        .unwrap();
-    assert_eq!(
-        validate_fn.docstring.as_deref(),
-        Some("VALIDATE CONFIGURATION")
-    );
-
-    // Complexity: CONNECT_TO_SERVER has a WHILE loop
-    let connect_fn = fns.iter().find(|f| f.name == "CONNECT_TO_SERVER").unwrap();
-    assert!(
-        connect_fn.loops >= 1,
-        "CONNECT_TO_SERVER should have >= 1 loop"
     );
 
     // GOSUB targets are line numbers
@@ -3100,22 +2907,6 @@ fn test_fixture_qbasic() {
             "IsConnected",
         ]
     );
-
-    // Docstrings on functions
-    let log_fn = fns.iter().find(|f| f.name == "LogMessage").unwrap();
-    assert_eq!(
-        log_fn.docstring.as_deref(),
-        Some("Logs a message with the given level.")
-    );
-
-    // Complexity: ValidateConfig has IF branches, ConnectServer has FOR loop
-    let validate_fn = fns.iter().find(|f| f.name == "ValidateConfig").unwrap();
-    assert!(
-        validate_fn.branches >= 1,
-        "ValidateConfig should have >= 1 branch"
-    );
-    let connect_fn = fns.iter().find(|f| f.name == "ConnectServer").unwrap();
-    assert!(connect_fn.loops >= 1, "ConnectServer should have >= 1 loop");
 
     assert_eq!(
         kind_names(&result, NodeKind::Const),

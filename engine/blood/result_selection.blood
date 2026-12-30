@@ -1,0 +1,227 @@
+namespace engine
+
+// Writes what a selection picked. Records are lent once for each page of
+// ordinals, and every identifier is stored once however often it is listed.
+@repr(C) @derive(Copy)
+pub struct AnswerCensus {
+    nodes: u32
+    edges: u32
+    files: u32
+    pending: u32
+}
+
+priv struct SelectionWriter {
+    tape: Tape
+    words: RelationWords
+    // Cells by node key, and paths by file.
+    names: Map<u64, u64>
+    paths: Map<u64, u64>
+}
+
+priv fn load_paths(view: SealedView, files: [u64], mut w: SelectionWriter) needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let missing = Vec.new<u64>()
+    for file in files {
+        if !w.paths.contains(file) {
+            w.paths.insert(file, CELL_ABSENT)
+            missing.push(file)
+        }
+    }
+    let rows = lend_files(view.records, missing)?
+    for i in 0..missing.len() { w.paths.insert(missing[i], text_cell(mut w.tape, rows[i].path)) }
+}
+
+// Name every node of a list. A file is named by its path.
+priv fn load_names(view: SealedView, keys: [u64], mut w: SelectionWriter) needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let symbols = Vec.new<u64>()
+    let files = Vec.new<u64>()
+    for key in keys {
+        if w.names.contains(key) { continue }
+        w.names.insert(key, CELL_ABSENT)
+        if key & 1 == 0 { symbols.push(key >> 1) } else { files.push(key >> 1) }
+    }
+    let rows = lend_symbols(view.records, symbols)?
+    for i in 0..symbols.len() { w.names.insert(symbols[i] * 2, text_cell(mut w.tape, rows[i].occurrence)) }
+    let paths = lend_files(view.records, files)?
+    for i in 0..files.len() {
+        let start = w.tape.text.len()
+        let _prefix = word_cell(mut w.tape, "file:")
+        let _path = text_cell(mut w.tape, paths[i].path)
+        w.names.insert(files[i] * 2 + 1, text_span(start, w.tape.text.len() - start))
+    }
+}
+
+priv fn name_list(view: SealedView, keys: [u64], mut w: SelectionWriter) -> u64
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    load_names(view, keys, mut w)?
+    let out = new_list()
+    for key in keys { put_cell(mut out, w.names.lookup(key) ?? CELL_ABSENT) }
+    list_cell(mut w.tape, move out)
+}
+
+priv fn symbol_keys(ids: [u64]) -> Vec<u64> {
+    let keys = Vec.with_capacity<u64>(ids.len())
+    for id in ids { keys.push(id * 2) }
+    keys
+}
+
+// A selection proves no test, and shows only signatures that a reader can use.
+priv const SIGNATURE_UNITS: u64 = 2048
+
+priv fn symbol_list(view: SealedView, ids: [u64], mut w: SelectionWriter) -> u64
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let files = Vec.with_capacity<u64>(ids.len())
+    for id in ids {
+        if view.anchors[id].file_slot == 0 { fail .Refused }
+        files.push(view.anchors[id].file_slot.to_u64() - 1)
+    }
+    load_names(view, symbol_keys(ids), mut w)?
+    load_paths(view, files, mut w)?
+    let rows = lend_symbols(view.records, ids)?
+    let out = new_list()
+    for i in 0..ids.len() {
+        let shown = text_units(rows[i].signature) <= SIGNATURE_UNITS
+        let signature = if shown { optional_text(mut w.tape, rows[i].signature) } else { CELL_ABSENT }
+        symbol_cells(mut out, mut w.tape, view.labels[ids[i]], view.anchors[ids[i]], rows[i], SymbolCells {
+            id: w.names.lookup(ids[i] * 2) ?? CELL_ABSENT, path: w.paths.lookup(files[i]) ?? CELL_ABSENT,
+            signature, tested: flag_cell(false), potential: CELL_ABSENT,
+        })
+    }
+    list_cell(mut w.tape, move out)
+}
+
+priv fn file_list(view: SealedView, files: [u64], mut w: SelectionWriter) -> u64
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    load_paths(view, files, mut w)?
+    let rows = lend_files(view.records, files)?
+    let out = new_list()
+    for i in 0..files.len() { file_cells(mut out, mut w.tape, w.paths.lookup(files[i]) ?? CELL_ABSENT, rows[i])? }
+    list_cell(mut w.tape, move out)
+}
+
+priv fn relation_list(view: SealedView, edges: [GraphEdge], mut w: SelectionWriter) -> u64
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let keys = Vec.new<u64>()
+    let ordinals = Vec.new<u64>()
+    for edge in edges {
+        keys.push(edge.source)
+        keys.push(edge.target)
+        if edge.evidence == RELATION_EVIDENCE { ordinals.push(edge.ordinal) }
+    }
+    load_names(view, keys, mut w)?
+    let rows = lend_relations(view.records, ordinals)?
+    let imports = word_cell(mut w.tape, "imports")
+    let module = word_cell(mut w.tape, "module_resolved")
+    let member = word_cell(mut w.tape, "file_membership")
+    let out = new_list()
+    let at = 0u64
+    for edge in edges {
+        let source = w.names.lookup(edge.source) ?? CELL_ABSENT
+        let target = w.names.lookup(edge.target) ?? CELL_ABSENT
+        if edge.evidence == RELATION_EVIDENCE {
+            let row = rows[at]
+            at += 1
+            relation_cells(mut out, RelationCells { source, target,
+                kind: kind_cell(w.words, row.kind), authority: authority_cell(w.words, row.authority),
+                start: row.start.to_u32(), end: row.end.to_u32(), name: CELL_ABSENT })
+            continue
+        }
+        // Imports and memberships are point evidence.
+        let imported = edge.evidence == IMPORT_EVIDENCE
+        let resolved = if edge.target & 1 != 0 { module } else { authority_cell(w.words, 2) }
+        let name = optional_text(mut w.tape, edge.name)
+        relation_cells(mut out, RelationCells { source, target,
+            kind: if imported { imports } else { kind_cell(w.words, RELATION_CONTAINS) },
+            authority: if imported { resolved } else { member },
+            start: edge.start.to_u32(), end: edge.start.to_u32(), name })
+    }
+    list_cell(mut w.tape, move out)
+}
+
+priv fn reference_list(view: SealedView, references: [PickedReference], mut w: SelectionWriter) -> u64
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let keys = Vec.with_capacity<u64>(references.len())
+    for row in references { keys.push(row.source * 2) }
+    load_names(view, keys, mut w)?
+    let out = new_list()
+    for row in references {
+        let name = text_cell(mut w.tape, row.name)
+        reference_cells(mut out, w.names.lookup(row.source * 2) ?? CELL_ABSENT, name,
+            kind_cell(w.words, row.kind), row.start, row.end)
+    }
+    list_cell(mut w.tape, move out)
+}
+
+priv fn group_list(view: SealedView, groups: [PickedGroup], mut w: SelectionWriter) -> u64
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let out = new_list()
+    for group in groups {
+        load_names(view, [group.symbol * 2], mut w)?
+        let callers = name_list(view, group.callers, mut w)?
+        let tests = name_list(view, group.tests, mut w)?
+        put_record(mut out, SHAPE_GROUP, [w.names.lookup(group.symbol * 2) ?? CELL_ABSENT, callers, tests])
+    }
+    list_cell(mut w.tape, move out)
+}
+
+priv fn state_name(state: Answer) -> str {
+    match state {
+        .Unavailable => "unavailable",
+        .Census => "not-required",
+        .Missing => "not-found",
+        .Matched => "matched",
+        .Ambiguous => "ambiguous",
+    }
+}
+
+priv fn push_summary(census: AnswerCensus, languages: [ReportText], mut tape: Tape, mut root: Vec<u64>) needs { std.Unsafe } {
+    let names = new_list()
+    for language in languages { put_cell(mut names, text_cell(mut tape, language)) }
+    let listed = list_cell(mut tape, move names)
+    push_record(mut root, SHAPE_SUMMARY, [
+        number_cell(census.nodes), number_cell(census.edges), number_cell(census.files), number_cell(census.pending), listed,
+    ])
+}
+
+priv fn push_members(view: SealedView, out: Picked, same: u64, mut w: SelectionWriter, mut root: Vec<u64>)
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let sources = symbol_list(view, out.member_sources, mut w)?
+    let incomplete = name_list(view, symbol_keys(out.incomplete), mut w)?
+    push_record(mut root, SHAPE_MEMBERS, [sources, number_cell(same.to_u32()), incomplete, flag_cell(out.members_truncated)])
+}
+
+// A search that has no unique end reports which one, and visited nothing.
+priv fn push_path(out: Picked, mut tape: Tape, mut root: Vec<u64>) {
+    if out.path is .Some(path) {
+        push_record(mut root, SHAPE_PATH, [
+            flag_cell(path.found), number_cell(path.visited.to_u32()), flag_cell(path.truncated), CELL_ABSENT,
+        ])
+    } else if out.open_end is .Some(end) {
+        let name = word_cell(mut tape, if end == .From { "from" } else { "to" })
+        push_record(mut root, SHAPE_PATH, [flag_cell(false), number_cell(0), flag_cell(false), name])
+    } else { root.push(CELL_ABSENT) }
+}
+
+priv fn write_selection(view: SealedView, census: AnswerCensus, languages: [ReportText], state: Answer,
+                        out: Picked) -> Tape needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let tape = new_tape()
+    let words = relation_words(mut tape)
+    let w = SelectionWriter { tape: move tape, words: move words, names: Map.new(), paths: Map.new() }
+    let root = Vec.new<u64>()
+    root.push(CELL_RECORD | (SHAPE_SELECTION << 3))
+    push_summary(census, languages, mut w.tape, mut root)
+    root.push(word_cell(mut w.tape, state_name(state)))
+    root.push(symbol_list(view, out.symbols, mut w)?)
+    root.push(name_list(view, symbol_keys(out.candidates), mut w)?)
+    root.push(name_list(view, out.nodes, mut w)?)
+    root.push(file_list(view, out.files, mut w)?)
+    root.push(relation_list(view, out.relations, mut w)?)
+    root.push(reference_list(view, out.references, mut w)?)
+    root.push(flag_cell(out.open_import))
+    root.push(flag_cell(out.truncated))
+    root.push(flag_cell(out.references_truncated))
+    if out.namesakes is .Some(same) { push_members(view, out, same, mut w, mut root)? } else { root.push(CELL_ABSENT) }
+    root.push(if out.groups.len() == 0 { CELL_ABSENT } else { group_list(view, out.groups, mut w)? })
+    push_path(out, mut w.tape, mut root)
+    w.tape.root = move root
+    move w.tape
+}

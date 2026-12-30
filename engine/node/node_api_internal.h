@@ -45,6 +45,22 @@
   X(napi_set_element)                        \
   X(napi_set_named_property)                 \
   X(napi_throw)                              \
+  X(napi_define_class)                       \
+  X(napi_get_value_uint32)                   \
+  X(napi_get_typedarray_info)                \
+  X(napi_get_property_names)                 \
+  X(napi_get_property)                       \
+  X(napi_wrap)                               \
+  X(napi_unwrap)                             \
+  X(napi_new_instance)                       \
+  X(napi_get_new_target)                     \
+  X(napi_type_tag_object)                    \
+  X(napi_check_object_type_tag)              \
+  X(napi_coerce_to_string)                   \
+  X(napi_throw_error)                        \
+  X(napi_open_handle_scope)                  \
+  X(napi_close_handle_scope)                 \
+  X(napi_get_boolean)                        \
   X(napi_typeof)
 
 typedef struct {
@@ -55,6 +71,8 @@ typedef struct {
 
 extern TdNodeApi td_node_api;
 bool td_node_load(void);
+const void *td_node_values(void);
+napi_status td_node_typed_array(napi_env, const void *, size_t, bool, napi_value *);
 napi_value td_node_error(napi_env env, const char *code, const char *message);
 void td_node_discard_promise(napi_env env, napi_deferred deferred);
 

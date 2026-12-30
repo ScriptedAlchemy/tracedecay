@@ -1,0 +1,121 @@
+namespace engine
+
+// One symbol of the generation, in canonical order. Its position is its ordinal.
+@repr(C) @derive(Copy)
+pub struct RootSymbol {
+    occurrence: ReportText
+    kind: ReportText
+    name: ReportText
+    test_file: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct RootEdge {
+    source: ReportText
+    target: ReportText
+    annotates: bool
+}
+
+extern service RootRows {
+    @indirect priv fn symbols(callback: u64, context: u64, mut rows: [RootSymbol]) -> u64;
+    @indirect priv fn edges(callback: u64, context: u64, mut rows: [RootEdge]) -> u64;
+}
+
+priv fn root_kind_is(kind: ReportText, word: str) -> bool needs { std.Unsafe } {
+    compare_text(kind, std.bytes.of_str(word)) == .Equal
+}
+
+priv fn root_callable(kind: ReportText) -> bool needs { std.Unsafe } {
+    root_kind_is(kind, "function") || root_kind_is(kind, "method") ||
+        root_kind_is(kind, "struct_method") || root_kind_is(kind, "abstract_method") ||
+        root_kind_is(kind, "constructor") || root_kind_is(kind, "arrow_function") ||
+        root_kind_is(kind, "procedure")
+}
+
+// The flag bits of coverage_roots.
+priv fn root_symbol_flags(row: RootSymbol) -> u8 needs { std.Unsafe } {
+    let path = if row.test_file { 4u8 } else { 0u8 }
+    if root_kind_is(row.kind, "annotation_usage") {
+        return if test_annotation(copy_report_span(row.name)) { path | 2 } else { path }
+    }
+    if root_callable(row.kind) { path | 1 } else { path }
+}
+
+priv fn read_root_symbols(mut known: Occurrences, mut flags: Vec<u8>, read: (mut [RootSymbol]) -> u64,
+                          check: () -> u32) -> u32 needs { std.Unsafe } {
+    let none = absent_text()
+    let batch = [RootSymbol { occurrence: none, kind: none, name: none, test_file: false }; 128]
+    loop {
+        if check() == 0 { return 2 }
+        let count = read(mut batch)
+        if count > batch.len() { return 0 }
+        for i in 0..count {
+            let row = batch[i]
+            if add_occurrence(mut known, row.occurrence, occurrence_hash(row.occurrence)).is_none() { return 0 }
+            flags.push(root_symbol_flags(row))
+        }
+        if count < batch.len() { return 1 }
+    }
+}
+
+// Edges to symbols outside the generation are dropped.
+priv fn read_root_edges(known: Occurrences, mut annotations: Vec<u64>, mut pairs: Vec<u64>,
+                        read: (mut [RootEdge]) -> u64, check: () -> u32) -> u32 needs { std.Unsafe } {
+    let batch = [RootEdge { source: absent_text(), target: absent_text(), annotates: false }; 128]
+    loop {
+        if check() == 0 { return 2 }
+        let count = read(mut batch)
+        if count > batch.len() { return 0 }
+        for i in 0..count {
+            let edge = batch[i]
+            let .Some(source) = find_occurrence(known, edge.source) else { continue }
+            let .Some(target) = find_occurrence(known, edge.target) else { continue }
+            if edge.annotates {
+                annotations.push(source)
+                annotations.push(target)
+            }
+            pairs.push(source)
+            pairs.push(target)
+        }
+        if count < batch.len() { return 1 }
+    }
+}
+
+// Mark every test the generation can reach. `limit` bounds how many symbols the
+// tests reach, summed over the tests. A generation over it has no confirmed
+// tests. 0 refuses, 1 succeeds, 2 cancels and 3 exceeds the limit. Only success
+// writes `bits`.
+priv fn plan_test_roots(limit: u64, symbols: (mut [RootSymbol]) -> u64, edges: (mut [RootEdge]) -> u64,
+                        check: () -> u32, mut bits: [u64]) -> u32 needs { std.Unsafe } {
+    let known = no_occurrences()
+    let flags = Vec.new<u8>()
+    let read = read_root_symbols(mut known, mut flags, symbols, check)
+    if read != 1 { return read }
+    if bits.len() != word_count(flags.len()) { return 0 }
+    let annotations = Vec.new<u64>()
+    let pairs = Vec.new<u64>()
+    let joined = read_root_edges(known, mut annotations, mut pairs, edges, check)
+    if joined != 1 { return joined }
+    let roots = Vec.new<u64>()
+    let selected = coverage_roots(flags, annotations, check, mut roots)
+    if selected != 1 { return selected }
+    let walked = coverage_walk(flags.len(), pairs, roots, limit, check)
+    if walked != 1 { return walked }
+    let .Some(words) = ordinals(flags.len(), roots) else { return 0 }
+    for i in 0..words.len() { bits[i] = words[i] }
+    1
+}
+
+@export("td_test_roots")
+pub fn td_test_roots(limit: u64, symbols: RowStream, edges: RowStream, context: u64, check: u64,
+                     mut bits: [u64]) -> u32 {
+    if context == 0 || check == 0 || symbols.fill == 0 || edges.fill == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { Graph, RootRows } {
+            plan_test_roots(limit,
+                { mut rows => RootRows.symbols(symbols.fill, symbols.context, mut rows) },
+                { mut rows => RootRows.edges(edges.fill, edges.context, mut rows) },
+                { => Graph.check(check, context) }, mut bits)
+        }
+    }
+}

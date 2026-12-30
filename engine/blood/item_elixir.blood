@@ -63,12 +63,8 @@ priv fn elixir_call_reference(name: str) -> bool {
 
 priv fn elixir_function(s: ItemSink, source: [u8], node: TSNode, flags: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let previous = item_prev_named(node)
-    let doc = if recovery_kind(previous, "call") && cpp_text(source, elixir_head(previous)) == "@doc" {
-        cpp_text(source, previous)
-    } else { "" }
     if !item_emit(s, node, IT_FUNCTION, flags, elixir_argument(source, node),
-                  item_first_line(source, node), doc) { return false }
+                  item_first_line(source, node), "") { return false }
     let .Some(body) = elixir_body(node) else { return true }
     item_walk(s, body, [], { site, kind =>
         if kind == "call" {

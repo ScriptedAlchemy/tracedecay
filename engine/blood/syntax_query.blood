@@ -1,40 +1,33 @@
 namespace engine
 
 // One read of an indexed file's syntax tree, from admission to the state its
-// caller sees. The host finds grammars, parses, observes the clock and job,
-// and copies the finished table.
+// caller sees. The host finds grammars, answers for its job and copies the
+// finished table.
 
 // One file at a time. The largest admitted source stays well inside both.
 priv const SYNTAX_MAX_ROWS: u64 = 400_000
-priv const SYNTAX_MAX_MILLISECONDS: u64 = 5_000
-// The clock reading of a job that was cancelled or ran out of its own budget.
-priv const SYNTAX_REFUSED: u64 = std.u64.MAX
-// The reading once the host failed to ask the job. It recorded why.
-priv const SYNTAX_FAULTED: u64 = std.u64.MAX - 1
-// What the host lends instead of a cursor when the clock stopped its parse.
-priv const SYNTAX_STOPPED: u64 = 1
+priv const SYNTAX_MAX_NANOSECONDS: u64 = 5_000_000_000
 
 @derive(Copy)
 priv struct SyntaxCalls {
     context: u64
     grammar: u64
-    parse: u64
-    clock: u64
-    name: u64
-    rows: u64
-    state: u64
+    admit: u64
+    finish: u64
 }
 
-// `grammar` answers 1 when it has the key and 2 when it does not. `parse`
-// lends a cursor at the root. Zero means the host recorded a failure, which
-// no reading of the clock may replace.
+// The job behind a read and when the read has to stop.
+@derive(Copy)
+priv struct SyntaxWatch {
+    admit: u64
+    context: u64
+    deadline: u64
+}
+
+// `grammar` answers with the entry point of a key's grammar, or zero.
 extern service SyntaxHost {
-    @indirect priv fn grammar(callback: u64, context: u64, key: [u8]) -> u32;
-    @indirect priv fn parse(callback: u64, context: u64) -> u64;
-    @indirect priv fn clock(callback: u64, context: u64) -> u64;
-    @indirect priv fn name(callback: u64, context: u64, spelling: u64) -> u32;
-    @indirect priv fn rows(callback: u64, context: u64, words: [u32]) -> u32;
-    @indirect priv fn state(callback: u64, context: u64, name: [u8]) -> u32;
+    @indirect priv fn grammar(callback: u64, context: u64, key: [u8]) -> u64;
+    @indirect priv fn finish(callback: u64, context: u64, state: [u8], names: [u8], ends: [u64], rows: [u32]) -> u32;
 }
 
 @derive(Copy, Eq)
@@ -43,11 +36,18 @@ priv enum SyntaxClock { Running, Expired, Refused, Faulted }
 @derive(Copy, Eq)
 priv enum SyntaxOutcome { NotIndexed, Unsupported, Rows, TooLarge, TimedOut, Interrupted, Failed }
 
-priv fn syntax_clock(reading: u64) -> SyntaxClock {
-    if reading == SYNTAX_REFUSED { .Refused }
-    else if reading == SYNTAX_FAULTED { .Faulted }
-    else if reading >= SYNTAX_MAX_MILLISECONDS { .Expired }
+// The host answers 0 for a job that was cancelled or ran out of its own
+// budget. Any other answer means it could not ask, and it recorded why.
+priv fn syntax_clock(answer: u32, now: u64, deadline: u64) -> SyntaxClock {
+    if answer == 0 { .Refused }
+    else if answer != PARSE_ADMITTED { .Faulted }
+    else if now >= deadline { .Expired }
     else { .Running }
+}
+
+priv fn read_syntax_clock(watch: SyntaxWatch) -> SyntaxClock needs { ParseHost } {
+    let answer = ParseHost.admit(watch.admit, watch.context)
+    syntax_clock(answer, std.perf.now_ns(), watch.deadline)
 }
 
 // Why the clock stopped a read. A stop it cannot explain is a failure.
@@ -88,50 +88,58 @@ priv fn syntax_grammar(language: str) -> str {
     }
 }
 
-priv fn read_syntax(indexed: bool, language: [u8], host: SyntaxCalls, mut words: Vec<u32>) -> SyntaxOutcome
-needs { std.Unsafe, SyntaxWalkTree, SyntaxHost } {
+// The document's plan and repair. The nesting cut is for recursive extractors,
+// and would put a literal the author never wrote in the rows.
+priv fn read_syntax(indexed: bool, language: [u8], source: [u8], host: SyntaxCalls, mut table: SyntaxTable,
+                    mut refusal: ParseRefusal) -> SyntaxOutcome
+needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, SyntaxHost } {
     if !indexed { return .NotIndexed }
     let key = syntax_grammar(std.text.from_utf8_slice(language) ?? "")
-    let found = SyntaxHost.grammar(host.grammar, host.context, key)
-    if found == 2 { return .Unsupported }
-    if found != 1 { return .Failed }
-    let cursor = SyntaxHost.parse(host.parse, host.context)
-    if cursor == 0 { return .Failed }
-    if cursor == SYNTAX_STOPPED {
-        return syntax_stop(syntax_clock(SyntaxHost.clock(host.clock, host.context)))
+    let entry = SyntaxHost.grammar(host.grammar, host.context, key)
+    if entry == 0 { return .Unsupported }
+    let watch = SyntaxWatch {
+        admit: host.admit, context: host.context,
+        deadline: std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS),
     }
-    let outcome = walk_syntax(cursor, SYNTAX_MAX_ROWS, host, mut words)
-    settle_syntax(outcome, syntax_clock(SyntaxHost.clock(host.clock, host.context)))
-}
-
-// The parser polls this between steps, under the limits of the walk.
-@export("td_syntax_proceed")
-pub fn td_syntax_proceed(reading: u64) -> bool {
-    syntax_clock(reading) == .Running
+    let payload = open_feed(ParseFeed {
+        text: 0, length: 0, fuel: 0, deadline: watch.deadline, admit: host.admit, context: host.context,
+        refused: false,
+    })
+    defer TreeSitter.release(payload.raw())
+    let parsed = parse_source(payload, entry, grammar_kind(key), source, true) catch {
+        refused => {
+            refusal = refused
+            return if refused.status == PARSE_TIMED_OUT { syntax_stop(read_syntax_clock(watch)) } else { .Failed }
+        },
+    }
+    let ParsedSource { tree, cut: _ } = move parsed
+    defer close_tree(move tree)
+    let walk = open_walk(tree)
+    defer close_walk(move walk)
+    let outcome = walk_syntax(walk.cursor, SYNTAX_MAX_ROWS, watch, mut table)
+    settle_syntax(outcome, read_syntax_clock(watch))
 }
 
 // Returns 1 once the host has the state, 2 when its job was refused and 0
-// after a failure. The table goes out only when it is complete.
+// after a failure. Only a complete table goes out. A refused parse leaves its
+// code and detail in `refusal`.
 @export("td_read_syntax")
-pub fn td_read_syntax(indexed: bool, language: [u8], context: u64, grammar: u64, parse: u64,
-                      clock: u64, name: u64, rows: u64, state: u64) -> u32 {
-    if context == 0 || grammar == 0 || parse == 0 || clock == 0 ||
-       name == 0 || rows == 0 || state == 0 {
-        return 0
-    }
-    let host = SyntaxCalls {
-        context: context, grammar: grammar, parse: parse, clock: clock,
-        name: name, rows: rows, state: state
-    }
+pub fn td_read_syntax(indexed: bool, language: [u8], source: [u8], context: u64, grammar: u64,
+                      admit: u64, finish: u64, mut refusal: [u64]) -> u32 {
+    if context == 0 || grammar == 0 || admit == 0 || finish == 0 || refusal.len() != 2 { return 0 }
+    let host = SyntaxCalls { context, grammar, admit, finish }
     provide { std.Unsafe } {
-        provide { SyntaxWalkTree, SyntaxHost } {
-            let words = Vec.new<u32>()
-            let outcome = read_syntax(indexed, language, host, mut words)
+        provide { TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree, SyntaxHost } {
+            let table = syntax_table()
+            let refused = ParseRefusal { status: 0 }
+            let outcome = read_syntax(indexed, language, source, host, mut table, mut refused)
+            refusal[0] = refused.status.to_u64()
+            refusal[1] = refused.detail
             if outcome == .Interrupted { return 2 }
             if outcome == .Failed { return 0 }
-            if outcome == .Rows && SyntaxHost.rows(rows, context, words) != 1 { return 0 }
-            let spelling = syntax_state(outcome)
-            if SyntaxHost.state(state, context, spelling) == 1 { 1 } else { 0 }
+            if outcome != .Rows { table = SyntaxTable { ids: Map.new(), names: [], ends: [], words: [] } }
+            let state = syntax_state(outcome)
+            SyntaxHost.finish(finish, context, state, table.names, table.ends, table.words)
         }
     }
 }

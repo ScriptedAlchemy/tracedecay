@@ -1,0 +1,19 @@
+namespace engine
+
+// Bazel emits a sorted, immutable table of only the enabled C entry points.
+// Its names and functions live as long as the loaded engine.
+@repr(C) @derive(Copy)
+pub struct GrammarEntry {
+    key: ReportText
+    entry: u64
+}
+
+@export("td_resolve_grammar")
+pub fn td_resolve_grammar(key: [u8], grammars: [GrammarEntry]) -> u64 {
+    provide { std.Unsafe } {
+        let at = std.slice.partition_point(grammars, { row => compare_text(row.key, key) == .Less })
+        if at < grammars.len() && compare_text(grammars[at].key, key) == .Equal {
+            grammars[at].entry
+        } else { 0 }
+    }
+}

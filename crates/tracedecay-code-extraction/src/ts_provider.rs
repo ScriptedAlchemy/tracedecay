@@ -1,169 +1,48 @@
-//! Tree-sitter grammar provider.
-//!
-//! Grammars are registered from the enabled `lang-*` / bundle features only.
-//! Calling a bundle's `all_languages()` would keep every native parse table in
-//! the final link; selective registration lets the linker drop unused ones.
+//! Blood resolves extractor keys against the immutable C parser table that
+//! Bazel links for this crate's enabled feature set.
 
-use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::ffi::c_void;
+
 use tree_sitter::{Language, Tree};
 use tree_sitter_language::LanguageFn;
 
 use crate::incremental::{ParseError, ParseGrammar};
 
-/// Patched Rust grammar.
+/// Rust macro fragments use the same patched parser as whole Rust files.
 pub mod rust_grammar {
-    /// The Rust grammar with struct-pattern field attribute support, served by
-    /// the git-pinned `tree-sitter-rust` fork in the workspace
-    /// `[patch.crates-io]` table.
-    pub use tree_sitter_rust::LANGUAGE;
-}
-
-// tree-sitter-wgsl 0.0.6 was built against tree-sitter 0.20, whose Language
-// type is not assignment-compatible with 0.26. Re-declare the raw C symbol so
-// we can construct a LanguageFn with the correct pointer type directly.
-#[cfg(feature = "lang-wgsl")]
-mod wgsl_grammar {
     use tree_sitter_language::LanguageFn;
 
-    // Grammar compiled from vendor/tree-sitter-wgsl/src/ via build.rs.
     unsafe extern "C" {
-        fn tree_sitter_wgsl() -> *const ();
+        fn tree_sitter_rust() -> *const ();
     }
-    pub const LANGUAGE: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_wgsl) };
+
+    // SAFETY: The pinned generated parser returns a static TSLanguage.
+    pub const LANGUAGE: LanguageFn = unsafe { LanguageFn::from_raw(tree_sitter_rust) };
 }
 
-/// Markdown block and inline grammars. `tree-sitter-md` carries the same
-/// generated parser/scanner sources the large bundle vendors, so every tier
-/// parses Markdown identically without `lite` linking that bundle.
 #[cfg(feature = "lang-markdown")]
 pub(crate) mod markdown_grammar {
-    pub use tree_sitter_md::{INLINE_LANGUAGE, LANGUAGE};
-}
+    use tree_sitter_language::LanguageFn;
 
-/// Native grammar entry points from the enabled language tiers. Each one is
-/// named by its own feature, so an optional grammar in a linked bundle stays
-/// out of the binary until its language is on.
-static GRAMMARS: LazyLock<HashMap<&'static str, LanguageFn>> =
-    LazyLock::new(|| crate::observe::measure_grammar_table_init(build_grammar_table));
+    unsafe extern "C" {
+        fn tree_sitter_markdown_inline() -> *const ();
+    }
 
-fn build_grammar_table() -> HashMap<&'static str, LanguageFn> {
-    #[cfg(feature = "large-grammars")]
-    use tracedecay_large_treesitters::languages as large;
-    #[cfg(feature = "medium-grammars")]
-    use tracedecay_medium_treesitters::languages as medium;
-
-    HashMap::from([
-        #[cfg(feature = "medium-grammars")]
-        ("python", medium::tree_sitter_python::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        ("javascript", medium::tree_sitter_javascript::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        (
-            "typescript",
-            medium::tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-        ),
-        #[cfg(feature = "medium-grammars")]
-        ("tsx", medium::tree_sitter_typescript::LANGUAGE_TSX),
-        #[cfg(feature = "medium-grammars")]
-        ("go", medium::tree_sitter_go::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        ("java", medium::tree_sitter_java::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        ("c", medium::tree_sitter_c::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        ("cpp", medium::tree_sitter_cpp::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        ("c_sharp", medium::tree_sitter_c_sharp::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        ("swift", medium::tree_sitter_swift::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        ("scala", medium::tree_sitter_scala::LANGUAGE),
-        #[cfg(feature = "medium-grammars")]
-        ("kotlin", arborium_kotlin::language()),
-        #[cfg(any(feature = "medium-grammars", feature = "large-grammars"))]
-        ("rust", rust_grammar::LANGUAGE),
-        #[cfg(feature = "lang-bash")]
-        ("bash", medium::tree_sitter_bash::LANGUAGE),
-        #[cfg(feature = "lang-dart")]
-        ("dart", medium::tree_sitter_dart_orchard::LANGUAGE),
-        #[cfg(feature = "lang-php")]
-        ("php", medium::tree_sitter_php::LANGUAGE_PHP),
-        #[cfg(feature = "lang-ruby")]
-        ("ruby", medium::tree_sitter_ruby::LANGUAGE),
-        #[cfg(feature = "lang-lua")]
-        ("lua", medium::tree_sitter_lua::LANGUAGE),
-        #[cfg(feature = "lang-pascal")]
-        ("pascal", large::tree_sitter_pascal::LANGUAGE),
-        #[cfg(feature = "lang-protobuf")]
-        ("protobuf", tracedecay_large_treesitters::protobuf::LANGUAGE),
-        #[cfg(feature = "lang-powershell")]
-        ("powershell", large::tree_sitter_powershell::LANGUAGE),
-        #[cfg(feature = "lang-nix")]
-        ("nix", large::tree_sitter_nix::LANGUAGE),
-        #[cfg(feature = "lang-vbnet")]
-        ("vbnet", large::tree_sitter_vb_dotnet::LANGUAGE),
-        #[cfg(feature = "lang-zig")]
-        ("zig", large::tree_sitter_zig::LANGUAGE),
-        #[cfg(feature = "lang-objc")]
-        ("objc", large::tree_sitter_objc::LANGUAGE),
-        #[cfg(feature = "lang-perl")]
-        ("perl", large::tree_sitter_perl::LANGUAGE),
-        #[cfg(feature = "lang-batch")]
-        ("batch", large::tree_sitter_batch::LANGUAGE),
-        #[cfg(feature = "lang-fortran")]
-        ("fortran", large::tree_sitter_fortran::LANGUAGE),
-        #[cfg(feature = "lang-cobol")]
-        ("cobol", tracedecay_large_treesitters::cobol::LANGUAGE),
-        #[cfg(feature = "lang-msbasic2")]
-        ("msbasic2", large::tree_sitter_msbasic2::LANGUAGE),
-        #[cfg(feature = "lang-gwbasic")]
-        ("gwbasic", large::tree_sitter_gwbasic::LANGUAGE),
-        #[cfg(feature = "lang-qbasic")]
-        ("qbasic", large::tree_sitter_qbasic::LANGUAGE),
-        #[cfg(feature = "lang-dockerfile")]
-        (
-            "dockerfile",
-            tracedecay_large_treesitters::dockerfile::LANGUAGE,
-        ),
-        #[cfg(feature = "lang-glsl")]
-        ("glsl", large::tree_sitter_glsl::LANGUAGE_GLSL),
-        #[cfg(feature = "lang-r")]
-        ("r", large::tree_sitter_r::LANGUAGE),
-        #[cfg(feature = "lang-sql")]
-        ("sql", large::tree_sitter_sequel::LANGUAGE),
-        #[cfg(feature = "lang-julia")]
-        ("julia", large::tree_sitter_julia::LANGUAGE),
-        #[cfg(feature = "lang-haskell")]
-        ("haskell", large::tree_sitter_haskell::LANGUAGE),
-        #[cfg(feature = "lang-ocaml")]
-        ("ocaml", large::tree_sitter_ocaml::LANGUAGE_OCAML),
-        #[cfg(feature = "lang-clojure")]
-        ("clojure", large::tree_sitter_clojure_orchard::LANGUAGE),
-        #[cfg(feature = "lang-erlang")]
-        ("erlang", large::tree_sitter_erlang::LANGUAGE),
-        #[cfg(feature = "lang-elixir")]
-        ("elixir", large::tree_sitter_elixir::LANGUAGE),
-        #[cfg(feature = "lang-fsharp")]
-        ("fsharp", large::tree_sitter_fsharp::LANGUAGE_FSHARP),
-        #[cfg(feature = "lang-quint")]
-        ("quint", tracedecay_large_treesitters::quint::LANGUAGE),
-        #[cfg(feature = "lang-toml")]
-        ("toml", large::tree_sitter_toml_ng::LANGUAGE),
-        #[cfg(feature = "lang-lean")]
-        ("lean", tracedecay_large_treesitters::lean::language()),
-        #[cfg(feature = "lang-markdown")]
-        ("markdown", markdown_grammar::LANGUAGE),
-        #[cfg(feature = "lang-wgsl")]
-        ("wgsl", wgsl_grammar::LANGUAGE),
-        #[cfg(feature = "lang-json")]
-        ("json", tree_sitter_json::LANGUAGE),
-        #[cfg(feature = "lang-hlsl")]
-        ("hlsl", tree_sitter_hlsl::LANGUAGE_HLSL),
-    ])
+    // SAFETY: The inline parser is built alongside the Markdown block parser.
+    pub const INLINE_LANGUAGE: LanguageFn =
+        unsafe { LanguageFn::from_raw(tree_sitter_markdown_inline) };
 }
 
 unsafe extern "C" {
+    static td_grammars: c_void;
+    static td_grammar_count: usize;
+    fn td_resolve_grammar(
+        key: *const u8,
+        key_len: usize,
+        grammars: *const c_void,
+        count: usize,
+    ) -> u64;
+    fn blood_last_trap_code() -> i32;
     fn td_parser_grammar(
         language: *const u8,
         language_len: usize,
@@ -177,24 +56,33 @@ unsafe extern "C" {
 /// Longest key Blood substitutes for a language name or an extension.
 const MAX_RENAMED_KEY: usize = "typescript".len();
 
-/// The grammar that parses `path` as the named language. A refusal is an
-/// empty key, which every lookup reports as an unknown language.
-pub(crate) fn grammar_key(language: &str, path: &str) -> String {
+/// The grammar that parses `path` as the named language.
+pub(crate) fn grammar_key(language: &str, path: &str) -> Result<String, ParseError> {
     let mut key = vec![0; MAX_RENAMED_KEY.max(language.len()).max(path.len())];
     // SAFETY: the inputs and the exclusive output are disjoint and borrowed
     // only for this call.
-    let len = unsafe {
-        td_parser_grammar(
+    let (len, trap) = unsafe {
+        let len = td_parser_grammar(
             language.as_ptr(),
             language.len(),
             path.as_ptr(),
             path.len(),
             key.as_mut_ptr(),
             key.len(),
-        )
+        );
+        (len as usize, blood_last_trap_code())
     };
-    key.truncate(len as usize);
-    String::from_utf8(key).unwrap_or_default()
+    let rejected = |detail| ParseError::GrammarRejected {
+        language_id: language.to_owned(),
+        detail,
+    };
+    if trap != 0 || len > key.len() {
+        return Err(rejected(format!(
+            "invalid grammar key (length {len}, trap {trap})"
+        )));
+    }
+    key.truncate(len);
+    String::from_utf8(key).map_err(|error| rejected(error.to_string()))
 }
 
 /// Returns the `tree_sitter::Language` for the given extractor language key.
@@ -203,10 +91,28 @@ pub fn try_language(key: &str) -> Result<Language, String> {
 }
 
 pub(crate) fn try_grammar(key: &str) -> Result<LanguageFn, String> {
-    GRAMMARS
-        .get(key)
-        .copied()
-        .ok_or_else(|| format!("ts_provider: unknown language key '{key}'"))
+    // SAFETY: The linker supplies a static array of GrammarEntry records and
+    // its matching count. Blood borrows the key only during this lookup.
+    let (entry, trap) = unsafe {
+        let entry = td_resolve_grammar(
+            key.as_ptr(),
+            key.len(),
+            &raw const td_grammars,
+            td_grammar_count,
+        );
+        (entry, blood_last_trap_code())
+    };
+    if trap != 0 {
+        return Err(format!("ts_provider: grammar lookup trapped ({trap})"));
+    }
+    if entry == 0 {
+        return Err(format!("ts_provider: unknown language key '{key}'"));
+    }
+    // SAFETY: Every nonzero result is a generated Tree-sitter function
+    // address from the linked table, using the same ABI as native::entry.
+    let function =
+        unsafe { std::mem::transmute::<u64, unsafe extern "C" fn() -> *const ()>(entry) };
+    Ok(unsafe { LanguageFn::from_raw(function) })
 }
 
 /// Parse one file with the shared grammar table.
@@ -253,6 +159,15 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "lang-markdown")]
+    fn only_the_block_parser_is_selectable_by_key() {
+        assert!(super::try_grammar("markdown").is_ok());
+        for key in ["markdow", "markdown_inline", "markdown\0", "Markdown"] {
+            assert!(super::try_grammar(key).is_err(), "{key:?}");
+        }
+    }
+
+    #[test]
     fn labeled_parser_preserves_the_extractor_lookup_error_context() {
         let error = super::parse_extractor_source_with_labeled_lookup(
             "definitely-not-registered",
@@ -267,8 +182,7 @@ mod tests {
         );
     }
 
-    /// A gateway language whose feature is off must not appear even when the
-    /// large bundle dependency is linked for other languages.
+    /// A shared tier never enables a language without its own feature.
     #[test]
     #[cfg(all(feature = "large-grammars", not(feature = "lang-cobol")))]
     fn cobol_is_not_registered_without_its_lang_feature() -> Result<(), String> {
@@ -297,8 +211,7 @@ mod tests {
             .map_err(|err| format!("kotlin must stay registered: {err}"))
     }
 
-    /// A build without the large bundle registers none of its grammars, so a
-    /// `lite` build that only wants Markdown cannot reach them.
+    /// A build without large grammars cannot resolve any of their keys.
     #[test]
     #[cfg(not(feature = "large-grammars"))]
     fn large_bundle_keys_are_not_registered_without_the_bundle() -> Result<(), String> {
@@ -323,8 +236,7 @@ mod tests {
         Ok(())
     }
 
-    /// Optional medium grammars stay out of lite builds that only enable the
-    /// medium bundle for the always-on product languages.
+    /// Optional medium grammars stay out of lite builds.
     #[test]
     #[cfg(all(feature = "medium-grammars", not(feature = "lang-lua")))]
     fn lua_is_not_registered_without_its_lang_feature() -> Result<(), String> {

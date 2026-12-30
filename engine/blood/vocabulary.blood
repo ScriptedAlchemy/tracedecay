@@ -288,24 +288,17 @@ priv fn name_mark(word: [u8], phrase: [u8], ends: [u64], filter_only: bool) -> W
     WordMark { score, parts: mask }
 }
 
-extern service WordCase {
-    @indirect priv fn lower(callback: u64, word: [u8], mut out: [u8]) -> u64;
-}
-
-priv fn mark_vocabulary(handle: u64, phrase: [u8], ends: [u64], filter_only: bool, lower: u64,
+priv fn mark_vocabulary(handle: u64, phrase: [u8], ends: [u64], filter_only: bool,
                        mut marks: [WordMark]) -> u32
-needs { std.Unsafe, WordCase } {
+needs { std.Unsafe } {
     if !valid_phrase(phrase, ends) { return 0 }
     with_vocabulary(handle, { mut lex =>
-        let expanded = Vec.new<u8>()
         let complete = spellings(lex, marks.len(), { i, mut word =>
             for byte in word {
                 if byte < 128 { continue }
-                if lower == 0 { return false }
-                while expanded.len() < 3 * word.len() { expanded.push(0) }
-                let n = WordCase.lower(lower, word, mut expanded)
-                if n > expanded.len() { return false }
-                marks[i] = name_mark(expanded[0..n], phrase, ends, filter_only)
+                let source = std.text.from_utf8_slice(word) catch { std.Malformed { .. } => return false }
+                let expanded = lowercase_word(source)
+                marks[i] = name_mark(std.bytes.of_str(expanded), phrase, ends, filter_only)
                 return true
             }
             for j in 0..word.len() { word[j] = std.text.ascii_lower(word[j]) }

@@ -1,6 +1,5 @@
 namespace engine
 
-// The planned walk. Only traversal planning derives one from host input.
 @derive(Copy)
 priv struct WalkRequest {
     depth: u32
@@ -11,8 +10,8 @@ priv struct WalkRequest {
     follow_imports: bool
 }
 
-@repr(C) @derive(Copy)
-pub struct WalkVisit { key: u64, hops: u64 }
+@derive(Copy)
+priv struct WalkVisit { key: u64, hops: u64 }
 
 @derive(Copy)
 priv struct WalkRoute { key: u64, start: u64, end: u64 }
@@ -77,65 +76,69 @@ priv struct WalkResult {
     cut: bool
 }
 
-priv fn run_walk(kind: Report, q: WalkRequest, seeds: [u64], base: u64, offsets: [u64], mut ids: [u64],
-                 pairs: [u64], selected: [u32], imports: [ImportLink], anchors: [Anchor],
-                 labels: [SymbolLabel], context: u64, describe: u64, check: u64) -> Option<WalkResult>
-needs { Graph, std.Unsafe }
+// Rows are ordered as the walk first reaches them, so walks that share a graph
+// share the order too.
+priv fn run_walk(kind: Report, q: WalkRequest, seeds: [u64], view: SealedView, graph: QueryGraph,
+                 mut rows: Adjacency) -> Option<WalkResult> needs { RecordCalls, std.Unsafe }
 {
     let edges = Vec.new<u64>()
     let links = Vec.new<Dependency>()
     let seen = Map.new<u64, Discovery>()
-    let state = traverse(seeds, q.depth, q.budget, q.stop, base, offsets, mut ids,
+    let state = traverse(seeds, q.depth, q.budget, q.stop, rows.base, rows.offsets, mut rows.ids,
         { mut row =>
-            order_row(mut row, q.incoming, pairs, selected, imports, anchors,
-                { mut batch => Graph.describe(describe, context, mut batch) },
+            order_row(mut row, q.incoming, view.pairs, graph.selected, graph.imports, view.anchors,
+                { mut batch => describe_edges(view, graph, mut batch) catch { Stop.Refused => 0 } },
                 { left, right =>
-                    let a = labels[left]
-                    let b = labels[right]
+                    let a = view.labels[left]
+                    let b = view.labels[right]
                     declaration_order([a.qualified, a.kind, b.qualified, b.kind])
                 },
-                { => Graph.check(check, context) })
+                { => alive(view.records) })
         },
         { id, mut evidence =>
-            if Graph.check(check, context) == 0 { return 0 }
-            if id >= selected.len() && !q.follow_imports { return 2 }
-            let .Some(link) = evidence_link(id, pairs, selected, imports) else { return 0 }
+            if alive(view.records) == 0 { return 0 }
+            if id >= graph.selected.len() && !q.follow_imports { return 2 }
+            let .Some(link) = evidence_link(id, view.pairs, graph.selected, graph.imports) else { return 0 }
             if kind == .Edges || kind == .Dependencies { edges.push(id) }
             if kind == .Dependencies { links.push(link) }
             evidence[0] = if q.incoming { link.source } else { link.target }
             evidence[1] = id
             3
         },
-        { => Graph.check(check, context) }, mut seen)
+        { => alive(view.records) }, mut seen)
     if state == 0 { return .None }
     let kept = edges.len()
     if kind == .Dependencies {
-        kept = dependency_order(seeds[0], links, anchors, mut edges, { => Graph.check(check, context) })
+        kept = dependency_order(seeds[0], links, view.anchors, mut edges, { => alive(view.records) })
         if kept > edges.len() { return .None }
     }
     // The first row of a test walk doubles as the direct callers.
     let direct = RowSpan { start: 0, end: 0 }
-    if kind == .Tests { direct = row_span(seeds[0], base, offsets) ?? direct }
+    if kind == .Tests { direct = row_span(seeds[0], rows.base, rows.offsets) ?? direct }
     .Some(WalkResult { seen: move seen, edges: move edges, kept, direct, cut: state == 2 || q.total > q.budget })
 }
 
-// Only a reach report leaves Blood. Selection consumes every other kind.
-@export("td_walk")
-pub fn walk(input: ReachInput, window: QueryWindow, ranges: [Lines], declarations: [Declaration],
-            base: u64, offsets: [u64], mut ids: [u64], pairs: [u64], selected: [u32], imports: [ImportLink],
-            anchors: [Anchor], labels: [SymbolLabel], context: u64, describe: u64, check: u64, finish: u64) -> u32 {
-    let kind = if input.accounting { Report.Names } else { Report.Reach }
-    provide { std.Unsafe } {
-        provide { Graph } {
-            let .Some(found) = select_declarations(declarations, labels, window, ranges, input.budget,
-                { => Graph.check(check, context) }) else { return 0 }
-            let .Some(seeds) = seed_keys(found.ids, { => Graph.check(check, context) }) else { return 0 }
-            let q = WalkRequest { depth: input.depth, budget: input.budget, total: found.total,
-                stop: std.u64.MAX, incoming: input.incoming, follow_imports: input.dependencies }
-            let .Some(result) = run_walk(kind, q, seeds, base, offsets, mut ids, pairs, selected, imports, anchors,
-                labels, context, describe, check) else { return 0 }
-            report_walk(kind, q, result.seen, result.cut, [], [], [], { => Graph.check(check, context) },
-                { cut, _count, visits, _edges, _routes, _steps, _direct => Graph.finish(finish, context, cut, visits) })
-        }
-    }
+// Every walk may visit this many nodes, its seeds included.
+priv const VISIT_LIMIT: u64 = 2000
+
+// The declarations that lead to the selected ones. A route is searched from its
+// end, where few declarations lead. Only impact follows dependencies.
+priv fn reach(kind: Report, plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], view: SealedView,
+              finish: (bool, [WalkVisit]) -> u32) needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
+    let window = windows[windows.len() - 1]
+    let impact = operation(plan.operation) == .Some(.Impact)
+    let graph = open_graph(view, GraphPlan {
+        follow: if impact { FOLLOW_DEPENDENCIES } else { FOLLOW_CALLS },
+        incoming: true, near: false, imports: false, modules: false,
+    }, 0)?
+    let .Some(rows) = graph_rows(view, graph) else { fail Stop.Refused }
+    let .Some(found) = select_declarations(view.declarations, view.labels, window, ranges, VISIT_LIMIT,
+        { => alive(view.records) }) else { fail Stop.Refused }
+    let .Some(seeds) = seed_keys(found.ids, { => alive(view.records) }) else { fail Stop.Refused }
+    let q = WalkRequest { depth: plan.depth, budget: VISIT_LIMIT, total: found.total, stop: std.u64.MAX,
+        incoming: true, follow_imports: graph.dependencies }
+    let .Some(result) = run_walk(kind, q, seeds, view, graph, mut rows) else { fail Stop.Refused }
+    let status = report_walk(kind, q, result.seen, result.cut, [], [], [], { => alive(view.records) },
+        { cut, _count, visits, _edges, _routes, _steps, _direct => finish(cut, visits) })
+    if status != 1 { fail Stop.Refused }
 }

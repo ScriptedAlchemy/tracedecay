@@ -42,22 +42,6 @@ needs { SyntaxWalkTree, ItemOutput } {
     item_emit(s, node, IT_IMPORT_NAMED, flags, module, imported, imported)
 }
 
-priv fn java_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
-    let prev = item_prev_named(node)
-    while prev.id != 0 {
-        match complexity_child_kind(prev) {
-            "block_comment" => {
-                let text = cpp_text(source, prev)
-                if text.starts_with("/**") { return .Some(item_clean_doc(text)) }
-            },
-            "line_comment" => (),
-            _ => break,
-        }
-        prev = item_prev_named(prev)
-    }
-    .None
-}
-
 priv fn java_visibility(modifiers: str) -> u32 {
     if modifiers.contains("public") { 0 }
     else if modifiers.contains("protected") { IT_PUB_CRATE }
@@ -280,19 +264,17 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
     let name = item_name(source, cpp_field(node, "name"))
     let signature = java_signature(text)
-    let doc = java_doc(source, node)
-    if doc.is_some() { flags |= IT_DOC }
     if kind == IT_METHOD || kind == IT_CONSTRUCTOR {
         let has_body = kind == IT_CONSTRUCTOR || cpp_field(node, "body").id != 0 ||
             item_find_child(s, node, ["block"]).id != 0
         let abstract_method = kind == IT_METHOD &&
             (java_abstract(modifiers) || (scope == .Interface && !has_body))
         let callable = if abstract_method { IT_ABSTRACT_METHOD } else { kind }
-        return item_measured(s, source, node, callable, flags, name, signature, doc ?? "", node, 2) &&
+        return item_emit(s, node, callable, flags, name, signature, "") &&
             java_arity(s, node) && (kind == IT_CONSTRUCTOR || java_annotations(s, source, header)) &&
             java_type_refs(s, source, header) && (!has_body || java_calls(s, source, node))
     }
-    if !item_emit(s, node, kind, flags, name, signature, doc ?? "") { return false }
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     if kind == IT_ANNOTATION_TYPE { return true }
     if kind == IT_ENUM {
         if !item_open(s, node) { return false }

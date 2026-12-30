@@ -34,7 +34,7 @@ pub struct SealPlan {
     file_rows: RowStream
     coverage_rows: RowStream
     symbol_rows: RowStream
-    chunk_rows: RowStream
+    span_rows: RowStream
     relation_rows: RowStream
     reference_rows: RowStream
     context: u64
@@ -48,7 +48,7 @@ extern service SealedRows {
     @indirect priv fn files(callback: u64, context: u64, mut rows: [SealedFile]) -> u64;
     @indirect priv fn coverage(callback: u64, context: u64, mut rows: [SealedCoverage]) -> u64;
     @indirect priv fn symbols(callback: u64, context: u64, mut rows: [SealedSymbol]) -> u64;
-    @indirect priv fn chunks(callback: u64, context: u64, mut rows: [SealedChunk]) -> u64;
+    @indirect priv fn spans(callback: u64, context: u64, mut rows: [SealedSpan]) -> u64;
     @indirect priv fn relations(callback: u64, context: u64, mut rows: [SealedRelation]) -> u64;
     @indirect priv fn references(callback: u64, context: u64, mut rows: [SealedReference]) -> u64;
     @indirect priv fn finish(callback: u64, context: u64, languages: [u64], potential: [u64]) -> u32;
@@ -99,8 +99,8 @@ needs { std.Unsafe, IndexMemory, SealedRows, Graph } fails { SealError } {
     let sites_at = labels_at + plan.symbols * std.mem.size_of<SymbolLabel>()
     let heads = Vec.filled(plan.files, 0u32)
     let next = Vec.filled(plan.symbols, 0u32)
-    place_chunks(files, paths, known, sites_at, mut flags, mut heads, mut next,
-        { mut rows => SealedRows.chunks(plan.chunk_rows.fill, plan.chunk_rows.context, mut rows) },
+    place_symbols(files, paths, sites_at, mut flags, mut heads, mut next,
+        { mut rows => SealedRows.spans(plan.span_rows.fill, plan.span_rows.context, mut rows) },
         { => Graph.check(plan.check, plan.control) })?
     locate_symbols(files, symbols, sites_at, heads, next, { => Graph.check(plan.check, plan.control) })?
 

@@ -2,14 +2,11 @@
 
 //! Metal rides on the C++ grammar the medium bundle ships, so a build with
 //! only `lang-metal` enabled must extract real Metal Shading Language through
-//! both the cold path and the retained-tree path.
+//! both its own parse and the one that indexing makes.
 
 use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_code_extraction::MetalExtractor;
-use tracedecay_code_extraction::incremental::{
-    ParseDocumentIdentity, ParseLimits, ParseReuse, RetainedParseDocument,
-};
-use tracedecay_code_extraction::parsed_extraction::ParsedExtractionDisposition;
+use tracedecay_code_extraction::incremental::parse_and_extract;
 use tracedecay_domain::*;
 
 const SHADER: &str = r#"#include <metal_stdlib>
@@ -57,8 +54,6 @@ fn names(result: &ExtractionResult, kind: NodeKind) -> Vec<&str> {
         .collect()
 }
 
-use tracedecay_domain::test_fixtures::id;
-
 #[test]
 fn metal_dispatches_on_its_extension() {
     let registry = tracedecay_code_extraction::LanguageRegistry::new();
@@ -66,7 +61,7 @@ fn metal_dispatches_on_its_extension() {
         .extractor_for_file("shaders/lit.metal")
         .expect("Metal extension registered");
     assert_eq!(extractor.language_name(), "Metal");
-    assert_eq!(extractor.retained_grammar_key("shaders/lit.metal"), "cpp");
+    assert_eq!(extractor.grammar_key("shaders/lit.metal").unwrap(), "cpp");
 }
 
 #[test]
@@ -107,46 +102,19 @@ fn metal_extracts_cpp_structure_through_the_medium_bundle_grammar() {
     );
 }
 
-/// The retained-tree path resolves Metal to the `cpp` grammar key and yields
-/// the same canonical rows as the cold extraction.
+/// Indexing resolves Metal to the `cpp` grammar key and yields the same rows
+/// as an extraction that parses for itself.
 #[test]
-fn metal_retained_tree_extraction_matches_cold_extraction() {
-    let (document, report) = RetainedParseDocument::open(
-        ParseDocumentIdentity::Repository {
-            project_id: id::<ProjectId>("project.metal"),
-            repository_id: id::<RepositoryId>("repository.metal"),
-            worktree_id: Some(id::<WorktreeId>("worktree.metal")),
-            reference: Some(id::<RefId>("refs/heads/main")),
-            commit: Some(id::<CommitId>("commit-a")),
-            tree: Some(id::<TreeId>("tree-a")),
-            dirty: RepositoryDirtyStateV1::Clean,
-            logical_path: "shader.metal".to_owned(),
-        },
-        "metal",
-        SHADER,
-        ParseLimits::default(),
-    )
-    .expect("metal parses through the cpp grammar");
-    assert_eq!(report.reuse, ParseReuse::Initial);
-
-    let retained = document
-        .extract_canonical_artifact(&MetalExtractor, &report, None)
-        .expect("retained extraction");
-    assert_eq!(
-        retained.disposition,
-        ParsedExtractionDisposition::FullDocument
-    );
-
-    let mut cold = extract();
-    let mut retained = retained.artifact.result;
-    for result in [&mut cold, &mut retained] {
+fn metal_indexes_the_rows_of_its_own_extraction() {
+    let parsed = parse_and_extract(&MetalExtractor, "metal", "shader.metal", SHADER, &|| true)
+        .expect("metal parses through the cpp grammar");
+    let mut own = extract();
+    let mut indexed = parsed.artifact.result;
+    for result in [&mut own, &mut indexed] {
         result.duration_ms = 0;
-        for node in &mut result.nodes {
-            node.updated_at = 0;
-        }
     }
     assert_eq!(
-        serde_json::to_value(&cold).expect("serialize cold rows"),
-        serde_json::to_value(&retained).expect("serialize retained rows")
+        serde_json::to_value(&own).expect("serialize own rows"),
+        serde_json::to_value(&indexed).expect("serialize indexed rows")
     );
 }

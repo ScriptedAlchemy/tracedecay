@@ -1,12 +1,10 @@
 namespace engine
 
-// String fields are consecutive UTF-8 ends, in declaration then derive order.
+// String fields are consecutive UTF-8 ends, in declaration order.
 @repr(C) @derive(Copy)
 pub struct SymbolInput {
-    node: u64
     qualified: u64
     kind: u64
-    docs: ReportText
     attributes: u32
     line: u32
     column: u32
@@ -15,18 +13,12 @@ pub struct SymbolInput {
 }
 
 @repr(C) @derive(Copy)
-pub struct DeriveInput { node: u64, name: u64 }
-
-@repr(C) @derive(Copy)
 pub struct PlannedSymbol {
     original: u64
     parent: u64
     occurrence: u64
     start: u64
     end: u64
-    first: u64
-    limit: u64
-    skip_tests: bool
 }
 
 priv struct SymbolEntry {
@@ -34,27 +26,10 @@ priv struct SymbolEntry {
     group: FileSymbolGroup
 }
 
-priv struct DeriveEntry { node: str, name: str, original: u64 }
-
 priv fn symbol_offset(offsets: [u64], length: u64, line: u32, column: u32) -> u64 {
     let i = line.to_u64()
     if i >= offsets.len() || offsets[i] >= length { return length }
     offsets[i] + std.num.min(column.to_u64(), length - offsets[i])
-}
-
-// Documentation stays borrowed for the whole call. Scanning it must not
-// allocate another copy of every comment before materializing retained rows.
-priv fn skips_coverage(docs: ReportText) -> bool needs { std.Unsafe } {
-    let marker = std.bytes.of_str("skip-test-coverage")
-    if docs.length < marker.len() { return false }
-    let bytes = std.ffi.Ptr.from_raw<u8>(docs.address)
-    for i in 0..(docs.length - marker.len() + 1) {
-        if bytes.read_at(i) != marker[0] { continue }
-        let j = 1u64
-        while j < marker.len() && bytes.read_at(i + j) == marker[j] { j += 1 }
-        if j == marker.len() { return true }
-    }
-    false
 }
 
 priv fn symbol_kind(kind: str) -> bool {
@@ -63,38 +38,6 @@ priv fn symbol_kind(kind: str) -> bool {
         "annotation" | "struct_tag" | "export" | "decorator" => false,
         _ => true,
     }
-}
-
-// Unlike callable evidence, derives apply to every occurrence of a node.
-// Share one sorted range between duplicates instead of repeating its strings.
-priv fn symbol_derives(text: [u8], mut at: u64, inputs: [DeriveInput],
-                       mut order: [u64]) -> Option<Map<str, ModuleSpan>> {
-    let entries = Vec.with_capacity<DeriveEntry>(inputs.len())
-    for row in inputs {
-        let .Some(node) = file_word(text, mut at, row.node) else { return .None }
-        let .Some(name) = file_word(text, mut at, row.name) else { return .None }
-        entries.push(DeriveEntry { node: move node, name: move name, original: entries.len() })
-    }
-    if at != text.len() { return .None }
-    entries.sort_by { a, b =>
-        if a.node != b.node { a.node.cmp(b.node) } else { a.name.cmp(b.name) }
-    }
-    let groups = Map.new<str, ModuleSpan>()
-    let i = 0u64
-    let used = 0u64
-    while i < entries.len() {
-        let start = used
-        let first = i
-        while i < entries.len() && entries[i].node == entries[first].node {
-            if i == first || entries[i].name != entries[i - 1].name {
-                order[used] = entries[i].original
-                used += 1
-            }
-            i += 1
-        }
-        groups.insert(entries[first].node.clone(), ModuleSpan { start, end: used })
-    }
-    .Some(move groups)
 }
 
 priv fn symbol_order(mut entries: Vec<SymbolEntry>, mut plan: [PlannedSymbol]) {
@@ -124,32 +67,50 @@ priv fn symbol_order(mut entries: Vec<SymbolEntry>, mut plan: [PlannedSymbol]) {
     }
 }
 
-@export("td_plan_symbols")
-pub fn td_plan_symbols(length: u64, offsets: [u64], text: [u8], nodes: [SymbolInput],
-                       derives: [DeriveInput], mut order: [u64], mut plan: [PlannedSymbol]) -> u64 {
-    if plan.len() != nodes.len() || derives.len() != order.len() { return std.u64.MAX }
-    let end = if nodes.is_empty() { 0u64 } else { nodes[nodes.len() - 1].kind }
-    let at = end
-    let .Some(groups) = symbol_derives(text, mut at, derives, mut order) else { return std.u64.MAX }
-    at = 0
+priv fn plan_symbols(length: u64, offsets: [u64], text: [u8], nodes: [SymbolInput],
+                       mut plan: [PlannedSymbol]) -> u64 {
+    if plan.len() != nodes.len() { return std.u64.MAX }
+    let at = 0u64
     let entries = Vec.with_capacity<SymbolEntry>(nodes.len())
     for i in 0..nodes.len() {
         let input = nodes[i]
-        let .Some(node) = file_word(text, mut at, input.node) else { return std.u64.MAX }
         let .Some(qualified) = file_word(text, mut at, input.qualified) else { return std.u64.MAX }
         let .Some(kind) = file_word(text, mut at, input.kind) else { return std.u64.MAX }
-        if !valid_report_span(input.docs) { return std.u64.MAX }
         if !symbol_kind(kind) { continue }
         let a = if input.attributes < input.line { symbol_offset(offsets, length, input.attributes, 0) }
                 else { symbol_offset(offsets, length, input.line, input.column) }
         let b = symbol_offset(offsets, length, input.last, input.last_column)
         if a == b { continue }
-        let range = groups.lookup_str(node) ?? ModuleSpan { start: 0, end: 0 }
         let row = PlannedSymbol { original: i, parent: std.u64.MAX, occurrence: 0,
-            start: std.num.min(a, b), end: std.num.max(a, b), first: range.start, limit: range.end,
-            skip_tests: provide { std.Unsafe } { skips_coverage(input.docs) } }
+            start: std.num.min(a, b), end: std.num.max(a, b) }
         entries.push(SymbolEntry { row, group: FileSymbolGroup { qualified: move qualified, kind: move kind } })
     }
+    if at != text.len() { return std.u64.MAX }
     symbol_order(mut entries, mut plan)
     entries.len()
+}
+
+// Derive both identifiers in declaration order, reusing the same hash buffer
+// across the file. Read each name and kind from the original packed text.
+@export("td_plan_symbols")
+pub fn td_plan_symbols(length: u64, offsets: [u64], text: [u8], nodes: [SymbolInput],
+                       repository: [u8], path: [u8], occurrence: [u8],
+                       mut plan: [PlannedSymbol], mut ids: [u8]) -> u64 {
+    if ids.len() % 152 != 0 || ids.len() / 152 != nodes.len() { return std.u64.MAX }
+    let count = plan_symbols(length, offsets, text, nodes, mut plan)
+    if count == std.u64.MAX || count == 0 { return count }
+    let c = canonical()
+    let file = file_identity(mut c, repository, path)
+    for i in 0..count {
+        let row = plan[i]
+        if row.occurrence > std.u32.MAX.to_u64() { return std.u64.MAX }
+        let input = nodes[row.original]
+        let start = if row.original == 0 { 0u64 } else { nodes[row.original - 1].kind }
+        let logical = symbol_identity(mut c, file, text[start..input.qualified],
+                                      text[input.qualified..input.kind], row.occurrence.to_u32())
+        let id = symbol_occurrence_id(mut c, occurrence, logical)
+        for j in 0..71 { ids[i * 152 + j] = logical[j] }
+        for j in 0..81 { ids[i * 152 + 71 + j] = id[j] }
+    }
+    count
 }

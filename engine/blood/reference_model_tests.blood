@@ -31,7 +31,7 @@ priv fn correct_reference_stream(state: u64) -> bool {
     }
     let rows = Vec.new<ReferenceCandidate>()
     for i in 0..4 {
-        rows.push(ReferenceCandidate { ordinal: i, source: sources[i], rank: 0, start: 0, end: 0 })
+        rows.push(ReferenceCandidate { ordinal: i, source: sources[i], rank: 0, name: absent_text(), kind: 0, start: 0, end: 0 })
     }
     let expected = [0u64; 4]
     for i in 0..4 {
@@ -62,37 +62,14 @@ priv fn correct_reference_stream(state: u64) -> bool {
     }
     let accepted = 0u64
     let order = true
-    let ok = budget_references(limit, rows, { ordinal, action =>
-        let index = accepted
-        if index >= 4 {
-            order = false
-        } else if ordinal != index || action.to_u64() != expected[index] {
-            order = false
-        }
+    budget_references(limit, rows, { row, action =>
+        if accepted >= 4 || row.ordinal != accepted || action.to_u64() != expected[accepted] { order = false }
         accepted += 1
-        true
     })
-    if !ok || !order || accepted != 4 { return false }
-    for refuse_at in 0..4 {
-        let calls = 0u64
-        let refused_order = true
-        let result = budget_references(limit, rows, { ordinal, action =>
-            let index = calls
-            if index >= 4 {
-                refused_order = false
-            } else if ordinal != index || action.to_u64() != expected[index] {
-                refused_order = false
-            }
-            calls += 1
-            if index == refuse_at { return false }
-            true
-        })
-        if result || !refused_order || calls != refuse_at + 1 { return false }
-    }
-    true
+    order && accepted == 4
 }
 
-test "all four-row reference streams preserve order, budget decisions and callback stops" {
+test "all four-row reference streams preserve order and budget decisions" {
     let space = verify.spec<ReferenceStreams, u64, u64>(ReferenceStreams {}).explore(.{})
     assert space.is_exhausted()
     assert space.states_len() == 768

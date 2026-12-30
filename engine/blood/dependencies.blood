@@ -1,8 +1,8 @@
 namespace engine
 
 // Slots are one-based. A missing statement is distinct from byte zero.
-@repr(C) @derive(Copy)
-pub struct ImportFact {
+@derive(Copy)
+priv struct ImportFact {
     source: u64
     file: u64
     symbol: u64
@@ -55,23 +55,14 @@ priv fn join_imports(mut rows: [ImportFact], anchors: [Anchor], modules: bool,
 
 // Retain only node keys and the ordinal needed to borrow display strings.
 // The importing statement may start before its individual bindings.
-@repr(C) @derive(Copy)
-pub struct ImportLink {
+@derive(Copy)
+priv struct ImportLink {
     source: u64
     target: u64
     ordinal: u64
     start: u64
     forwards: bool
     named: bool
-}
-
-extern service ImportProvider {
-    @indirect priv fn fill(callback: u64, provider: u64, mut batch: [ImportFact]) -> u32;
-}
-
-extern service ImportMemory {
-    priv fn allocate(bytes: u64) -> Option<std.ffi.MutPtr<ImportLink>> = "malloc";
-    priv fn release(address: std.ffi.MutPtr<ImportLink>) = "free";
 }
 
 priv fn import_links(rows: [ImportFact], put: (u64, ImportLink) -> bool, check: () -> u32) -> Option<u64> {
@@ -111,43 +102,8 @@ priv fn prepare_imports(mut rows: [ImportFact], anchors: [Anchor], modules: bool
     join_imports(mut rows, anchors, modules, check)
 }
 
-priv fn import_projection(length: u64, provider: u64, fill: u64, anchors: [Anchor], modules: bool,
-                         context: u64, check: u64, mut result: [u64]) -> u32 needs { std.Unsafe, Graph, ImportMemory, ImportProvider } {
-    if result.len() != 2 { return 0 }
-    if length > std.i64.MAX.to_u64() / std.mem.size_of<ImportFact>() { return 2 }
-    let rows = Vec.filled(length, ImportFact { source: 0, file: 0, symbol: 0, start: 0,
-        units: 0, module_units: 0, statement: false, public_binding: false, type_only: false,
-        binding: false, module: false, forwards: false, show_module: false })
-    if !prepare_imports(mut rows, anchors, modules,
-        { mut batch => ImportProvider.fill(fill, provider, mut batch) },
-        { => Graph.check(check, context) }) { return 0 }
-    let size = std.mem.size_of<ImportLink>()
-    if rows.len() > std.u64.MAX / size / 2 { return 2 }
-    let count = 0u64
-    for i in 0..rows.len() {
-        if i % 1024 == 0 && Graph.check(check, context) == 0 { return 0 }
-        if rows[i].binding { count += 1 }
-        if rows[i].module { count += 1 }
-    }
-    result[0] = 0
-    result[1] = count
-    if count == 0 { return 1 }
-    let .Some(table) = ImportMemory.allocate(count * size) else { return 2 }
-    let written = import_links(rows, { i, link =>
-        if i >= count { return false }
-        table.write_at(i, link)
-        true
-    }, { => Graph.check(check, context) })
-    if written != .Some(count) {
-        ImportMemory.release(table)
-        return 0
-    }
-    result[0] = table.raw()
-    1
-}
-
-@repr(C) @derive(Copy)
-pub struct Dependency {
+@derive(Copy)
+priv struct Dependency {
     source: u64
     target: u64
     module: bool

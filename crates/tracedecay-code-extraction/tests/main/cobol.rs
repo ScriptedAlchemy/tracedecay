@@ -82,33 +82,6 @@ fn test_cobol_perform_calls() {
 }
 
 #[test]
-fn test_cobol_docstrings() {
-    let result = extract_fixture();
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(
-        docs,
-        [
-            ("WS-MAX-RETRIES", "Maximum number of retries."),
-            ("WS-DEFAULT-PORT", "Default port number."),
-            ("WS-HOST", "Connection host name."),
-            ("WS-PORT", "Connection port."),
-            ("WS-CONNECTED", "Connection status flag."),
-            ("WS-LOG-LEVEL", "Log level."),
-            ("WS-LOG-MESSAGE", "Log message text."),
-            ("WS-RETRY-COUNT", "Retry counter."),
-            ("VALIDATE-CONFIG", "Validates the configuration."),
-            ("LOG-MESSAGE", "Logs a message with timestamp."),
-            ("CONNECT-SERVER", "Connects to the remote server."),
-            ("DISCONNECT-SERVER", "Disconnects from the server."),
-        ]
-    );
-}
-
-#[test]
 fn test_cobol_qualified_names() {
     let result = extract_fixture();
     let validate = result

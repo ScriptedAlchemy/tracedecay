@@ -11,11 +11,11 @@ priv fn coverage_rows(pairs: [u64], mut offsets: [u64], mut ids: [u64], check: (
     construct(keys, 0, mut offsets, mut ids, check)
 }
 
-// Emit the sorted reachable set of each root, including the root itself. The
-// limit bounds the total across all roots, counted before each row is queued.
-// 0 is invalid input or a refused emit, 1 success, 2 interrupted, 3 over limit.
+// Count what every root reaches, including itself. The limit bounds the total
+// across all roots, counted before each node is queued. 0 is invalid input,
+// 1 success, 2 interrupted, 3 over limit.
 priv fn coverage_walk(nodes: u64, pairs: [u64], roots: [u64], limit: u64,
-                      check: () -> u32, emit: (u64, [u64]) -> u32) -> u32
+                      check: () -> u32) -> u32
 ensures { r => r <= 3 }
 {
     if pairs.len() % 2 != 0 || nodes > std.u64.MAX / 8 - 2 { return 0 }
@@ -28,6 +28,7 @@ ensures { r => r <= 3 }
         if roots[i] >= nodes { return 0 }
     }
     if roots.len() == 0 { return 1 }
+    if roots.len() > limit { return 3 }
     let offsets = Vec.filled(nodes + 1, 0u64)
     let ids = Vec.filled(pairs.len() / 2, 0u64)
     if coverage_rows(pairs, mut offsets, mut ids, check) != 1 { return 2 }
@@ -60,8 +61,6 @@ ensures { r => r <= 3 }
             }
         }
         remaining -= covered.len()
-        covered.sort()
-        if emit(root, covered) != 1 { return 0 }
     }
     1
 }

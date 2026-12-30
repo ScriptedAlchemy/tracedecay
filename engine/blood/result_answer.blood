@@ -1,0 +1,186 @@
+namespace engine
+
+// The one way a query of a sealed generation enters Blood. The host borrows
+// the generation for the call. A finished answer leaves as a tape.
+priv const ANSWER_FACTS: u32 = 1
+priv const ANSWER_SELECTION: u32 = 2
+priv const ANSWER_REACHED: u32 = 3
+// Fills `visited` with the declarations whose uses still need explaining.
+priv const ANSWER_FOLLOWED: u32 = 4
+
+@repr(C) @derive(Copy)
+pub struct AnswerPlan {
+    what: u32
+    operation: u32
+    limit: u32
+    depth: u32
+    imports: u64
+    census: AnswerCensus
+    // A member pattern, or absent texts.
+    exact: ReportText
+    suffix: ReportText
+    // The test roots only exclude negative evidence.
+    limited: bool
+}
+
+@repr(C) @derive(Copy)
+pub struct AnswerResult {
+    tape: u64
+    visited: u64
+    truncated: bool
+}
+
+priv fn available(window: QueryWindow, files: [FileEntry]) -> bool {
+    if window.file == std.u32.MAX { return true }
+    window.file.to_u64() < files.len() && files[window.file.to_u64()].admitted == 1
+}
+
+priv fn answer_selection(plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], languages: [ReportText],
+                         view: SealedView) -> Tape needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
+    let limit = plan.limit.to_u64()
+    let .Some(op) = operation(plan.operation) else { fail Stop.Refused }
+    if limit == 0 || limit > 200 || windows.len() != (if op == .Path { 2u64 } else { 1u64 }) { fail Stop.Refused }
+    let open = plan.census.files != 0
+    for window in windows {
+        if !available(window, view.files) { open = false }
+    }
+    let query = SelectionQuery { windows, ranges, limit, depth: plan.depth, exact: plan.exact, suffix: plan.suffix }
+    let out = nothing_picked(result_storage(limit, supports_members(op)))
+    // The dispatcher only learns that a step failed.
+    let endpoint_fault = false
+    let state = execute_query(op, open, view.limited, { step, first, second, mut reply =>
+        perform_step(step, first, second, query, view, mut reply, mut out) catch {
+            Stop.Refused => 0,
+            ProjectionError.InvalidEndpoint => {
+                endpoint_fault = true
+                0
+            },
+            ProjectionError.InvalidView => 0,
+            ProjectionError.Interrupted => 0,
+        }
+    }) catch {
+        QueryError.Provider | QueryError.InvalidReply => {
+            if endpoint_fault { fail ProjectionError.InvalidEndpoint }
+            fail Stop.Refused
+        },
+    }
+    write_selection(view, plan.census, languages, state, out)?
+}
+
+priv fn write_reached(view: SealedView, visits: [WalkVisit]) -> Tape needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let ids = Vec.new<u64>()
+    let hops = Vec.new<u32>()
+    let files = Vec.new<u64>()
+    for visit in visits {
+        let slot = view.anchors[visit.key >> 1].file_slot.to_u64()
+        if visit.key & 1 != 0 || slot == 0 { continue }
+        ids.push(visit.key >> 1)
+        hops.push(visit.hops.to_u32())
+        files.push(slot - 1)
+    }
+    let tape = new_tape()
+    let out = new_list()
+    let first = 0u64
+    while first < ids.len() {
+        let last = std.num.min(first + RECORD_PAGE, ids.len())
+        keep_alive(view.records)?
+        let symbols = lend_symbols(view.records, ids[first..last])?
+        let paths = lend_files(view.records, files[first..last])?
+        for i in first..last {
+            let label = view.labels[ids[i]]
+            let path = text_cell(mut tape, paths[i - first].path)
+            let name = text_cell(mut tape, label.simple)
+            let qualified = text_cell(mut tape, label.qualified)
+            let kind = text_cell(mut tape, label.kind)
+            let visibility = text_cell(mut tape, symbols[i - first].visibility)
+            put_record(mut out, SHAPE_REACHED, [path, name, qualified, kind, visibility, number_cell(hops[i])])
+        }
+        first = last
+    }
+    let root = list_cell(mut tape, move out)
+    tape.root.push(root)
+    tape
+}
+
+priv fn answer_reached(plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], view: SealedView) -> Tape
+needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
+    let found = Vec.new<WalkVisit>()
+    reach(.Reach, plan, windows, ranges, view, { _cut, visits =>
+        for visit in visits { found.push(visit) }
+        1
+    })?
+    write_reached(view, found)?
+}
+
+priv fn follow_names(plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], view: SealedView,
+                     mut visited: [u64], mut result: AnswerResult)
+needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
+    reach(.Names, plan, windows, ranges, view, { cut, visits =>
+        if visits.len() > visited.len() { return 0 }
+        for i in 0..visits.len() { visited[i] = visits[i].key >> 1 }
+        result.visited = visits.len()
+        result.truncated = cut
+        1
+    })?
+}
+
+priv fn run_answer(plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], languages: [ReportText],
+                   view: SealedView, mut visited: [u64], mut result: AnswerResult)
+needs { RecordCalls, std.Unsafe } fails { Stop, ProjectionError } {
+    keep_alive(view.records)?
+    if plan.what == ANSWER_FOLLOWED { return follow_names(plan, windows, ranges, view, mut visited, mut result)? }
+    let tape = if plan.what == ANSWER_FACTS { answer_facts(view)? }
+        else if plan.what == ANSWER_SELECTION { answer_selection(plan, windows, ranges, languages, view)? }
+        else if plan.what == ANSWER_REACHED { answer_reached(plan, windows, ranges, view)? }
+        else { fail Stop.Refused }
+    result.tape = publish_tape(move tape)
+    if result.tape == 0 { fail Stop.Refused }
+}
+
+// 1 is success, 2 a relation without its endpoints, and 0 any other refusal.
+// The host knows whether it caused that one.
+@export("td_answer")
+pub fn answer_query(plan: AnswerPlan, windows: [QueryWindow], ranges: [Lines], languages: [ReportText],
+                    files: [FileEntry], declarations: [Declaration], labels: [SymbolLabel], anchors: [Anchor],
+                    pairs: [u64], classes: [u8], slots: [u64], tests: [u64], records: SealedRecords,
+                    mut visited: [u64], mut result: AnswerResult) -> u32 {
+    if labels.len() != anchors.len() || classes.len() != pairs.len() { return 0 }
+    if plan.what != ANSWER_FACTS && windows.len() == 0 { return 0 }
+    let view = SealedView { files, declarations, labels, anchors, pairs, classes, slots, tests,
+        limited: plan.limited, imports: plan.imports, records }
+    provide { std.Unsafe } {
+        provide { RecordCalls } {
+            run_answer(plan, windows, ranges, languages, view, mut visited, mut result) catch {
+                Stop.Refused => return 0,
+                ProjectionError.InvalidEndpoint => return 2,
+                ProjectionError.InvalidView => return 0,
+                ProjectionError.Interrupted => return 0,
+            }
+        }
+    }
+    1
+}
+
+priv const VACANT_FACTS: u32 = 1
+priv const VACANT_CENSUS: u32 = 2
+priv const VACANT_SELECTION: u32 = 3
+
+// The answer of a generation that indexed no file. Only a census is complete
+// without one.
+priv fn vacant_tape(what: u32) -> Tape needs { std.Unsafe } {
+    let tape = new_tape()
+    let none = list_cell(mut tape, new_list())
+    let root = Vec.new<u64>()
+    if what == VACANT_FACTS {
+        push_record(mut root, SHAPE_FACTS, [none, none, none, none, none, none])
+    } else if what == VACANT_CENSUS || what == VACANT_SELECTION {
+        root.push(CELL_RECORD | (SHAPE_SELECTION << 3))
+        push_summary(AnswerCensus { nodes: 0, edges: 0, files: 0, pending: 0 }, [], mut tape, mut root)
+        root.push(word_cell(mut tape, state_name(if what == VACANT_CENSUS { Answer.Census } else { Answer.Unavailable })))
+        for _ in 0..6 { root.push(none) }
+        for _ in 0..3 { root.push(flag_cell(false)) }
+        for _ in 0..3 { root.push(CELL_ABSENT) }
+    } else { root.push(none) }
+    tape.root = move root
+    tape
+}

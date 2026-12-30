@@ -136,8 +136,6 @@ validated_string_newtype!(
     WorktreeId,
     RefId,
     CommitId,
-    TreeId,
-    ComponentVersion,
 );
 
 digest_id!(

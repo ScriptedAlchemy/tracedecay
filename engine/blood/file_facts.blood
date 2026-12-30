@@ -1,0 +1,309 @@
+namespace engine
+
+// Ordinals are stable for the whole walk. A relation to a declaration outside
+// the walk carries its canonical ID instead. Text survives buffer growth.
+@repr(C) @derive(Copy)
+priv struct FactText { at: u64, len: u64 }
+
+@repr(C) @derive(Copy)
+priv struct DeclarationFact {
+    id: FactText
+    name: FactText
+    qualified: FactText
+    signature: FactText
+    kind: u32
+    parent: u32
+    line: u32
+    column: u32
+    end: u32
+    end_column: u32
+    visibility: u32
+    async_fn: u32
+    signed: u32
+    attrs: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct EdgeFact { external: FactText, owner: u32, target: u32, kind: u32, line: u32 }
+
+@repr(C) @derive(Copy)
+priv struct ReferenceFact {
+    external: FactText
+    name: FactText
+    owner: u32
+    kind: u32
+    line: u32
+    column: u32
+    glob: u32
+    counted: u32
+    arguments: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct ItemImportFact {
+    module: FactText
+    imported: FactText
+    local: FactText
+    scope: FactText
+    start: u32
+    end: u32
+    line: u32
+    column: u32
+    namespace_id: u32
+    relative: u32
+    public: u32
+    restriction: u32
+    glob: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct ArityFact { owner: u32, parameters: u32, variadic: u32 }
+
+@repr(C) @derive(Copy)
+priv struct FileMethod {
+    name: FactText
+    receiver: FactText
+    text: FactText
+    first: u64
+    limit: u64
+    owner: u32
+    kind: u32
+    generic: u32
+    parameters: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct TypeFact {
+    name: FactText
+    imported: FactText
+    owner: u32
+    kind: u32
+    flag: u32
+    start: u32
+    end: u32
+}
+
+priv struct FileFacts {
+    text: Vec<u8>
+    declarations: Vec<DeclarationFact>
+    order: Vec<u32>
+    edges: Vec<EdgeFact>
+    references: Vec<ReferenceFact>
+    imports: Vec<ItemImportFact>
+    arities: Vec<ArityFact>
+    methods: Vec<FileMethod>
+    tokens: Vec<u32>
+    types: Vec<TypeFact>
+    errors: Vec<FactText>
+}
+
+priv fn file_facts() -> FileFacts {
+    FileFacts { text: [], declarations: [], order: [], edges: [], references: [], imports: [], arities: [],
+                methods: [], tokens: [], types: [], errors: [] }
+}
+
+priv fn fact_text(mut text: Vec<u8>, value: [u8]) -> FactText {
+    let at = text.len()
+    text.push_bytes(value)
+    FactText { at, len: value.len() }
+}
+
+priv fn fact_bytes(text: [u8], key: FactText) -> [u8] { text[key.at..key.at + key.len] }
+
+priv fn fact_kind(kind: u32) -> str {
+    match kind {
+        1 => "function",
+        2 => "struct",
+        3 => "field",
+        4 => "const",
+        5 => "static",
+        6 => "type_alias",
+        9 => "class",
+        10 => "module",
+        11 => "use",
+        12 => "macro",
+        13 => "method",
+        14 => "enum",
+        15 => "enum_variant",
+        16 => "interface",
+        19 => "constructor",
+        20 => "library",
+        21 => "extension",
+        22 => "mixin",
+        23 => "trait",
+        24 => "impl",
+        25 => "include",
+        26 => "preprocessor_def",
+        27 => "property",
+        28 => "typedef",
+        31 => "annotation_usage",
+        33 => "abstract_method",
+        34 => "case_class",
+        35 => "companion_object",
+        36 => "data_class",
+        37 => "generic_param",
+        38 => "inner_class",
+        39 => "kotlin_object",
+        40 => "kotlin_package",
+        41 => "pascal_program",
+        42 => "pascal_record",
+        43 => "pascal_unit",
+        44 => "procedure",
+        45 => "object",
+        46 => "scala_package",
+        47 => "sealed_class",
+        48 => "val",
+        49 => "var",
+        51 => "union",
+        52 => "csharp_property",
+        53 => "namespace",
+        54 => "record",
+        55 => "delegate",
+        56 => "event",
+        57 => "package",
+        58 => "init_block",
+        59 => "annotation",
+        67 => "template",
+        70 => "decorator",
+        76 => "proto_message",
+        77 => "proto_service",
+        78 => "proto_rpc",
+        85 => "go_package",
+        87 => "struct_method",
+        88 => "struct_tag",
+        89 => "interface_type",
+        104 => "macro_invocation",
+        107 => "arrow_function",
+        108 => "export",
+        117 => "file",
+        8 => "calls",
+        17 => "extends",
+        29 => "uses",
+        30 => "implements",
+        50 => "receives",
+        99 => "type_of",
+        100 => "returns",
+        101 => "derives_macro",
+        115 => "contains",
+        116 => "annotates",
+        _ => "",
+    }
+}
+
+priv fn fact_id(path: str, kind: u32, name: str, line: u32, column: u32) -> str {
+    let tag = fact_kind(kind)
+    let input = if kind == IT_FILE_ROOT { "$name:$tag:$name:$line" } else { "$path:$tag:$name:$line" }
+    if column != ITEM_ABSENT { input.push(":$column") }
+    let digest = std.crypto.sha256(input)
+    let id = "$tag:"
+    std.enc.push_hex(mut id, digest, 16)
+    id
+}
+
+priv fn fact_endpoint(mut f: FileFacts, path: str, to: ItemEndpoint, name: str) -> FactText {
+    if to.ordinal != ITEM_ABSENT { return FactText { at: 0, len: 0 } }
+    fact_text(mut f.text, fact_id(path, to.kind, name, to.line, to.column))
+}
+
+priv fn item_record_node(mut f: FileFacts, path: str, node: ItemNode, name: str,
+                         qualified: [u8], signature: str) {
+    let key = if node.by_signature { fact_id(path, node.kind, signature, node.id_line, node.id_column) }
+              else { fact_id(path, node.kind, name, node.id_line, node.id_column) }
+    f.declarations.push(DeclarationFact {
+        id: fact_text(mut f.text, key), name: fact_text(mut f.text, name),
+        qualified: fact_text(mut f.text, qualified), signature: fact_text(mut f.text, signature),
+        kind: node.kind, parent: node.parent, line: node.line, column: node.column,
+        end: node.end, end_column: node.end_column, visibility: node.visibility,
+        async_fn: item_flag(node.async_fn), signed: item_flag(node.signed), attrs: node.attrs,
+    })
+}
+
+priv fn item_edge(mut g: ItemGraph, kind: u32, from: u32, line: u32, to: ItemEndpoint, name: str) -> u32 {
+    let external = fact_endpoint(mut g.facts, g.path, to, name)
+    g.facts.edges.push(EdgeFact { external, owner: from, target: to.ordinal, kind, line })
+    0
+}
+
+priv fn item_error(mut f: FileFacts, message: str) -> u32 {
+    f.errors.push(fact_text(mut f.text, message))
+    0
+}
+
+priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,
+                    imported: str, local: str, scope: str) -> u32 needs { SyntaxWalkTree } {
+    let named = e.kind == IT_IMPORT_NAMED
+    let glob = e.kind == IT_IMPORT_GLOB
+    let side = e.kind == IT_IMPORT_SIDE_EFFECT
+    let ts = dialect == 47 || dialect == 48
+    let flags = e.flags
+    let valid = match dialect {
+        47 | 48 => (side && flags == 0) || ((named || glob) && (flags | IT_VALUE | 1) == (IT_VALUE | 1)),
+        46 => (named || glob) && flags <= 5 && (flags != 5 || !scope.is_empty()),
+        27 => (named || glob) && (flags == 0 || flags == IT_VALUE),
+        45 => !named && flags == IT_VALUE,
+        28 => side && flags == 0,
+        34 => !side && flags == IT_VALUE,
+        _ => false,
+    }
+    if !valid { return FAULT_KIND }
+    let relative = match dialect {
+        46 => module == "crate" || module == "self" || module == "super" ||
+              module.starts_with("crate::") || module.starts_with("self::") || module.starts_with("super::"),
+        27 => false,
+        34 => module.starts_with("."),
+        _ => module == "." || module == ".." || module.starts_with("./") || module.starts_with("../"),
+    }
+    let pos = item_start(e.site)
+    let binding = if named { fact_text(mut f.text, imported) } else { fact_text(mut f.text, "*") }
+    f.imports.push(ItemImportFact {
+        module: fact_text(mut f.text, module), imported: binding, local: fact_text(mut f.text, local),
+        scope: fact_text(mut f.text, scope), start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),
+        line: pos.row, column: pos.column, relative: item_flag(relative), glob: item_flag(glob),
+        namespace_id: if side { 2 } else { item_flag(dialect != 46 && flags & IT_VALUE == 0) },
+        public: item_flag((ts && flags & 1 != 0) || (dialect == 46 && flags == 1)),
+        restriction: if dialect == 46 && flags > 1 { flags } else { 0 },
+    })
+    0
+}
+
+// Lend every table together. No host address is retained in the file.
+priv fn publish_facts(mut f: FileFacts, canonical_edges: bool, callback: u64, context: u64) -> bool needs { ItemHost } {
+    order_facts(mut f, canonical_edges)
+    ItemHost.publish(callback, context, f.text, f.declarations, f.order, f.edges, f.references, f.imports,
+                     f.arities, f.methods, f.tokens, f.types, f.errors) == 1
+}
+
+// Each callee in a chain contains all the earlier links. Scan only the
+// trailing member and its separator once the 1024-byte spelling limit is hit.
+priv fn fact_call(mut text: Vec<u8>, name: [u8], properties: u64) -> FactText needs { ItemHost } {
+    if name.len() <= 1024 { return fact_text(mut text, name) }
+    let start = name.len()
+    while start > 0 {
+        let at = start - 1
+        while at > 0 && grammar_tail(name[at]) { at -= 1 }
+        let b = name[at]
+        if b < 128 {
+            if b != '_' && b != '$' && !grammar_alnum(b) { break }
+        } else {
+            let ch = std.text.from_utf8_slice(name[at..start]) catch {
+                std.Malformed { .. } => return fact_text(mut text, "…"),
+            }
+            if ItemHost.properties(properties, std.text.decode_char(ch, 0).c) & 2 == 0 { break }
+        }
+        start = at
+        if name.len() - start > 512 { return fact_text(mut text, "…") }
+    }
+    if start < name.len() {
+        let end = token_trim_end(name, 0, start)
+        for sep in ["::", "->", "."] {
+            if std.bytes.ends_with(name[0..end], sep) {
+                let at = text.len()
+                text.push_bytes("…")
+                text.push_bytes(sep)
+                text.push_bytes(name[start..name.len()])
+                return FactText { at, len: text.len() - at }
+            }
+        }
+    }
+    fact_text(mut text, "…")
+}

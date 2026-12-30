@@ -1,7 +1,6 @@
 namespace engine
 
 priv const CPU_OK: u32 = 1
-priv const CPU_NO_PERMIT: u32 = 3
 
 // Waiters look the budget up again this often, so an abandoned one ends their
 // wait instead of parking them forever.
@@ -48,7 +47,7 @@ priv fn return_cpu_permit(move permit: CpuPermit) {
     Shared.release<std.sync.Semaphore>(move budget)
 }
 
-priv fn take_cpu_unit(handle: u64) -> Result<u64, u32> {
+priv fn acquire_unit(handle: u64) -> Result<CpuPermit, u32> {
     loop {
         match share_handle<std.sync.Semaphore>(handle) {
             .Ok(budget) => {
@@ -59,40 +58,12 @@ priv fn take_cpu_unit(handle: u64) -> Result<u64, u32> {
                     Shared.release<std.sync.Semaphore>(move budget)
                     continue
                 }
-                match std.hot.try_box_new_shared<CpuPermit>(CpuPermit { budget: move budget }) {
-                    .Ok(permit) => return .Ok(permit),
-                    .Err(refused) => {
-                        return_cpu_permit(move refused)
-                        return .Err(CPU_NO_PERMIT)
-                    },
-                }
+                return .Ok(CpuPermit { budget: move budget })
             },
             .Err(refusal) => return .Err(refusal),
         }
     }
 }
 
-// Consuming the box makes a second return stale instead of a wider budget.
-priv fn return_cpu_unit(handle: u64) -> u32 {
-    let .Some(permit) = std.hot.try_box_into_inner<CpuPermit>(handle) else { return HANDLE_STALE }
-    return_cpu_permit(move permit)
-    CPU_OK
-}
-
 @export("td_cpu_close")
 pub fn close_cpu_budget(handle: u64) -> u32 { end_cpu_budget(handle) }
-
-@export("td_cpu_acquire")
-pub fn acquire_cpu(handle: u64, mut permit: [u64]) -> u32 {
-    if permit.len() != 1 { return 0 }
-    match take_cpu_unit(handle) {
-        .Ok(taken) => {
-            permit[0] = taken
-            CPU_OK
-        },
-        .Err(refusal) => refusal,
-    }
-}
-
-@export("td_cpu_release")
-pub fn release_cpu(permit: u64) -> u32 { return_cpu_unit(permit) }

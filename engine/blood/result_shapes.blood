@@ -1,0 +1,71 @@
+namespace engine
+
+// Every object an answer can hold. A property is absent, never null, when its
+// cell is. Optional properties follow the required ones.
+priv const SHAPE_FACTS: u64 = 0
+priv const SHAPE_NOT_READ: u64 = 1
+priv const SHAPE_FILE: u64 = 2
+priv const SHAPE_SYMBOL: u64 = 3
+priv const SHAPE_RELATION: u64 = 4
+priv const SHAPE_IMPORT: u64 = 5
+priv const SHAPE_REFERENCE: u64 = 6
+priv const SHAPE_SELECTION: u64 = 7
+priv const SHAPE_SUMMARY: u64 = 8
+priv const SHAPE_GROUP: u64 = 9
+priv const SHAPE_PATH: u64 = 10
+priv const SHAPE_MEMBERS: u64 = 11
+priv const SHAPE_REACHED: u64 = 12
+priv const SHAPE_COUNT: u64 = 13
+
+priv const WIDEST_SHAPE: u64 = 14
+
+// Property names in the order JavaScript lists them.
+priv fn shape_keys(shape: u64) -> Vec<str> {
+    match shape {
+        0 => ["notRead", "files", "symbols", "relations", "imports", "unresolved"],
+        1 => ["path", "reason"],
+        2 => ["path", "digest", "language"],
+        3 => ["id", "identity", "name", "qualifiedName", "kind", "path", "startLine", "endLine",
+              "startByte", "endByte", "visibility", "test", "signature", "potentialTest"],
+        4 => ["source", "target", "kind", "authority", "startByte", "endByte", "name"],
+        5 => ["path", "specifier", "moduleChecked", "startByte", "targetPath", "targetSymbol",
+              "importedName", "statementStart", "statementEnd"],
+        6 => ["source", "name", "kind", "startByte", "endByte"],
+        7 => ["summary", "state", "symbols", "candidates", "nodes", "files", "relations", "unresolved",
+              "unresolvedImports", "truncated", "unresolvedTruncated", "memberCalls", "symbolGroups", "pathSearch"],
+        8 => ["nodes", "edges", "files", "pending", "indexedLanguages"],
+        9 => ["symbol", "callers", "tests"],
+        10 => ["found", "visitedSymbols", "walkTruncated", "unresolvedEndpoint"],
+        11 => ["sources", "sameNameCount", "incompleteSources", "truncated"],
+        12 => ["path", "name", "qualifiedName", "kind", "visibility", "hop"],
+        _ => [],
+    }
+}
+
+// The JavaScript spellings of a relation kind and of its authority.
+priv fn kind_name(kind: u64) -> str {
+    match kind {
+        1 => "calls",
+        2 => "uses",
+        4 => "type_of",
+        8 => "contains",
+        16 => "implements",
+        32 => "extends",
+        64 => "annotates",
+        128 => "returns",
+        256 => "receives",
+        _ => "",
+    }
+}
+
+priv fn authority_word(authority: u32) -> str {
+    match authority {
+        1 => "syntax_exact",
+        2 => "name_resolved",
+        3 => "compiler_or_lsp_resolved",
+        4 => "dynamic_observed",
+        5 => "heuristic_candidate",
+        6 => "unknown_unsupported",
+        _ => "",
+    }
+}

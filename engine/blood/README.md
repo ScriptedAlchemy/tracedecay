@@ -108,34 +108,11 @@ exercise the actual host callbacks. Neither verifies every thread schedule.
 identity observations, plans extraction windows, allocates and sorts the file
 table, and sequences resolution, sealing and validation. Blood tracks the
 initialized prefix and requests charges for retained and temporary bytes.
-Rust builds typed extraction records, binds returned occurrence ordinals,
-computes canonical hashes and seals manifests and projections.
-The bounded model
-checks refusal and cleanup with simulated providers. It cannot prove actual
-allocation sizes, provider behavior or Rust destructor safety.
-
-[Sealed records](records.blood) allocates tables for
-canonical edges, abstentions, imports, unresolved calls, lineage rows and
-the aggregate chunk and symbol handles. The latter two tables are reserved
-before filling, populated from borrowed per-file records and sorted in place.
-Blood checks the byte count before allocation,
-publishes only a complete table and destroys the initialized prefix on a
-short write. The Rust extraction provider constructs typed values directly
-in the table and drops their nested fields. Blood orders the aggregate
-chunk and symbol handles through typed comparisons. Generation clones
-share immutable handles. The final handle returns the table to Blood for
-destruction and release. Extraction fills the file table in bounded windows.
-A producer error stops the fill and returns its cause after prefix cleanup.
-Validation checks strict occurrence order directly on the published table.
-The resolution and lineage providers still construct temporary vectors.
-The construction charge covers both arrays during transfer and counts
-nested values once. The Rust allocator test cannot see C allocations, so
-its live-byte bound alone cannot establish that Blood releases a table.
-
-The bounded tests cover every initialized prefix for zero through four rows,
-oversize rejection and allocation refusal. They assume the provider reports
-the initialized count truthfully. They do not verify the record layout,
-Rust destructors or nested string allocations.
+The Rust host supplies the snapshot, typed records and destructors.
+The [record allocator](records.blood) reserves each table before filling it
+and releases only initialized values if a producer stops early. An unchanged
+file shares its records with its parent. Changed files are parsed from their
+new bytes. No parse tree is stored in a published generation.
 
 [Extraction budgets](extraction_budget.blood) admit up to four MiB of
 facts per file. Only oversized files need a selection table. Blood computes
@@ -147,25 +124,15 @@ the selection workspace before allocating it, and Blood checks for
 cancellation while scanning and sorting. Rust applies the selections to the
 typed records and marks incomplete evidence partial.
 
-[Extraction sealing](extraction_seal.blood) orders graph rows by their
-canonical bytes and omits operational timestamps and reference extensions
-from the digest. Rust lends serialized records and hashes the selected byte
-ranges. The same ordered import rows feed both the extraction digest and
-the independent parser evidence digest.
-
-[Parsed ranges](parsed_prefix.blood) stop at the first gap or earlier
-excluded byte. Blood computes the line starts for this prefix and
-[orders declarations](symbol_plan.blood) by span, qualified name and kind.
-The planner excludes structural nodes, clamps parser coordinates, associates
-sorted derive names with every matching node and counts occurrences for each
-qualified name and kind. Equal spans share the earliest enclosing row. Rust
-validates the returned ordinals and binds canonical identities.
-
-[Generation symbol ordering](symbol_order.blood) sorts by occurrence and
-rejects repeated occurrences before checking for duplicate identities.
-Applying the occurrence permutation resets each ordinal to its own
-position. Blood reuses the same buffer for the identity check. Rust
-compares the typed keys and swaps the existing record handles.
+[File facts](file_facts.blood) collects declarations, calls, edges, imports,
+arities, Go method sets and TypeScript evidence in one record. Blood
+[orders and deduplicates the rows](file_facts_order.blood) before Rust reads them.
+The [declaration planner](symbol_plan.blood) orders symbols by source span,
+qualified name and kind. Equal spans share the earliest enclosing row.
+It counts occurrences of each qualified name and kind, then uses the
+[canonical writer](identity.blood) to bind each logical identity to the file
+and each physical occurrence to the source bytes. The [generation index](symbol_order.blood)
+sorts records by occurrence and rejects duplicate occurrences.
 
 [Same-file resolution](file_resolution.blood) indexes declarations and
 import scopes once per file. [Graph construction](file_graph.blood) uses
@@ -216,28 +183,10 @@ interface, or one that embeds a type outside the project, gains no edge.
 The host charges the output and binds each row to its canonical occurrence
 and span.
 
-[Lineage](lineage.blood) resolves a generation in canonical occurrence order.
-Rust lends symbol text to Blood, which ranks each field across both generations and
-[groups symbols](lineage_index.blood) by file identity, qualified name,
-and symbol kind. It excludes shared files when it selects ancestors for
-fresh symbols and consumes each selected ancestor once. Among content
-matches of the same kind, a unique qualified name match takes precedence
-over a same-file rename.
-
-Blood [assigns confidence](lineage_delivery.blood) to moves and renames.
-A single remaining content match gives `Exact` confidence. A selection
-with alternatives gives `Structural` confidence. Blood reuses one buffer
-to return alternatives in prior occurrence order. An abstention consumes
-no ancestor and uses the first candidate as its representative.
-Rust validates each decision, maps ordinals to occurrence IDs, and computes
-the canonical evidence digest. For abstentions, Rust omits the ancestor
-from the digest.
-
-[Parse eviction](parse_eviction.blood) tracks document keys, active openings,
-recency and byte charges. Blood evicts the oldest entries until both the
-document and byte limits hold. Rust pins the Tree-sitter documents and
-releases evicted pins under the pool lock. A late completion cannot replace a
-newer tree for the same path.
+[Symbol spans](symbol_spans.blood) determine which source bytes accompany a declaration.
+[Body and signature pieces](symbol_pieces.blood) split at stable member boundaries
+or overlapping UTF-8 windows. Blood [folds blank gaps](symbol_fold.blood) into
+adjacent pieces that fit the byte limit. Only the resulting span survives.
 
 [Index tasks](index_tasks.blood) start a joined root thread with the
 extractor's stack allowance. Blood's shared task pool claims file ordinals
@@ -247,9 +196,11 @@ yields its unit while joining. A settled generation keeps its admission
 budget and no dedicated indexing thread. File results are consumed in input
 order, including contained parser failures.
 
-[Resident memory](resident_memory.blood) sets the pressure thresholds and
-admits or refuses changes to the reservation ledger. [Footprint](footprint.blood)
-totals retained allocations using element layouts from the host.
+[Resident memory](resident_memory.blood) sets the pressure thresholds.
+The [ledger](memory_ledger.blood) tracks reservations and keyed generation charges.
+[Platform sampling](memory_platform.blood) reads process and container limits
+through the C host. [Footprint](footprint.blood) totals retained allocations
+using element layouts from the host.
 
 [Telemetry](telemetry.blood) serves every native crate through the
 [domain host](../../crates/tracedecay-domain/src/telemetry.rs). Set
@@ -263,54 +214,10 @@ totals or the sampling count. Lines from concurrent spans can therefore appear
 out of order. Names must be source literals. Blood refuses new names after 128
 and Rust reports the refusal.
 
-[Chunk planning](chunk_plan.blood) borrows the parsed UTF-8 prefix and its
-line starts. Blood splits oversized bodies at stable member boundaries,
-places overlapping windows on character boundaries and emits the signature,
-preamble and gap pieces. It [folds contiguous whitespace windows](chunk_fold.blood)
-into an abutting piece when the result fits the byte cap, preferring the
-preceding piece. [Binding](chunk_binding.blood) links children to the first
-body or member piece and publishes each symbol's folded span. Rust computes
-each canonical ID once, and Blood orders the rows by span, grain and ID.
-Folding, binding and ordering check for cancellation in bounded intervals, and
-a stopped pass publishes nothing.
-The split path used for identity survives any widening of the display span.
-
-[Technical token scanning](technical_tokens.blood) finds whole terms such as
-paths, flags and error codes, and splits every token into subtokens. Blood
-reports each lowercase subtoken once, at its first appearance. Rust checks
-the spans, lowercases the subtokens and mints typed terms. Term validation
-asks the same classifier, so it accepts only shapes the scan can produce.
-The same file blanks JSON comments without changing any byte offset.
-
-[Diagnostic scanning](error_terms.blood) recognizes compiler errors,
-runtime errors and panics in that priority order within each line. Blood
-trims Unicode whitespace and reports byte ranges. Rust validates each
-range against the borrowed chunk, adds its base offset and records the
-typed term.
-
-[Manifest planning](incremental_plan.blood) rejects repeated file occurrences,
-orders chunk ordinals in parallel runs and decides whether a successor can
-share its parent's reused partition. Rust compares typed keys and swaps
-reference-counted handles on Blood's instructions. Generation construction
-reserves temporary space for file references, duplicate detection, run
-ordering and merging, then releases each charge when the phase ends.
-Comparisons and swaps check for cancellation and deadlines in bounded
-intervals. An interrupted table is discarded before publication.
-
-[Chunk increments](increment.blood) merge sorted unique manifests in one
-pass. Blood owns the cursors, partition decisions and reuse count. A shared
-parent permits skipping the individual reuse writes. Rust compares opaque
-typed keys and digests, materializes domain rows and seals the canonical
-digest. A refused write discards the partial output. The bounded model checks
-all five membership and digest cases across three ordered keys in both
-sharing modes against direct enumeration, including the emitted ordinals.
-It assumes truthful comparisons and does not prove digest serialization,
-callback safety or correctness for unbounded manifests.
-
-[Generation planning](generation_planning.blood) compares revision pins
-for the languages present in the snapshot and records rebuild causes.
-A changed projection can reuse eligible files while requiring a complete
-projection. The Node addon consumes the same prepared plan as the index.
+[Generation planning](generation_planning.blood) identifies the languages
+present in a snapshot and checks the repository prefix and sequence number
+of its parent. Rust hashes the snapshot and revision inputs. The selector
+receives a generation identifier only after assembly succeeds.
 
 [Generation assembly](assembly.blood) selects reuse or fresh extraction,
 allocates the prepared index and reservation slots, and charges the index
@@ -347,13 +254,13 @@ Each reader scans straight into a row, combining evidence for repeated
 spellings. It keeps its own vocabulary, file stamps and hosted versions until
 the readers join. [Labels](word_labels.blood) add words that no identifier
 spells: a generated header, and modules that a script can export as a whole.
-Blood tests ASCII word boundaries for them. Rust answers for other characters
-from `regex-syntax`, because Blood's library has no `\w` property. Blood then
-merges vocabularies in reader order, remaps each reader's rows in parallel
-and publishes to the word pool and the checkout in read order within each
-reader. If a spelling cannot fit,
-the view lists the whole file as omitted. Rust supplies checkout bytes, file
-stamps, the clock and the references held by Node.
+Blood tests [Unicode word boundaries](word_unicode.blood) and merges
+vocabularies in reader order. It remaps rows in parallel and publishes each
+reader's files in order. A spelling that cannot fit leaves the whole file out
+of the view. [Source selection](word_sources.blood) handles Git eligibility,
+batch responses and decoding. The [Node host](../node/words.md) supplies files,
+processes, the clock and asynchronous work.
+
 [View queries](word_queries.blood) read the pinned rows once per call for
 ranking, part coverage and exact holders. Blood locks the shared vocabulary
 only while looking up identifiers or scoring the prefix visible to the view.
@@ -415,10 +322,9 @@ duplicates before reading their payloads and budgets incoming source bytes.
 [Capture](source_admission_capture.blood) walks the sorted prior roster once
 to match paths and reject stale retained digests. It decides which new files
 are unsupported and which are parsed for import statements, and finds the
-statement around a binding. Rust looks up the registered language, hashes
-the record and runs the parser. Node lends JavaScript properties and owns
-converted strings. The bounded models assume stable path storage and
-synchronous providers.
+statement around a binding. Blood hashes source bytes and the ordered roster.
+Rust supplies language registrations, import spans and the Node argument reader.
+
 [Discovery](discovery.blood) queues new sources for one parallel parse, then
 limits their names to a shared budget and marks files partial in roster order.
 
@@ -440,11 +346,9 @@ symbol has a 20-byte anchor and a 56-byte label on supported 64-bit hosts.
 The label borrows simple names, qualified names and kinds from the immutable
 symbol records. Rust keeps those records alive until the layout is released. A zero file slot distinguishes an absent anchor from file zero.
 A zero site slot with a valid anchor means the declaration cannot be rendered.
-The provider resolves occurrence IDs and lends source bytes and chunk spans.
-Blood merges spans, rejects cross-file anchors, computes sites with one file's
-line offsets at a time, and builds the declaration directory from the layout.
-The layout is charged to the generation and released through Blood on retirement
-or failed preparation.
+The provider lends file occurrences and symbol spans. Blood checks bounds
+and locates sites using one file's line offsets at a time. The layout is
+charged to the generation until retirement or failed preparation.
 
 [Evidence binding](evidence.blood) joins references against relation sites
 by source occurrence, kind and both byte offsets. Rust interns canonical
@@ -461,34 +365,24 @@ it through the same allocator.
 test attribution bitmaps. A limited generation reports potential tests and
 lends no confirmed roots to route selection.
 
-[Root selection](coverage_roots.blood) combines callable flags with test paths
-and annotation edges. An annotation outside the chunk table can mark a
-callable but cannot itself become a traversal root.
-[Attribution planning](attribution_plan.blood) reads borrowed identities from the
-sealed generation, places every occurrence that owns a chunk and resolves
-symbols and edges to those ordinals.
-[Coverage traversal](coverage_walk.blood) builds its graph from the resolved
-ordinal pairs and emits unique reachability for each root, including the root,
-in sorted order. Blood publishes the occurrence table, coverage offsets,
-covered ordinals and root bitmap together after the final cancellation check.
-The selector borrows the same bitmap. Blood refuses output beyond the
-cumulative 128 Ki occurrence limit supplied by Rust. For a limited generation,
-[limited roots](limited_roots.blood) uses fallback annotations and test paths
-only to mark potential roots. The three-node model covers all 64 directed
-graphs and checks reachability and ordering. It excludes storage, pointer
-lifetimes and unbounded cases. The [attribution join](attribution_join.blood)
-indexes the canonical evidence and decides what each record still proves.
+[Test attribution](attribution_roots.blood) resolves symbols and annotations
+to ordinals. [Root selection](coverage_roots.blood) combines callable flags
+with test paths and annotation edges. [Coverage traversal](coverage_walk.blood)
+checks cumulative reachability against the limit before publishing the root
+bitmap. Exceeding the limit leaves coverage unknown.
 
 - [Index planning](index.blood) uses canonical scope and file comparisons to
   decide which files need extraction. The Rust index provider captures and
-  seals snapshots, resolves references and stores parsed documents.
+  seals snapshots and holds the typed records for each file.
 - [Fact transfer](facts.blood) charges fixed row costs, derives relation counts
   from the retained graph and admits complete files in increasing byte order.
   Canonical file order breaks ties. The [read loop](fact_transfer.blood)
   checks cancellation between pages and selects symbols, relations and
   unresolved references from packed evidence in pages of 256 rows. Both
-  endpoints of a relation must survive admission. Rust measures provider
-  strings, resolves imports and renders selected records.
+  endpoints of a relation must survive admission. [Fact answers](fact_answer.blood) and
+  [query answers](result_answer.blood) store result cells in an owned
+  [tape](result_tape.blood). [Node delivery](result_values.blood) converts
+  those records to JavaScript on the calling thread.
 - [Impact selection](impact.blood) decides whether to walk incoming calls.
   [Impact queries](impact_query.blood) project calls, walk incoming callers,
   and stream symbol, caller and test ordinals into separate bounded outputs,
@@ -533,47 +427,23 @@ indexes the canonical evidence and decides what each record still proves.
   symbols it compacts admitted ordinals in place and visits every caller
   group before adding import context. The group model checks each subset
   of four ordinals and interrupts delivery at every provider call.
-- [Parsing](parser.blood) calls the grammar and Tree-sitter C APIs directly.
-  Blood creates and destroys each parser, installs the grammar and included
-  range, resumes admitted quanta and discards rejected trees. Rust supplies
-  source bytes, fuel and clock observations, cancellation and the borrowed
-  prior tree. Only an accepted tree transfers to the extraction provider.
-  The [parse plan](parse_policy.blood) sets the fuel, skips complete leading
-  blank lines in Elixir and refuses Objective-C past its block limit.
-  Settlement decides whether the finished tree may accept later edits and
-  which cuts leave coverage partial.
-- [Scanner limits](grammar_fit.blood) check Markdown, Kotlin, Python, Ruby
-  and Perl before parsing. Rust copies the input only when Blood requests
-  a rewrite. The second pass preserves byte offsets and line endings.
-  The [Objective-C guard](grammar_objc.blood) rejects excessive block depth
-  before the scanner runs.
+- [Parsing](parse_document.blood) looks up compiled [C grammars](../grammars/README.md)
+  through the [provider](grammar_provider.blood). Blood owns parser setup,
+  [work limits](parse_policy.blood), [scanner fitting](grammar_fit.blood),
+  recovery and cleanup. Rust lends source bytes and a cancellation callback
+  and takes ownership of the accepted tree for extraction.
+
 - [Components](grammar_component.blood) use the same rewrite to blank all of
   an Astro or Svelte file except its script, so TypeScript positions are those
   of the component. A failed rewrite is the file's parse error.
-- [Incremental edits](minimal_edit.blood) stop at UTF-8 boundaries and
-  report byte columns. Blood checks the document limit and
-  [prepared source](source_shape.blood), then [chooses](parse_policy.blood)
-  between the unchanged tree, a fresh parse and one minimal edit. When the prepared
-  edit encloses the source edit, the parser and extraction use that wider
-  range while the public report retains the exact source edit. A displaced
-  script mask requires a fresh parse. After reparsing, Blood
-  expands the edit and structural changes into [extraction ranges](extraction_ranges.blood),
-  including attached comments, annotations and same-line siblings. Rust
-  publishes the updated document only after range planning succeeds.
-- [Incremental extraction](extraction_delta.blood) chooses a full, retained
-  or changed-region extraction for each parse report and names the reason
-  for every reset. A partial parse, a missing prior extraction, a changed
-  row count or a recorded error requires full extraction. For a changed
-  region, Blood maps the new spans back
-  to the prior source and selects replaced nodes by edit overlap, matching
-  identity or inclusion in a re-extracted region. Blood follows parent
-  links to include descendants. Rust interns the prior IDs once and uses
-  the same selection for graph rows, imports, arities, Go method sets and
-  TypeScript receiver evidence. A missing file row requires full extraction.
+- [Rust recovery](recovery_rust.blood) handles a Rust 2024 `safe` modifier
+  on a function or static in an unsafe extern block. The retry must parse
+  cleanly and preserve every original byte position.
+
 - For [C](recovery_c.blood), [C++](recovery_cpp.blood),
   [Fortran](recovery_fortran.blood) and [TypeScript](recovery_typescript.blood),
   Blood walks the damaged tree and proposes a repair. Blood checks for
-  ASCII substitutions that preserve line endings before Rust retries once.
+  ASCII substitutions that preserve line endings before retrying once.
   C++ can retain a corrected prefix when Blood verifies that the
   [damaged suffix](recovery_suffix.blood) has the same top-level symbols and
   byte ranges and still contains an unrecovered site.
@@ -585,10 +455,10 @@ indexes the canonical evidence and decides what each record still proves.
   extracted callables. A semicolon must fall strictly inside a callable
   to leave its coverage intact.
 - [Nesting limits](syntax_walk.blood) use a Tree-sitter cursor to detect a
-  child beyond the extractor limit. Only then does Rust copy the source for
+  child beyond the extractor limit. Only then does Blood copy the source for
   repair. Blood masks the affected subtrees in place, preserving byte offsets
   and line endings. If a repaired tree is still too deep, the next passes
-  mask the enclosing top-level items and finally the root. Rust reparses
+  mask the enclosing top-level items and finally the root. Blood reparses
   with the remaining fuel and reports partial coverage.
 - [Syntax traversal](syntax_walk.blood) walks the recovered Tree-sitter tree
   in preorder. Blood filters punctuation, checks the row limit before
@@ -597,27 +467,16 @@ indexes the canonical evidence and decides what each record still proves.
   five-column rows until every subtree is closed.
 - [Syntax queries](syntax_query.blood) decide whether a file can be read,
   choose its grammar key, limit the read to 400,000 rows and five seconds
-  and name the resulting state. Rust looks up the grammar, parses under the
+  and name the resulting state. Blood looks up the grammar, parses under the
   document's [plan](parse_policy.blood) with its one repair, reports the clock
   and job, and copies the completed table. The nesting cut does not apply
   because the walk is not recursive. A cancelled job or a failed check of the
   job outranks a finished walk, and neither replaces a parse failure. Only a
   completed walk returns rows.
-- [Complexity analysis](complexity.blood) visits each body with a borrowed
-  Tree-sitter cursor. Language profiles select counters and nesting rules.
-  When the traversal budget runs out, the counters are lower bounds.
-- [Item extraction](item_extraction.blood) walks the document with a
-  borrowed Tree-sitter cursor. Blood selects changed regions, accounts for
-  visited spans and starts each language visitor with a second cursor at
-  the declaration. Script and package scopes can cross sibling boundaries,
-  so Bash, Batch and Perl restart from the document root after an edit.
-  The [item graph](item_graph.blood) owns declaration ordinals, scope
-  transitions, qualified names, documentation and relation endpoints.
-  Blood emits the file root at ordinal zero and computes the declaration
-  metrics. Rust binds canonical graph IDs as it collects the artifact.
-  Haskell uses Rust’s Unicode
-  uppercase predicate for non-ASCII initials.
+- [Item extraction](item_extraction.blood) walks a borrowed Tree-sitter cursor.
+  The [item graph](item_graph.blood) tracks declaration ordinals and scope.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
+
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class
   byte with the public traversal mask but never authorize a public edge.
@@ -742,9 +601,6 @@ indexes the canonical evidence and decides what each record still proves.
   A budget
   stop returns a partial view, while explicit cancellation rejects the promise
   and keeps completed reads for the next refresh. A worker error rejects the operation.
-  Rust supplies source bytes and result storage. For non-ASCII label
-  boundaries the host supplies the Unicode word property from regex-syntax.
-  Blood’s alphanumeric predicate omits combining marks used in identifiers.
 
 ## Verification boundary
 
@@ -782,9 +638,8 @@ production join, including two targets per site, unpublished occurrences and
 one-field differences. It checks packed endpoints, pending counts and bound
 markers. It assumes the provider interns distinct occurrences distinctly.
 
-The anchor model explores 40 sequences of up to three chunks, including
-repetition, and checks merged spans, sites and isolation of unassigned slots.
-Source tests also cover invalid offsets, final lines and cross-file rejection.
+Anchor tests cover out-of-bounds offsets, blank text, final lines and
+unassigned file slots.
 
 The query model checks all 32 combinations of source and target outcomes
 (missing, unique, ambiguous or withheld) and route budget sufficiency.

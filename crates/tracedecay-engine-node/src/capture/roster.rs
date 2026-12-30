@@ -1,6 +1,6 @@
-//! The provider lends Blood canonical file comparisons and initializes only
-//! admitted slots. Path order comes from the validated source roster.
-use std::cmp::Ordering;
+//! The prepared files of one generation. Blood allocates the roster, holds
+//! its budget and sets one extraction flag per file. Rust fills each slot.
+use std::sync::Arc;
 use std::{ptr, slice};
 
 use napi::Result;
@@ -16,6 +16,7 @@ const _: fn() = || {
 };
 
 #[repr(C)]
+#[derive(Default)]
 pub(crate) struct Roster {
     address: usize,
     capacity: u32,
@@ -25,59 +26,21 @@ pub(crate) struct Roster {
     retained: u64,
 }
 
-#[repr(C)]
-struct FileAdmission {
-    bytes: usize,
-    readable: bool,
-    identical: bool,
-    statements: u64,
-}
-
-struct Lookup<'a> {
-    rows: &'a [PreparedFile],
-    path: &'a str,
-}
-
-/// Where Blood places `left` against `right` in canonical path order.
-pub(super) fn path_side(left: &str, right: &str) -> u32 {
-    match left.cmp(right) {
-        Ordering::Less => 1,
-        Ordering::Equal => 2,
-        Ordering::Greater => 3,
-    }
-}
-
-unsafe extern "C" fn compare(context: usize, row: usize) -> u32 {
-    // SAFETY: Blood lends the caller's stack context for this call only.
-    let lookup = unsafe { &*(context as *const Lookup<'_>) };
-    lookup.rows.get(row).map_or(0, |row| {
-        path_side(lookup.path, row.file.logical_path.as_str())
-    })
-}
-
 unsafe extern "C" {
     fn td_roster(state: *mut Roster, capacity: usize, stride: usize, budget: usize) -> u32;
     fn td_append_file(
         state: *mut Roster,
         flags: *mut u8,
         len: usize,
-        input: *const FileAdmission,
-        input_len: usize,
+        file: u64,
+        identical: bool,
     ) -> u32;
-    fn td_roster_row(count: usize, context: usize, compare: usize) -> u64;
     fn td_release_roster(state: *mut Roster);
 }
 
 impl Roster {
     pub(super) fn new(capacity: usize) -> Result<Self> {
-        let mut state = Self {
-            address: 0,
-            capacity: 0,
-            count: 0,
-            remaining: 0,
-            readable: 0,
-            retained: 0,
-        };
+        let mut state = Self::default();
         // SAFETY: Blood writes into an empty record and allocates a non-null
         // address even for an empty manifest.
         if blood::checked(unsafe {
@@ -104,14 +67,15 @@ impl Roster {
         let slot = self.count;
         // SAFETY: Blood owns the flag suffix and admits at most one new record.
         // Initialize that slot before any fallible operation, including trap handling.
-        let input = FileAdmission {
-            bytes: row.bytes,
-            readable: row.captured.is_some(),
-            identical,
-            statements: size_of_val(row.statements.as_ref()) as u64,
+        let status = unsafe {
+            td_append_file(
+                self,
+                self.flags(),
+                self.capacity as usize,
+                row.source.file,
+                identical,
+            )
         };
-        let status =
-            unsafe { td_append_file(self, self.flags(), self.capacity as usize, &input, 1) };
         if self.count > slot {
             unsafe { (self.address as *mut PreparedFile).add(slot).write(row) };
         }
@@ -139,27 +103,17 @@ impl Roster {
         unsafe { slice::from_raw_parts(self.address as *const PreparedFile, self.count) }
     }
 
+    /// The file at `path`. Rows keep the byte order of their paths.
     pub(crate) fn get(&self, path: &str) -> Option<&PreparedFile> {
         let rows = self.rows();
-        let lookup = Lookup { rows, path };
-        // SAFETY: the callback matches the declared ABI and lookup outlives it.
-        let row = unsafe {
-            td_roster_row(
-                rows.len(),
-                ptr::from_ref(&lookup) as usize,
-                compare as *const () as usize,
-            )
-        };
-        rows.get(usize::try_from(row).ok()?.checked_sub(1)?)
+        let row = rows
+            .binary_search_by(|row| row.file.logical_path.as_str().cmp(path))
+            .ok()?;
+        rows.get(row)
     }
 
     pub(crate) fn take_sources(&mut self) -> Vec<CodeIndexCapturedFileV1> {
-        // SAFETY: the outline consumes captured inputs but leaves every slot initialized.
-        let rows =
-            unsafe { slice::from_raw_parts_mut(self.address as *mut PreparedFile, self.count) };
-        rows.iter_mut()
-            .filter_map(|row| row.captured.take())
-            .collect()
+        self.sources(|_| true)
     }
 
     // The flag suffix is disjoint from the prepared rows borrowed during assembly.
@@ -168,11 +122,21 @@ impl Roster {
     }
 
     pub(crate) fn extraction_inputs(&self, flags: &[u8]) -> Vec<CodeIndexCapturedFileV1> {
+        self.sources(|row| flags.get(row) == Some(&1))
+    }
+
+    /// Copies for the extractor, whose files outlive this borrow.
+    fn sources(&self, wanted: impl Fn(usize) -> bool) -> Vec<CodeIndexCapturedFileV1> {
         self.rows()
             .iter()
-            .zip(flags)
-            .filter(|(_, flag)| **flag == 1)
-            .filter_map(|(row, _)| row.captured.clone())
+            .enumerate()
+            .filter(|(row, _)| wanted(*row))
+            .filter_map(|(_, row)| {
+                Some(CodeIndexCapturedFileV1 {
+                    file_occurrence_id: row.file.file_occurrence_id.clone(),
+                    source_bytes: Arc::from(&row.captured.as_ref()?.source_bytes[..]),
+                })
+            })
             .collect()
     }
 }

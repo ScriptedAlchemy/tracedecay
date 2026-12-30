@@ -10,7 +10,7 @@ priv enum GoToken {
     Qualified(str, str),
 }
 
-// One callback per method-set row. Each triple ends a type (tag 0) or
+// Each triple ends a type (tag 0) or
 // supplies the token kind and the two UTF-8 end offsets in the shared text.
 priv fn go_token_rows(types: Vec<Vec<GoToken>>, mut text: str, mut rows: Vec<u32>) -> bool {
     for i in 0..types.len() {
@@ -44,7 +44,7 @@ priv fn go_evidence(s: ItemSink, site: TSNode, kind: u32, name: str, receiver: s
     let text = ""
     let flags = if generic { 1u32 } else { 0u32 }
     go_token_rows(params, mut text, mut rows) && go_token_rows(results, mut text, mut rows) &&
-        ItemOutput.send(s.emit, s.context, kind, flags, params.len().to_u32(), [site],
+        ItemOutput.send(kind, flags, params.len().to_u32(), [site],
                         name, receiver, text, "", rows) == 1
 }
 

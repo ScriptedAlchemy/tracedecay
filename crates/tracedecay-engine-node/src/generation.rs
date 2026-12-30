@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 mod assembly;
 mod impact;
 mod render;
@@ -15,18 +15,17 @@ use tracedecay_code_index::extract::ParseOutcomeV1;
 use tracedecay_code_index::is_test_marker;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexFileOutlineV1,
-    CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
+    CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1,
 };
 use tracedecay_domain::{
-    ChunkerRevision, CodeSnapshotV1, CommitId, ProjectionKeyV1, ProjectionKindV1,
-    RepositoryDirtyStateV1, SymbolOccurrenceId, canonical_sha256,
+    ChunkerRevision, CodeSnapshotV1, CommitId, SymbolOccurrenceId, canonical_sha256,
 };
 use tracedecay_process_resources::resident_memory::ProcessResidentMemoryV1;
 
 use crate::accounts::{Account, account};
 use crate::capture::{Capture, Roster, SourceFile, capture};
-use crate::facts::{self, Facts, Syntax};
-use crate::selector::{Query, Reached, Selection, Summary};
+use crate::facts::{self, Syntax};
+use crate::selector::{Answer, Query, Summary};
 use crate::{Control, Scope, blood, native_error, production_error};
 
 #[napi(object, object_from_js = false)]
@@ -142,11 +141,9 @@ fn unread_generation(
 
 fn production_config(scope: &Scope) -> Result<CodeIndexProductionConfigV1> {
     Ok(CodeIndexProductionConfigV1 {
-        include_submodules: false,
         project_id: scope.project.clone(),
         repository: scope.repository.clone(),
         chunker_revision: ChunkerRevision::new("chunker.node.v1").map_err(native_error)?,
-        max_snapshot_age_micros: None,
     })
 }
 
@@ -154,26 +151,12 @@ fn build_request(
     snapshot: CodeSnapshotV1,
     captured_files: Vec<CodeIndexCapturedFileV1>,
     memory: &Arc<ProcessResidentMemoryV1>,
-) -> Result<CodeIndexBuildRequestV1> {
-    Ok(CodeIndexBuildRequestV1 {
+) -> CodeIndexBuildRequestV1 {
+    CodeIndexBuildRequestV1 {
         resident_memory: Arc::clone(memory),
-        sealed_at: snapshot.captured_at,
         snapshot,
         captured_files,
-        changed_files: BTreeSet::new(),
-        invalidations: BTreeSet::new(),
-        ignored_source_admissions: Vec::new(),
-        repository_parse_identity: CodeIndexRepositoryParseIdentityV1 {
-            include_submodules: false,
-            tree: None,
-            dirty: RepositoryDirtyStateV1::Dirty,
-        },
-        target_projection_key: ProjectionKeyV1 {
-            kind: ProjectionKindV1::Lexical,
-            schema_revision: "lexical.node.v1".to_owned(),
-            profile_digest: canonical_sha256(&"lexical.node.v1").map_err(native_error)?,
-        },
-    })
+    }
 }
 
 /// The declarations of `files` with the identities an index gives them, but no
@@ -270,7 +253,7 @@ pub(crate) fn outline(
     } else {
         CodeIndexProductionOwnerV1::new(production_config(scope)?)
             .map_err(native_error)?
-            .outline(build_request(snapshot, captured, memory)?, control)
+            .outline(build_request(snapshot, captured, memory), control)
             .map_err(production_error)?
     };
     let rows = not_read
@@ -342,7 +325,7 @@ pub(crate) fn build_generation(
     }
     let plan = owner
         .prepare_build(
-            build_request(snapshot, Vec::new(), memory)?,
+            build_request(snapshot, Vec::new(), memory),
             previous
                 .and_then(|prior| prior.sealed.as_index())
                 .map(|index| &index.sealed),
@@ -354,11 +337,6 @@ pub(crate) fn build_generation(
         .as_index()
         .ok_or_else(|| native_error("missing sealed index"))?;
     let sealed = &index.sealed;
-    let provider_state = serde_json::to_value(sealed.test_attribution_read().provider_state)
-        .map_err(native_error)?;
-    let provider = provider_state
-        .as_str()
-        .ok_or_else(|| native_error("invalid test provider state"))?;
     // The seal analyzes every present file, so these rows cover the roster.
     let rows = not_read
         .iter()
@@ -367,12 +345,12 @@ pub(crate) fn build_generation(
         .chain(
             sealed
                 .analysis_coverage()
-                .map(|(path, batch)| Row::analyzed(path, &batch.parse_outcome)),
+                .map(|(path, file)| Row::analyzed(path, &file.parse_outcome)),
         )
         .collect::<Vec<_>>();
     let report = Report::new(
-        sealed.manifest().generation_id.as_str(),
-        provider,
+        sealed.generation_id().as_str(),
+        sealed.test_provider_state(),
         u32::try_from(sealed.edge_abstentions().len()).map_err(native_error)?,
         index.tests.limited(),
         &rows,
@@ -386,10 +364,10 @@ pub(crate) fn build_generation(
 }
 
 impl Generation {
-    pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Facts> {
+    pub(crate) fn facts(&self, control: &Control, resolve_imports: bool) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => facts::read(index, &self.prepared, control, resolve_imports),
-            None => Ok(Facts::default()),
+            None => Ok(Answer::default()),
         }
     }
 
@@ -403,17 +381,17 @@ impl Generation {
         )
     }
 
-    pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Selection> {
+    pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => index.select(&self.prepared, query, control),
-            None => Ok(Selection::empty(Summary::default(), query.operation)),
+            None => Ok(Answer::empty(Summary::default(), query.operation)),
         }
     }
 
-    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Vec<Reached>> {
+    pub(crate) fn reached(&self, query: &Query, control: &Control) -> Result<Answer> {
         match self.sealed.as_index() {
             Some(index) => index.reached(query, control),
-            None => Ok(Vec::new()),
+            None => Ok(Answer::unreached()),
         }
     }
 
@@ -423,7 +401,7 @@ impl Generation {
         sources: Vec<(String, String)>,
         root: &str,
         others: &[String],
-        hosted: Option<&[crate::words::CheckoutSource]>,
+        hosted: Option<&[crate::accounts::CheckoutSource]>,
         control: &Control,
     ) -> Result<Account> {
         match self.sealed.as_index() {

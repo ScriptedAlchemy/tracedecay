@@ -39,7 +39,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     if ident.id == 0 { ident = glsl_declarator(node, false) }
     if ident.id == 0 { return true }
 
-    let flags = IT_SIGNATURE | IT_COMMENT
+    let flags = IT_SIGNATURE
     let kind = if glsl_public_kind(node) is .Some(public_kind) {
         public_kind
     } else {
@@ -55,7 +55,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let fields = item_child(node, "field_declaration_list")
     if fields.id == 0 { return true }
     let name = item_name(source, item_child(node, "type_identifier"))
-    if !item_emit(s, node, IT_STRUCT, IT_SCOPE | IT_SIGNATURE | IT_COMMENT, name,
+    if !item_emit(s, node, IT_STRUCT, IT_SCOPE | IT_SIGNATURE, name,
                     shader_signature(source, node, .Whole), "") { return false }
 
     for i in 0..cpp_count(fields).to_u64() {
@@ -83,7 +83,7 @@ needs { SyntaxWalkTree, ItemOutput } {
                     return shader_function(s, source, node, name, shader_signature(source, node, .Function),
                                            "", 1, body)
                 }
-                return item_emit(s, node, IT_FUNCTION, IT_SIGNATURE | IT_COMMENT, name,
+                return item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name,
                                    shader_signature(source, node, .Declaration), "")
             }
             if item_child(node, "struct_specifier").id == 0 {
@@ -97,7 +97,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         "struct_specifier" => glsl_struct(s, source, node),
         "preproc_def" => {
             let name = item_name(source, item_child(node, "identifier"))
-            item_emit(s, node, IT_CONST, IT_SIGNATURE | IT_COMMENT, name,
+            item_emit(s, node, IT_CONST, IT_SIGNATURE, name,
                         shader_signature(source, node, .Whole), "")
         },
         "preproc_include" => shader_include(s, source, node),

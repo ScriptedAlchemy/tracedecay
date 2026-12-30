@@ -2,7 +2,7 @@ namespace engine
 
 priv fn c_declaration_flags(s: ItemSink, source: [u8], node: TSNode) -> u32
 needs { SyntaxWalkTree, ItemOutput } {
-    let flags = IT_SIGNATURE | IT_COMMENT
+    let flags = IT_SIGNATURE
     for child in item_children(s, node) {
         if recovery_kind(child, "storage_class_specifier") && cpp_text(source, child) == "static" {
             return flags | IT_PRIVATE
@@ -28,7 +28,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     if body.id == 0 { body = compound }
     let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
     let signature = shader_signature_text(source[cpp_start(node)..end], .Declaration)
-    if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, "", node, 6) { return false }
+    if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") { return false }
     if compound.id == 0 { return true }
 
     item_call_sites(s, source, compound, "call_expression", 0)
@@ -69,8 +69,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let body = item_find_child(s, spec, [body_kind])
     if body.id == 0 { return true }
     let tag = item_find_child(s, spec, ["type_identifier"])
-    let flags = IT_SCOPE | IT_SIGNATURE | IT_COMMENT
-    if typedef_name.is_some() { flags |= IT_PARENT_COMMENT }
+    let flags = IT_SCOPE | IT_SIGNATURE
     let name = if tag.id != 0 { cpp_text(source, tag) }
                else if typedef_name is .Some(alias) { alias.clone() }
                else { return true }
@@ -113,7 +112,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     if spec.id == 0 { spec = item_find_child(s, node, ["enum_specifier"]) }
     let name = c_typedef_name(s, source, node, spec.id != 0)
     let signature = shader_signature(source, node, .Declaration)
-    if !item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE | IT_COMMENT, name, signature, "") { return false }
+    if !item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, name, signature, "") { return false }
     spec.id == 0 || c_aggregate(s, source, spec, .Some(name))
 }
 

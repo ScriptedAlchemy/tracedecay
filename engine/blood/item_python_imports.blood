@@ -43,7 +43,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
-priv fn python_bindings(s: ItemSink, source: [u8], node: TSNode, from: bool, publish: bool,
+priv fn python_bindings(s: ItemSink, source: [u8], node: TSNode, from: bool,
                         module_scope: bool, mut imports: Set<str>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let module = ""
@@ -58,7 +58,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         let child = SyntaxWalkTree.current_node(s.cursor)
         if from && recovery_kind(child, "wildcard_import") {
             return SyntaxWalkTree.parent(s.cursor) &&
-                (!publish || item_emit(s, node, IT_IMPORT_GLOB, IT_VALUE, module, "", ""))
+                item_emit(s, node, IT_IMPORT_GLOB, IT_VALUE, module, "", "")
         }
         if SyntaxWalkTree.current_field_name(s.cursor) is .Some(field) {
             let key = field.to_str() catch { std.Malformed { .. } => return false, }
@@ -81,17 +81,15 @@ needs { SyntaxWalkTree, ItemOutput } {
         }
         let name = cpp_text(source, target)
         let local = if alias.id == target.id { name.clone() } else { cpp_text(source, alias) }
-        if publish {
-            if from {
-                if !item_emit(s, site, IT_IMPORT_NAMED, IT_VALUE, module, name, local) { return false }
-            } else if !item_emit(s, site, IT_IMPORT_NAMESPACE, IT_VALUE, name, "", local) { return false }
-        }
+        if from {
+            if !item_emit(s, site, IT_IMPORT_NAMED, IT_VALUE, module, name, local) { return false }
+        } else if !item_emit(s, site, IT_IMPORT_NAMESPACE, IT_VALUE, name, "", local) { return false }
         if module_scope { let _ = imports.insert(move local) }
     }
     true
 }
 
-priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, publish: bool, mut imports: Set<str>) -> bool
+priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, mut imports: Set<str>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if node.id == 0 { return true }
     let local_end: u64 = 0
@@ -109,7 +107,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             let from = kind == "import_from_statement"
             if from || kind == "import_statement" {
                 let module = cpp_start(site) >= local_end
-                if (publish || module) && !python_bindings(s, source, site, from, publish, module, mut imports) {
+                if !python_bindings(s, source, site, from, module, mut imports) {
                     return false
                 }
             } else if SyntaxWalkTree.first_child(s.cursor) { continue }

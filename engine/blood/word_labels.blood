@@ -6,7 +6,7 @@ namespace engine
 // Whether the character at `at` continues a word as `\w` of a regular expression
 // has it. Blood's library has no such property: `std.text.is_alphanumeric` lacks
 // combining marks, joiners and most connectors, and takes in numbers that are no
-// digits. So `wide` asks the host about each character beyond ASCII.
+// digits. The Unicode boundary check handles characters beyond ASCII.
 priv fn label_word_at(text: [u8], at: u64, wide: u32 -> bool) -> bool
 requires at < text.len()
 {

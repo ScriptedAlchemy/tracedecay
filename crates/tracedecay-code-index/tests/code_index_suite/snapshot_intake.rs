@@ -1,190 +1,75 @@
-use tracedecay_code_index::chunks::content_digest as source_digest;
-use tracedecay_code_index::intake::{CodeIndexIntake, SnapshotCodeIntake};
-use tracedecay_domain::{
-    CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest,
-    FileOccurrenceId, LanguageId, ProjectId, RefId, RepositoryId, SnapshotFileDispositionV1,
-    UtcMicros, ValidatedCodeFileV1, WorktreeId,
-};
+use tracedecay_code_index::intake::{AdmittedSnapshotV1, IntakeRejectionV1};
+use tracedecay_code_index::languages::StaticLanguageRegistry;
+use tracedecay_domain::{CodeSnapshotFileV1, CodeSnapshotV1, SnapshotFileDispositionV1};
 
-use crate::support::{id, registry};
-use tracedecay_code_index::intake::IntakeRejectionV1;
+use crate::support::{id, request};
 
-fn content_digest(byte: char) -> ContentDigest {
-    id(&format!("sha256:{}", byte.to_string().repeat(64)))
-}
-
-fn file(
-    occurrence: &str,
-    path: &str,
-    language: Option<&str>,
-    disposition: SnapshotFileDispositionV1,
-) -> CodeSnapshotFileV1 {
-    CodeSnapshotFileV1 {
-        file_occurrence_id: id::<FileOccurrenceId>(occurrence),
-        logical_path: path.to_owned(),
-        language: language.map(id::<LanguageId>),
-        content_digest: content_digest('a'),
-        disposition,
+/// A snapshot of `(occurrence, path, language)` rows.
+fn snapshot(files: &[(&str, &str, &str)]) -> CodeSnapshotV1 {
+    let rows = files
+        .iter()
+        .map(|&(occurrence, path, _)| (occurrence, path, "rust", ""))
+        .collect::<Vec<_>>();
+    let mut snapshot = request(&rows).snapshot;
+    for (file, (.., language)) in snapshot.files.iter_mut().zip(files) {
+        file.language = Some(id(language));
     }
+    snapshot
 }
 
-fn snapshot(mut files: Vec<CodeSnapshotFileV1>) -> CodeSnapshotV1 {
-    files.sort_by(|left, right| {
-        (&left.logical_path, &left.file_occurrence_id)
-            .cmp(&(&right.logical_path, &right.file_occurrence_id))
-    });
-    CodeSnapshotV1 {
-        repository: id::<RepositoryId>("repo.fixture"),
-        worktree: Some(id::<WorktreeId>("worktree.fixture")),
-        reference: Some(id::<RefId>("refs/heads/main")),
-        source_revision: Some(id::<CommitId>("commit.fixture")),
-        content_identity: content_digest('b'),
-        captured_at: UtcMicros(1_000_000),
-        files,
-        omitted_sources: Vec::new(),
-    }
-}
-
-fn intake() -> SnapshotCodeIntake<tracedecay_code_index::languages::StaticLanguageRegistry> {
-    SnapshotCodeIntake::new(registry(), UtcMicros(2_000_000))
+fn admit(snapshot: CodeSnapshotV1) -> Result<(), IntakeRejectionV1> {
+    AdmittedSnapshotV1::admit(snapshot, &StaticLanguageRegistry::try_new().unwrap()).map(|_| ())
 }
 
 #[test]
-fn admitted_snapshot_binds_bytes_digest_and_identity() {
-    let bytes = b"pub fn admitted() {}\n";
-    let mut source = file(
-        "file.source",
-        "src/lib.rs",
-        Some("rust"),
-        SnapshotFileDispositionV1::Present,
-    );
-    source.content_digest = source_digest(bytes);
-
-    let admission = intake();
-    let alternate_source = CodeSnapshotFileV1 {
-        file_occurrence_id: id("file.alternate"),
-        logical_path: "src/alternate.rs".to_owned(),
-        ..source.clone()
-    };
-    let capability = admission
-        .admit(snapshot(vec![source.clone(), alternate_source.clone()]))
-        .expect("admitted snapshot");
-    let candidate = ValidatedCodeFileV1 {
-        generation_id: id::<CodeGenerationId>("generation.fixture"),
-        file: source.clone(),
-        snapshot_digest: capability.snapshot().intake_digest.clone(),
-        source_bytes: bytes.to_vec(),
-    };
-    let project_id = id::<ProjectId>("project.fixture");
-    let bound = admission
-        .bind_file(&capability, &project_id, candidate.clone())
-        .expect("matching file is bound");
-    assert_eq!(bound.source_bytes(), bytes);
-
-    let mut wrong_occurrence = candidate.clone();
-    wrong_occurrence.file.file_occurrence_id = alternate_source.file_occurrence_id.clone();
-    assert_eq!(
-        admission.bind_file(&capability, &project_id, wrong_occurrence),
-        Err(IntakeRejectionV1::InvalidSnapshot)
-    );
-
-    let mut wrong_path = candidate.clone();
-    wrong_path.file.logical_path = alternate_source.logical_path.clone();
-    assert_eq!(
-        admission.bind_file(&capability, &project_id, wrong_path),
-        Err(IntakeRejectionV1::InvalidSnapshot)
-    );
-
-    let mut forged_bytes = candidate.clone();
-    forged_bytes.source_bytes = b"pub fn forged() {}\n".to_vec();
-    assert!(matches!(
-        admission.bind_file(&capability, &project_id, forged_bytes),
-        Err(IntakeRejectionV1::InvalidSnapshot)
-    ));
-
-    let mut forged_utf8 = candidate.clone();
-    forged_utf8.source_bytes = vec![b'f', b'n', b' ', 0xff];
-    forged_utf8.file.content_digest = source_digest(&forged_utf8.source_bytes);
-    assert!(matches!(
-        admission.bind_file(&capability, &project_id, forged_utf8),
-        Err(IntakeRejectionV1::InvalidSnapshot)
-    ));
-
-    let mut forged_snapshot = candidate.clone();
-    forged_snapshot.snapshot_digest = id(&format!("sha256:{}", "f".repeat(64)));
-    assert!(matches!(
-        admission.bind_file(&capability, &project_id, forged_snapshot),
-        Err(IntakeRejectionV1::InvalidSnapshot)
-    ));
-
-    let mut alternate_snapshot = snapshot(vec![source, alternate_source]);
-    alternate_snapshot.content_identity = content_digest('c');
-    let alternate_capability = admission
-        .admit(alternate_snapshot)
-        .expect("independently admitted snapshot");
-    let mut foreign_snapshot = candidate;
-    foreign_snapshot.snapshot_digest = alternate_capability.snapshot().intake_digest.clone();
-    assert!(matches!(
-        admission.bind_file(&capability, &project_id, foreign_snapshot),
-        Err(IntakeRejectionV1::InvalidSnapshot)
-    ));
-}
-
-#[test]
-fn intake_rejects_stale_mixed_and_invalid_snapshots() {
-    let source = file(
-        "file.source",
-        "src/lib.rs",
-        Some("rust"),
-        SnapshotFileDispositionV1::Present,
-    );
-
-    assert_eq!(
-        intake()
-            .with_max_snapshot_age_micros(500_000)
-            .validate(snapshot(vec![source.clone()])),
-        Err(IntakeRejectionV1::StaleSnapshot)
-    );
-
-    let mixed = snapshot(vec![
-        source.clone(),
-        file(
-            "file.source",
-            "src/other.rs",
-            Some("rust"),
-            SnapshotFileDispositionV1::Present,
-        ),
+fn a_snapshot_with_repeated_or_unordered_files_is_mixed() {
+    let pair = snapshot(&[
+        ("file.one", "src/a.rs", "rust"),
+        ("file.two", "src/b.rs", "rust"),
     ]);
-    assert_eq!(
-        intake().validate(mixed),
-        Err(IntakeRejectionV1::MixedSnapshot)
-    );
+    assert_eq!(admit(pair.clone()), Ok(()));
 
-    let unknown = file(
-        "file.source",
-        "src/lib.unknown",
-        Some("unknown-language"),
-        SnapshotFileDispositionV1::Present,
-    );
-    assert_eq!(
-        intake().validate(snapshot(vec![unknown])),
-        Err(IntakeRejectionV1::InvalidSnapshot)
-    );
+    let mut occurrence = pair.clone();
+    occurrence.files[1].file_occurrence_id = id("file.one");
+    let mut path = pair.clone();
+    path.files[1].logical_path = "src/a.rs".to_owned();
+    let mut order = pair;
+    order.files.reverse();
+    // An unknown language does not hide the structure around it.
+    let mut unknown = order.clone();
+    unknown.files[0].language = Some(id("unknown"));
+    for mixed in [occurrence, path, order, unknown] {
+        assert_eq!(admit(mixed), Err(IntakeRejectionV1::MixedSnapshot));
+    }
 }
 
 #[test]
-fn stale_snapshot_check_handles_extreme_timestamps_without_overflow() {
-    let source = file(
-        "file.source",
-        "src/lib.rs",
-        Some("rust"),
-        SnapshotFileDispositionV1::Present,
-    );
-    let mut stale = snapshot(vec![source]);
-    stale.captured_at = UtcMicros(i64::MIN);
+fn a_present_file_needs_a_canonical_path_and_a_registered_language() {
+    let one = snapshot(&[("file.one", "src/main.rs", "rust")]);
+    let mut absolute = one.clone();
+    absolute.files[0].logical_path = "/absolute/main.rs".to_owned();
+    let mut undeclared = one.clone();
+    undeclared.files[0].language = None;
+    let unknown = snapshot(&[("file.one", "src/main.rs", "not-a-language")]);
+    for invalid in [absolute, undeclared, unknown] {
+        assert_eq!(admit(invalid), Err(IntakeRejectionV1::InvalidSnapshot));
+    }
 
-    assert_eq!(
-        intake().with_max_snapshot_age_micros(1).validate(stale),
-        Err(IntakeRejectionV1::StaleSnapshot)
-    );
+    // Capture states why it did not read a file, so no language is needed.
+    for disposition in [
+        SnapshotFileDispositionV1::Deleted,
+        SnapshotFileDispositionV1::Renamed,
+        SnapshotFileDispositionV1::Ignored,
+        SnapshotFileDispositionV1::Binary,
+        SnapshotFileDispositionV1::Generated,
+        SnapshotFileDispositionV1::UnsupportedLanguage,
+    ] {
+        let mut unread = one.clone();
+        unread.files[0] = CodeSnapshotFileV1 {
+            language: None,
+            disposition,
+            ..unread.files[0].clone()
+        };
+        assert_eq!(admit(unread), Ok(()), "{disposition:?}");
+    }
 }

@@ -1,91 +1,10 @@
-//! Canonical extraction over a parser-owned Tree-sitter tree.
-//!
-//! Language adapters receive an already parsed tree plus an explicit traversal
-//! scope. Only embedded grammars parse additional ranges. Changed traversal is
-//! rooted at complete top-level syntax nodes so language state and qualified
-//! names remain stable; the shared retained-document owner merges the returned
-//! delta with its prior canonical rows.
+//! Syntax recovery evidence from the parsed document.
 
 mod recovery;
 
 pub use recovery::syntax_recovery;
 
-use crate::ExtractionArtifactV1;
-use crate::incremental::{ParseChangedRange, ParsePoint};
-
-#[derive(Clone, Copy, Debug)]
-pub enum ParsedExtractionScope<'a> {
-    FullDocument,
-    ChangedRegions(&'a [ParseChangedRange]),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParsedExtractionResetReason {
-    ChangedRootIdentity,
-    CompositeGrammar,
-    FullReplacement,
-    LanguageChanged,
-    MissingPriorExtraction,
-    MultilineEdit,
-    ModuleBindingsChanged,
-    PartialParse,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParsedExtractionDisposition {
-    FullDocument,
-    ChangedRegions,
-    Reset { reason: ParsedExtractionResetReason },
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ParsedTraversalMetrics {
-    pub visited_top_level_nodes: usize,
-    pub visited_bytes: usize,
-}
-
-/// Structured artifact extracted from one parser-owned tree traversal.
-#[derive(Debug)]
-pub struct ParsedExtractionArtifactV1 {
-    pub artifact: ExtractionArtifactV1,
-    pub disposition: ParsedExtractionDisposition,
-    pub metrics: ParsedTraversalMetrics,
-}
-
-impl ParsedExtractionArtifactV1 {
-    pub(crate) fn complete(
-        mut artifact: ExtractionArtifactV1,
-        scope: ParsedExtractionScope<'_>,
-        metrics: ParsedTraversalMetrics,
-    ) -> Self {
-        let disposition = match scope {
-            ParsedExtractionScope::FullDocument => ParsedExtractionDisposition::FullDocument,
-            ParsedExtractionScope::ChangedRegions(_) => ParsedExtractionDisposition::ChangedRegions,
-        };
-        crate::observe::measure_emit(|| artifact.canonicalize_order());
-        Self {
-            artifact,
-            disposition,
-            metrics,
-        }
-    }
-
-    pub(crate) fn reset(
-        mut artifact: ExtractionArtifactV1,
-        reason: ParsedExtractionResetReason,
-        source_bytes: usize,
-    ) -> Self {
-        crate::observe::measure_emit(|| artifact.canonicalize_order());
-        Self {
-            artifact,
-            disposition: ParsedExtractionDisposition::Reset { reason },
-            metrics: ParsedTraversalMetrics {
-                visited_top_level_nodes: 0,
-                visited_bytes: source_bytes,
-            },
-        }
-    }
-}
+use crate::incremental::ParsePoint;
 
 /// One place where a parser-owned tree departs from its grammar.
 #[derive(Clone, Debug, Eq, PartialEq)]

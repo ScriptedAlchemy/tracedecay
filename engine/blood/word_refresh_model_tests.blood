@@ -118,8 +118,8 @@ test "a file without readable text keeps its row and version" {
         .Err(_) => 0,
     }
     let row = WordRow { key: 9, size: 7, stamp: 3, flags: 8 }
-    assert word_read(buffers, row, [1u8, 2], false, [97u8], [98u8], 0) == 1
-    assert word_read(buffers, row, [], true, [97u8], [98u8, 32, 99, 32, 98], 0) == 1
+    assert word_read(buffers, row, [1u8, 2], false, [97u8], [98u8], false) == 1
+    assert word_read(buffers, row, [], true, [97u8], [98u8, 32, 99, 32, 98], false) == 1
     let shared = empty_lexicon()
     provide { std.Unsafe, LexicalMemory } {
         assert word_merge(buffers, mut shared) == 1 && shared.count == 2
@@ -132,7 +132,7 @@ test "a file without readable text keeps its row and version" {
     assert !lane.files[0].kept && lane.files[0].words.is_empty() && lane.files[0].version.len() == 2
     assert lane.files[0].row.key == 9 && lane.files[0].row.size == 7
     assert lane.files[1].kept && lane.files[1].words.len() == 2
-    assert word_read(buffers, row, [], false, [], [], 0) == 0
+    assert word_read(buffers, row, [], false, [], [], false) == 0
     provide { LexicalMemory } { release_lexicon(mut shared) }
 }
 

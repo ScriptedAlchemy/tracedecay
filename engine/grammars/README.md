@@ -1,0 +1,43 @@
+# Native grammar sources
+
+[grammars.bzl](grammars.bzl) maps each key to its C entry point, the directory
+containing `parser.c`, and the external scanner, if present. The first directory
+component identifies its archive in [sources.bzl](sources.bzl). Registry
+versions and SHA-256 digests identify the original crate archives. Git archives
+are pinned to a revision and SHA-256. Bazel compiles the generated C unchanged,
+with a separate include path for each parser. The Rust tree-sitter library
+supplies the sole runtime.
+
+The extraction BUILD generator passes the same resolved features to each
+Rust library and its native grammar library. The latter emits a sorted table
+of enabled entry points. Blood searches that table by exact key. The full
+provider has 50 keys plus the Markdown inline parser used for fragments.
+PHP-only, OCaml interface/type and F# signature grammars are excluded.
+The language registry maps Metal to C++, Astro and Svelte to TypeScript, and
+selects JavaScript, TypeScript or TSX by extension.
+
+## Source exceptions
+
+- Kotlin and Lean use Arborium 2.18.2. Only the parser and scanner are
+  compiled. Their former Cargo build-script path patch is unnecessary.
+- The pinned large source archive supplies COBOL (including the sequence-area
+  EOF scanner fix), Dockerfile, Protobuf and Quint. Both Markdown parsers come
+  from tree-sitter-md 0.5.3, avoiding duplicate symbols.
+- The Rust fork includes struct-pattern field attributes. The Perl pin
+  retains the parser sources of 1.1.2.
+- [WGSL 0.0.6](../../crates/tracedecay-code-extraction/vendor/tree-sitter-wgsl/PROVENANCE.md)
+  uses the checked-in parser, scanner and generated header.
+
+## Compilation and notices
+
+C11 builds use `-w -fvisibility=hidden` and Arborium adds `-Oz`.
+MSVC uses `/std:c11 /utf-8 /bigobj /w`.
+
+`//engine/grammars:licenses` collects bundled notices and [upstream
+licenses](licenses) omitted by the packages. The latter come from each
+package's VCS revision or the Arborium README's upstream revision. The
+three BASIC packages share the legacy-basic-tree-sitter notice. The
+large bundle omits notices for its four selected vendor directories.
+COBOL, Dockerfile and Protobuf notices come from yutaro-sakamoto/tree-sitter-cobol,
+camdencheek/tree-sitter-dockerfile and mitchellh/tree-sitter-proto respectively.
+Quint's vendored README specifies Apache-2.0.

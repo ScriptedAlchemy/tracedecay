@@ -1,28 +1,5 @@
 namespace engine
 
-priv fn swift_doc_line(text: [u8]) -> str {
-    let start: u64 = 0
-    while token_starts(text, start, text.len(), "///") { start += 3 }
-    while token_starts(text, start, text.len(), "//") { start += 2 }
-    item_trim_bytes(text[start..text.len()])
-}
-
-priv fn swift_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
-    let lines = Vec.new<str>()
-    let prev = item_prev_named(node)
-    while recovery_kind(prev, "comment") {
-        lines.push(swift_doc_line(source[cpp_start(prev)..cpp_end(prev)]))
-        prev = item_prev_named(prev)
-    }
-    if lines.is_empty() { return .None }
-    let doc = ""
-    for i in 0..lines.len() {
-        if i > 0 { doc.push("\n") }
-        doc.push(lines[lines.len() - 1 - i])
-    }
-    .Some(doc)
-}
-
 priv fn swift_visibility(s: ItemSink, source: [u8], children: Vec<TSNode>) -> u32
 needs { SyntaxWalkTree, ItemOutput } {
     for i in 0..children.len() {
@@ -262,8 +239,6 @@ priv fn swift_declare(s: ItemSink, source: [u8], node: TSNode, kind: u32, parent
     if parent == IT_INTERFACE {
         return item_emit(s, node, kind, flags, name, signature, "")
     }
-    let doc = swift_doc(source, node)
-    if doc.is_some() { flags |= IT_DOC }
     if kind == IT_METHOD || kind == IT_FUNCTION || kind == IT_CONSTRUCTOR {
         let children = item_children(s, node)
         flags |= swift_visibility(s, source, children)
@@ -275,10 +250,10 @@ priv fn swift_declare(s: ItemSink, source: [u8], node: TSNode, kind: u32, parent
                 }
             }
         }
-        return item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 15) &&
+        return item_emit(s, node, kind, flags, name, signature, "") &&
             swift_calls(s, source, node, members) && swift_annotations(s, source, node, children)
     }
-    if !item_emit(s, node, kind, flags, name, signature, doc ?? "") { return false }
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     if kind == IT_ENUM || kind == IT_EXTENSION { return true }
     let children = item_children(s, node)
     if kind == IT_CLASS {
@@ -329,11 +304,6 @@ priv fn item_swift(s: ItemSink, source: [u8], node: TSNode) -> bool needs { Synt
     }
 }
 
-test "Swift strips triple slashes before double slashes and preserves a leftover slash" {
-    assert swift_doc_line("//// title") == "/ title"
-    assert swift_doc_line("/////\u{2003}title  ") == "title"
-    assert swift_doc_line("//   ") == ""
-}
 
 test "Swift attribute fallback removes a single at sign and stops before arguments" {
     assert swift_attribute_name("@available(iOS 13, *)") == "available"

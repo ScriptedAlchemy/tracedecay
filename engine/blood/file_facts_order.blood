@@ -1,0 +1,185 @@
+namespace engine
+
+priv fn fact_compare(text: [u8], a: FactText, b: FactText) -> Ordering {
+    std.bytes.cmp(fact_bytes(text, a), fact_bytes(text, b))
+}
+
+priv fn fact_owner(nodes: [DeclarationFact], ordinal: u32, external: FactText) -> FactText {
+    if ordinal == ITEM_ABSENT { external } else { nodes[ordinal.to_u64()].id }
+}
+
+priv fn fact_node_order(text: [u8], a: DeclarationFact, b: DeclarationFact) -> Ordering {
+    if a.kind == IT_FILE_ROOT || b.kind == IT_FILE_ROOT { return b.kind.cmp(a.kind) }
+    if a.line != b.line { return a.line.cmp(b.line) }
+    if a.column != b.column { return a.column.cmp(b.column) }
+    if a.end != b.end { return b.end.cmp(a.end) }
+    if a.end_column != b.end_column { return b.end_column.cmp(a.end_column) }
+    if a.kind != b.kind { return fact_kind(a.kind).cmp(fact_kind(b.kind)) }
+    fact_compare(text, a.id, b.id)
+}
+
+priv fn fact_import_order(text: [u8], a: ItemImportFact, b: ItemImportFact) -> Ordering {
+    if a.start != b.start { return a.start.cmp(b.start) }
+    if a.end != b.end { return a.end.cmp(b.end) }
+    let module = fact_compare(text, a.module, b.module)
+    if module != .Equal { return module }
+    if (a.namespace_id == 2) != (b.namespace_id == 2) { return b.namespace_id.cmp(a.namespace_id) }
+    let imported = fact_compare(text, a.imported, b.imported)
+    if imported != .Equal { return imported }
+    if a.glob != b.glob { return b.glob.cmp(a.glob) }
+    let local = fact_compare(text, a.local, b.local)
+    if local != .Equal { return local }
+    if a.public != b.public { return a.public.cmp(b.public) }
+    if a.restriction != b.restriction { return a.restriction.cmp(b.restriction) }
+    let scope = fact_compare(text, a.scope, b.scope)
+    if scope != .Equal { return scope }
+    if a.namespace_id != b.namespace_id { return b.namespace_id.cmp(a.namespace_id) }
+    if a.line != b.line { return a.line.cmp(b.line) }
+    a.column.cmp(b.column)
+}
+
+priv fn fact_type_order(text: [u8], nodes: [DeclarationFact], a: TypeFact, b: TypeFact) -> Ordering {
+    let owner = fact_compare(text, nodes[a.owner.to_u64()].id, nodes[b.owner.to_u64()].id)
+    if owner != .Equal { return owner }
+    if a.kind >= IT_TS_NAMED && b.kind >= IT_TS_NAMED {
+        if a.start != b.start { return a.start.cmp(b.start) }
+        if a.end != b.end { return a.end.cmp(b.end) }
+    }
+    if a.kind != b.kind { return a.kind.cmp(b.kind) }
+    let name = fact_compare(text, a.name, b.name)
+    if name != .Equal { return name }
+    if a.flag != b.flag { return a.flag.cmp(b.flag) }
+    fact_compare(text, a.imported, b.imported)
+}
+
+priv fn fact_method_rank(kind: u32) -> u32 {
+    match kind {
+        IT_GO_RECEIVER => 0,
+        IT_GO_METHOD => 1,
+        IT_GO_EMBEDS => 2,
+        IT_GO_GENERIC => 3,
+        IT_GO_EMPTY => 4,
+        IT_GO_NAMED => 5,
+        IT_GO_PROMOTES => 6,
+        _ => 7,
+    }
+}
+
+// Compare two lists of Go types. A zero tag ends one type. Qualified tokens
+// compare the package before the local name, even if their concatenations match.
+priv fn fact_go_types(tokens: [u32], left: [u8], right: [u8], mut i: u64, mut j: u64,
+                      mut x: u64, mut y: u64, count_a: u64, count_b: u64, limit_a: u64, limit_b: u64) -> Ordering {
+    let n = count_a
+    let m = count_b
+    while n > 0 && m > 0 && i < limit_a && j < limit_b {
+        let tag = tokens[i]
+        if tag != tokens[j] { return tag.cmp(tokens[j]) }
+        let end = tokens[i + 2].to_u64()
+        let stop = tokens[j + 2].to_u64()
+        if tag == 3 {
+            let u = tokens[i + 1].to_u64()
+            let v = tokens[j + 1].to_u64()
+            let package_order = std.bytes.cmp(left[x..u], right[y..v])
+            if package_order != .Equal { return package_order }
+            x = u
+            y = v
+        }
+        let order = std.bytes.cmp(left[x..end], right[y..stop])
+        if order != .Equal { return order }
+        if tag == 0 { n -= 1; m -= 1 }
+        x = end
+        y = stop
+        i += 3
+        j += 3
+    }
+    if n == 0 || m == 0 { return n.cmp(m) }
+    if i == limit_a || j == limit_b {
+        return (limit_a - i).cmp(limit_b - j)
+    }
+    n.cmp(m)
+}
+
+priv fn fact_method_order(text: [u8], nodes: [DeclarationFact], tokens: [u32], a: FileMethod, b: FileMethod) -> Ordering {
+    let owner = fact_compare(text, nodes[a.owner.to_u64()].id, nodes[b.owner.to_u64()].id)
+    if owner != .Equal { return owner }
+    if a.kind != b.kind { return fact_method_rank(a.kind).cmp(fact_method_rank(b.kind)) }
+    let receiver = fact_compare(text, a.receiver, b.receiver)
+    if receiver != .Equal { return receiver }
+    let name = fact_compare(text, a.name, b.name)
+    if name != .Equal { return name }
+    let left = fact_bytes(text, a.text)
+    let right = fact_bytes(text, b.text)
+    let x: u64 = 0
+    let y: u64 = 0
+    let i = a.first
+    let j = b.first
+    let params = fact_go_types(tokens, left, right, mut i, mut j, mut x, mut y,
+                               a.parameters.to_u64(), b.parameters.to_u64(), a.limit, b.limit)
+    if params != .Equal { return params }
+    let results = fact_go_types(tokens, left, right, mut i, mut j, mut x, mut y,
+                                std.u64.MAX, std.u64.MAX, a.limit, b.limit)
+    if results != .Equal { return results }
+    a.generic.cmp(b.generic)
+}
+
+// Keep the original ordinals as foreign keys, including for evidence whose
+// declaration is stripped. The visible order is an index over that table.
+priv fn order_facts(mut f: FileFacts, canonical_edges: bool) {
+    let text = f.text.view_of()
+    let nodes = f.declarations.view_of()
+    let tokens = f.tokens.view_of()
+    let stripped = Set.new<str>()
+    for i in 0..nodes.len() {
+        if nodes[i].name.len == 0 {
+            let _ = stripped.insert(std.text.from_utf8_lossy(fact_bytes(text, nodes[i].id)))
+        } else { f.order.push(i.to_u32()) }
+    }
+    if !stripped.is_empty() {
+        f.edges.retain { edge =>
+            !stripped.contains_bytes(fact_bytes(text, nodes[edge.owner.to_u64()].id)) &&
+            !stripped.contains_bytes(fact_bytes(text, fact_owner(nodes, edge.target, edge.external)))
+        }
+        f.references.retain { row =>
+            !stripped.contains_bytes(fact_bytes(text, fact_owner(nodes, row.owner, row.external)))
+        }
+    }
+    f.order.sort_by { i, j =>
+        let order = fact_node_order(text, nodes[i.to_u64()], nodes[j.to_u64()])
+        if order == .Equal { i.cmp(j) } else { order }
+    }
+    // Direct Markdown reads expose inline links before resolved references.
+    // The index orders both kinds together by location and endpoint.
+    if canonical_edges {
+        f.edges.sort_by { a, b =>
+            if a.line != b.line { return a.line.cmp(b.line) }
+            let source = fact_compare(text, nodes[a.owner.to_u64()].id, nodes[b.owner.to_u64()].id)
+            if source != .Equal { return source }
+            let target = fact_compare(text, fact_owner(nodes, a.target, a.external), fact_owner(nodes, b.target, b.external))
+            if target != .Equal { return target }
+            fact_kind(a.kind).cmp(fact_kind(b.kind))
+        }
+    }
+    f.references.sort_by { a, b =>
+        if a.line != b.line { return a.line.cmp(b.line) }
+        if a.column != b.column { return a.column.cmp(b.column) }
+        let owner = fact_compare(text, fact_owner(nodes, a.owner, a.external), fact_owner(nodes, b.owner, b.external))
+        if owner != .Equal { return owner }
+        let name = fact_compare(text, a.name, b.name)
+        if name != .Equal { return name }
+        if a.kind != b.kind { return fact_kind(a.kind).cmp(fact_kind(b.kind)) }
+        a.name.at.cmp(b.name.at)
+    }
+    f.imports.sort_by { a, b => fact_import_order(text, a, b) }
+    f.imports.dedup_by { a, b => fact_import_order(text, a, b) == .Equal }
+    f.arities.sort_by { a, b =>
+        let owner = fact_compare(text, nodes[a.owner.to_u64()].id, nodes[b.owner.to_u64()].id)
+        if owner != .Equal { return owner }
+        if a.parameters != b.parameters { return a.parameters.cmp(b.parameters) }
+        a.variadic.cmp(b.variadic)
+    }
+    f.methods.sort_by { a, b => fact_method_order(text, nodes, tokens, a, b) }
+    f.types.sort_by { a, b => fact_type_order(text, nodes, a, b) }
+    f.types.dedup_by { a, b => fact_type_order(text, nodes, a, b) == .Equal }
+    let removed = nodes.len() - f.order.len()
+    if removed > 0 { let _ = item_error(mut f, "stripped $removed node(s) with empty names") }
+}

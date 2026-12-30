@@ -8,23 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use tracedecay_code_index::{
-    chunks::content_digest,
-    production::{
-        CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexProductionOwnerV1,
-        CodeIndexPublishedGenerationV1,
-    },
-};
-use tracedecay_domain::{
-    CodeSnapshotFileV1, FileOccurrenceId, LanguageId, RelationEdgeKindV1,
-    SnapshotFileDispositionV1, SymbolOccurrenceId,
-};
+use tracedecay_code_index::production::{CodeIndexBuildRequestV1, CodeIndexPublishedGenerationV1};
+use tracedecay_domain::{RelationEdgeKindV1, SymbolOccurrenceId};
 
 use crate::{
-    production_orchestration::{
-        ActiveControl, SPARSE_FILLERS, applying_owner, config, request_with_source,
-    },
-    support::{file_dependents, id, unbound_calls, unbound_calls_naming},
+    production_orchestration::{ActiveControl, applying_owner},
+    support::{file_dependents, request, unbound_calls, unbound_calls_naming},
 };
 
 const FIXTURE_ROOT: &str = "../tracedecay-code-extraction/fixtures/cross-file-calls";
@@ -267,50 +256,23 @@ pub(crate) fn fixture_tree_request(
     files: &[(String, String)],
     changed: &BTreeSet<String>,
 ) -> CodeIndexBuildRequestV1 {
-    let mut request = request_with_source(
-        &format!("file.{tag}.seed"),
-        1_600_000 + i64::from(round) * 100_000,
-        &format!("commit.{tag}.{round}"),
-        &format!("tree.{tag}.{round}"),
-        "",
-    );
-    request.snapshot.files.clear();
-    request.captured_files.clear();
-    request.changed_files.clone_from(changed);
-    let mut identity = Vec::new();
-    for (ordinal, (path, source)) in files.iter().enumerate() {
-        let suffix = if round > 1 && changed.contains(path) {
-            format!("{ordinal:02}.{round}")
-        } else {
-            format!("{ordinal:02}")
-        };
-        let file_occurrence_id = id::<FileOccurrenceId>(&format!("file.{tag}.{suffix}"));
-        let bytes = source.as_bytes();
-        request.snapshot.files.push(CodeSnapshotFileV1 {
-            file_occurrence_id: file_occurrence_id.clone(),
-            logical_path: path.clone(),
-            language: Some(id::<LanguageId>(language_for(path))),
-            content_digest: content_digest(bytes),
-            disposition: SnapshotFileDispositionV1::Present,
-        });
-        request.captured_files.push(CodeIndexCapturedFileV1 {
-            file_occurrence_id,
-            source_bytes: Arc::from(bytes),
-        });
-        identity.extend_from_slice(path.as_bytes());
-        identity.push(0);
-        identity.extend_from_slice(bytes);
-    }
-    request.snapshot.files.sort_by(|left, right| {
-        (&left.logical_path, &left.file_occurrence_id)
-            .cmp(&(&right.logical_path, &right.file_occurrence_id))
-    });
-    request.snapshot.content_identity = content_digest(&identity);
-    request
-        .snapshot
-        .validate()
-        .expect("fixture snapshot is canonical");
-    request
+    let occurrences = files
+        .iter()
+        .enumerate()
+        .map(|(ordinal, (path, _))| {
+            if round > 1 && changed.contains(path) {
+                format!("file.{tag}.{ordinal:02}.{round}")
+            } else {
+                format!("file.{tag}.{ordinal:02}")
+            }
+        })
+        .collect::<Vec<_>>();
+    let rows = files
+        .iter()
+        .zip(&occurrences)
+        .map(|((path, source), occurrence)| (&**occurrence, &**path, language_for(path), &**source))
+        .collect::<Vec<_>>();
+    request(&rows)
 }
 
 fn published(language: &str) -> Arc<CodeIndexPublishedGenerationV1> {
@@ -484,9 +446,8 @@ fn ruby_constant_calls_bind_through_require_relative_chains() {
 fn ruby_constant_calls_bind_through_each_callers_lexical_module() {
     let tag = "ruby-lexical-scopes";
     let mut files = fixture_files(&Path::new(FIXTURE_ROOT).join("../ruby-lexical-scopes"));
-    files.extend(SPARSE_FILLERS.map(|(_, path, source)| (path.to_owned(), source.to_owned())));
 
-    let owner = CodeIndexProductionOwnerV1::new(config()).expect("production owner");
+    let owner = applying_owner();
     let every = files.iter().map(|(path, _)| path.clone()).collect();
     let full = owner
         .build(
@@ -508,10 +469,7 @@ fn ruby_constant_calls_bind_through_each_callers_lexical_module() {
             &ActiveControl,
         )
         .expect("edit publishes");
-    assert_eq!(
-        edit.projection().request().changes.from_generation.as_ref(),
-        Some(&full.manifest().generation_id)
-    );
+    assert!(edit.generation_id().as_str().contains(".00000002."));
     let bindings = [full, edit].map(|published| {
         let generation = Arc::new(published);
         let graph = CallGraphV1 {

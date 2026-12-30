@@ -22,15 +22,12 @@ needs { SyntaxWalkTree, ItemOutput } {
 
         let name = cpp_text(source, ident)
         let signature = item_first_line(source, node)
-        let comments = item_doc_lines(source, node, "xml_doc", "line_comment", "///", true)
         let flags: u32 = if cpp_start(node) < cpp_end(node) { IT_SIGNATURE } else { 0 }
-        if comments.is_some() { flags |= IT_DOC }
-        let doc = comments ?? ""
         if cpp_named_count(item_child(node, "function_declaration_left")) > 1 {
-            if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc, node, 28) {
+            if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") {
                 return false
             }
-        } else if !item_emit(s, node, IT_CONST, flags, name, signature, doc) {
+        } else if !item_emit(s, node, IT_CONST, flags, name, signature, "") {
             return false
         }
         return fsharp_calls(s, source, node)

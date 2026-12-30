@@ -26,10 +26,6 @@ shareable extern service WordHost {
                            links: [u32], pins: [u64], pending: u64, changed: u64, bytes: u64, words: u64) -> u32;
 }
 
-extern service WordScalars {
-    @indirect priv fn is_word(callback: u64, scalar: u32) -> bool;
-}
-
 @derive(Copy)
 priv enum PublishError { Row, File }
 
@@ -90,28 +86,49 @@ needs { std.Unsafe, LexicalMemory } {
     true
 }
 
-priv fn scan_file(mut lane: WordLane, mut row: LaneFile, path: [u8], text: [u8], is_word: u64) -> bool
-needs { std.Unsafe, LexicalMemory, WordScalars } {
+priv fn scan_file(mut lane: WordLane, mut row: LaneFile, path: [u8], text: [u8]) -> bool
+needs { std.Unsafe, LexicalMemory } {
     if !token_scan(path, text, { start, end, evidence =>
         if evidence == TOKEN_STAR { return scan_spelling(mut lane, mut row, std.bytes.of_str("export *"), TOKEN_USES) }
         scan_spelling(mut lane, mut row, text[start..end], evidence)
     }) { return false }
     if !scan_words(text, false, { start, end => scan_spelling(mut lane, mut row, text[start..end], TOKEN_USES) }) { return false }
-    if !whole_modules(path, text, { ch => WordScalars.is_word(is_word, ch) }, { label => scan_spelling(mut lane, mut row, label, TOKEN_USES) }) { return false }
-    !generated_header(text, { ch => WordScalars.is_word(is_word, ch) }) || scan_spelling(mut lane, mut row, std.bytes.of_str("generated header"), TOKEN_USES)
+    if !whole_modules(path, text, label_scalar, { label => scan_spelling(mut lane, mut row, label, TOKEN_USES) }) { return false }
+    !generated_header(text, label_scalar) || scan_spelling(mut lane, mut row, std.bytes.of_str("generated header"), TOKEN_USES)
 }
 
-// Takes a file that the checkout does not know yet. One without readable
-// text keeps its row, so the view can tell that it was left out. `is_word` tells
-// the labels which characters beyond ASCII continue a word.
+priv fn wide_source(bytes: [u8], little: bool) -> str {
+    let units = Vec.new<u16>()
+    for i in 1..(bytes.len() / 2) {
+        let a = bytes[i * 2].to_u16()
+        let b = bytes[i * 2 + 1].to_u16()
+        units.push(if little { a | (b << 8) } else { (a << 8) | b })
+    }
+    std.utf16.utf16_to_utf8_lossy(units)
+}
+
+// Editor buffers are already text, including any embedded NUL. A byte
+// source with a UTF-16 BOM must be decoded before testing for binary data.
 @export("td_word_read")
 pub fn word_read(buffers: u64, row: WordRow, version: [u8], readable: bool, path: [u8], text: [u8],
-                 is_word: u64) -> u32 {
+                 raw: bool) -> u32 {
     provide { std.Unsafe } {
-        provide { LexicalMemory, WordScalars } {
+        provide { LexicalMemory } {
             std.hot.try_with_box_mut<WordLane, u32>(buffers, { mut lane =>
                 let file = LaneFile { row: row, version: version.to_vec(), kept: readable, words: Vec.new() }
-                if readable && !scan_file(mut lane, mut file, path, text, is_word) { return 2 }
+                if readable {
+                    if !raw {
+                        if !scan_file(mut lane, mut file, path, text) { return 2 }
+                    } else if text.len() >= 2 && ((text[0] == 255 && text[1] == 254) || (text[0] == 254 && text[1] == 255)) {
+                        let decoded = wide_source(text, text[0] == 255)
+                        if !scan_file(mut lane, mut file, path, std.bytes.of_str(decoded)) { return 2 }
+                    } else if std.bytes.find_byte_opt(text, 0).is_some() {
+                        file.row.flags |= 1
+                    } else {
+                        let decoded = std.text.from_utf8_lossy(text)
+                        if !scan_file(mut lane, mut file, path, std.bytes.of_str(decoded)) { return 2 }
+                    }
+                }
                 lane.files.push(move file)
                 1
             }) ?? 0

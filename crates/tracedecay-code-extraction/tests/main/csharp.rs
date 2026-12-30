@@ -86,15 +86,6 @@ namespace TestApp
     assert_eq!(classes.len(), 1);
     assert_eq!(classes[0].name, "Calculator");
     assert_eq!(classes[0].visibility, Visibility::Pub);
-    assert!(
-        classes[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("simple calculator"),
-        "docstring: {:?}",
-        classes[0].docstring
-    );
 }
 
 #[test]
@@ -438,43 +429,6 @@ public class Foo
         .find(|m| m.name == "ProtectedMethod")
         .unwrap();
     assert_eq!(protected_m.visibility, Visibility::PubSuper);
-}
-
-#[test]
-fn test_cs_xml_doc_comment() {
-    let source = r#"
-public class Foo
-{
-    /// <summary>
-    /// Adds two numbers together.
-    /// </summary>
-    /// <param name="a">First number</param>
-    /// <param name="b">Second number</param>
-    /// <returns>The sum</returns>
-    public int Add(int a, int b) { return a + b; }
-}
-"#;
-    let extractor = CSharpExtractor;
-    let result = extractor.extract_artifact("test.cs", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let methods: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Method)
-        .collect();
-    assert_eq!(methods.len(), 1);
-    let docstring = methods[0].docstring.as_ref().unwrap();
-    assert!(
-        docstring.contains("Adds two numbers"),
-        "docstring should contain cleaned text: {:?}",
-        docstring
-    );
-    // Should not contain raw XML tags
-    assert!(
-        !docstring.contains("<summary>"),
-        "docstring should not contain XML tags: {:?}",
-        docstring
-    );
 }
 
 #[test]

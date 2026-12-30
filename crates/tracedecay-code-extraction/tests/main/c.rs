@@ -2,10 +2,6 @@ use tracedecay_code_extraction::CExtractor;
 use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
-// Inlined rather than `mod`: `include!` splices the shared docstring helpers
-// into this module's own namespace, so the tests below call them unqualified
-// without each extractor module re-declaring the support module.
-include!("support/docstrings.rs");
 include!("support/edges.rs");
 
 #[test]
@@ -262,40 +258,6 @@ int public_func(void) {
     assert_eq!(fns[0].visibility, Visibility::Pub);
 }
 
-/// Every comment style C must lift into a function docstring. The table is a
-/// fixed-size array, so it can never iterate empty.
-#[test]
-fn test_c_docstring_comment_styles() {
-    let cases: [(&str, &str, &[&str]); 2] = [
-        (
-            "block comment",
-            r#"
-/* Adds two integers together. */
-int add(int a, int b) {
-    return a + b;
-}
-"#,
-            &["Adds two integers"],
-        ),
-        (
-            "line comment",
-            r#"
-// Multiplies two numbers.
-int mul(int a, int b) {
-    return a * b;
-}
-"#,
-            &["Multiplies two numbers"],
-        ),
-    ];
-
-    for (style, source, expected) in cases {
-        let extractor = CExtractor;
-        let result = extractor.extract_artifact("math.c", source).result;
-        assert_node_docstring(style, &result, NodeKind::Function, None, expected);
-    }
-}
-
 #[test]
 fn test_c_call_site_tracking() {
     let source = r#"
@@ -344,24 +306,10 @@ void bar() {}
 }
 
 #[test]
-fn test_c_shared_root_span_and_changed_region_containment() {
+fn test_c_shared_root_span_and_containment() {
     let source = "int untouched(void) { return 1; }\n\nint edited(void) { return 2; }\n";
     let tree = tracedecay_code_extraction::ts_provider::parse_extractor_source("c", "C", source)
         .expect("parse C source");
-    let root = tree.root_node();
-    let edited = root
-        .children(&mut root.walk())
-        .find(|node| {
-            node.kind() == "function_definition" && source[node.byte_range()].contains("edited")
-        })
-        .expect("edited declaration");
-    let range = tracedecay_code_extraction::incremental::ParseChangedRange {
-        start_byte: edited.start_byte() + 1,
-        end_byte: edited.end_byte() - 1,
-        start_position: edited.start_position().into(),
-        end_position: edited.end_position().into(),
-    };
-
     let full = CExtractor.extract_artifact("root.c", source).result;
     let file = full
         .nodes
@@ -379,42 +327,11 @@ fn test_c_shared_root_span_and_changed_region_containment() {
         [("root.c", "untouched"), ("root.c", "edited")]
     );
 
-    let changed = CExtractor
-        .extract_parsed_artifact_prepared(
-            "root.c",
-            source,
-            source,
-            &tree,
-            tracedecay_code_extraction::parsed_extraction::ParsedExtractionScope::ChangedRegions(
-                &[range],
-            ),
-        )
-        .artifact
+    let parsed = CExtractor
+        .extract_parsed_artifact_prepared("root.c", source, source, &tree)
         .result;
-    let changed_file = changed
-        .nodes
-        .iter()
-        .find(|node| node.kind == NodeKind::File)
-        .expect("changed delta file root");
-    assert_eq!(changed_file.id, file.id);
-    assert_eq!(
-        (
-            changed_file.start_line,
-            changed_file.start_column,
-            changed_file.end_line,
-            changed_file.end_column
-        ),
-        (
-            file.start_line,
-            file.start_column,
-            file.end_line,
-            file.end_column
-        )
-    );
-    assert_eq!(
-        edge_pairs(&changed, EdgeKind::Contains),
-        [("root.c", "edited")]
-    );
+    assert_eq!(parsed.nodes, full.nodes);
+    assert_eq!(parsed.edges, full.edges);
 }
 
 #[test]
@@ -521,28 +438,6 @@ enum LogLevel {
         .filter(|n| n.kind == NodeKind::EnumVariant)
         .collect();
     assert_eq!(variants.len(), 4);
-}
-
-#[test]
-fn test_c_global_variable_docstring() {
-    let source = r#"
-/* The global counter for tracking state. */
-int global_counter = 0;
-"#;
-    let extractor = CExtractor;
-    let result = extractor.extract_artifact("globals.c", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let statics: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Static)
-        .collect();
-    assert_eq!(statics.len(), 1);
-    let doc = statics[0]
-        .docstring
-        .as_ref()
-        .expect("global variable should have docstring");
-    assert!(doc.contains("global counter"), "docstring: {:?}", doc);
 }
 
 #[test]

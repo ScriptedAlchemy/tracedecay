@@ -1,32 +1,19 @@
 use tree_sitter::Tree;
 
 use crate::item_extraction::{MARKDOWN, TRAVERSAL_BUDGET, walk_items};
-use crate::parsed_extraction::{
-    ParsedExtractionArtifactV1, ParsedExtractionResetReason, ParsedExtractionScope,
-};
 use crate::types::ExtractionResult;
 use crate::{ExtractionArtifactV1, LanguageExtractor};
 
 pub struct MarkdownExtractor;
-
-fn extract(path: &str, source: &str, tree: &Tree) -> ExtractionArtifactV1 {
-    walk_items(
-        path,
-        source,
-        tree,
-        ParsedExtractionScope::FullDocument,
-        MARKDOWN,
-        TRAVERSAL_BUDGET,
-    )
-    .0
-}
 
 impl MarkdownExtractor {
     pub fn extract_markdown(file_path: &str, source: &str) -> ExtractionResult {
         match crate::ts_provider::parse_extractor_source_with_labeled_lookup(
             "markdown", "markdown", source,
         ) {
-            Ok(tree) => extract(file_path, source, &tree).result,
+            Ok(tree) => {
+                walk_items(file_path, source, &tree, MARKDOWN, TRAVERSAL_BUDGET, false).result
+            }
             Err(error) => ExtractionArtifactV1::unread(error).result,
         }
     }
@@ -52,14 +39,8 @@ impl LanguageExtractor for MarkdownExtractor {
         source: &str,
         _parsed_source: &str,
         tree: &Tree,
-        _scope: ParsedExtractionScope<'_>,
-    ) -> ParsedExtractionArtifactV1 {
-        // A changed reference definition can affect every other block.
-        ParsedExtractionArtifactV1::reset(
-            extract(file_path, source, tree),
-            ParsedExtractionResetReason::CompositeGrammar,
-            source.len(),
-        )
+    ) -> ExtractionArtifactV1 {
+        walk_items(file_path, source, tree, MARKDOWN, TRAVERSAL_BUDGET, true)
     }
 }
 

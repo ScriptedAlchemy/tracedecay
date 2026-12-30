@@ -90,18 +90,6 @@ pub fn sha256_hex_suffix(value: &str) -> Option<&str> {
     value.strip_prefix("sha256:")
 }
 
-/// The hex body of a `sha256:`-tagged digest, without the algorithm tag.
-///
-/// Identities that embed a digest under their own namespace all need the
-/// encoding alone, and all reject an untagged digest as non-canonical under
-/// their own field name, so only the stripping is shared, not the field.
-pub(crate) fn sha256_hex_body<'a>(
-    value: &'a str,
-    field: &'static str,
-) -> Result<&'a str, DomainError> {
-    sha256_hex_suffix(value).ok_or(DomainError::NonCanonical { field })
-}
-
 /// Canonical bounded string that reports every rejection, empty included, as
 /// non-canonical.
 pub(crate) fn validate_canonical_identity(
@@ -322,11 +310,6 @@ mod tests {
         assert_eq!(
             sha256_hex_suffix(&format!("sha512:{}", "b".repeat(128))),
             None
-        );
-        assert_eq!(sha256_hex_body(&tagged, "field"), Ok(hex.as_str()));
-        assert_eq!(
-            sha256_hex_body(&hex, "field"),
-            Err(DomainError::NonCanonical { field: "field" })
         );
     }
 }

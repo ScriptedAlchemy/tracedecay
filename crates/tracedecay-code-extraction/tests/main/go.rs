@@ -49,13 +49,6 @@ func helper() {}
     assert_eq!(fns.len(), 2);
     let add_fn = fns.iter().find(|f| f.name == "Add").unwrap();
     assert_eq!(add_fn.visibility, Visibility::Pub); // uppercase = exported
-    assert!(
-        add_fn
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Add adds two numbers")
-    );
     let helper_fn = fns.iter().find(|f| f.name == "helper").unwrap();
     assert_eq!(helper_fn.visibility, Visibility::Private); // lowercase = unexported
 }
@@ -466,7 +459,6 @@ func (c Circle) Area() float64 { return c.R }\n";
                 n.qualified_name.as_str(),
                 n.start_line,
                 n.signature.as_deref(),
-                n.docstring.as_deref(),
             )
         })
         .collect();
@@ -478,21 +470,18 @@ func (c Circle) Area() float64 { return c.R }\n";
                 "shapes/shapes.go::Shape::Area",
                 4,
                 Some("Area() float64"),
-                Some("Area is the enclosed area."),
             ),
             (
                 NodeKind::AbstractMethod,
                 "shapes/shapes.go::Shape::Scale",
                 5,
                 Some("Scale(factor float64) Shape"),
-                None,
             ),
             (
                 NodeKind::StructMethod,
                 "shapes/shapes.go::Area",
                 10,
                 Some("func (c Circle) Area() float64"),
-                None,
             ),
         ]
     );

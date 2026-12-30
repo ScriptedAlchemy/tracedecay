@@ -1,55 +1,5 @@
 namespace engine
 
-priv fn pascal_clean_comment(comment: str) -> str {
-    let text = item_trim(comment)
-    if text.starts_with("//") {
-        let start: u64 = if text.starts_with("// ") { 3 } else { 2 }
-        return text[start..text.len()].clone()
-    }
-    if text.starts_with("{") && text.ends_with("}") {
-        return item_trim(text[1..text.len() - 1])
-    }
-    if text.len() >= 4 && text.starts_with("(*") && text.ends_with("*)") {
-        let cleaned = ""
-        for line in text[2..text.len() - 2].lines() {
-            cleaned.push(item_trim(line))
-            cleaned.push("\n")
-        }
-        return item_trim(cleaned)
-    }
-    text
-}
-
-priv fn pascal_doc(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    let anchor = node
-    let following = SyntaxWalkTree.node_start_point(move anchor).row
-    let comments = Vec.new<str>()
-    let prev = item_prev_named(node)
-    while recovery_kind(prev, "comment") {
-        let first = prev
-        let last = prev
-        let start = SyntaxWalkTree.node_start_point(move first)
-        let end = SyntaxWalkTree.node_end_point(move last)
-        let last_row = if end.column == 0 && end.row > start.row { end.row - 1 } else { end.row }
-        if last_row.to_u64() + 1 < following.to_u64() { break }
-        let offset = cpp_start(prev)
-        let pos = recovery_line_start(source, offset)
-        while pos < offset && (source[pos] == ' ' || source[pos] == '\t' || source[pos] == '\r') {
-            pos += 1
-        }
-        if pos != offset { break }
-        comments.push(pascal_clean_comment(cpp_text(source, prev)))
-        following = start.row
-        prev = item_prev_named(prev)
-    }
-    let doc = ""
-    for i in 0..comments.len() {
-        doc.push(comments[comments.len() - 1 - i])
-        doc.push("\n")
-    }
-    item_trim(doc)
-}
-
 priv fn pascal_signature(text: str) -> str {
     let trimmed = item_trim(text)
     let end = trimmed.len()
@@ -121,10 +71,8 @@ needs { SyntaxWalkTree, ItemOutput } {
             if kind != IT_CONSTRUCTOR { kind = IT_METHOD }
         }
     }
-    let doc = if definition { pascal_doc(source, node) } else { "" }
     let signature = pascal_signature(cpp_text(source, decl))
-    if !item_measured(s, source, node, kind, IT_SIGNATURE | visibility, item_name(source, ident),
-                      signature, doc, node, 12) { return false }
+    if !item_emit(s, node, kind, IT_SIGNATURE | visibility, item_name(source, ident), signature, "") { return false }
     if !definition { return true }
     if !receiver.is_empty() && !item_emit(s, node, IT_RECEIVES, 0, receiver, "", "") { return false }
     pascal_calls(s, source, item_find_child(s, node, ["block"]))
@@ -179,14 +127,13 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv fn pascal_type(s: ItemSink, source: [u8], node: TSNode, visibility: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let name = item_name(source, item_find_child(s, node, ["identifier"]))
-    let doc = pascal_doc(source, node)
     let body = item_find_child(s, node, ["declClass"])
     let kind = IT_CLASS
     if body.id == 0 {
         body = item_find_child(s, node, ["declIntf"])
         if body.id == 0 {
             return item_emit(s, node, IT_ALIAS, IT_SIGNATURE | visibility, name,
-                             pascal_signature(cpp_text(source, node)), doc)
+                             pascal_signature(cpp_text(source, node)), "")
         }
         kind = IT_INTERFACE
     }
@@ -206,7 +153,7 @@ needs { SyntaxWalkTree, ItemOutput } {
                     else if kind == IT_PASCAL_RECORD { "$name = record" }
                     else if base.id == 0 { "$name = class" }
                     else { "$name = class(${cpp_text(source, base)})" }
-    if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE | visibility, name, signature, doc) { return false }
+    if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE | visibility, name, signature, "") { return false }
     if kind == IT_CLASS && base.id != 0 &&
        !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
     pascal_members(s, source, children, kind, visibility) && item_close(s, node)
@@ -258,7 +205,7 @@ needs { SyntaxWalkTree, ItemOutput } {
                 let kind = if tag == "program" { IT_PASCAL_PROGRAM } else { IT_PASCAL_UNIT }
                 let name = pascal_module_name(s, source, item_find_child(s, current, ["moduleName"]))
                 if !item_emit(s, current, kind, IT_SIGNATURE | IT_SCOPE, name, "$tag $name",
-                              pascal_doc(source, current)) { return false }
+                              "") { return false }
             },
             "interface" => visibility = 0,
             "implementation" => visibility = IT_PRIVATE,
@@ -281,12 +228,6 @@ needs { SyntaxWalkTree, ItemOutput } {
         }
     }
     true
-}
-
-test "Pascal comment styles preserve their distinct whitespace rules" {
-    assert pascal_clean_comment("//   indented  ") == "  indented"
-    assert pascal_clean_comment("{ first\n   second }") == "first\n   second"
-    assert pascal_clean_comment("(* first\r\n   second \n\n  third *)") == "first\nsecond\n\nthird"
 }
 
 test "Pascal signatures remove only the final run of semicolons" {

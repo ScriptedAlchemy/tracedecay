@@ -1,0 +1,7 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "resources",
+    srcs = ["resources.c"],
+    visibility = ["//engine/blood:__pkg__"],
+)

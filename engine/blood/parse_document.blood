@@ -1,0 +1,230 @@
+namespace engine
+
+// One document's parse: its work limit, the text its grammar can hold, one
+// repair and the nesting cut. Every attempt spends the same fuel under the
+// same admission.
+
+// Levels an extractor may be asked to walk. People write a few dozen.
+priv const MAX_TREE_DEPTH: u64 = 1_000
+
+@derive(Copy, Eq)
+priv enum GrammarKind {
+    C, Cpp, Fortran, TypeScript, ObjectiveC, Elixir, Kotlin, Markdown, Perl, Python, Ruby, Rust, Other
+}
+
+priv fn grammar_kind(key: str) -> GrammarKind {
+    match key {
+        "c" => .C,
+        "cpp" => .Cpp,
+        "fortran" => .Fortran,
+        "typescript" | "tsx" => .TypeScript,
+        "objc" => .ObjectiveC,
+        "elixir" => .Elixir,
+        "kotlin" => .Kotlin,
+        "markdown" => .Markdown,
+        "perl" => .Perl,
+        "python" => .Python,
+        "ruby" => .Ruby,
+        "rust" => .Rust,
+        _ => .Other,
+    }
+}
+
+// Whether this grammar's scanner cannot hold the source. A full-size output
+// receives the text to parse instead. An empty one only asks.
+priv fn fit_source(kind: GrammarKind, source: [u8], mut output: [u8]) -> bool {
+    match kind {
+        .Markdown => fit_markdown(source, mut output),
+        .Kotlin => fit_kotlin(source, mut output),
+        .Python => fit_python(source, mut output),
+        .Ruby => fit_ruby(source, mut output),
+        .Perl => fit_perl(source, mut output),
+        _ => false,
+    }
+}
+
+// A tree and whether the last step replaced any of the text it describes.
+priv linear struct SteppedTree {
+    tree: SyntaxTree
+    changed: bool
+}
+
+priv linear struct ParsedSource {
+    tree: SyntaxTree
+    cut: ParseCut
+}
+
+priv fn open_feed(feed: ParseFeed) -> std.ffi.MutPtr<ParseFeed> needs { std.Unsafe, TreeSitter } {
+    let address = TreeSitter.allocate(std.mem.size_of<ParseFeed>())
+    assert address != 0
+    let payload = std.ffi.MutPtr.from_raw<ParseFeed>(address)
+    payload.write(feed)
+    payload
+}
+
+priv fn repair_tree(payload: std.ffi.MutPtr<ParseFeed>, entry: u64, kind: GrammarKind, text: [u8],
+                    range: Option<TSRange>, move tree: SyntaxTree) -> SteppedTree
+needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } fails { ParseRefusal } {
+    let candidate = Vec.new<u8>()
+    let plan = plan_repair(kind, tree, text, mut candidate)
+    if plan == .Keep { return SteppedTree { tree: move tree, changed: false } }
+    let .Reparse(last_edit) = plan else {
+        close_tree(move tree)
+        fail ParseRefusal { status: PARSE_REPAIR_FAILED }
+    }
+    let repaired = parse_text(payload, entry, candidate, range) catch {
+        refusal => {
+            close_tree(move tree)
+            fail refusal
+        },
+    }
+    let verdict = compare_repair(kind, tree, repaired, last_edit)
+    if verdict == 2 {
+        close_tree(move tree)
+        return SteppedTree { tree: move repaired, changed: true }
+    }
+    close_tree(move repaired)
+    if verdict == 1 { return SteppedTree { tree: move tree, changed: false } }
+    close_tree(move tree)
+    fail ParseRefusal { status: PARSE_REPAIR_FAILED }
+}
+
+priv fn walk_tree_depth(tree: SyntaxTree, pass: u32, mut text: [u8]) -> u32
+needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
+    let walk = open_walk(tree)
+    defer close_walk(move walk)
+    walk_syntax_depth(walk.cursor, MAX_TREE_DEPTH, pass, mut text)
+}
+
+// Extractors walk syntax recursively, and generated code can nest thousands
+// of levels deep. A subtree past the limit is parsed again as a single literal
+// of the same bytes, which keeps every other declaration and source position.
+// A grammar can answer the literal with another deep tree. Then the whole
+// top-level item goes, and at last the whole file.
+priv fn limit_tree(payload: std.ffi.MutPtr<ParseFeed>, entry: u64, text: [u8],
+                   range: Option<TSRange>, move tree: SyntaxTree) -> SteppedTree
+needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } fails { ParseRefusal } {
+    let probe = Vec.new<u8>()
+    let depth = walk_tree_depth(tree, 0, mut probe)
+    if depth == 1 { return SteppedTree { tree: move tree, changed: false } }
+    let masked = text.to_vec()
+    for pass in 1u32..4 {
+        if depth == 2 { depth = walk_tree_depth(tree, pass, mut masked) }
+        if depth == 1 { return SteppedTree { tree: move tree, changed: true } }
+        if depth != 2 {
+            close_tree(move tree)
+            fail ParseRefusal { status: PARSE_DEPTH_FAILED }
+        }
+        let next = parse_text(payload, entry, masked, range) catch {
+            refusal => {
+                close_tree(move tree)
+                fail refusal
+            },
+        }
+        close_tree(move tree)
+        tree = move next
+    }
+    SteppedTree { tree: move tree, changed: true }
+}
+
+priv fn parse_fitted(payload: std.ffi.MutPtr<ParseFeed>, entry: u64, kind: GrammarKind, text: [u8],
+                     range: Option<TSRange>, fitted: bool, nested: bool) -> ParsedSource
+needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } fails { ParseRefusal } {
+    let first = parse_text(payload, entry, text, range)?
+    let SteppedTree { tree: read, changed: repaired } = repair_tree(payload, entry, kind, text, range, move first)?
+    if nested {
+        return ParsedSource { tree: move read, cut: parse_cut(kind, repaired, fitted, false) }
+    }
+    let SteppedTree { tree, changed: limited } = limit_tree(payload, entry, text, range, move read)?
+    ParsedSource { tree: move tree, cut: parse_cut(kind, repaired, fitted, limited) }
+}
+
+// `nested` keeps a tree of any depth, for a reader that does not recurse.
+priv fn parse_source(payload: std.ffi.MutPtr<ParseFeed>, entry: u64, kind: GrammarKind, source: [u8],
+                     nested: bool) -> ParsedSource
+needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } fails { ParseRefusal } {
+    let .Some(plan) = plan_parse(kind, source, MAX_TREE_DEPTH) else {
+        fail ParseRefusal { status: PARSE_WORK_LIMIT }
+    }
+    let feed = payload.read()
+    feed.fuel = plan.fuel
+    payload.write(feed)
+    let probe = Vec.new<u8>()
+    if !fit_source(kind, source, mut probe) {
+        return parse_fitted(payload, entry, kind, source, plan.range, false, nested)?
+    }
+    let fitted = source.to_vec()
+    let _ = fit_source(kind, source, mut fitted)
+    parse_fitted(payload, entry, kind, fitted, plan.range, true, nested)?
+}
+
+@repr(C) @derive(Copy)
+pub struct ParseAnswer {
+    tree: u64
+    detail: u64
+    cut: u64
+}
+
+// Returns 1 and gives the host the tree, or the code of the refusal. `admit`
+// is zero for a parse that nothing controls. Zero is an invalid request.
+@export("td_parse_source")
+pub fn td_parse_source(key: [u8], entry: u64, source: [u8], admit: u64, context: u64,
+                       mut answer: ParseAnswer) -> u32 {
+    if entry == 0 { return 0 }
+    let kind = grammar_kind(std.text.from_utf8_slice(key) ?? "")
+    provide { std.Unsafe } {
+        provide { TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } {
+            let payload = open_feed(ParseFeed {
+                text: 0, length: 0, fuel: 0, deadline: std.u64.MAX, admit, context, refused: false,
+            })
+            defer TreeSitter.release(payload.raw())
+            let parsed = parse_source(payload, entry, kind, source, false) catch {
+                refusal => {
+                    answer.detail = refusal.detail
+                    return refusal.status
+                },
+            }
+            let ParsedSource { tree, cut } = move parsed
+            answer.cut = parse_cut_code(cut)
+            answer.tree = give_tree(move tree)
+            1
+        }
+    }
+}
+
+// An embedded grammar can produce a deeper tree than its containing file.
+// Lend recursive extractors only fragments within the same nesting limit.
+// Returns 1 with a tree, 10 for a fragment past the limit, or a refusal.
+@export("td_parse_fragment")
+pub fn td_parse_fragment(entry: u64, source: [u8], start: u32, start_row: u32, start_column: u32,
+                         end: u32, end_row: u32, end_column: u32, mut answer: ParseAnswer) -> u32 {
+    if entry == 0 || start > end || end.to_u64() > source.len() { return 0 }
+    let range = TSRange {
+        start_point: TSPoint { row: start_row, column: start_column },
+        end_point: TSPoint { row: end_row, column: end_column },
+        start_byte: start, end_byte: end,
+    }
+    provide { std.Unsafe } {
+        provide { TreeSitter, ParseCallbacks, ParseHost, SyntaxWalkTree } {
+            let payload = open_feed(ParseFeed {
+                text: 0, length: 0, fuel: std.u64.MAX, deadline: std.u64.MAX, admit: 0, context: 0,
+                refused: false,
+            })
+            defer TreeSitter.release(payload.raw())
+            let tree = parse_text(payload, entry, source, .Some(range)) catch {
+                refusal => {
+                    answer.detail = refusal.detail
+                    return refusal.status
+                },
+            }
+            let probe = Vec.new<u8>()
+            let depth = walk_tree_depth(tree, 0, mut probe)
+            if depth != 1 {
+                close_tree(move tree)
+                return if depth == 2 { PARSE_TOO_DEEP } else { PARSE_DEPTH_FAILED }
+            }
+            answer.tree = give_tree(move tree)
+            1
+        }
+    }
+}

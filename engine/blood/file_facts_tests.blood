@@ -1,0 +1,28 @@
+namespace engine
+
+test "file IDs use the target path and declaration IDs distinguish same-line columns" {
+    assert fact_id("src/é.rs", IT_FUNCTION, "f", 3, ITEM_ABSENT) == "function:9504273920d836edee949f91880f119d"
+    assert fact_id("src/é.rs", IT_FUNCTION, "f", 3, 9) == "function:b42ee0608abc506ecd6caf14c75435be"
+    assert fact_id("a.md", IT_FILE_ROOT, "other.md", 0, ITEM_ABSENT) == "file:31bf8bee9b3d1e726557b7f87d2db2ea"
+}
+
+test "canonical order preserves ordinals and removes relations to empty names" {
+    let f = file_facts()
+    let node = ItemNode {
+        kind: IT_FUNCTION, id_line: 3, id_column: ITEM_ABSENT, by_signature: false,
+        line: 3, attrs: 3, end: 4, column: 0, end_column: 0, visibility: 0,
+        async_fn: false, signed: false, parent: ITEM_ABSENT,
+    }
+    item_record_node(mut f, "file.rs", node, "late", "file.rs::late", "")
+    item_record_node(mut f, "file.rs", node, "", "file.rs::", "")
+    node.line = 1
+    item_record_node(mut f, "file.rs", node, "early", "file.rs::early", "")
+    for target in [1u32, 0] {
+        f.edges.push(EdgeFact { external: FactText { at: 0, len: 0 }, owner: 2, target, kind: IT_USES, line: 1 })
+    }
+    order_facts(mut f, true)
+    assert f.order.len() == 2 && f.order[0] == 2 && f.order[1] == 0
+    assert f.edges.len() == 1 && f.edges[0].target == 0
+    assert f.errors.len() == 1
+    assert std.bytes.cmp(fact_bytes(f.text, f.errors[0]), "stripped 1 node(s) with empty names") == .Equal
+}

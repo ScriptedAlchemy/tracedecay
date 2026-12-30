@@ -1,0 +1,81 @@
+namespace engine
+
+test "a symbol publishes the union of its pieces" {
+    let pieces: Vec<SpanPiece> = [span_piece(0, 4, 6), span_piece(0, 3, 5), span_piece(1, 0, 4), span_piece(1, 4, 10), gap_piece(10, 12)]
+    let published = [0u64; 4]
+    assert cover_symbols(pieces, mut published, { => 1 }) == 1
+    assert published[0] == 3 && published[1] == 6 && published[2] == 0 && published[3] == 10
+}
+
+test "a symbol without a piece and a piece without a symbol are refused" {
+    let published = [0u64; 2]
+    assert cover_symbols([gap_piece(0, 2)], mut published, { => 1 }) == 0
+    assert cover_symbols([span_piece(0, 2, 2)], mut published, { => 1 }) == 0
+    assert cover_symbols([span_piece(0, 0, 2), span_piece(1, 0, 2)], mut published, { => 1 }) == 0
+}
+
+priv fn sample_span(address: u64, start: u64, end: u64) -> SpanSymbol {
+    SpanSymbol { start, end, parent: std.u64.MAX, occurrence: ReportText { address, length: 1 } }
+}
+
+test "spans absorb trailing blank text and symbols are listed by occurrence" {
+    provide { std.Unsafe } {
+        let source = std.bytes.of_str("x_ x\n\ny")
+        let text = c"ab"
+        let symbols = [sample_span(text.as_ptr() + 1, 0, 4), sample_span(text.as_ptr(), 6, 7)]
+        let published = [0u64; 4]
+        let order = [9u64; 2]
+        assert symbol_spans(source, [0, 5, 6], symbols, true, { => 1 }, mut published, mut order) == 1
+        assert published[0] == 0 && published[1] == 6 && published[2] == 6 && published[3] == 7
+        assert order[0] == 1 && order[1] == 0
+        let short = [0u64; 2]
+        assert symbol_spans(source, [0, 5, 6], symbols, true, { => 1 }, mut short, mut order) == 0
+        symbols[1].occurrence.length = 0
+        assert symbol_spans(source, [0, 5, 6], symbols, true, { => 1 }, mut published, mut order) == 0
+    }
+}
+
+test "a file without symbols has no spans" {
+    provide { std.Unsafe } {
+        let none = Vec.new<SpanSymbol>()
+        let published = Vec.new<u64>()
+        let order = Vec.new<u64>()
+        assert symbol_spans(std.bytes.of_str("text"), [0], none, false, { => 1 }, mut published, mut order) == 1
+    }
+}
+
+// Refuse each checkpoint reached by a complete file in turn.
+test "cancellation at every span checkpoint is reported" {
+    provide { std.Unsafe } {
+        let source = Vec.filled(6000, 32u8)
+        for i in 0..3000 { source[i * 2] = 97u8 }
+        let address = provide { IndexMemory } { IndexMemory.zeroed(1, 6000) }
+        assert address != 0
+        defer { provide { IndexMemory } { IndexMemory.release(address) } }
+        let names = std.ffi.MutPtr.from_raw<u8>(address)
+        let symbols = Vec.with_capacity<SpanSymbol>(3000)
+        // Multiplying by a unit modulo 3,000 scatters the occurrences.
+        for i in 0..3000 {
+            let name = i * 7 % 3000
+            names.write_at(i * 2, (name / 60 + 32).to_u8())
+            names.write_at(i * 2 + 1, (name % 60 + 32).to_u8())
+        }
+        for i in 0..3000 {
+            symbols.push(SpanSymbol { start: i * 2, end: i * 2 + 1, parent: std.u64.MAX,
+                occurrence: ReportText { address: address + i * 2, length: 2 } })
+        }
+        let published = Vec.filled(6000, 0u64)
+        let order = Vec.filled(3000, 0u64)
+        let checks = 0u64
+        assert symbol_spans(source, [0], symbols, false, { => checks += 1; 1 }, mut published, mut order) == 1
+        for i in 0..3000 { assert order[i] * 7 % 3000 == i && published[i * 2 + 1] == i * 2 + 2 }
+        assert checks > 200
+        for step in 0..32 {
+            let stop = 1 + step * (checks - 1) / 31
+            let asked = 0u64
+            assert symbol_spans(source, [0], symbols, false,
+                { => asked += 1; if asked == stop { 0 } else { 1 } }, mut published, mut order) == 2
+            assert asked == stop
+        }
+    }
+}

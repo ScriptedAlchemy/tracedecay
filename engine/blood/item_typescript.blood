@@ -34,18 +34,18 @@ needs { SyntaxWalkTree, ItemOutput } {
     if ctx.depth == 0 && (kind == IT_FUNCTION || kind == IT_ARROW_FUNCTION) {
         let _ = ctx.values.insert(name.clone())
     }
-    if measured is .Some(body) {
-        return item_measured_id(s, source, node, kind, flags, name, signature, doc, body, 5, "")
+    if flags & IT_END_BODY != 0 && measured is .Some(body) {
+        return ItemOutput.send(kind, flags, 0, [node, body], name, signature, doc, "", [])
     }
     if flags & IT_ANNOTATED != 0 {
-        return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, item_after_annotations(s, node)],
+        return ItemOutput.send(kind, flags, 0, [node, item_after_annotations(s, node)],
                                name, signature, doc, "", [])
     }
-    ItemOutput.send(s.emit, s.context, kind, flags, 0, [node], name, signature, doc, "", [])
+    ItemOutput.send(kind, flags, 0, [node], name, signature, doc, "", [])
 }
 
 priv fn ts_open(s: ItemSink, node: TSNode, owner: u32, mut ctx: TsState) -> bool needs { ItemOutput } {
-    if owner == 0 || ItemOutput.send(s.emit, s.context, IT_OPEN, 0, owner, [node], "", "", "", "", []) != 1 {
+    if owner == 0 || ItemOutput.send(IT_OPEN, 0, owner, [node], "", "", "", "", []) != 1 {
         return false
     }
     ctx.depth += 1
@@ -60,13 +60,13 @@ priv fn ts_close(s: ItemSink, node: TSNode, mut ctx: TsState) -> bool needs { Sy
 
 priv fn ts_ref(s: ItemSink, site: TSNode, owner: u32, kind: u32, name: str, signature: str) -> bool
 needs { ItemOutput } {
-    owner != 0 && ItemOutput.send(s.emit, s.context, kind, 0, owner, [site], name, signature, "", "", []) == 1
+    owner != 0 && ItemOutput.send(kind, 0, owner, [site], name, signature, "", "", []) == 1
 }
 
 priv fn ts_proof(s: ItemSink, site: TSNode, owner: u32, kind: u32, name: str, extra: str, flag: bool) -> bool
 needs { ItemOutput } {
     let flags: u32 = if flag { 1 } else { 0 }
-    owner != 0 && ItemOutput.send(s.emit, s.context, kind, flags, owner, [site], name, extra, "", "", []) == 1
+    owner != 0 && ItemOutput.send(kind, flags, owner, [site], name, extra, "", "", []) == 1
 }
 
 priv fn ts_literal_error(s: ItemSink, node: TSNode, message: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
@@ -144,7 +144,6 @@ needs { SyntaxWalkTree, ItemOutput } {
         for part in name.split(".") { parts.push(item_trim(part)) }
         name = std.text.join(parts, "::")
     }
-    let doc = ts_jsdoc(source, node)
     let start = cpp_start(node)
     let end = cpp_end(node)
     let brace = std.bytes.find_byte(source, start, end, '{')
@@ -153,9 +152,8 @@ needs { SyntaxWalkTree, ItemOutput } {
         flags |= IT_SIGNATURE
         item_trim_bytes(source[start..brace])
     } else { "" }
-    if doc.is_some() { flags |= IT_DOC }
     let owner = ts_decl(s, source, node, IT_NAMESPACE, flags, name, signature,
-                        doc ?? "", .None, mut ctx)
+                        "", .None, mut ctx)
     if owner == 0 { return false }
     let body = item_find_child(s, node, ["statement_block"])
     if body.id == 0 { return true }

@@ -373,7 +373,6 @@ jobs:
         if: matrix.shard != 'workspace' && inputs.benchmarks
         run: >-
           bazel test --config=ci --test_output=errors
-          //crates/tracedecay-code-index:code_index_chunks
           //crates/tracedecay-code-index:index_build
 
       - name: Upload failed test diagnostics

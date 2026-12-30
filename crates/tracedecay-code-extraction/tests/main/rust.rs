@@ -79,44 +79,12 @@ fn helper() {}
     );
     let add_fn = fns.iter().find(|f| f.name == "add").expect("add not found");
     assert_eq!(add_fn.visibility, Visibility::Pub);
-    assert!(
-        add_fn
-            .docstring
-            .as_deref()
-            .unwrap_or("")
-            .contains("Adds two numbers")
-    );
     assert!(add_fn.signature.as_deref().unwrap_or("").contains("fn add"));
     let helper = fns
         .iter()
         .find(|f| f.name == "helper")
         .expect("helper not found");
     assert_eq!(helper.visibility, Visibility::Private);
-}
-
-#[test]
-fn test_rust_enum_variant_docstrings() {
-    let source = r#"
-pub enum Mode {
-    /// Uses the safe behavior.
-    Safe,
-    Fast,
-}
-"#;
-    let result = RustExtractor.extract_artifact("mode.rs", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let safe = result
-        .nodes
-        .iter()
-        .find(|node| node.kind == NodeKind::EnumVariant && node.name == "Safe")
-        .expect("Safe variant");
-    let fast = result
-        .nodes
-        .iter()
-        .find(|node| node.kind == NodeKind::EnumVariant && node.name == "Fast")
-        .expect("Fast variant");
-    assert_eq!(safe.docstring.as_deref(), Some("Uses the safe behavior."));
-    assert_eq!(fast.docstring, None);
 }
 
 #[test]
@@ -522,76 +490,6 @@ mod tests {
         .expect("test annotation node");
     assert_eq!(test_annot.kind, NodeKind::AnnotationUsage);
     assert_eq!(test_annot.name, "test");
-}
-
-#[test]
-fn test_rust_complexity_branches_and_loops() {
-    let source = r#"
-fn complex(x: i32) -> i32 {
-    if x > 0 {
-        for i in 0..x {
-            if i % 2 == 0 {
-                return i;
-            }
-        }
-    }
-    0
-}
-"#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("complex.rs", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    assert_eq!(fns.len(), 1);
-    let f = &fns[0];
-    assert!(
-        f.branches >= 2,
-        "expected >= 2 branches, got {}",
-        f.branches
-    );
-    assert!(f.loops >= 1, "expected >= 1 loop, got {}", f.loops);
-    assert!(f.returns >= 1, "expected >= 1 return, got {}", f.returns);
-    assert!(
-        f.max_nesting >= 2,
-        "expected >= 2 nesting, got {}",
-        f.max_nesting
-    );
-}
-
-#[test]
-fn test_rust_unsafe_and_unwrap_detection() {
-    let source = r#"
-fn risky(v: Option<i32>) -> i32 {
-    let val = v.unwrap();
-    unsafe {
-        std::ptr::read(&val)
-    }
-}
-"#;
-    let extractor = RustExtractor;
-    let result = extractor.extract_artifact("risky.rs", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    assert_eq!(fns.len(), 1);
-    let f = &fns[0];
-    assert!(
-        f.unsafe_blocks >= 1,
-        "expected >= 1 unsafe block, got {}",
-        f.unsafe_blocks
-    );
-    assert!(
-        f.unchecked_calls >= 1,
-        "expected >= 1 unchecked call (unwrap), got {}",
-        f.unchecked_calls
-    );
 }
 
 #[test]

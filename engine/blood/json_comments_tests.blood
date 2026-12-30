@@ -1,0 +1,17 @@
+namespace engine
+
+priv fn json_blanked(source: str, expected: str) -> bool {
+    let text = Vec.new<u8>()
+    for b in std.bytes.of_str(source) { text.push(b) }
+    json_blank_comments(mut text)
+    std.bytes.eq(text, std.bytes.of_str(expected))
+}
+
+test "JSON comments become spaces while strings, newlines and offsets stay" {
+    assert json_blanked("{ // a\n \"u\": \"x//y\", /* b\n c */ 1}", "{     \n \"u\": \"x//y\",     \n      1}")
+    assert json_blanked("\"esc\\\" // still\"", "\"esc\\\" // still\"")
+    assert json_blanked("/*é*/1", "      1")
+    assert json_blanked("\"open\\", "\"open\\")
+    assert json_blanked("1 / 2 /", "1 / 2 /")
+    assert json_blanked("", "")
+}

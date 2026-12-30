@@ -1,12 +1,10 @@
 namespace engine
 
-test "syntax time runs out at five seconds and a refused job outranks it" {
-    assert td_syntax_proceed(0) && td_syntax_proceed(4_999)
-    assert !td_syntax_proceed(5_000) && !td_syntax_proceed(std.u64.MAX)
-    assert syntax_clock(5_000) == .Expired
-    assert syntax_clock(std.u64.MAX - 2) == .Expired
-    assert syntax_clock(std.u64.MAX - 1) == .Faulted && !td_syntax_proceed(std.u64.MAX - 1)
-    assert syntax_clock(std.u64.MAX) == .Refused
+test "syntax time runs out at its deadline and a refused job outranks it" {
+    assert syntax_clock(1, 4, 5) == .Running
+    assert syntax_clock(1, 5, 5) == .Expired
+    assert syntax_clock(0, 4, 5) == .Refused && syntax_clock(0, 5, 5) == .Refused
+    assert syntax_clock(2, 4, 5) == .Faulted && syntax_clock(2, 5, 5) == .Faulted
 }
 
 test "a stopped syntax read names its stop and an unexplained one is an error" {

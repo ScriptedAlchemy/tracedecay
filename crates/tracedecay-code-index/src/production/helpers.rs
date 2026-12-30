@@ -1,34 +1,30 @@
-use super::resolution_view::ResolutionMemoryChangeV1;
-use super::*;
+//! Capture binding, relation tables and cross-file resolution.
 
-use crate::generations::snapshot_descriptors;
-use crate::languages::descriptor_revision;
 use std::collections::BTreeMap;
-use tracedecay_domain::{CodeSourceOmissionReasonV1, EdgeAuthorityV1};
+use std::sync::Arc;
 
-use crate::chunks::is_typescript_family;
-use crate::production::binding_facts::is_module_import_language;
-use crate::production::resolution_view::{ResolutionFileV1, reserve_resolution_vec};
+use tracedecay_domain::{
+    CanonicalRelationEdgeV1, CodeSnapshotV1, EdgeAuthorityV1, FileOccurrenceId,
+    SnapshotFileDispositionV1, SymbolOccurrenceId,
+};
 
-// A retired grammar makes the parent stale. Malformed metadata and failures
-// to compute the canonical revision still refuse the build.
-pub(super) fn generation_language_revisions_are_current(
-    available: &StaticLanguageRegistry,
-    manifest: &CodeGenerationManifestV1,
-    snapshot: &CodeSnapshotV1,
-    control: &dyn CodeIndexExecutionControlV1,
-) -> Result<bool, CodeIndexProductionErrorV1> {
-    let Some(descriptors) = snapshot_descriptors(available, snapshot, control)? else {
-        return Ok(false);
-    };
-    let revision = descriptor_revision(&descriptors).map_err(LanguageRegistryError::from)?;
-    generation_language_revisions_match(manifest, revision, &descriptors)
-        .map_err(CodeIndexProductionErrorV1::Capability)
-}
+use super::binding_facts::is_module_import_language;
+use super::cross_bindings::CrossBindings;
+use super::module_resolution::{BindingIndex, Group};
+use super::records::Records;
+use super::resident_bytes::{edge_endpoint_heap_bytes, edge_heap_bytes, vec_bytes};
+use super::resolution_view::{ResolutionMemoryChangeV1, reserve_resolution_vec};
+use super::{
+    CodeIndexCapturedFileV1, CodeIndexExecutionControlV1, CodeIndexInputErrorV1,
+    CodeIndexProductionErrorV1, checkpoint,
+};
+use crate::chunks::{
+    CodeIndexEdgeAbstentionV1, IndexedFileV1, content_digest, is_typescript_family,
+};
 
 /// Bind each capture to its admitted file. An interrupted build stops before
 /// hashing the next one.
-pub(crate) fn captured_files(
+pub(super) fn captured_files(
     snapshot: &CodeSnapshotV1,
     captured: Vec<CodeIndexCapturedFileV1>,
     control: &dyn CodeIndexExecutionControlV1,
@@ -58,107 +54,7 @@ pub(crate) fn captured_files(
     Ok(captured_files)
 }
 
-pub(crate) fn coverage_summary(
-    snapshot: &CodeSnapshotV1,
-    files: &[Arc<FileGenerationArtifactsV1>],
-) -> CoverageSummaryV1 {
-    let mut coverage = snapshot_coverage(snapshot);
-    for file in files {
-        coverage = add_coverage(coverage, file_coverage(file));
-    }
-    coverage
-}
-
-/// What one file's extraction contributes to its generation's coverage.
-pub(crate) fn file_coverage(file: &FileGenerationArtifactsV1) -> CoverageSummaryV1 {
-    let mut coverage = CoverageSummaryV1 {
-        ranges_unsupported: u64::try_from(
-            file.extraction.error_ranges.len() + file.extraction.unsupported_ranges.len(),
-        )
-        .unwrap_or(u64::MAX),
-        ..CoverageSummaryV1::default()
-    };
-    match &file.artifacts.chunks.document.eligibility {
-        CodeSearchEligibilityV1::Eligible => {}
-        CodeSearchEligibilityV1::Excluded { .. } => coverage.files_excluded += 1,
-        CodeSearchEligibilityV1::Partial { .. } => coverage.files_partial += 1,
-    }
-    coverage
-}
-
-pub(super) fn add_coverage(left: CoverageSummaryV1, right: CoverageSummaryV1) -> CoverageSummaryV1 {
-    CoverageSummaryV1 {
-        files_eligible: left.files_eligible.saturating_add(right.files_eligible),
-        files_excluded: left.files_excluded.saturating_add(right.files_excluded),
-        files_partial: left.files_partial.saturating_add(right.files_partial),
-        files_unsupported: left
-            .files_unsupported
-            .saturating_add(right.files_unsupported),
-        ranges_excluded: left.ranges_excluded.saturating_add(right.ranges_excluded),
-        ranges_unsupported: left
-            .ranges_unsupported
-            .saturating_add(right.ranges_unsupported),
-    }
-}
-/// What a snapshot's rows contribute to coverage, before any file extracts.
-fn snapshot_coverage(snapshot: &CodeSnapshotV1) -> CoverageSummaryV1 {
-    let mut coverage = CoverageSummaryV1::default();
-    for file in &snapshot.files {
-        match &file.disposition {
-            SnapshotFileDispositionV1::Present => coverage.files_eligible += 1,
-            SnapshotFileDispositionV1::Ignored | SnapshotFileDispositionV1::Generated => {
-                coverage.files_excluded += 1;
-                coverage.ranges_excluded += 1;
-            }
-            SnapshotFileDispositionV1::Binary | SnapshotFileDispositionV1::UnsupportedLanguage => {
-                coverage.files_unsupported += 1;
-                coverage.ranges_unsupported += 1;
-            }
-            SnapshotFileDispositionV1::Deleted | SnapshotFileDispositionV1::Renamed => {}
-        }
-    }
-    // Withheld sources already count through their `Ignored` row.
-    coverage.files_unsupported += snapshot
-        .omitted_sources
-        .iter()
-        .filter(|source| source.reason == CodeSourceOmissionReasonV1::UnrepresentablePath)
-        .count() as u64;
-    coverage
-}
-
-/// The projection request a generation seals for `changes`: an initial
-/// replay of every chunk when the generation has no projected parent, and a
-/// source edit over the parent's projection otherwise. A successor whose
-/// projection key moved replays whole, so it is built without a parent.
-pub(crate) fn projection_request(
-    previous_projection_key: Option<ProjectionKeyV1>,
-    target_projection_key: ProjectionKeyV1,
-    changes: tracedecay_domain::ChangedCodeChunkSetV1,
-) -> Result<ProjectionBatchRequestV1, CodeIndexProductionErrorV1> {
-    let replay_reason = match &previous_projection_key {
-        None => ProjectionReplayReasonV1::InitialProjection,
-        Some(previous) if *previous == target_projection_key => {
-            ProjectionReplayReasonV1::SourceEdit
-        }
-        Some(_) => {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "a source edit cannot change its projection key".to_owned(),
-            ));
-        }
-    };
-    let mut request = ProjectionBatchRequestV1 {
-        request_digest: changes.manifest_digest.clone(),
-        changes,
-        previous_projection_key,
-        target_projection_key,
-        replay_reason,
-    };
-    request.request_digest = expected_request_digest(&request)
-        .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-    Ok(request)
-}
-
-pub(crate) fn edge_order(
+pub(super) fn edge_order(
     left: &CanonicalRelationEdgeV1,
     right: &CanonicalRelationEdgeV1,
 ) -> std::cmp::Ordering {
@@ -183,33 +79,29 @@ pub(super) struct RelationTables {
     pub(super) abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
 }
 
-pub(super) fn edge_evidence<T: ResolutionFileV1>(
-    files: &[T],
+pub(super) fn edge_evidence(
+    files: &[Arc<IndexedFileV1>],
     cross_file: Vec<CanonicalRelationEdgeV1>,
 ) -> Result<RelationTables, CodeIndexProductionErrorV1> {
-    let facts = files
+    let edge_count = files
         .iter()
-        .map(ResolutionFileV1::binding)
-        .collect::<Result<Vec<_>, _>>()?;
-    let edge_count = facts
+        .fold(cross_file.len(), |n, f| n.saturating_add(f.edges.len()));
+    let abstention_count = files
         .iter()
-        .fold(cross_file.len(), |n, f| n.saturating_add(f.edges().len()));
-    let abstention_count = facts
-        .iter()
-        .fold(0usize, |n, f| n.saturating_add(f.edge_abstentions().len()));
+        .fold(0usize, |n, f| n.saturating_add(f.edge_abstentions.len()));
     let edges = Records::seal(
         edge_count,
-        facts
+        files
             .iter()
-            .flat_map(|file| file.edges().iter().cloned())
+            .flat_map(|file| file.edges.iter().cloned())
             .chain(cross_file),
         |rows| rows.sort_by(edge_order),
     )?;
     let abstentions = Records::seal(
         abstention_count,
-        facts
+        files
             .iter()
-            .flat_map(|file| file.edge_abstentions().iter().cloned()),
+            .flat_map(|file| file.edge_abstentions.iter().cloned()),
         |rows| rows.sort(),
     )?;
     Ok(RelationTables { edges, abstentions })
@@ -218,14 +110,12 @@ pub(super) fn edge_evidence<T: ResolutionFileV1>(
 /// Resolution admits
 /// every retained output before growing or cloning it. The callback receives
 /// cumulative live bytes in addition to the caller's retained files.
-pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
-    files: &[T],
+pub(super) fn resolve_cross_file_references_charged(
+    files: &[Arc<IndexedFileV1>],
     control: &dyn CodeIndexExecutionControlV1,
     retain_output: &mut dyn FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
     observe_file: &mut dyn FnMut() -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<CrossFileResolutionV1, CodeIndexProductionErrorV1> {
-    #[cfg(test)]
-    SEAL_REFERENCE_RESOLUTIONS.with(|resolutions| resolutions.set(resolutions.get() + 1));
+) -> Result<Vec<CanonicalRelationEdgeV1>, CodeIndexProductionErrorV1> {
     let mut retained = 0_usize;
     let mut charge = |bytes: ResolutionMemoryChangeV1| {
         bytes.apply_with(&mut retained, |retained| {
@@ -240,15 +130,10 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
     let cross = CrossBindings::resolve(files, false, &mut charge, control)?;
     let index_bytes = retained;
     let mut edges = Vec::new();
-    let mut ambiguous_name_drops = 0_u64;
     for index in 0..files.len() {
-        let output_bytes = super::resident_bytes::vec_bytes(
-            &edges,
-            edges.capacity(),
-            super::resident_bytes::edge_heap_bytes,
-        );
+        let output_bytes = vec_bytes(&edges, edges.capacity(), edge_heap_bytes);
         let mut file_bytes = 0_usize;
-        let (file_edges, drops) = resolve_one_file_cross_file_references(
+        let file_edges = resolve_one_file_cross_file_references(
             files,
             &modules,
             &cross,
@@ -270,7 +155,6 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
                 })
             },
         )?;
-        ambiguous_name_drops = ambiguous_name_drops.saturating_add(drops);
         let mut cumulative = index_bytes
             .saturating_add(output_bytes)
             .saturating_add(file_bytes);
@@ -289,19 +173,9 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
         // are complete.
         observe_file()?;
     }
-    let mut has_go = false;
-    for file in files {
-        if !file.binding()?.go_method_sets().is_empty() {
-            has_go = true;
-            break;
-        }
-    }
-    if has_go {
-        let mut cumulative = index_bytes.saturating_add(super::resident_bytes::vec_bytes(
-            &edges,
-            edges.capacity(),
-            super::resident_bytes::edge_heap_bytes,
-        ));
+    if files.iter().any(|file| !file.go_method_sets.is_empty()) {
+        let mut cumulative =
+            index_bytes.saturating_add(vec_bytes(&edges, edges.capacity(), edge_heap_bytes));
         let mut charge = |bytes: ResolutionMemoryChangeV1| {
             bytes.apply_with(&mut cumulative, |cumulative| {
                 retain_output(u64::try_from(cumulative).map_err(|_| {
@@ -317,11 +191,7 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
         edges.extend(satisfaction);
     }
     let sort_bytes = index_bytes
-        .saturating_add(super::resident_bytes::vec_bytes(
-            &edges,
-            edges.capacity(),
-            super::resident_bytes::edge_heap_bytes,
-        ))
+        .saturating_add(vec_bytes(&edges, edges.capacity(), edge_heap_bytes))
         .saturating_add(
             edges
                 .len()
@@ -336,25 +206,11 @@ pub(super) fn resolve_cross_file_references_charged<T: ResolutionFileV1>(
     drop(modules);
     drop(cross);
     retain_output(
-        u64::try_from(super::resident_bytes::vec_bytes(
-            &edges,
-            edges.capacity(),
-            super::resident_bytes::edge_heap_bytes,
-        ))
-        .map_err(|_| {
+        u64::try_from(vec_bytes(&edges, edges.capacity(), edge_heap_bytes)).map_err(|_| {
             CodeIndexProductionErrorV1::Contract("resolution output charge exceeds u64".to_owned())
         })?,
     )?;
-    Ok(CrossFileResolutionV1 {
-        edges,
-        ambiguous_name_drops,
-    })
-}
-
-/// The cross-file edges, and how many references had more than one candidate.
-pub(crate) struct CrossFileResolutionV1 {
-    pub(crate) edges: Vec<CanonicalRelationEdgeV1>,
-    pub(crate) ambiguous_name_drops: u64,
+    Ok(edges)
 }
 
 struct ResolutionModulesV1 {
@@ -363,8 +219,8 @@ struct ResolutionModulesV1 {
 }
 
 impl ResolutionModulesV1 {
-    fn new_charged<T: ResolutionFileV1>(
-        files: &[T],
+    fn new_charged(
+        files: &[Arc<IndexedFileV1>],
         charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, CodeIndexProductionErrorV1> {
@@ -376,38 +232,32 @@ impl ResolutionModulesV1 {
 }
 
 /// Resolve one file's retained unresolved references against the whole staged
-/// file set: the edges they bind, and how many had more than one candidate.
-fn resolve_one_file_cross_file_references<T>(
-    files: &[T],
+/// file set.
+fn resolve_one_file_cross_file_references(
+    files: &[Arc<IndexedFileV1>],
     modules: &ResolutionModulesV1,
     cross: &CrossBindings,
     index: usize,
     charge: &mut dyn FnMut(ResolutionMemoryChangeV1) -> Result<(), CodeIndexProductionErrorV1>,
-) -> Result<(Vec<CanonicalRelationEdgeV1>, u64), CodeIndexProductionErrorV1>
-where
-    T: ResolutionFileV1,
-{
-    let language = files[index].language();
+) -> Result<Vec<CanonicalRelationEdgeV1>, CodeIndexProductionErrorV1> {
+    let language = files[index].language.as_str();
     let mut edges = Vec::new();
-    let mut ambiguous_name_drops = 0u64;
-    for (ordinal, reference) in files[index]
-        .binding()?
-        .unresolved_references()
-        .iter()
-        .enumerate()
-    {
+    for (ordinal, reference) in files[index].unresolved_references.iter().enumerate() {
         if reference.ambiguous_local {
             continue;
         }
-        let mut bind=|target: tracedecay_domain::SymbolOccurrenceId| -> Result<(), CodeIndexProductionErrorV1>{
-            reserve_resolution_vec(&mut edges,1,charge)?;
-            charge(ResolutionMemoryChangeV1::Retain(super::resident_bytes::edge_endpoint_heap_bytes(&reference.from_occurrence,&target)))?;
+        let mut bind = |target: SymbolOccurrenceId| -> Result<(), CodeIndexProductionErrorV1> {
+            reserve_resolution_vec(&mut edges, 1, charge)?;
+            charge(ResolutionMemoryChangeV1::Retain(edge_endpoint_heap_bytes(
+                &reference.from_occurrence,
+                &target,
+            )))?;
             edges.push(CanonicalRelationEdgeV1 {
                 from_occurrence: reference.from_occurrence.clone(),
-                to_occurrence:target,
-                kind:reference.kind,
-                authority:EdgeAuthorityV1::NameResolved,
-                evidence_span:reference.evidence_span,
+                to_occurrence: target,
+                kind: reference.kind,
+                authority: EdgeAuthorityV1::NameResolved,
+                evidence_span: reference.evidence_span,
             });
             Ok(())
         };
@@ -432,26 +282,10 @@ where
                 continue;
             }
         }
-        for hit in cross.targets(index, ordinal) {
-            match hit {
-                Some((target, symbol)) => bind(
-                    files[target].binding()?.symbols()[symbol]
-                        .occurrence
-                        .clone(),
-                )?,
-                None => ambiguous_name_drops = ambiguous_name_drops.saturating_add(1),
-            }
+        // A name with several candidates binds none of them.
+        for (target, symbol) in cross.targets(index, ordinal).flatten() {
+            bind(files[target].symbols[symbol].occurrence.clone())?;
         }
     }
-    Ok((edges, ambiguous_name_drops))
-}
-
-#[cfg(test)]
-thread_local! {
-    static SEAL_REFERENCE_RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(super) fn take_seal_reference_resolutions() -> usize {
-    SEAL_REFERENCE_RESOLUTIONS.with(|resolutions| resolutions.replace(0))
+    Ok(edges)
 }

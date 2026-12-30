@@ -140,17 +140,15 @@ needs { SyntaxWalkTree, ItemOutput } {
         _ => item_name(source, item_find_child(s, node, ["constant"])),
     }
     let signature = item_first_line(source, node)
-    let doc = item_doc_lines(source, node, "comment", "", "#", false)
     let flags: u32 = 0
     if !signature.is_empty() { flags |= IT_SIGNATURE }
-    if doc.is_some() { flags |= IT_DOC }
     if kind == IT_FUNCTION || kind == IT_METHOD {
-        if !item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 14) { return false }
+        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
         return item_walk(s, node, ["method", "singleton_method", "class", "module"], { site, child_kind =>
             (child_kind != "call" && child_kind != "method_call") || ruby_call(s, source, site)
         })
     }
-    if !item_emit(s, node, kind, flags | IT_SCOPE, name, signature, doc ?? "") { return false }
+    if !item_emit(s, node, kind, flags | IT_SCOPE, name, signature, "") { return false }
     if kind == IT_CLASS && !ruby_superclass(s, source, node) { return false }
     pending.push(.Close(node))
     ruby_children(s, item_find_child(s, node, ["body_statement"]), true, mut pending)

@@ -28,9 +28,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         if last.id != 0 { name_node = last }
     }
     let name = cpp_text(source, name_node)
-    let comments = item_doc_lines(source, assignment, "comment", "", "#'", true)
-    let flags: u32 = if comments.is_some() { IT_DOC } else { 0 }
-    let doc = comments ?? ""
+    let flags: u32 = 0
     let params = cpp_field(rhs, "parameters")
     let signature = if params.id != 0 {
         flags |= IT_SIGNATURE
@@ -41,9 +39,9 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
 
     if cpp_count(rhs) == 0 {
-        return item_emit(s, assignment, IT_FUNCTION, flags, name, signature, doc)
+        return item_emit(s, assignment, IT_FUNCTION, flags, name, signature, "")
     }
-    if !item_measured(s, source, assignment, IT_FUNCTION, flags, name, signature, doc, rhs, 25) {
+    if !item_emit(s, assignment, IT_FUNCTION, flags, name, signature, "") {
         return false
     }
     r_calls(s, source, cpp_field(rhs, "body"))

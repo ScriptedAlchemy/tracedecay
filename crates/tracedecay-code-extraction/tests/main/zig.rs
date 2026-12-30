@@ -42,11 +42,6 @@ const LogLevel = enum {
         .collect();
     assert_eq!(enums.len(), 1);
     assert_eq!(enums[0].name, "LogLevel");
-    assert!(
-        enums[0].docstring.as_ref().unwrap().contains("log level"),
-        "docstring: {:?}",
-        enums[0].docstring
-    );
 
     let variants: Vec<_> = result
         .nodes
@@ -105,15 +100,6 @@ const max_connections: u32 = 100;
         .collect();
     assert_eq!(consts.len(), 1);
     assert_eq!(consts[0].name, "max_connections");
-    assert!(
-        consts[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Maximum number"),
-        "docstring: {:?}",
-        consts[0].docstring
-    );
 }
 
 #[test]
@@ -221,31 +207,6 @@ pub fn main() void {
 }
 
 #[test]
-fn test_zig_docstrings() {
-    let source = r#"/// Initializes the system.
-/// This is important.
-pub fn setup() void {}
-"#;
-    let extractor = ZigExtractor;
-    let result = extractor.extract_artifact("doc.zig", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    assert_eq!(fns.len(), 1);
-    let doc = fns[0].docstring.as_ref().unwrap();
-    assert!(
-        doc.contains("Initializes the system"),
-        "docstring: {:?}",
-        doc
-    );
-    assert!(doc.contains("This is important"), "docstring: {:?}", doc);
-}
-
-#[test]
 fn test_zig_contains_edges() {
     let source = r#"const Foo = struct {
     x: u32,
@@ -323,26 +284,4 @@ fn test_zig_struct_with_multiple_methods() {
     assert!(methods.iter().any(|m| m.name == "connect"));
     assert!(methods.iter().any(|m| m.name == "disconnect"));
     assert!(methods.iter().any(|m| m.name == "isConnected"));
-
-    // Check docstrings on methods
-    let init_method = methods.iter().find(|m| m.name == "init").unwrap();
-    assert!(
-        init_method
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Creates a new connection"),
-        "init docstring: {:?}",
-        init_method.docstring
-    );
-    let connect_method = methods.iter().find(|m| m.name == "connect").unwrap();
-    assert!(
-        connect_method
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Establishes"),
-        "connect docstring: {:?}",
-        connect_method.docstring
-    );
 }

@@ -2,11 +2,6 @@ use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_code_extraction::PythonExtractor;
 use tracedecay_domain::*;
 
-// Inlined rather than `mod`: `include!` splices the shared docstring helpers
-// into this module's own namespace, so the tests below call them unqualified
-// without each extractor module re-declaring the support module.
-include!("support/docstrings.rs");
-
 include!("support/edges.rs");
 include!("support/calls.rs");
 
@@ -202,56 +197,6 @@ from collections import defaultdict
         "uses: {:?}",
         uses.iter().map(|u| &u.name).collect::<Vec<_>>()
     );
-}
-
-/// Every docstring shape Python must lift onto the node it documents, across
-/// both the node kinds that carry docstrings. The table is a fixed-size array,
-/// so it can never iterate empty.
-#[test]
-fn test_py_docstring_shapes() {
-    let cases: [(&str, &str, &str, NodeKind, &[&str]); 3] = [
-        (
-            "function triple double quotes",
-            "greet.py",
-            r#"
-def greet(name):
-    """Greet someone by name."""
-    print(f"Hello, {name}!")
-"#,
-            NodeKind::Function,
-            &["Greet someone by name"],
-        ),
-        (
-            "class triple double quotes",
-            "calc.py",
-            r#"
-class Calculator:
-    """A simple calculator class."""
-
-    def add(self, a, b):
-        return a + b
-"#,
-            NodeKind::Class,
-            &["simple calculator"],
-        ),
-        (
-            "function triple single quotes",
-            "proc.py",
-            r#"
-def process():
-    '''Process data using triple single quotes.'''
-    pass
-"#,
-            NodeKind::Function,
-            &["Process data"],
-        ),
-    ];
-
-    for (shape, path, source, kind, expected) in cases {
-        let extractor = PythonExtractor;
-        let result = extractor.extract_artifact(path, source).result;
-        assert_node_docstring(shape, &result, kind, None, expected);
-    }
 }
 
 #[test]

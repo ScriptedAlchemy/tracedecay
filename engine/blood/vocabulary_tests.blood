@@ -70,13 +70,11 @@ test "retained views query only spellings known when their rows were published" 
         assert ids[0] == 1 && ids[1] == ID_LIMIT.to_u32() && ids[2] == 0 && ids[3] == 1
         assert word_ids(handle, 3, names, ends, mut ids) == 1 && ids[1] == 2
         assert word_ids(handle, 4, names, ends, mut ids) == 0
-        provide { WordCase } {
-            let marks = [WordMark { score: 0, parts: 0 }; 2]
-            assert mark_vocabulary(handle, "entry", [5u64], false, 0, mut marks) == 1
-            assert marks[0].score == 4 && marks[1].score == 4
-            assert mark_vocabulary(handle, "entry", [6u64], false, 0, mut marks) == 0
-            assert mark_vocabulary(handle, "entry", [5u64, 0], false, 0, mut marks) == 0
-        }
+        let marks = [WordMark { score: 0, parts: 0 }; 2]
+        assert mark_vocabulary(handle, "entry", [5u64], false, mut marks) == 1
+        assert marks[0].score == 4 && marks[1].score == 4
+        assert mark_vocabulary(handle, "entry", [6u64], false, mut marks) == 0
+        assert mark_vocabulary(handle, "entry", [5u64, 0], false, mut marks) == 0
         vocabulary_drop(handle)
         assert word_ids(handle, 2, names, ends, mut ids) == 0
     }

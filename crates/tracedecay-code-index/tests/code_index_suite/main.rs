@@ -3,22 +3,14 @@
 //! Every code-index integration test is a module of this one binary so the
 //! crate links its dependency closure once; a module that used to be its own
 //! `tests/<module>.rs` binary keeps that name as its module prefix.
-
-mod chunk_incremental;
 mod cross_file_import_calls;
 mod deterministic_extraction;
 mod generations;
 mod go_interface_satisfaction;
-mod ignored_source_admissions;
 mod import_evidence;
 mod language_registry;
-mod lineage;
 mod production_orchestration;
 mod relation_coverage;
-mod retained_parse;
-mod retained_parse_canonical_identity;
-
-mod search_chunks;
 mod snapshot_intake;
 mod sparse_comment_publication;
 mod support;

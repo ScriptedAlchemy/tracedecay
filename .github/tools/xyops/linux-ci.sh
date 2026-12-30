@@ -306,7 +306,7 @@ if [[ ${draft:-false} != true ]]; then
   step "Test Linux" linux_tests
   if [[ ${benchmarks:-false} == true ]]; then
     step "Validate engine benchmark inputs" build test \
-      //crates/tracedecay-code-index:code_index_chunks //crates/tracedecay-code-index:index_build
+      //crates/tracedecay-code-index:index_build
   fi
   step Clippy build build --config=clippy //...
   step "Build debug CLI" standalone fastbuild

@@ -1,17 +1,5 @@
 namespace engine
 
-priv fn ts_jsdoc(source: [u8], node: TSNode) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
-    let parent = cpp_parent(node)
-    let target = if recovery_kind(parent, "export_statement") { parent } else { node }
-    let comment = item_prev_named(target)
-    if !recovery_kind(comment, "comment") { return .None }
-    let text = cpp_text(source, comment)
-    if !text.starts_with("/**") { return .None }
-    if !text.ends_with("*/") { return .Some(item_trim(text)) }
-    .Some(item_clean_doc(text))
-}
-
 priv fn ts_signature(source: [u8], node: TSNode, callable: TSNode, arrow: bool) -> str
 needs { SyntaxWalkTree, ItemOutput } {
     let start = cpp_start(node)
@@ -32,13 +20,11 @@ priv fn ts_function(s: ItemSink, source: [u8], node: TSNode, callable: TSNode,
                     kind: u32, name: str, visibility: u32, mut ctx: TsState) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let arrow = kind == IT_ARROW_FUNCTION
-    let doc = ts_jsdoc(source, if arrow { cpp_parent(node) } else { node })
     let flags = visibility | IT_SIGNATURE
-    if doc.is_some() { flags |= IT_DOC }
     if arrow { flags |= IT_END_BODY }
     if ts_has(s, callable, "async") { flags |= IT_ASYNC }
     let signature = ts_signature(source, node, callable, arrow)
-    let owner = ts_decl(s, source, node, kind, flags, name, signature, doc ?? "", .Some(callable), mut ctx)
+    let owner = ts_decl(s, source, node, kind, flags, name, signature, "", .Some(callable), mut ctx)
     if owner == 0 || !ts_type_refs(s, source, callable, owner) { return false }
     let instance = false
     if kind == IT_METHOD || kind == IT_CONSTRUCTOR {
@@ -236,8 +222,6 @@ needs { SyntaxWalkTree, ItemOutput } {
     if kind == IT_CLASS && ident.id == 0 { ident = item_find_child(s, node, ["identifier"]) }
     let name = ts_name(source, ident)
     let flags = visibility
-    let doc = ts_jsdoc(source, node)
-    if doc.is_some() { flags |= IT_DOC }
     if kind == IT_CLASS { flags |= IT_ANNOTATED }
     let signature = if kind == IT_ENUM {
         let start = cpp_start(node)
@@ -251,7 +235,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         flags |= IT_SIGNATURE
         ts_signature(source, node, node, false)
     }
-    let owner = ts_decl(s, source, node, kind, flags, name, signature, doc ?? "", .None, mut ctx)
+    let owner = ts_decl(s, source, node, kind, flags, name, signature, "", .None, mut ctx)
     if owner == 0 { return false }
     let body = if kind == IT_CLASS {
         if !ts_decorators(s, source, node, owner, true, mut ctx) ||

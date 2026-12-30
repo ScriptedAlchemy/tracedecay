@@ -27,7 +27,6 @@ validated_string_newtype!(
     CodeGenerationId,
     FileOccurrenceId,
     SymbolOccurrenceId,
-    CodeSearchChunkId,
 );
 
 validated_string_newtype!(
@@ -72,6 +71,7 @@ impl ContentDigest {
     Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord, Hash,
 )]
 #[serde(deny_unknown_fields)]
+#[repr(C)]
 pub struct SourceSpan {
     pub start_byte: u64,
     pub end_byte: u64,
@@ -94,20 +94,4 @@ impl SourceSpan {
     pub const fn is_empty(&self) -> bool {
         self.start_byte == self.end_byte
     }
-}
-
-/// The logical inputs that define chunk identity. Two chunks share one
-/// `CodeSearchChunkId` exactly when every field matches; content and
-/// generation are deliberately absent.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ChunkLogicalIdentityV1 {
-    pub repository: crate::research::id::RepositoryId,
-    pub file_identity: FileIdentityDigest,
-    pub symbol_identity: Option<SymbolIdentityDigest>,
-    pub grain: super::search::CodeSearchChunkGrainV1,
-    /// Deterministic structural split path, or the pinned fallback window
-    /// start/size when no structural boundary exists.
-    pub split_path: Vec<u32>,
-    pub chunker_revision: ChunkerRevision,
 }

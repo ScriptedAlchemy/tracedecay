@@ -1,6 +1,5 @@
 use tracedecay_domain::code_intelligence::{
-    ComplexityAnalysisV1, Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef,
-    Visibility, generate_node_id,
+    Edge, EdgeKind, ExtractionResult, Node, NodeKind, UnresolvedRef, Visibility, generate_node_id,
 };
 
 fn make_node(id: &str, name: &str) -> Node {
@@ -16,18 +15,8 @@ fn make_node(id: &str, name: &str) -> Node {
         start_column: 0,
         end_column: 0,
         signature: None,
-        docstring: None,
         visibility: Visibility::Pub,
         is_async: false,
-        branches: 0,
-        loops: 0,
-        returns: 0,
-        max_nesting: 0,
-        complexity_analysis: ComplexityAnalysisV1::Complete,
-        unsafe_blocks: 0,
-        unchecked_calls: 0,
-        assertions: 0,
-        updated_at: 0,
         parent_id: None,
     }
 }

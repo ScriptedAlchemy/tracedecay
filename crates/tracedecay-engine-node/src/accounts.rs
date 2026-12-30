@@ -23,6 +23,7 @@ use std::slice;
 use std::sync::OnceLock;
 
 use napi::Result;
+use napi::bindgen_prelude::Uint8Array;
 use napi_derive::napi;
 use tracedecay_code_index::ParserRegistry;
 use tracedecay_code_index::name_sites::{ModuleSpan, NameSites, SourceSite, name_sites};
@@ -30,9 +31,74 @@ use tracedecay_code_index::name_sites::{ModuleSpan, NameSites, SourceSite, name_
 use crate::capture::Roster;
 use crate::declarations::{Anchor, SymbolLabel, Text, kind_bit};
 use crate::selector::{GenerationIndex, Operation, Query};
-use crate::traversal::Node;
-use crate::words::{CheckoutSource, Contents, decode, read};
 use crate::{Control, blood, facts, native_error};
+
+/// An invocation-scoped host read, including paths whose bytes were withheld.
+#[napi(object)]
+pub struct CheckoutSource {
+    pub path: String,
+    pub bytes: Option<Uint8Array>,
+    pub version: Option<String>,
+    pub size: u32,
+    pub missing: bool,
+}
+
+/// What a file holds, as far as its words are concerned.
+enum Contents {
+    Text(String),
+    /// It has NUL bytes, so it is data, or source with a stray one.
+    Data(Vec<u8>),
+    /// It exists and cannot be read.
+    Unreadable,
+}
+
+fn read(path: &Path) -> Contents {
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // The listing names files. Never follow a link or wait on a pipe.
+        const FLAGS: i32 = if cfg!(target_os = "macos") {
+            0x0100 | 0x0004
+        } else {
+            0o400_000 | 0o4_000
+        };
+        options.custom_flags(FLAGS);
+    }
+    let mut bytes = Vec::new();
+    match options
+        .open(path)
+        .and_then(|mut file| std::io::Read::read_to_end(&mut file, &mut bytes))
+    {
+        Ok(_) => decode(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Contents::Text(String::new()),
+        Err(_) => Contents::Unreadable,
+    }
+}
+
+fn decode(bytes: Vec<u8>) -> Contents {
+    let wide = |unit: fn([u8; 2]) -> u16| {
+        let units = bytes[2..].as_chunks::<2>().0.iter().copied().map(unit);
+        char::decode_utf16(units)
+            .map(|next| next.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect()
+    };
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        return Contents::Text(wide(u16::from_le_bytes));
+    }
+    if bytes.starts_with(&[0xfe, 0xff]) {
+        return Contents::Text(wide(u16::from_be_bytes));
+    }
+    if bytes.contains(&0) {
+        return Contents::Data(bytes);
+    }
+    // An old encoding spoils a comment, not the names around it.
+    Contents::Text(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+    })
+}
 
 /// A place that holds a followed name and that nothing explains.
 #[derive(Clone)]
@@ -148,16 +214,7 @@ pub(crate) fn account(
     hosted: Option<&[CheckoutSource]>,
     control: &Control,
 ) -> Result<Account> {
-    let (truncated, mut reached) = index.with_reached(query, control, true, |walk| {
-        let reached = walk
-            .visited()
-            .map(|(node, _)| match node {
-                Node::Symbol(id) => Ok(id),
-                Node::File(_) => Err(native_error("unexpected accounting file node")),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        Ok((walk.truncated, reached))
-    })?;
+    let (truncated, mut reached) = index.followed(query, control)?;
     // Text supplied with the query wins over the same path in the checkout.
     let mut held = hosted
         .unwrap_or_default()

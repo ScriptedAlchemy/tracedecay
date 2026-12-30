@@ -1,35 +1,5 @@
 namespace engine
 
-priv fn php_doc_text(text: str) -> Option<str> {
-    let trimmed = item_trim(text)
-    if !trimmed.starts_with("/**") { return .None }
-    let closed = trimmed.len() >= 5 && trimmed.ends_with("*/")
-    let start: u64 = if closed { 3 } else { 0 }
-    let end = if closed { trimmed.len() - 2 } else { trimmed.len() }
-    let doc = ""
-    for line in trimmed[start..end].clone().split("\n") {
-        let clean = item_trim(line)
-        let at: u64 = 0
-        while at < clean.len() && clean.byte(at) == '*' { at += 1 }
-        let content = item_trim(clean[at..clean.len()])
-        if content.is_empty() { continue }
-        if !doc.is_empty() { doc.push("\n") }
-        doc.push(content)
-    }
-    .Some(move doc)
-}
-
-priv fn php_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
-    let prev = cpp_prev(node)
-    while prev.id != 0 {
-        if recovery_kind(prev, "comment") { return php_doc_text(cpp_text(source, prev)) }
-        let sibling = prev
-        if !SyntaxWalkTree.node_extra(move sibling) { break }
-        prev = cpp_prev(prev)
-    }
-    .None
-}
-
 priv fn php_visibility(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree } {
     match item_trim(cpp_text(source, item_child(node, "visibility_modifier"))) {
         "private" | "protected" => IT_PRIVATE,
@@ -138,11 +108,9 @@ needs { SyntaxWalkTree, ItemOutput } {
     let name = item_name(source, item_child(node, "name"))
     let body = item_child(node, "compound_statement")
     let signature = php_signature(source, node, body)
-    let doc = php_doc(source, node)
     let flags = IT_SIGNATURE
     if kind == IT_METHOD { flags |= php_visibility(source, node) }
-    if doc.is_some() { flags |= IT_DOC }
-    if !item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 13) {
+    if !item_emit(s, node, kind, flags, name, signature, "") {
         return false
     }
     if !php_annotations(s, source, node) { return false }
@@ -238,18 +206,17 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv fn php_type(s: ItemSink, source: [u8], node: TSNode, tag: str) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let name = item_name(source, item_child(node, "name"))
-    let doc = php_doc(source, node)
-    let flags = if doc.is_some() { IT_SIGNATURE | IT_DOC } else { IT_SIGNATURE }
+    let flags = IT_SIGNATURE
     let is_enum = tag == "enum_declaration"
     let body = item_child(node, if is_enum { "enum_declaration_list" } else { "declaration_list" })
     if tag == "class_declaration" {
-        if !item_emit(s, node, IT_CLASS, flags, name, php_signature(source, node, body), doc ?? "") ||
+        if !item_emit(s, node, IT_CLASS, flags, name, php_signature(source, node, body), "") ||
            !php_annotations(s, source, node) || !php_inheritance(s, source, node) ||
            !item_open(s, node) { return false }
     } else {
         let keyword = if is_enum { "enum" } else if tag == "trait_declaration" { "trait" } else { "interface" }
         let kind = if is_enum { IT_ENUM } else { IT_TRAIT }
-        if !item_emit(s, node, kind, flags | IT_SCOPE, name, "$keyword $name", doc ?? "") { return false }
+        if !item_emit(s, node, kind, flags | IT_SCOPE, name, "$keyword $name", "") { return false }
     }
     for i in 0..cpp_count(body).to_u64() {
         let child = cpp_child(body, i.to_u32())
@@ -303,13 +270,6 @@ needs { SyntaxWalkTree, ItemOutput } {
         "property_declaration" => php_properties(s, source, node),
         _ => php_children(s, source, node),
     }
-}
-
-test "PHPDoc keeps nonempty lines and distinguishes empty documentation from ordinary comments" {
-    assert (php_doc_text(" /**\r\n * A\n **\u{2003}B\n *\n */ ") ?? "absent") == "A\nB"
-    assert (php_doc_text("/** */") ?? "absent") == ""
-    assert (php_doc_text("/**/") ?? "") == "/**/"
-    assert php_doc_text("/* normal */") is .None
 }
 
 test "PHP hides only bare local calls and compares ASCII without case" {

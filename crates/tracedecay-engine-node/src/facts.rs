@@ -1,25 +1,18 @@
-//! Bounded read of the same sealed occurrences and relations used by impact.
+//! The catalog, syntax and import evidence behind a generation's facts.
 //! Byte spans refer exclusively to the file digest returned with them.
-
-mod transfer;
 
 use napi::Result;
 use napi::bindgen_prelude::Uint32Array;
 use napi_derive::napi;
-use tracedecay_code_index::ImportNamespaceV1;
-use tracedecay_code_index::chunks::{CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1};
+use tracedecay_code_index::chunks::CodeIndexImportEvidenceV1;
 use tracedecay_code_index::extract::{SyntaxFailure, read_syntax};
 use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
 use tracedecay_code_index::lineage::LineageSymbolRecordV1;
-use tracedecay_domain::{
-    CanonicalRelationEdgeV1, CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId,
-};
+use tracedecay_domain::{CodeSnapshotFileV1, SourceSpan, SymbolOccurrenceId};
 
 use crate::capture::{PreparedFile, Roster};
-use crate::generation::NotRead;
-use crate::selector::GenerationIndex;
-use crate::{Control, blood, native_error, production_error};
-pub(crate) use transfer::read;
+use crate::selector::{Answer, GenerationIndex};
+use crate::{Control, native_error, production_error};
 
 #[napi(object, object_from_js = false)]
 pub struct Language {
@@ -71,54 +64,6 @@ pub struct Symbol {
     pub signature: Option<String>,
     pub visibility: String,
     pub test: bool,
-    // Only available when the transitive join was too expensive. This is
-    // an exclusion for negative evidence, never proof of test reachability.
-    pub potential_test: Option<bool>,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Relation {
-    pub source: String,
-    pub target: String,
-    pub kind: String,
-    pub authority: String,
-    pub start_byte: u32,
-    pub end_byte: u32,
-    pub name: Option<String>,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Import {
-    pub path: String,
-    pub specifier: String,
-    pub module_checked: bool,
-    pub target_path: Option<String>,
-    pub target_symbol: Option<String>,
-    pub imported_name: Option<String>,
-    pub statement_start: Option<u32>,
-    pub statement_end: Option<u32>,
-    pub start_byte: u32,
-}
-
-#[napi(object, object_from_js = false)]
-pub struct Reference {
-    pub source: String,
-    pub name: String,
-    pub kind: String,
-    pub start_byte: u32,
-    pub end_byte: u32,
-}
-
-#[napi(object, object_from_js = false)]
-#[derive(Default)]
-pub struct Facts {
-    /// Indexed files left out of this read because they did not fit.
-    pub not_read: Vec<NotRead>,
-    pub files: Vec<File>,
-    pub symbols: Vec<Symbol>,
-    pub relations: Vec<Relation>,
-    pub imports: Vec<Import>,
-    pub unresolved: Vec<Reference>,
 }
 
 /// The parsed tree of one indexed file. `nodes` holds five numbers per node in
@@ -197,71 +142,17 @@ pub(crate) fn symbol(
         signature: row.signature.clone(),
         visibility: row.visibility.clone(),
         test,
-        potential_test: None,
-    }
-}
-
-pub(crate) fn relation(edge: &CanonicalRelationEdgeV1) -> Result<Relation> {
-    Ok(Relation {
-        source: edge.from_occurrence.to_string(),
-        target: edge.to_occurrence.to_string(),
-        kind: edge.kind.as_str().to_owned(),
-        authority: serde_json::to_value(edge.authority)
-            .map_err(native_error)?
-            .as_str()
-            .ok_or_else(|| native_error("invalid relation authority"))?
-            .to_owned(),
-        start_byte: edge.evidence_span.start_byte as u32,
-        end_byte: edge.evidence_span.end_byte as u32,
-        name: None,
-    })
-}
-
-pub(crate) fn reference(row: &CodeIndexUnresolvedReferenceV1) -> Reference {
-    Reference {
-        source: row.from_occurrence.to_string(),
-        name: row.reference_name.clone(),
-        kind: row.kind.as_str().to_owned(),
-        start_byte: row.evidence_span.start_byte as u32,
-        end_byte: row.evidence_span.end_byte as u32,
     }
 }
 
 pub(crate) struct ImportRow<'a> {
     pub row: &'a CodeIndexImportEvidenceV1,
     pub checked: bool,
-    pub statement: Option<SourceSpan>,
+    /// The language of a checked import and the statement around it.
+    pub language: Option<&'a str>,
+    pub enclosing: Option<SourceSpan>,
     pub target_path: Option<&'a str>,
     pub target_symbol: Option<SymbolOccurrenceId>,
-}
-
-unsafe extern "C" {
-    fn td_import_statement(
-        enclosed: bool,
-        side_effect: bool,
-        language: *const u8,
-        len: usize,
-    ) -> u32;
-}
-
-/// The statement Blood shows for a checked import.
-fn statement(file: &PreparedFile, row: &CodeIndexImportEvidenceV1) -> Result<Option<SourceSpan>> {
-    let enclosing = file.import_statement(row.span);
-    let language = file.file.language.as_ref().map_or("", |id| id.as_str());
-    // SAFETY: Blood borrows the language bytes only for this call.
-    match blood::checked(unsafe {
-        td_import_statement(
-            enclosing.is_some(),
-            row.namespace == ImportNamespaceV1::SideEffect,
-            language.as_ptr(),
-            language.len(),
-        )
-    })? {
-        0 => Ok(None),
-        1 => Ok(enclosing),
-        2 => Ok(Some(row.span)),
-        _ => Err(native_error("invalid Blood import statement")),
-    }
 }
 
 /// Sealed import rows with their targets, when the caller asks to resolve them.
@@ -285,16 +176,25 @@ pub(crate) fn imports<'a>(
             .map_err(production_error)?
             .flatten();
         let checked = target.is_some();
-        let statement = match checked.then(|| prepared.get(&row.logical_path)).flatten() {
-            Some(file) => statement(file, row)?,
-            None => None,
-        };
+        let file = checked.then(|| prepared.get(&row.logical_path)).flatten();
         Ok(ImportRow {
             row,
             checked,
-            statement,
+            language: file.and_then(|file| Some(file.file.language.as_ref()?.as_str())),
+            enclosing: file.and_then(|file| file.import_statement(row.span)),
             target_path: target.as_ref().and_then(|target| target.path),
             target_symbol: target.and_then(|target| target.symbol),
         })
     }))
+}
+
+// Truncating a file's census would silently turn ambiguous names into hits, so
+// a file is read whole or named as left out.
+pub(crate) fn read(
+    index: &GenerationIndex,
+    prepared: &Roster,
+    control: &Control,
+    resolve_imports: bool,
+) -> Result<Answer> {
+    index.facts(prepared, resolve_imports, control)
 }

@@ -239,7 +239,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_call_ref(s: ItemSink, entry: TsCallSite) -> bool needs { SyntaxWalkTree, ItemOutput } {
-    ItemOutput.send(s.emit, s.context, IT_CALL, 0, entry.owner, [entry.site, entry.callee], "", "", "", "", []) == 1
+    ItemOutput.send(IT_CALL, 0, entry.owner, [entry.site, entry.callee], "", "", "", "", []) == 1
 }
 
 priv fn ts_finish(s: ItemSink, source: [u8], mut ctx: TsState) -> bool needs { SyntaxWalkTree, ItemOutput } {

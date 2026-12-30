@@ -1,0 +1,88 @@
+namespace engine
+
+// One finished answer. A worker writes it while the generation is lent, and
+// the JavaScript thread turns it into values later. It holds a copy of every
+// text and no address, so a later generation cannot change it.
+// `td_release_answer` is its only release.
+//
+// A cell keeps its tag in the low three bits. A record is followed by one cell
+// for each property of its shape. Texts are spans of one arena, so rows that
+// repeat a path or an identifier share the bytes.
+priv const CELL_ABSENT: u64 = 0
+priv const CELL_RECORD: u64 = 1
+priv const CELL_LIST: u64 = 2
+priv const CELL_TEXT: u64 = 3
+priv const CELL_NUMBER: u64 = 4
+priv const CELL_FLAG: u64 = 5
+
+// Any text comes from one admitted source file or one path.
+priv const TEXT_BITS: u64 = 28
+
+priv struct TapeList {
+    count: u64
+    cells: Vec<u64>
+}
+
+priv struct Tape {
+    text: Vec<u8>
+    lists: Vec<TapeList>
+    root: Vec<u64>
+}
+
+priv fn new_tape() -> Tape { Tape { text: Vec.new(), lists: Vec.new(), root: Vec.new() } }
+
+priv fn new_list() -> TapeList { TapeList { count: 0, cells: Vec.new() } }
+
+priv fn text_span(start: u64, length: u64) -> u64
+requires length < 1u64 << TEXT_BITS && start < 1u64 << (61 - TEXT_BITS)
+{
+    CELL_TEXT | (length << 3) | (start << (TEXT_BITS + 3))
+}
+
+// The span must stay readable for this call only.
+priv fn text_cell(mut tape: Tape, text: ReportText) -> u64 needs { std.Unsafe } {
+    let start = tape.text.len()
+    if text.length != 0 {
+        let source = std.ffi.Ptr.from_raw<u8>(text.address)
+        tape.text.resize_u8(start + text.length, 0)
+        let out = tape.text.slice_mut(start, start + text.length)
+        for i in 0..text.length { out[i] = source.read_at(i) }
+    }
+    text_span(start, text.length)
+}
+
+// A zero address is an absent text.
+priv fn optional_text(mut tape: Tape, text: ReportText) -> u64 needs { std.Unsafe } {
+    if text.address == 0 { CELL_ABSENT } else { text_cell(mut tape, text) }
+}
+
+priv fn word_cell(mut tape: Tape, word: str) -> u64 {
+    let start = tape.text.len()
+    tape.text.push_str(word)
+    text_span(start, word.len())
+}
+
+priv fn number_cell(value: u32) -> u64 { CELL_NUMBER | (value.to_u64() << 3) }
+
+priv fn flag_cell(value: bool) -> u64 { if value { CELL_FLAG | 8 } else { CELL_FLAG } }
+
+priv fn list_cell(mut tape: Tape, move list: TapeList) -> u64 {
+    let index = tape.lists.len()
+    tape.lists.push(move list)
+    CELL_LIST | (index << 3)
+}
+
+priv fn put_cell(mut list: TapeList, cell: u64) {
+    list.count += 1
+    list.cells.push(cell)
+}
+
+priv fn put_record(mut list: TapeList, shape: u64, cells: [u64]) {
+    list.count += 1
+    push_record(mut list.cells, shape, cells)
+}
+
+priv fn push_record(mut out: Vec<u64>, shape: u64, cells: [u64]) {
+    out.push(CELL_RECORD | (shape << 3))
+    for cell in cells { out.push(cell) }
+}

@@ -1,13 +1,5 @@
 namespace engine
 
-priv fn julia_doc(text: str) -> str {
-    let start: u64 = 0
-    let end = text.len()
-    while start < end && text.byte(start) == '"' { start += 1 }
-    while end > start && text.byte(end - 1) == '"' { end -= 1 }
-    item_trim(text[start..end])
-}
-
 priv fn julia_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     item_walk(s, node, ["function_definition", "macro_definition", "struct_definition"], { site, kind =>
@@ -58,21 +50,9 @@ needs { SyntaxWalkTree, ItemOutput } {
         return item_emit(s, node, IT_CLASS, flags, name, signature, "")
     }
 
-    let previous = item_prev_named(node)
-    let doc = ""
-    if recovery_kind(previous, "string_literal") || recovery_kind(previous, "string") {
-        doc = julia_doc(cpp_text(source, previous))
-        flags = flags | IT_DOC
-    }
     if kind == "struct_definition" {
-        return item_emit(s, node, IT_CLASS, flags | IT_SELF_PARENT, name, signature, doc)
+        return item_emit(s, node, IT_CLASS, flags | IT_SELF_PARENT, name, signature, "")
     }
-    if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc, node, 26) { return false }
+    if !item_emit(s, node, IT_FUNCTION, flags, name, signature, "") { return false }
     julia_calls(s, source, cpp_field(node, "body"))
-}
-
-test "Julia docstrings trim whitespace after removing surrounding quotes" {
-    assert julia_doc("\"\"\"\n  λ(\"x\")\u{2003}\n\"\"\"") == "λ(\"x\")"
-    assert julia_doc("\"  \"") == ""
-    assert julia_doc("\"\"") == ""
 }

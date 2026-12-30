@@ -11,72 +11,15 @@ priv fn item_script_name(path: str) -> str {
     if from == path.len() { path.clone() } else { path[from..end].clone() }
 }
 
-// A longer marker comes first, so `///` is not read as `//`. In `/*/` the two
-// markers share their star, so the comment never closed.
-priv fn item_c_comment(comment: str) -> str fails { std.Malformed } {
-    let text = item_trim(comment)
-    for marker in ["///", "//"] {
-        if text.starts_with(marker) {
-            let at = marker.len()
-            if at < text.len() && text.byte(at) == ' ' { at += 1 }
-            return text[at..text.len()].clone()
-        }
-    }
-    if !text.starts_with("/*") || !text.ends_with("*/") { return text }
-    if text.len() < 4 { fail std.Malformed { at: 2 } }
-    let doc = ""
-    for raw in text[2..text.len() - 2].lines() {
-        let line = item_trim(raw)
-        let at: u64 = if line.starts_with("* ") { 2 } else if line.starts_with("*") { 1 } else { 0 }
-        doc.push(line[at..line.len()])
-        doc.push("\n")
-    }
-    item_trim(doc)
-}
-
-// A comment documents what follows only when it starts its own line and no
-// blank line separates them. A trailing `} // namespace x` or a detached
-// banner never does.
-priv fn item_docstring(source: [u8], node: TSNode) -> Option<str>
-needs { SyntaxWalkTree } fails { std.Malformed } {
-    let comments = Vec.new<str>()
-    let following = item_start(node).row
-    let prev = item_prev_named(node)
-    while recovery_kind(prev, "comment") {
-        let start = item_start(prev)
-        let end = item_end(prev)
-        // Some grammars end a line comment after its newline, at column 0.
-        let last = if end.column == 0 && end.row > start.row { end.row - 1 } else { end.row }
-        if last.to_u64() + 1 < following.to_u64() || !item_begins_line(source, cpp_start(prev)) { break }
-        let from = cpp_start(prev)
-        let to = cpp_end(prev)
-        if from > to || to > source.len() { fail std.Malformed { at: from } }
-        let comment = std.text.from_utf8_slice(source[from..to]) ?? "<invalid utf8>"
-        let cleaned = item_c_comment(comment)?
-        comments.push(cleaned)
-        following = start.row
-        prev = item_prev_named(prev)
-    }
-    let doc = ""
-    for i in 0..comments.len() {
-        if i > 0 { doc.push("\n") }
-        doc.push(comments[comments.len() - 1 - i])
-    }
-    let text = item_trim(doc)
-    if text.is_empty() { .None } else { .Some(text) }
-}
-
-priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, signature: str, doc: str,
-                     suffix: str, metrics: [u32]) -> u32 needs { ItemHost, SyntaxWalkTree } {
+priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, signature: str, suffix: str) -> u32 needs { ItemHost, SyntaxWalkTree } {
     let flags = e.flags
     let allowed = IT_PRIVATE | IT_PUB_CRATE | IT_PUB_SUPER | IT_AUX | IT_ANNOTATED | IT_PARENT_ID | IT_END_LINE |
-        IT_RS_ATTRS | IT_SCOPE | IT_SIGNATURE | IT_COMMENT | IT_FILE | IT_ZERO_COLUMNS | IT_SELF_PARENT |
-        IT_OWNER_NAME | IT_ASYNC | IT_OUTER_SCOPE | IT_PARENT_COMMENT | IT_OUTER_NAME | IT_END_BODY | IT_DOC
-    if (flags | allowed) != allowed || (flags & IT_SIGNATURE == 0 && !signature.is_empty()) ||
-       (flags & IT_COMMENT != 0 && !doc.is_empty()) { return FAULT_DECLARATION_FLAGS }
+        IT_RS_ATTRS | IT_SCOPE | IT_SIGNATURE | IT_FILE | IT_ZERO_COLUMNS | IT_SELF_PARENT |
+        IT_OWNER_NAME | IT_ASYNC | IT_OUTER_SCOPE | IT_OUTER_NAME | IT_END_BODY
+    if (flags | allowed) != allowed || (flags & IT_SIGNATURE == 0 && !signature.is_empty()) { return FAULT_DECLARATION_FLAGS }
     let script = e.kind == IT_SCRIPT
     let depth = g.scopes.len()
-    let name = if script { item_script_name(g.decls[0].name) }
+    let name = if script { item_script_name(g.path) }
         else if flags & IT_OWNER_NAME != 0 {
             item_scope_name(g) catch { std.Malformed { .. } => return FAULT_TEXT, }
         }
@@ -94,20 +37,10 @@ priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, s
        node.visibility != IT_PUB_SUPER { return FAULT_VISIBILITY }
 
     let qualified = if flags & IT_FILE != 0 {
-        if suffix.is_empty() { item_join(g.decls[0].name, name) } else { item_join(g.decls[0].name, suffix) }
+        if suffix.is_empty() { item_join(g.path, name) } else { item_join(g.path, suffix) }
     } else if flags & (IT_OUTER_NAME | IT_OUTER_SCOPE) != 0 { item_outer_name(g, name) }
         else if suffix.is_empty() { item_qualify(g, name) }
         else { item_qualify(g, suffix) }
-
-    let text = doc.clone()
-    node.documented = flags & IT_DOC != 0 || !doc.is_empty()
-    if flags & IT_COMMENT != 0 {
-        let anchor = if flags & IT_PARENT_COMMENT != 0 { cpp_parent(e.site) } else { e.site }
-        if anchor.id == 0 { return FAULT_COMMENT_WRAPPER }
-        let found = item_docstring(source, anchor) catch { std.Malformed { .. } => return FAULT_COMMENT, }
-        node.documented = found.is_some()
-        text = found ?? ""
-    }
 
     let auxiliary = flags & IT_AUX != 0
     if auxiliary && g.latest == 0 { return FAULT_PARAMETER_OWNER }
@@ -117,11 +50,11 @@ priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, s
     let parent = if auxiliary { g.latest }
         else if outer { if depth < 2 { ITEM_ABSENT } else { g.scopes[depth - 2].owner } }
         else { item_parent(g) }
-    let .Some(ordinal) = item_add(mut g, e, node, name, qualified, signature, text, metrics) else { return FAULT_HOST }
+    let .Some(ordinal) = item_add(mut g, node, name, qualified, signature) else { return FAULT_HOST }
     if own && !auxiliary && !outer { parent = ordinal }
     if parent != ITEM_ABSENT {
         let line = if script { 0 } else { node.line }
-        let fault = item_edge(e, IT_CONTAINS, parent, line, item_known(ordinal), "")
+        let fault = item_edge(mut g, IT_CONTAINS, parent, line, item_known(ordinal), "")
         if fault != 0 { return fault }
     }
     if auxiliary { return 0 }
@@ -164,18 +97,4 @@ test "a script is named after its file without the extension" {
     assert item_script_name("bin/.profile") == ".profile"
     assert item_script_name("run.") == "run"
     assert item_script_name("bin/é.sh") == "é"
-}
-
-test "C comments lose their markers and keep interior indentation" {
-    assert (item_c_comment("  ///  x ") ?? "refused") == " x"
-    assert (item_c_comment("//x") ?? "refused") == "x"
-    assert (item_c_comment("//") ?? "refused") == ""
-    assert (item_c_comment("/**/") ?? "refused") == ""
-    assert (item_c_comment("/**\r\n * one\r\n *   two\r\n *three\r\n */") ?? "refused") == "one\n  two\nthree"
-    assert (item_c_comment("# x") ?? "refused") == "# x"
-}
-
-test "a comment whose markers overlap is refused" {
-    assert (item_c_comment("/*/") ?? "refused") == "refused"
-    assert (item_c_comment("  /*/\n") ?? "refused") == "refused"
 }

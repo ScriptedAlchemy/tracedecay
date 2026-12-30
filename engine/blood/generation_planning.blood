@@ -16,34 +16,29 @@ priv fn lowercase_digest(text: [u8]) -> bool {
 }
 
 // An identity is "generation.v1.", eight digits of the repository digest, an
-// eight-digit sequence and the invalidation digest, joined by dots. The host
-// authenticates the domain payloads. Only an admitted parent may advance the
-// sequence, and zero padding keeps byte order equal to sequence order.
+// eight-digit sequence and the invalidation digest, joined by dots. Zero
+// padding keeps byte order equal to sequence order. Returns 2 for a parent of
+// another repository or a malformed one, and 3 after the last sequence.
 @export("td_generation_sequence")
-pub fn generation_sequence(parent: [u8], repository: [u8], same_repository: bool,
-                           same_project: bool, sealed: bool, snapshot_matches: bool,
-                           mut sequence: [u64]) -> u32 {
+pub fn generation_sequence(parent: [u8], repository: [u8], mut sequence: [u64]) -> u32 {
     if sequence.len() != 1 || !tagged_digest(repository) { return 0 }
-    if !same_repository { return 2 }
     if parent.len() == 0 {
         sequence[0] = 1
         return 1
     }
-    if !same_project || parent.len() != IDENTITY_BYTES ||
+    if parent.len() != IDENTITY_BYTES ||
        !std.bytes.starts_with(parent, std.bytes.of_str("generation.v1.")) ||
        !std.bytes.starts_with(parent[14..22], repository[7..15]) || parent[22] != '.' || parent[31] != '.' {
-        return 3
+        return 2
     }
     let value = 0u64
     for i in 23..31 {
         let digit = parent[i]
-        if digit < '0' || digit > '9' { return 3 }
+        if digit < '0' || digit > '9' { return 2 }
         value = value * 10 + digit.to_u64() - 48
     }
-    if !lowercase_digest(parent[32..96]) { return 3 }
-    if !sealed { return 4 }
-    if !snapshot_matches { return 5 }
-    if value == LAST_SEQUENCE { return 6 }
+    if !lowercase_digest(parent[32..96]) { return 2 }
+    if value == LAST_SEQUENCE { return 3 }
     sequence[0] = value + 1
     1
 }
@@ -66,89 +61,19 @@ pub fn generation_identity(repository: [u8], sequence: u64, invalidation: [u8], 
     1
 }
 
-@repr(C) @derive(Copy)
-pub struct RevisionPin {
-    language: ReportText
-    grammar: ReportText
-    extractor: ReportText
-}
-
-@repr(C) @derive(Copy)
-pub struct RevisionCause {
-    kind: u64
-    ordinal: u64
-}
-
 // Mark the registry in bounded batches. Repeated files need no extra storage.
 @export("td_generation_languages")
-pub fn generation_languages(descriptors: [RevisionPin], names: [ReportText], mut present: [u8]) -> u32 {
-    if descriptors.len() != present.len() { return 0 }
+pub fn generation_languages(registry: [ReportText], names: [ReportText], mut present: [u8]) -> u32 {
+    if registry.len() != present.len() { return 0 }
     provide { std.Unsafe } {
         for i in 0..names.len() {
             let key = build_key(names[i])
-            let at = std.slice.partition_point(descriptors, { row =>
-                path_order(build_key(row.language), key) == .Less
-            })
-            if at == descriptors.len() || !same_build_text(names[i], descriptors[at].language) {
+            let at = std.slice.partition_point(registry, { row => path_order(build_key(row), key) == .Less })
+            if at == registry.len() || !same_build_text(names[i], registry[at]) {
                 return 2
             }
             present[at] = 1
         }
     }
     1
-}
-
-@export("td_generation_parent")
-pub fn generation_parent(scope: bool, project: bool, policy: bool, chunker: bool, revisions: bool) -> u32 {
-    if scope && project && policy && chunker && revisions { 1 } else { 2 }
-}
-
-// Cause ordinals name the descriptor table followed by declarations of
-// the same kind. Declarations can name languages absent from this snapshot.
-priv fn merge_causes(kind: u64, descriptors: [RevisionPin], prior: [RevisionPin], declared: [ReportText],
-                     mut causes: [RevisionCause], start: u64) -> u64 needs { std.Unsafe } {
-    let used = start
-    let j = 0u64
-    for i in 0..descriptors.len() {
-        let pin = descriptors[i]
-        let key = build_key(pin.language)
-        let at = std.slice.partition_point(prior, { row =>
-            path_order(build_key(row.language), key) == .Less
-        })
-        if at == prior.len() || !same_build_text(pin.language, prior[at].language) { continue }
-        let same = if kind == 1 { same_build_text(pin.grammar, prior[at].grammar) }
-                   else { same_build_text(pin.extractor, prior[at].extractor) }
-        if same { continue }
-        while j < declared.len() && path_order(build_key(declared[j]), key) == .Less {
-            causes[used] = RevisionCause { kind, ordinal: descriptors.len() + j }
-            used += 1
-            j += 1
-        }
-        if j < declared.len() && same_build_text(declared[j], pin.language) { j += 1 }
-        causes[used] = RevisionCause { kind, ordinal: i }
-        used += 1
-    }
-    while j < declared.len() {
-        causes[used] = RevisionCause { kind, ordinal: descriptors.len() + j }
-        used += 1
-        j += 1
-    }
-    used
-}
-
-@export("td_generation_revisions")
-pub fn plan_revisions(descriptors: [RevisionPin], prior: [RevisionPin], grammar: [ReportText],
-                      extractor: [ReportText], parent: bool, chunk: bool, same_projection: bool,
-                      mut causes: [RevisionCause], mut count: [u64]) -> u32 {
-    if count.len() != 1 || causes.len() < 2 * descriptors.len() + grammar.len() + extractor.len() + 1 { return 0 }
-    let used = provide { std.Unsafe } {
-        let first = merge_causes(1, descriptors, prior, grammar, mut causes, 0)
-        merge_causes(2, descriptors, prior, extractor, mut causes, first)
-    }
-    if chunk {
-        causes[used] = RevisionCause { kind: 3, ordinal: 0 }
-        used += 1
-    }
-    count[0] = used
-    if !parent || used != 0 { 1 } else if !same_projection { 2 } else { 3 }
 }

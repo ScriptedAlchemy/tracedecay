@@ -1,9 +1,10 @@
 namespace engine
 
-// Recovery grammars continue these identifiers. Rust assigns the same values.
-priv const PARSE_OBJC: u32 = 5
-priv const PARSE_ELIXIR: u32 = 6
-priv const PARSE_PLAN_WORDS: u64 = 5
+@derive(Copy, Eq)
+priv struct ParsePlan {
+    fuel: u64
+    range: Option<TSRange>
+}
 
 // Elixir looks through the rest of a blank run at every newline. Skip only
 // complete leading blank lines, preserving the first token's indentation.
@@ -14,77 +15,58 @@ priv fn leading_blank_lines(source: [u8]) -> u64 {
     recovery_line_start(source, at)
 }
 
-// Returns 1 to parse the whole source, 2 to parse the planned range and 3
-// when the grammar would exceed its work limit. The plan holds fuel, then
-// the range's start byte, start row, end row and end column.
-@export("td_plan_parse")
-pub fn plan_parse(grammar: u32, source: [u8], max_depth: u64, mut plan: [u64]) -> u32 {
-    if plan.len() != PARSE_PLAN_WORDS { return 0 }
-    if grammar == PARSE_OBJC && td_objc_depth(source, max_depth) != 1 { return 3 }
+// The row and column of `end`, counting from a position on a known row.
+priv fn edit_end_point(source: [u8], start: u64, end: u64,
+                       start_row: u64, line_start: u64) -> (u64, u64) {
+    let row = start_row
+    let line = line_start
+    let at = start
+    while at < end {
+        let newline = std.bytes.find_byte(source, at, end, '\n')
+        if newline == end { break }
+        row += 1
+        at = newline + 1
+        line = at
+    }
+    (row, end - line)
+}
+
+// The work a document may spend, and the range to parse when not all of it.
+// There is no plan for a source its grammar cannot parse within the limit.
+priv fn plan_parse(kind: GrammarKind, source: [u8], max_depth: u64) -> Option<ParsePlan> {
+    if source.len() > std.u32.MAX.to_u64() { return .None }
+    if kind == .ObjectiveC && td_objc_depth(source, max_depth) != 1 { return .None }
     // Scanner refills spend fuel too: one token can scan the file repeatedly
     // without returning to the parser's progress callback.
-    plan[0] = 4096 + source.len() / 2
-    if grammar != PARSE_ELIXIR { return 1 }
+    let plan = ParsePlan { fuel: 4096 + source.len() / 2, range: .None }
+    if kind != .Elixir { return .Some(plan) }
     let skip = leading_blank_lines(source)
-    if skip == 0 { return 1 }
-    if source.len() > std.u32.MAX.to_u64() { return 0 }
+    if skip == 0 { return .Some(plan) }
     let (row, _) = edit_end_point(source, 0, skip, 0, 0)
     let (end_row, end_column) = edit_end_point(source, skip, source.len(), row, skip)
-    plan[1] = skip
-    plan[2] = row
-    plan[3] = end_row
-    plan[4] = end_column
-    2
+    plan.range = .Some(TSRange {
+        start_point: TSPoint { row: row.to_u32(), column: 0 },
+        end_point: TSPoint { row: end_row.to_u32(), column: end_column.to_u32() },
+        start_byte: skip.to_u32(), end_byte: source.len().to_u32(),
+    })
+    .Some(plan)
 }
 
-// Raw edits apply only to a tree built from the author's bytes. Returns 1
-// for such a tree and 2 for a substituted one. 3 and 4 also report source
-// that an extractor cannot find although the tree has no error for it:
-// 3 past the nesting limit, 4 behind a Fortran repair.
-@export("td_settle_parse")
-pub fn settle_parse(grammar: u32, repaired: bool, fitted: bool, incomplete: bool, nested: bool) -> u32 {
-    if nested || incomplete { return 3 }
-    if repaired && grammar == REPAIR_FORTRAN { return 4 }
-    if repaired || fitted { 2 } else { 1 }
+// Source that an extractor cannot find although the tree has no error for it:
+// past the nesting limit, or behind a Fortran repair.
+@derive(Copy, Eq)
+priv enum ParseCut { None, Nested, Hidden }
+
+priv fn parse_cut(kind: GrammarKind, repaired: bool, fitted: bool, limited: bool) -> ParseCut {
+    // Perl and Ruby respell what their scanners cannot hold. The others lose it.
+    if limited || (fitted && kind != .Perl && kind != .Ruby) { return .Nested }
+    if repaired && kind == .Fortran { .Hidden } else { .None }
 }
 
-// Returns 1 when the source may be parsed, 2 when the prepared text moves a
-// position and 3 when the source exceeds the document limit.
-@export("td_admit_document")
-pub fn admit_document(source: [u8], prepared: [u8], limit: u64) -> u32 {
-    if source.len() > limit { return 3 }
-    if prepared_shape_matches(source, prepared) { 1 } else { 2 }
-}
-
-// Tree-sitter keeps every subtree outside the edit, so the parsed text there
-// must be unchanged too. Editing a component's script delimiter can blank or
-// reveal text far from the edited bytes.
-priv fn prepared_within_edit(before: [u8], after: [u8], start: u64, old_end: u64, new_end: u64) -> bool {
-    std.bytes.eq(before[0..start], after[0..start]) &&
-        std.bytes.eq(before[old_end..before.len()], after[new_end..after.len()])
-}
-
-// Refusals keep the admission codes. Otherwise returns 4 when the retained
-// tree still describes the source, 5 to parse from scratch and 6 to parse
-// incrementally from the raw edit. 7 supplies a wider parser edit while
-// the public edit stays minimal. A tree built from substituted bytes
-// never accepts raw edits, even outside the substitution.
-@export("td_plan_reparse")
-pub fn plan_reparse(before: [u8], before_prepared: [u8], after: [u8], after_prepared: [u8],
-                    limit: u64, substituted: bool, mut edit: [u64]) -> u32 {
-    let admission = admit_document(after, after_prepared, limit)
-    if admission != 1 { return admission }
-    if std.bytes.eq(before, after) {
-        return if std.bytes.eq(before_prepared, after_prepared) { 4 } else { 5 }
+priv fn parse_cut_code(cut: ParseCut) -> u64 {
+    match cut {
+        .None => 0,
+        .Nested => 1,
+        .Hidden => 2,
     }
-    if substituted { return 5 }
-    if before.len() != before_prepared.len() || plan_edit(before, after, mut edit) != 1 { return 0 }
-    if prepared_within_edit(before_prepared, after_prepared, edit[0], edit[1], edit[2]) { return 6 }
-    // One prepared edit can cover both the author's edit and the mask.
-    // A displaced edit (such as an invisible script delimiter) needs a reset.
-    let start = edit[0]
-    let old_end = edit[1]
-    let new_end = edit[2]
-    if plan_edit(before_prepared, after_prepared, mut edit) != 1 { return 0 }
-    if edit[0] <= start && old_end <= edit[1] && new_end <= edit[2] { 7 } else { 5 }
 }

@@ -1,8 +1,8 @@
 namespace engine
 
-// One read of a generation's facts, from measurement to the last rendered
-// row. The provider observes string sizes and renders the rows chosen here.
-// It is called once per page, never per field.
+// The plan for one read of a generation's facts, from measurement to the last
+// rendered row. The provider observes string sizes and renders the rows chosen
+// here. It is called once per page, never per field.
 
 // Row kinds, shared with the provider.
 priv const FACT_FILES: u32 = 1
@@ -18,8 +18,8 @@ priv const FACT_PAGE: u64 = 256
 // only its path as `name`. An import adds its specifier as `qualifier`, its
 // target path as `detail` and its one-based file as `slot`. Its own path is
 // charged from the file. A file says whether indexing admitted it.
-@repr(C) @derive(Copy)
-pub struct FactObservation {
+@derive(Copy)
+priv struct FactObservation {
     slot: u64
     name: u64
     qualifier: u64
@@ -48,13 +48,6 @@ priv enum FactCall {
     Check
     Measure { kind: u32, start: u64 }
     Emit(u32)
-}
-
-extern service FactHost {
-    @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn measure(callback: u64, context: u64, kind: u32, start: u64,
-                              mut rows: [FactObservation]) -> u32;
-    @indirect priv fn emit(callback: u64, context: u64, kind: u32, ordinals: [u64]) -> u32;
 }
 
 priv fn fact_pages(count: u64) -> u64 {
@@ -200,25 +193,4 @@ priv fn transfer_facts(shape: FactShape, anchors: [Anchor], pairs: [u64], slots:
         if !deliver_facts(FACT_IMPORTS, chosen, provider) { return false }
     }
     true
-}
-
-@export("td_read_facts")
-pub fn read_facts(files: u64, symbols: u64, relations: u64, references: u64, imports: u64,
-                  anchors: [Anchor], pairs: [u64], slots: [u64],
-                  context: u64, check: u64, measure: u64, emit: u64) -> bool {
-    if context == 0 || check == 0 || measure == 0 || emit == 0 { return false }
-    let shape = FactShape {
-        files: files, symbols: symbols, relations: relations, references: references, imports: imports
-    }
-    provide { std.Unsafe } {
-        provide { FactHost } {
-            transfer_facts(shape, anchors, pairs, slots, { call, mut rows, ordinals =>
-                match call {
-                    .Check => FactHost.check(check, context),
-                    .Measure { kind, start } => FactHost.measure(measure, context, kind, start, mut rows),
-                    .Emit(kind) => FactHost.emit(emit, context, kind, ordinals),
-                }
-            })
-        }
-    }
 }

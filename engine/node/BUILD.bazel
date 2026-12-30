@@ -7,9 +7,13 @@ cc_library(
         "node_api.c",
         "node_api_internal.h",
         "ranking.c",
+        "words.c",
+        "words.h",
+        "words_input.c",
+        "words_io.c",
     ],
     copts = select({
-        "@platforms//os:windows": ["/std:c11"],
+        "@platforms//os:windows": ["/std:c11", "/experimental:c11atomics"],
         "//conditions:default": [
             "-std=c11",
             "-Wall",

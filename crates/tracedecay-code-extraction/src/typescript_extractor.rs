@@ -3,10 +3,6 @@ use std::borrow::Cow;
 use crate::grammar_limits::{Component, component_script};
 use crate::incremental::ParseError;
 use crate::item_extraction::extract_items;
-use crate::parsed_extraction::{
-    ParsedExtractionArtifactV1, ParsedExtractionDisposition, ParsedExtractionResetReason,
-    ParsedExtractionScope,
-};
 use crate::{ExtractionArtifactV1, LanguageExtractor, ts_provider};
 use tree_sitter::Tree;
 
@@ -22,12 +18,13 @@ pub fn is_test_framework_call_signature(signature: &str) -> bool {
 pub struct TypeScriptExtractor;
 
 impl TypeScriptExtractor {
-    /// Parse with the same grammar policy as graph and retained extraction.
+    /// Parse with the same grammar policy as graph extraction.
     /// Grammar failures remain errors; callers must also inspect syntax errors
     /// on the returned tree when complete coverage is required. `path` may be
     /// a bare extension.
     pub fn parse_source(source: &str, path: &str) -> Result<Tree, String> {
-        let key = ts_provider::grammar_key("TypeScript", path);
+        let key =
+            ts_provider::grammar_key("TypeScript", path).map_err(|error| error.to_string())?;
         let label = match key.as_str() {
             "tsx" => "TSX",
             "typescript" => "TypeScript",
@@ -39,12 +36,12 @@ impl TypeScriptExtractor {
 }
 
 impl LanguageExtractor for TypeScriptExtractor {
-    fn extensions(&self) -> &[&str] {
-        &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"]
-    }
-
     fn language_name(&self) -> &'static str {
         "TypeScript"
+    }
+
+    fn parse_prepared(&self, path: &str, source: &str) -> Result<Tree, String> {
+        Self::parse_source(source, path)
     }
 
     fn extract_parsed_artifact_prepared(
@@ -53,83 +50,51 @@ impl LanguageExtractor for TypeScriptExtractor {
         source: &str,
         _parsed_source: &str,
         tree: &Tree,
-        scope: ParsedExtractionScope<'_>,
-    ) -> ParsedExtractionArtifactV1 {
-        // A binding or write outside the changed region can invalidate receiver proofs.
-        let mut result = extract_items(
-            file_path,
-            source,
-            tree,
-            ParsedExtractionScope::FullDocument,
-            47,
-        );
-        if matches!(scope, ParsedExtractionScope::ChangedRegions(_)) {
-            result.disposition = ParsedExtractionDisposition::Reset {
-                reason: ParsedExtractionResetReason::ModuleBindingsChanged,
-            };
-        }
-        result
+    ) -> ExtractionArtifactV1 {
+        extract_items(file_path, source, tree, 47)
     }
 
     fn extract_declarations(&self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
         let Ok(tree) = Self::parse_source(source, file_path) else {
             return self.extract_artifact(file_path, source);
         };
-        extract_items(
-            file_path,
-            source,
-            &tree,
-            ParsedExtractionScope::FullDocument,
-            48,
-        )
-        .artifact
+        extract_items(file_path, source, &tree, 48)
     }
 }
 
-macro_rules! component_extractor {
-    ($extractor:ident, $component:ident, $extension:literal) => {
-        /// Reads the TypeScript that a component embeds in its markup.
-        pub struct $extractor;
+pub use Component::{Astro as AstroExtractor, Svelte as SvelteExtractor};
 
-        impl LanguageExtractor for $extractor {
-            fn extensions(&self) -> &[&str] {
-                &[$extension]
-            }
-
-            fn language_name(&self) -> &'static str {
-                stringify!($component)
-            }
-
-            fn prepare_parse_source<'a>(
-                &self,
-                source: &'a str,
-            ) -> Result<Cow<'a, str>, ParseError> {
-                crate::observe::measure_language(|| component_script(Component::$component, source))
-            }
-
-            /// Only the script may supply text, so markup never reaches a row.
-            fn extract_parsed_artifact_prepared(
-                &self,
-                file_path: &str,
-                _source: &str,
-                parsed_source: &str,
-                tree: &Tree,
-                scope: ParsedExtractionScope<'_>,
-            ) -> ParsedExtractionArtifactV1 {
-                TypeScriptExtractor.extract_parsed_artifact_prepared(
-                    file_path,
-                    parsed_source,
-                    parsed_source,
-                    tree,
-                    scope,
-                )
-            }
+impl LanguageExtractor for Component {
+    fn language_name(&self) -> &str {
+        match self {
+            Self::Astro => "Astro",
+            Self::Svelte => "Svelte",
         }
-    };
-}
+    }
 
-component_extractor!(AstroExtractor, Astro, "astro");
-component_extractor!(SvelteExtractor, Svelte, "svelte");
+    fn prepare_parse_source<'a>(&self, source: &'a str) -> Result<Cow<'a, str>, ParseError> {
+        crate::observe::measure_language(|| component_script(*self, source))
+    }
+
+    fn parse_prepared(&self, path: &str, source: &str) -> Result<Tree, String> {
+        TypeScriptExtractor::parse_source(source, path)
+    }
+
+    fn extract_parsed_artifact_prepared(
+        &self,
+        file_path: &str,
+        _source: &str,
+        parsed_source: &str,
+        tree: &Tree,
+    ) -> ExtractionArtifactV1 {
+        TypeScriptExtractor.extract_parsed_artifact_prepared(
+            file_path,
+            parsed_source,
+            parsed_source,
+            tree,
+        )
+    }
+}
 
 #[cfg(test)]
 mod component_tests {

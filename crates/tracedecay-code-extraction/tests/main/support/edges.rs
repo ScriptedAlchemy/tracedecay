@@ -1,7 +1,5 @@
 // Shared edge assertions for the extractor test suite.
 //
-// Paths stay fully qualified so this file can be `include!`d next to
-// `docstrings.rs` without duplicate imports.
 
 /// Edges of `kind` as `(source name, target name)` pairs in emission order.
 pub fn edge_pairs(

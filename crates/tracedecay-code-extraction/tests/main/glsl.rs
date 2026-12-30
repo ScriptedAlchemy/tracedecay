@@ -204,24 +204,6 @@ fn test_glsl_extract_const_globals() {
 }
 
 #[test]
-fn test_glsl_function_docstrings() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fresnel = result
-        .nodes
-        .iter()
-        .find(|n| n.name == "fresnelSchlick")
-        .unwrap();
-    assert_eq!(
-        fresnel.docstring.as_deref(),
-        Some("Compute the Fresnel-Schlick approximation.")
-    );
-}
-
-#[test]
 fn test_glsl_function_signatures() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
     let result = GlslExtractor
@@ -331,32 +313,5 @@ fn test_glsl_call_sites() {
     assert!(
         call_names.contains(&"calculatePointLight"),
         "calls: {call_names:?}"
-    );
-}
-
-#[test]
-fn test_glsl_complexity_metrics() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.glsl").unwrap();
-    let result = GlslExtractor
-        .extract_artifact("sample.glsl", &source)
-        .result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    // `calculatePointLight` has one `if`, `main` one `for`; the rest are
-    // straight-line bodies.
-    let complexity: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .map(|n| (n.name.as_str(), n.branches, n.loops))
-        .collect();
-    assert_eq!(
-        complexity,
-        [
-            ("fresnelSchlick", 0, 0),
-            ("distributionGGX", 0, 0),
-            ("geometrySchlickGGX", 0, 0),
-            ("calculatePointLight", 1, 0),
-            ("main", 0, 1),
-        ]
     );
 }

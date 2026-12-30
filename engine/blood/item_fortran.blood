@@ -53,9 +53,8 @@ needs { SyntaxWalkTree, ItemOutput } {
            std.text.lower(cpp_text(source, child)) != "parameter" { continue }
         let name = item_name(source, cpp_field(decl, "left"))
         let signature = item_trim(cpp_text(source, node))
-        let doc = item_doc_lines(source, node, "comment", "", "!", false)
-        let flags = if doc.is_some() { IT_SIGNATURE | IT_DOC } else { IT_SIGNATURE }
-        return item_emit(s, node, IT_CONST, flags, name, signature, doc ?? "")
+        let flags = IT_SIGNATURE
+        return item_emit(s, node, IT_CONST, flags, name, signature, "")
     }
     true
 }
@@ -91,21 +90,19 @@ needs { SyntaxWalkTree, ItemOutput } {
                 else { item_child(statement, "name") }
     let name = item_name(source, ident)
     let signature = item_first_line(source, node)
-    let comments = item_doc_lines(source, node, "comment", "", "!", false)
-    let flags: u32 = if comments.is_some() { IT_DOC } else { 0 }
+    let flags: u32 = 0
     if !signature.is_empty() { flags |= IT_SIGNATURE }
-    let doc = comments ?? ""
     if kind == IT_INTERFACE {
-        return item_emit(s, node, kind, flags, name, signature, doc)
+        return item_emit(s, node, kind, flags, name, signature, "")
     }
     if !procedure { flags |= IT_SCOPE }
     if kind == IT_FUNCTION {
-        if !item_measured(s, source, node, kind, flags, name, signature, doc, node, 23) {
+        if !item_emit(s, node, kind, flags, name, signature, "") {
             return false
         }
         if procedure { return fortran_calls(s, source, node, IT_RAW) }
     } else {
-        if !item_emit(s, node, kind, flags, name, signature, doc) { return false }
+        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
         if kind == IT_STRUCT { return fortran_members(s, source, node, statement) }
     }
     if !fortran_children(s, source, node) { return false }

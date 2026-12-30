@@ -1,7 +1,7 @@
 # Vendored grammar provenance — tree-sitter-wgsl
 
 `src/parser.c`, `src/scanner.c`, and `src/tree_sitter/parser.h` are the
-generated WGSL grammar sources that `crates/tracedecay-code-extraction/build.rs`
+generated WGSL grammar sources that `engine/grammars/grammars.bzl`
 compiles under the `lang-wgsl` feature and that `src/ts_provider.rs` binds
 through `tree_sitter_language::LanguageFn`.
 
@@ -25,7 +25,7 @@ through `tree_sitter_language::LanguageFn`.
 
 All three files are byte-for-byte identical to the crate tarball and to the
 repository at the VCS commit, at the same relative paths. Nothing under `src/`
-is edited; TraceDecay's build glue lives in `build.rs` and `ts_provider.rs`.
+is edited. Bazel selects the parser and Blood resolves its grammar key.
 `src/tree_sitter/parser.h` is the tree-sitter runtime header the tree-sitter
 CLI writes into every generated grammar (tree-sitter/tree-sitter, MIT); it
 ships as part of the upstream package and is imported unchanged.

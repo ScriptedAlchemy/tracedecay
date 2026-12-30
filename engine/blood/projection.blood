@@ -1,10 +1,5 @@
 namespace engine
 
-extern service ProjectionMemory {
-    priv fn allocate(size: u64) -> Option<std.ffi.MutPtr<u32>> = "malloc";
-    priv fn release(address: std.ffi.MutPtr<u32>) = "free";
-}
-
 @repr(C) @derive(Copy)
 pub struct GraphView {
     near: u64
@@ -44,23 +39,4 @@ priv fn select_relations(view: GraphView, pairs: [u64], classes: [u8], anchors: 
         ids.push(i.to_u32())
     }
     move ids
-}
-
-priv fn project(view: [GraphView], pairs: [u64], classes: [u8], anchors: [Anchor],
-               context: u64, check: u64, mut result: [u64]) -> u32 needs { std.Unsafe, Graph, ProjectionMemory } {
-    if view.len() != 1 || result.len() != 4 { return 0 }
-    let ids = select_relations(view[0], pairs, classes, anchors, mut result[3..4],
-        { => Graph.check(check, context) }) catch {
-        ProjectionError.InvalidView => return 0,
-        ProjectionError.InvalidEndpoint => return 2,
-        ProjectionError.Interrupted => return 3,
-    }
-    result[0] = 0
-    result[1] = ids.len()
-    result[2] = if relations(view[0].kind) & 2 != 0 { 1 } else { 0 }
-    if ids.len() == 0 { return 1 }
-    let .Some(table) = ProjectionMemory.allocate(ids.len() * 4) else { return 4 }
-    for i in 0..ids.len() { table.write_at(i, ids[i]) }
-    result[0] = table.raw()
-    1
 }

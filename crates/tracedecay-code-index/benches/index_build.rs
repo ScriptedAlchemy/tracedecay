@@ -1,19 +1,15 @@
 use ignore::WalkBuilder;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeSet, error::Error, fmt::Debug, path::PathBuf, sync::Arc, time::Instant,
-};
+use std::{error::Error, fmt::Debug, path::PathBuf, sync::Arc, time::Instant};
 use tracedecay_code_index::{
-    chunks::content_digest,
+    intake::content_digest,
     production::{
         CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexProductionConfigV1,
-        CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
-        UninterruptibleCodeIndexControlV1,
+        CodeIndexProductionOwnerV1, UninterruptibleCodeIndexControlV1,
     },
 };
 use tracedecay_domain::{
-    ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId,
-    ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
+    ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId, ProjectId,
     RepositoryId, SnapshotFileDispositionV1, UtcMicros,
 };
 use tracedecay_process_resources::resident_memory::{
@@ -47,23 +43,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     let start = Instant::now();
     let child = owner.build(update, Some(&parent), control)?;
     let edit = start.elapsed();
+    let updated = &child.symbols().symbols;
     let shared = parent
-        .chunks()
-        .chunks()
+        .symbols()
+        .symbols
         .iter()
         .filter(|prior| {
-            child
-                .chunks()
-                .chunks()
-                .binary_search_by(|chunk| chunk.id.cmp(&prior.id))
-                .is_ok_and(|i| Arc::ptr_eq(prior, &child.chunks().chunks()[i]))
+            updated
+                .binary_search_by(|row| row.occurrence.cmp(&prior.occurrence))
+                .is_ok_and(|i| std::ptr::eq(&***prior, &*updated[i]))
         })
         .count();
     if sources.len() > 1 && shared == 0 {
-        return Err("no unchanged chunks shared".into());
+        return Err("no unchanged symbols shared".into());
     }
     println!(
-        "files={} cold_us={} edit_us={} parent_bytes={} child_bytes={} shared_chunks={}",
+        "files={} cold_us={} edit_us={} parent_bytes={} child_bytes={} shared_symbols={}",
         sources.len(),
         cold.as_micros(),
         edit.as_micros(),
@@ -166,32 +161,14 @@ fn request(sources: &[SourceFile]) -> Result<CodeIndexBuildRequestV1, Box<dyn Er
             omitted_sources: Vec::new(),
         },
         captured_files,
-        changed_files: BTreeSet::new(),
-        invalidations: BTreeSet::new(),
-        ignored_source_admissions: Vec::new(),
-        repository_parse_identity: CodeIndexRepositoryParseIdentityV1 {
-            include_submodules: false,
-            tree: None,
-            dirty: RepositoryDirtyStateV1::Dirty,
-        },
-        sealed_at: UtcMicros(2_000_000),
-        target_projection_key: ProjectionKeyV1 {
-            kind: ProjectionKindV1::Lexical,
-            schema_revision: "lexical.index-build.v1".to_owned(),
-            profile_digest: ManifestDigest::from_sha256_bytes(&Sha256::digest(
-                b"index-build-bench",
-            ))?,
-        },
     };
     Ok(request)
 }
 fn production_config() -> Result<CodeIndexProductionConfigV1, Box<dyn Error>> {
     Ok(CodeIndexProductionConfigV1 {
-        include_submodules: false,
         project_id: id::<ProjectId>("project.index-build")?,
         repository: id::<RepositoryId>("repository.index-build")?,
         chunker_revision: id::<ChunkerRevision>("chunker.index-build.v1")?,
-        max_snapshot_age_micros: None,
     })
 }
 

@@ -1,77 +1,43 @@
 namespace engine
 
-priv const SQL_ALTER: u32 = 1
-priv const SQL_CREATE: u32 = 2
-priv const SQL_DROP: u32 = 3
-priv const SQL_FUNCTION: u32 = 16
-priv const SQL_PROCEDURE: u32 = 32
-priv const SQL_TABLE: u32 = 48
-priv const SQL_VIEW: u32 = 64
-
-priv fn sql_error_issue(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree, ItemOutput } {
-    let text = source[cpp_start(node)..cpp_end(node)]
-    let start = token_next_at(text, 0)
-    let end = start
-    while end < text.len() && !token_ascii_space(text[end]) { end += 1 }
-    if word_matches(text, start, end, "exec", true) || word_matches(text, start, end, "execute", true) {
-        SC_UNSUPPORTED
-    } else { SC_PARSE }
-}
-
-priv fn sql_change(s: ItemSink, source: [u8], node: TSNode, tag: str, flags: u32, order: u32) -> bool
+priv fn sql_change(s: ItemSink, source: [u8], node: TSNode, tag: str, kind: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let reference = item_child(node, "object_reference")
     let qualified = if reference.id == 0 { "" }
         else { item_trim_bytes(source[cpp_start(reference)..cpp_end(reference)]) }
     let name = if qualified.is_empty() {
-        if !item_emit(s, node, IT_SCHEMA_ISSUE, SC_DYNAMIC, "", "", "") { return false }
         "<anonymous_${tag}>"
     } else {
-        if ItemOutput.send(s.emit, s.context, IT_SQL_CHANGE, flags, order, [node],
-                           qualified, "", "", "", []) != 1 { return false }
         let start = qualified.len()
         while start > 0 && qualified.byte(start - 1) != '.' { start -= 1 }
         qualified[start..qualified.len()].clone()
     }
-    let object_kind = flags & 0xf0
-    let routine = object_kind == SQL_FUNCTION || object_kind == SQL_PROCEDURE
-    let kind = if routine { IT_FUNCTION } else { IT_CLASS }
     let graph_flags = if cpp_start(node) == cpp_end(node) { 0u32 } else { IT_SIGNATURE }
     item_emit(s, node, kind, graph_flags, name, item_first_line(source, node), "")
 }
 
-priv fn item_sql(s: ItemSink, source: [u8], node: TSNode, mut order: u32) -> bool
+priv fn item_sql(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let root = node
     ItemOutput.reset(s.cursor, move root)
     loop {
         let current = SyntaxWalkTree.current_node(s.cursor)
         let tag = complexity_child_kind(current)
-        let flags = match tag {
-            "create_table" => SQL_CREATE | SQL_TABLE,
-            "alter_table" => SQL_ALTER | SQL_TABLE,
-            "drop_table" => SQL_DROP | SQL_TABLE,
-            "create_view" | "create_materialized_view" => SQL_CREATE | SQL_VIEW,
-            "alter_view" => SQL_ALTER | SQL_VIEW,
-            "drop_view" => SQL_DROP | SQL_VIEW,
-            "create_function" => SQL_CREATE | SQL_FUNCTION,
-            "drop_function" => SQL_DROP | SQL_FUNCTION,
-            "create_procedure" => SQL_CREATE | SQL_PROCEDURE,
-            "drop_procedure" => SQL_DROP | SQL_PROCEDURE,
-            _ => 0u32,
+        match tag {
+            "create_table" | "alter_table" | "drop_table" | "create_view" |
+            "create_materialized_view" | "alter_view" | "drop_view" => {
+                if !sql_change(s, source, current, tag, IT_CLASS) { return false }
+            },
+            "create_function" | "drop_function" | "create_procedure" | "drop_procedure" => {
+                if !sql_change(s, source, current, tag, IT_FUNCTION) { return false }
+            },
+            "ERROR" | "keyword_execute" => {},
+            _ => {
+                let ddl = tag.starts_with("create_") || tag.starts_with("alter_") || tag.starts_with("drop_")
+                if !(ddl && recovery_kind(cpp_parent(current), "statement")) &&
+                   SyntaxWalkTree.first_child(s.cursor) { continue }
+            },
         }
-        if flags != 0 {
-            if !sql_change(s, source, current, tag, flags, order) { return false }
-            if order < std.u32.MAX { order += 1 }
-        } else if tag == "ERROR" {
-            if !item_emit(s, current, IT_SCHEMA_ISSUE, sql_error_issue(source, current), "", "", "") {
-                return false
-            }
-        } else if tag == "keyword_execute" ||
-            ((tag.starts_with("create_") || tag.starts_with("alter_") || tag.starts_with("drop_")) &&
-             recovery_kind(cpp_parent(current), "statement")) {
-            if !item_emit(s, current, IT_SCHEMA_ISSUE, SC_UNSUPPORTED, "", "", "") { return false }
-        } else if SyntaxWalkTree.first_child(s.cursor) { continue }
         if current.id == node.id { return true }
         while !SyntaxWalkTree.next_sibling(s.cursor) {
             if !SyntaxWalkTree.parent(s.cursor) { return false }

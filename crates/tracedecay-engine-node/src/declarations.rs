@@ -27,7 +27,7 @@ pub(crate) struct Declaration {
 }
 
 #[repr(C)]
-struct FileEntry {
+pub(crate) struct FileEntry {
     rank: u32,
     admitted: u32,
 }
@@ -50,9 +50,6 @@ impl Anchor {
             start_byte: self.start.into(),
             end_byte: self.end.into(),
         }
-    }
-    pub(crate) fn renderable(&self) -> bool {
-        self.site_slot != 0
     }
 }
 
@@ -128,9 +125,8 @@ struct SealedSymbol {
 }
 
 #[repr(C)]
-struct SealedChunk {
+struct SealedSpan {
     file: Text,
-    symbol: Text,
     start: u64,
     end: u64,
 }
@@ -168,7 +164,7 @@ pub(crate) fn kind_bit(kind: RelationEdgeKindV1) -> u64 {
     }
 }
 
-fn authority_code(authority: EdgeAuthorityV1) -> u32 {
+pub(crate) fn authority_code(authority: EdgeAuthorityV1) -> u32 {
     match authority {
         EdgeAuthorityV1::SyntaxExact => 1,
         EdgeAuthorityV1::NameResolved => 2,
@@ -231,7 +227,7 @@ struct SealPlan {
     file_rows: RowStream,
     coverage_rows: RowStream,
     symbol_rows: RowStream,
-    chunk_rows: RowStream,
+    span_rows: RowStream,
     relation_rows: RowStream,
     reference_rows: RowStream,
     context: usize,
@@ -239,6 +235,15 @@ struct SealPlan {
     control: usize,
     check: usize,
     limited: bool,
+}
+
+/// Where each symbol was found, in symbol order.
+fn span_rows(sealed: &CodeIndexPublishedGenerationV1) -> impl Iterator<Item = SealedSpan> + '_ {
+    sealed.symbol_spans().map(|(file, span)| SealedSpan {
+        file: file.as_str().into(),
+        start: span.start_byte,
+        end: span.end_byte,
+    })
 }
 
 /// What a seal leaves outside Blood's tables.
@@ -395,19 +400,7 @@ impl Store {
             declaration: is_declaration_kind(&row.kind),
             marker: limited && is_test_marker(row),
         });
-        let mut chunks = sealed.chunks().chunks().iter().map(|chunk| {
-            let anchor = &chunk.anchor;
-            SealedChunk {
-                file: anchor.file_occurrence_id.as_str().into(),
-                symbol: anchor
-                    .symbol_occurrence_id
-                    .as_ref()
-                    .map(|id| id.as_str())
-                    .into(),
-                start: anchor.source_span.start_byte,
-                end: anchor.source_span.end_byte,
-            }
-        });
+        let mut spans = span_rows(sealed);
         let mut relations = sealed.edges().iter().map(|edge| SealedRelation {
             source: edge.from_occurrence.as_str().into(),
             target: edge.to_occurrence.as_str().into(),
@@ -437,7 +430,7 @@ impl Store {
             file_rows: RowStream::new(&mut files),
             coverage_rows: RowStream::new(&mut coverage),
             symbol_rows: RowStream::new(&mut symbol_rows),
-            chunk_rows: RowStream::new(&mut chunks),
+            span_rows: RowStream::new(&mut spans),
             relation_rows: RowStream::new(&mut relations),
             reference_rows: RowStream::new(&mut references),
             context: ptr::from_mut(&mut census) as usize,
@@ -498,23 +491,15 @@ impl Store {
             + self.tables.edges
     }
 
-    fn entries(&self) -> &[FileEntry] {
+    pub(crate) fn entries(&self) -> &[FileEntry] {
         // SAFETY: a sealed layout starts with one initialized entry per file.
         unsafe { slice::from_raw_parts(self.tables.layout as *const FileEntry, self.tables.files) }
-    }
-
-    pub(crate) fn rank(&self, file: usize) -> u32 {
-        self.entries()[file].rank
     }
 
     pub(crate) fn admitted(&self, file: usize) -> bool {
         self.entries()
             .get(file)
             .is_some_and(|entry| entry.admitted == 1)
-    }
-
-    pub(crate) fn available(&self, window: &QueryWindow<'_>) -> bool {
-        window.file == u32::MAX || self.admitted(window.file as usize)
     }
 
     pub(crate) fn declarations(&self) -> &[Declaration] {
@@ -597,65 +582,5 @@ impl<'a> QueryWindow<'a> {
             restricted,
             borrow: PhantomData,
         }
-    }
-}
-
-unsafe extern "C" {
-    fn td_groups(ids: *mut u32, len: usize, context: usize, visit: usize) -> bool;
-}
-
-pub(crate) enum GroupAction {
-    Admit,
-    Callers,
-    Imports,
-}
-
-pub(crate) fn groups(
-    ids: &mut [u32],
-    mut visit: impl FnMut(GroupAction, usize) -> Result<bool>,
-) -> Result<()> {
-    struct Context<'a> {
-        visit: &'a mut dyn FnMut(GroupAction, usize) -> Result<bool>,
-        error: Option<napi::Error>,
-    }
-    unsafe extern "C" fn dispatch(context: usize, phase: u32, id: u32) -> u32 {
-        // SAFETY: the group driver calls synchronously with its borrowed context.
-        let ctx = unsafe { &mut *(context as *mut Context<'_>) };
-        let action = match phase {
-            1 => GroupAction::Admit,
-            2 => GroupAction::Callers,
-            3 => GroupAction::Imports,
-            _ => return 0,
-        };
-        match catch_unwind(AssertUnwindSafe(|| (ctx.visit)(action, id as usize)))
-            .unwrap_or_else(|_| Err(native_error("group provider panicked")))
-        {
-            Ok(true) => 1,
-            Ok(false) => 2,
-            Err(error) => {
-                ctx.error = Some(error);
-                0
-            }
-        }
-    }
-    let mut ctx = Context {
-        visit: &mut visit,
-        error: None,
-    };
-    // SAFETY: only Blood mutates the candidate slice during dispatch.
-    let ok = blood::checked(unsafe {
-        td_groups(
-            ids.as_mut_ptr(),
-            ids.len(),
-            std::ptr::from_mut(&mut ctx) as usize,
-            dispatch as *const () as usize,
-        )
-    })?;
-    if ok {
-        Ok(())
-    } else {
-        Err(ctx
-            .error
-            .unwrap_or_else(|| native_error("invalid group selection")))
     }
 }

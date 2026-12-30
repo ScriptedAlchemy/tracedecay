@@ -2,13 +2,8 @@ use std::path::Path;
 
 use tree_sitter::{Parser, Tree};
 
-use crate::{
-    CppExtractor, LanguageExtractor, LanguageRegistry, RustExtractor,
-    incremental::ParseChangedRange,
-    parsed_extraction::{ParsedExtractionDisposition, ParsedExtractionScope},
-    ts_provider,
-};
-use tracedecay_domain::{ComplexityAnalysisV1, NodeKind, Visibility, generate_node_id};
+use crate::{CppExtractor, LanguageExtractor, LanguageRegistry, RustExtractor, ts_provider};
+use tracedecay_domain::{NodeKind, Visibility, generate_node_id};
 
 /// Sources on which a raw newline count and `str::lines` disagree: empty,
 /// terminated, unterminated, blank-only, repeated trailing blank lines,
@@ -44,14 +39,7 @@ fn file_end_line(
     tree: &Tree,
 ) -> u32 {
     let result = extractor
-        .extract_parsed_artifact_prepared(
-            name,
-            source,
-            parsed_source,
-            tree,
-            ParsedExtractionScope::ChangedRegions(&[]),
-        )
-        .artifact
+        .extract_parsed_artifact_prepared(name, source, parsed_source, tree)
         .result;
     let file = result
         .nodes
@@ -73,14 +61,9 @@ fn parse(grammar_key: &str, source: &str) -> Tree {
 fn stale_tree_cannot_publish_partial_calls() {
     let source = "void a() { keep(); } void b() { discard(); ";
     let tree = parse("cpp", &format!("{source}missing(); }}"));
-    let extracted = CppExtractor.extract_parsed_artifact_prepared(
-        "calls.cpp",
-        source,
-        source,
-        &tree,
-        ParsedExtractionScope::FullDocument,
-    );
-    let result = extracted.artifact.result;
+    let extracted =
+        CppExtractor.extract_parsed_artifact_prepared("calls.cpp", source, source, &tree);
+    let result = extracted.result;
     assert_eq!(result.errors.len(), 1);
     assert!(result.nodes.is_empty());
     assert!(result.unresolved_refs.is_empty());
@@ -88,7 +71,7 @@ fn stale_tree_cannot_publish_partial_calls() {
 }
 
 #[test]
-fn file_node_preserves_identity_span_timestamp_and_defaults() {
+fn file_node_preserves_identity_span_and_defaults() {
     let source = "fn first() {}\r\nfn second() {}\r\n";
     let result = RustExtractor.extract_artifact("root.rs", source).result;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -107,71 +90,32 @@ fn file_node_preserves_identity_span_timestamp_and_defaults() {
     assert_eq!(node.attrs_start_line, 0);
     assert_eq!((node.end_line, node.end_column), (1, 0));
     assert_eq!(node.visibility, Visibility::Pub);
-    assert!(node.updated_at > 0);
-    assert!(result.nodes.iter().all(|n| n.updated_at == node.updated_at));
-    assert_eq!(
-        (node.branches, node.loops, node.returns, node.max_nesting),
-        (0, 0, 0, 0)
-    );
-    assert_eq!(
-        (node.unsafe_blocks, node.unchecked_calls, node.assertions),
-        (0, 0, 0)
-    );
     assert_eq!(node.parent_id, None);
-    assert_eq!(node.complexity_analysis, ComplexityAnalysisV1::Complete);
 }
 
 #[test]
-fn document_walk_preserves_file_ownership_and_selected_spans() {
+fn document_walk_preserves_file_ownership_and_containment() {
     let source = "void first() {}\n\nvoid second() {}\n";
     let tree = parse("cpp", source);
-    let root = tree.root_node();
-    let first = root.named_child(0).unwrap();
-    let second = root.named_child(1).unwrap();
-    let region = ParseChangedRange {
-        start_byte: second.start_byte() + 1,
-        end_byte: second.end_byte() - 1,
-        start_position: second.start_position().into(),
-        end_position: second.end_position().into(),
-    };
-    let ranges = [region];
-    for (scope, disposition, expected, bytes) in [
-        (
-            ParsedExtractionScope::FullDocument,
-            ParsedExtractionDisposition::FullDocument,
-            &["first", "second"][..],
-            first.byte_range().len() + second.byte_range().len(),
-        ),
-        (
-            ParsedExtractionScope::ChangedRegions(&ranges),
-            ParsedExtractionDisposition::ChangedRegions,
-            &["second"][..],
-            second.byte_range().len(),
-        ),
-    ] {
-        let parsed =
-            CppExtractor.extract_parsed_artifact_prepared("root.cpp", source, source, &tree, scope);
-        assert_eq!(parsed.disposition, disposition);
-        assert_eq!(parsed.metrics.visited_top_level_nodes, expected.len());
-        assert_eq!(parsed.metrics.visited_bytes, bytes);
-        let result = parsed.artifact.result;
-        assert!(result.errors.is_empty());
-        let file = &result.nodes[0];
-        assert_eq!(file.kind, NodeKind::File);
-        assert_eq!(file.parent_id, None);
-        assert_eq!(
-            result.nodes[1..]
-                .iter()
-                .map(|node| node.name.as_str())
-                .collect::<Vec<_>>(),
-            expected
-        );
-        for node in &result.nodes[1..] {
-            assert_eq!(node.qualified_name, format!("root.cpp::{}", node.name));
-            assert!(result.edges.iter().any(|edge| edge.source == file.id
-                && edge.target == node.id
-                && edge.kind == tracedecay_domain::EdgeKind::Contains));
-        }
+    let expected = ["first", "second"];
+    let parsed = CppExtractor.extract_parsed_artifact_prepared("root.cpp", source, source, &tree);
+    let result = parsed.result;
+    assert!(result.errors.is_empty());
+    let file = &result.nodes[0];
+    assert_eq!(file.kind, NodeKind::File);
+    assert_eq!(file.parent_id, None);
+    assert_eq!(
+        result.nodes[1..]
+            .iter()
+            .map(|node| node.name.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for node in &result.nodes[1..] {
+        assert_eq!(node.qualified_name, format!("root.cpp::{}", node.name));
+        assert!(result.edges.iter().any(|edge| edge.source == file.id
+            && edge.target == node.id
+            && edge.kind == tracedecay_domain::EdgeKind::Contains));
     }
 }
 
@@ -179,20 +123,8 @@ fn document_walk_preserves_file_ownership_and_selected_spans() {
 fn blank_document_has_only_the_file_root() {
     let source = "\n";
     let tree = parse("cpp", source);
-    let parsed = CppExtractor.extract_parsed_artifact_prepared(
-        "root.cpp",
-        source,
-        source,
-        &tree,
-        ParsedExtractionScope::FullDocument,
-    );
-    assert_eq!(
-        parsed.disposition,
-        ParsedExtractionDisposition::FullDocument
-    );
-    assert_eq!(parsed.metrics.visited_top_level_nodes, 0);
-    assert_eq!(parsed.metrics.visited_bytes, 0);
-    let result = parsed.artifact.result;
+    let parsed = CppExtractor.extract_parsed_artifact_prepared("root.cpp", source, source, &tree);
+    let result = parsed.result;
     assert!(result.errors.is_empty());
     assert_eq!(result.nodes.len(), 1);
     assert_eq!(result.nodes[0].kind, NodeKind::File);
@@ -232,7 +164,7 @@ fn file_end_line_matches_the_lines_convention_for_every_line_ending_shape() {
         let Some(extractor) = registry.extractor_for_file(name) else {
             continue;
         };
-        let key = extractor.retained_grammar_key(name);
+        let key = extractor.grammar_key(name).unwrap();
         if ts_provider::try_language(&key).is_err() {
             continue;
         }
@@ -273,7 +205,7 @@ fn file_end_line_matches_the_lines_convention_for_every_checked_in_fixture() {
             let Some(extractor) = registry.extractor_for_file(name) else {
                 continue;
             };
-            let key = extractor.retained_grammar_key(name);
+            let key = extractor.grammar_key(name).unwrap();
             if ts_provider::try_language(&key).is_err() {
                 continue;
             }

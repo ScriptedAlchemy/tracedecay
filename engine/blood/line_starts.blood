@@ -1,0 +1,31 @@
+namespace engine
+
+priv fn line_start_count(source: [u8]) -> u64 {
+    let count = 1u64
+    for byte in source {
+        if byte == 10u8 { count += 1 }
+    }
+    count
+}
+
+@export("td_line_start_count")
+pub fn export_line_start_count(source: [u8], mut output: [u64]) -> u32 {
+    if output.len() != 1 { return 0 }
+    output[0] = line_start_count(source)
+    1
+}
+
+@export("td_line_starts")
+pub fn export_line_starts(source: [u8], mut output: [u64]) -> u32 {
+    if output.len() == 0 { return 0 }
+    output[0] = 0
+    let at = 1u64
+    for i in 0..source.len() {
+        if source[i] == '\n' {
+            if at == output.len() { return 0 }
+            output[at] = i + 1
+            at += 1
+        }
+    }
+    if at == output.len() { 1 } else { 0 }
+}

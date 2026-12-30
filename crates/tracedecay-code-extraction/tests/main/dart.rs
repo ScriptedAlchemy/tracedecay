@@ -170,27 +170,6 @@ fn test_dart_typedef_extraction() {
 }
 
 #[test]
-fn test_dart_doc_comment_extraction() {
-    let result = extract("/// A greeting function.\nvoid greet() {}");
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    assert_eq!(fns.len(), 1);
-    assert!(
-        fns[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("greeting function"),
-        "docstring was: {:?}",
-        fns[0].docstring
-    );
-}
-
-#[test]
 fn test_dart_visibility_private() {
     let result = extract("void _privateFunc() {}");
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);

@@ -2,10 +2,6 @@ use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_code_extraction::PascalExtractor;
 use tracedecay_domain::*;
 
-// Inlined rather than `mod`: `include!` splices the shared docstring helpers
-// into this module's own namespace, so the tests below call them unqualified
-// without each extractor module re-declaring the support module.
-include!("support/docstrings.rs");
 include!("support/edges.rs");
 fn extract(source: &str) -> ExtractionResult {
     let extractor = PascalExtractor;
@@ -605,63 +601,7 @@ end."#,
 }
 
 // ----------------------------
-// Comment extraction (docstrings)
 // ----------------------------
-
-/// Every comment style Pascal must lift into a function docstring. The table is
-/// a fixed-size array, so it can never iterate empty.
-#[test]
-fn test_pascal_comment_style_docstrings() {
-    let cases: [(&str, &str, &[&str]); 3] = [
-        (
-            "brace comment",
-            r#"program Test;
-
-{ This is a brace comment }
-function Add(a, b: Integer): Integer;
-begin
-  Result := a + b;
-end;
-
-begin
-end."#,
-            &["brace comment"],
-        ),
-        (
-            "old-style comment",
-            r#"program Test;
-
-(* This is an old-style comment *)
-function Add(a, b: Integer): Integer;
-begin
-  Result := a + b;
-end;
-
-begin
-end."#,
-            &["old-style comment"],
-        ),
-        (
-            "line comment",
-            r#"program Test;
-
-// This is a line comment
-function Add(a, b: Integer): Integer;
-begin
-  Result := a + b;
-end;
-
-begin
-end."#,
-            &["line comment"],
-        ),
-    ];
-
-    for (style, source, expected) in cases {
-        let result = extract(source);
-        assert_node_docstring(style, &result, NodeKind::Function, Some("Add"), expected);
-    }
-}
 
 // ----------------------------
 // Call site tracking

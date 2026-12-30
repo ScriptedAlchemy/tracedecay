@@ -1,27 +1,5 @@
 namespace engine
 
-priv fn perl_doc(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    let blocks = Vec.new<TSNode>()
-    let prev = item_prev_named(node)
-    while recovery_kind(prev, "comments") {
-        blocks.push(prev)
-        prev = item_prev_named(prev)
-    }
-    let doc = ""
-    for i in 0..blocks.len() {
-        let block = blocks[blocks.len() - 1 - i]
-        for line in cpp_text(source, block).lines() {
-            let start: u64 = 0
-            while start < line.len() && line.byte(start) == '#' { start += 1 }
-            let text = item_trim(line[start..line.len()])
-            if text.is_empty() { continue }
-            if !doc.is_empty() { doc.push("\n") }
-            doc.push(text)
-        }
-    }
-    doc
-}
-
 priv fn perl_package_end(node: TSNode) -> u32 needs { SyntaxWalkTree } {
     let last = node
     loop {
@@ -51,7 +29,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         if byte != '_' && !std.text.is_ascii_upper(byte) { return true }
     }
     item_emit(s, node, IT_CONST, IT_SIGNATURE, name[start..name.len()].clone(),
-              item_trim(cpp_text(source, node)), perl_doc(source, node))
+              item_trim(cpp_text(source, node)), "")
 }
 
 priv fn perl_builtin(name: str) -> bool {
@@ -110,12 +88,12 @@ needs { SyntaxWalkTree, ItemOutput } {
         let name = item_name(source, item_find_child(s, node, ["package_name"]))
         member = name != "main"
         return !member || item_end_line(s, node, IT_MODULE, flags | IT_SCOPE, name, signature,
-                                        perl_doc(source, node), perl_package_end(node))
+                                        "", perl_package_end(node))
     }
 
     let kind = if member { IT_METHOD } else { IT_FUNCTION }
     let name = item_name(source, cpp_field(node, "name"))
-    if !item_measured(s, source, node, kind, flags, name, signature, perl_doc(source, node), node, 21) {
+    if !item_emit(s, node, kind, flags, name, signature, "") {
         return false
     }
     item_walk(s, cpp_field(node, "body"), ["function_definition"], { site, site_kind =>

@@ -1,0 +1,126 @@
+namespace engine
+
+test "a denied planning reservation prevents even the first identity read" {
+    provide { std.Unsafe } {
+        let requested = 0u64
+        let reads = 0u64
+        let plan = prepare_plan(1, 1, { bytes =>
+            requested = bytes
+            false
+        }, { => true }, { _parent, _first, mut _batch =>
+            reads += 1
+            false
+        })
+        assert plan.is_none() && reads == 0
+        assert requested == 72 + 16 + 32
+    }
+}
+
+test "matching checkpoints each batch and releases its temporary storage" {
+    provide { std.Unsafe } {
+        let text = c"a"
+        let key = ReportText { address: text.as_ptr(), length: 1 }
+        let file = BuildIdentity { path: key, occurrence: key, content: key, language: key, present: true }
+        for cancel in [true, false] {
+            let charges = Vec.new<u64>()
+            let checks = 0u64
+            let reads = 0u64
+            let result = prepare_plan(129, 1, { bytes =>
+                charges.push(bytes)
+                true
+            }, { =>
+                checks += 1
+                !cancel || checks < 3
+            }, { parent, first, mut batch =>
+                assert parent == (reads == 0)
+                assert first == if parent { 0 } else { reads - 1 }
+                for i in 0..batch.len() {
+                    batch[i] = file
+                    batch[i].present = parent || first + i == 0 || first + i == 128
+                }
+                reads += batch.len()
+                true
+            })
+            assert checks == 3 && charges.len() == 2
+            assert charges[0] == 72 + 128 * 16 + 129 * 32
+            if cancel {
+                assert result.is_none() && reads == 129 && charges[1] == 0
+            } else {
+                let .Some(plan) = result else { assert false; return }
+                assert reads == 130 && charges[1] == 129 * 32
+                assert plan.rows.len() == 2 && plan.occurrences.len() == 2
+                assert plan.rows[0].source == 0 && plan.rows[0].parent == 1
+                assert plan.rows[1].source == 128 && plan.rows[1].parent == 1
+            }
+        }
+    }
+}
+
+test "a reused occurrence still needs the same path, content and language" {
+    provide { std.Unsafe } {
+        let a = c"a"
+        let b = c"b"
+        let first = ReportText { address: a.as_ptr(), length: 1 }
+        let second = ReportText { address: b.as_ptr(), length: 1 }
+        let left = BuildIdentity { path: second, occurrence: first, content: first, language: first, present: true }
+        let right = BuildIdentity { path: first, occurrence: second, content: first, language: first, present: true }
+        let parents = [left, right]
+        let rows = plan_sources([match_source(right, parents), match_source(left, parents)])
+        assert rows.len() == 2 && rows[0].parent == 2 && rows[1].parent == 1
+        let earlier = right
+        earlier.occurrence = first
+        let miss = plan_sources([match_source(earlier, [right])])
+        assert miss.len() == 1 && miss[0].parent == 0
+        for field in 0..4 {
+            let changed = right
+            match field {
+                0 => { changed.path = second },
+                1 => { changed.occurrence = first },
+                2 => { changed.content = second },
+                _ => { changed.language = second },
+            }
+            let fresh = plan_sources([match_source(changed, parents)])
+            assert fresh.len() == 1 && fresh[0].parent == 0
+        }
+    }
+}
+
+test "a refused mixed window drops only the successfully shared slots" {
+    let rows = [
+        BuildRow { source: 0, parent: 2 },
+        BuildRow { source: 2, parent: 0 },
+        BuildRow { source: 3, parent: 1 },
+    ]
+    for stop in 0..3 {
+        let dropped = Vec.new<u64>()
+        let batches = 0u64
+        let ready = extract_window(rows, 64, { parent, slot =>
+            assert (parent == 1 && slot == 64) || (parent == 0 && slot == 80)
+            parent == 1 || stop != 0
+        }, { jobs =>
+            batches += 1
+            assert jobs.len() == 1 && jobs[0].source == 2 && jobs[0].offset == 1
+            stop == 2
+        }, { slot => dropped.push(slot) })
+        assert ready == (stop == 2)
+        assert batches == if stop == 0 { 0 } else { 1 }
+        if stop == 0 { assert dropped.len() == 1 && dropped[0] == 64 }
+        if stop == 1 { assert dropped.len() == 2 && dropped[0] == 64 && dropped[1] == 80 }
+        if stop == 2 { assert dropped.is_empty() }
+    }
+}
+
+test "index scratch is returned whether or not the index succeeds" {
+    for symbols in [1u64, 4] {
+        for ready in [false, true] {
+            let ledger = BuildLedger { files: 64, count: 3, retained: 100, symbols: symbols }
+            let charges = Vec.new<u64>()
+            let work = if symbols == 1 { 100u64 } else { 132u64 }
+            assert index_symbols(ledger, { bytes =>
+                charges.push(bytes)
+                true
+            }, { lent => lent.retained == work && ready }) == ready
+            assert charges.len() == 2 && charges[0] == work && charges[1] == 100
+        }
+    }
+}

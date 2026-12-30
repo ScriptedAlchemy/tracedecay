@@ -122,7 +122,7 @@ impl Provider<'_> {
                         ResidentMemoryKeyV1 {
                             project_id: self.scope.project.clone(),
                             worktree_id: self.scope.worktree.clone(),
-                            generation_id: value.sealed.manifest().generation_id.clone(),
+                            generation_id: value.sealed.generation_id().clone(),
                             component: ResidentMemoryComponentIdV1::new("node-index-generation")
                                 .map_err(native_error)?,
                         },

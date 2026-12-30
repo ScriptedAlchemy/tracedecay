@@ -1,0 +1,98 @@
+namespace engine
+
+// Reads one value the way the converter does. False when a cell is missing,
+// out of range or of no known kind.
+priv fn cell_sound(tape: Tape, cells: [u64], mut at: u64) -> bool {
+    if at >= cells.len() { return false }
+    let cell = cells[at]
+    at += 1
+    let body = cell >> 3
+    match cell & 7 {
+        0 => cell == CELL_ABSENT,
+        1 => {
+            if body >= SHAPE_COUNT { return false }
+            for _ in 0..shape_keys(body).len() {
+                if !cell_sound(tape, cells, mut at) { return false }
+            }
+            true
+        },
+        2 => body < tape.lists.len() && list_sound(tape, tape.lists[body]),
+        3 => (body >> TEXT_BITS) + (body & ((1u64 << TEXT_BITS) - 1)) <= tape.text.len(),
+        4 => body <= std.u32.MAX.to_u64(),
+        5 => body < 2,
+        _ => false,
+    }
+}
+
+priv fn list_sound(tape: Tape, list: TapeList) -> bool {
+    let at = 0u64
+    for _ in 0..list.count {
+        if !cell_sound(tape, list.cells, mut at) { return false }
+    }
+    at == list.cells.len()
+}
+
+priv fn tape_sound(tape: Tape) -> bool {
+    let at = 0u64
+    cell_sound(tape, tape.root, mut at) && at == tape.root.len()
+}
+
+test "every shape fits one record and names its properties once" {
+    for shape in 0..SHAPE_COUNT {
+        let keys = shape_keys(shape)
+        assert keys.len() > 0 && keys.len() <= WIDEST_SHAPE
+        let seen = Set.new<str>()
+        for key in keys { assert seen.insert(key.clone()) }
+    }
+    assert shape_keys(SHAPE_COUNT).len() == 0
+}
+
+test "every vacant answer is one whole value" {
+    provide { std.Unsafe } {
+        for what in 1..5u32 {
+            let tape = vacant_tape(what)
+            assert tape_sound(tape)
+            let record = tape.root[0] & 7 == CELL_RECORD
+            assert record == (what != 4)
+        }
+    }
+}
+
+test "cells keep the bounds of numbers and texts" {
+    provide { std.Unsafe } {
+        let tape = new_tape()
+        let row = new_list()
+        let word = word_cell(mut tape, "path")
+        let empty = text_cell(mut tape, absent_text())
+        let copied = text_cell(mut tape, literal(c"reason", 6))
+        put_record(mut row, SHAPE_NOT_READ, [word, copied])
+        put_record(mut row, SHAPE_NOT_READ, [word, empty])
+        put_cell(mut row, number_cell(std.u32.MAX))
+        put_cell(mut row, flag_cell(true))
+        let cell = list_cell(mut tape, move row)
+        tape.root.push(cell)
+        assert tape_sound(tape) && tape.text.view_of() == b"pathreason"
+        assert number_cell(std.u32.MAX) >> 3 == std.u32.MAX.to_u64()
+        assert optional_text(mut tape, absent_text()) == CELL_ABSENT && empty != CELL_ABSENT
+        // A record that lost a property is not a value.
+        let _dropped = tape.lists[0].cells.pop()?
+        assert !tape_sound(tape)
+    }
+}
+
+test "every relation kind and authority has its own spelling" {
+    let tape = new_tape()
+    let words = relation_words(mut tape)
+    let seen = Set.new<u64>()
+    for bit in 0..9u64 { assert seen.insert(kind_cell(words, 1u64 << bit)) }
+    for authority in 1..7u32 { assert seen.insert(authority_cell(words, authority)) }
+    assert kind_cell(words, 3) == CELL_ABSENT
+    assert kind_name(RELATION_TYPE_OF) == "type_of" && authority_word(2) == "name_resolved"
+}
+
+test "an answer is released once" {
+    let handle = publish_tape(new_tape())
+    assert handle != 0
+    assert std.hot.try_box_drop<Tape>(handle)
+    assert !std.hot.try_box_drop<Tape>(handle)
+}

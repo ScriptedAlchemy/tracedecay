@@ -30,10 +30,7 @@ priv fn rs_join(prefix: str, name: str) -> str {
 
 priv fn rs_declare(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32,
                    name: str, signature: str, doc: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
-    if kind == IT_FUNCTION || kind == IT_METHOD {
-        return item_measured(s, source, node, kind, flags | IT_RS_ATTRS, name, signature, doc, node, 1)
-    }
-    ItemOutput.send(s.emit, s.context, kind, flags | IT_RS_ATTRS, rs_attrs(node), [node],
+    ItemOutput.send(kind, flags | IT_RS_ATTRS, rs_attrs(node), [node],
                     name, signature, doc, "", []) == 1
 }
 
@@ -41,7 +38,7 @@ priv fn rs_ref(s: ItemSink, site: TSNode, kind: u32, name: str, count: Option<u3
 needs { SyntaxWalkTree, ItemOutput } {
     let flags = if shape == 1 { IT_BLOCK_GLOB } else if shape == 2 { IT_MODULE_GLOB } else { 0u32 }
     if count is .Some(n) {
-        return kind == IT_CALL && ItemOutput.send(s.emit, s.context, IT_COUNTED_CALL, flags, n,
+        return kind == IT_CALL && ItemOutput.send(IT_COUNTED_CALL, flags, n,
                                                  [site], name, "", "", "", []) == 1
     }
     item_emit(s, site, kind, flags | IT_RAW, name, "", "")
@@ -62,12 +59,12 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv fn rs_annotation(s: ItemSink, source: [u8], node: TSNode, name: str, signature: str) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if cpp_end(node) > source.len() { return false }
-    ItemOutput.send(s.emit, s.context, IT_RS_ANNOTATION, IT_RS_ATTRS, rs_attrs(node), [node],
+    ItemOutput.send(IT_RS_ANNOTATION, IT_RS_ATTRS, rs_attrs(node), [node],
                     name, signature, "", "", []) == 1
 }
 
 priv fn rs_arity(s: ItemSink, node: TSNode, count: u32) -> bool needs { ItemOutput } {
-    ItemOutput.send(s.emit, s.context, IT_ARITY, 0, count, [node], "", "", "", "", []) == 1
+    ItemOutput.send(IT_ARITY, 0, count, [node], "", "", "", "", []) == 1
 }
 
 priv fn rs_incomplete_call(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
@@ -111,6 +108,7 @@ priv fn rs_body(s: ItemSink, body: TSNode) -> RsBody needs { SyntaxWalkTree, Ite
             if rs_item_list(s, result[0]) { return .Items(result[0]) }
             ItemOutput.reset(s.cursor, move body)
             if !item_emit(s, result[0], IT_RS_DISCARD, 0, "", "", "") { return .Failed }
+            if ItemOutput.discard(s.parse, s.context, result[0]) != 1 { return .Failed }
             .Tokens
         },
         2 => .Tokens,

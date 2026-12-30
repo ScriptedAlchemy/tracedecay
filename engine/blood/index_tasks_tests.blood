@@ -53,7 +53,17 @@ test "competing lanes run every unit exactly once" {
 test "a refused stack or an empty fan-out never reaches the host" {
     assert run_index_root(0, 0, 0) == ROOT_NOT_STARTED
     assert run_index_root(0, 1, 16777216) == ROOT_NOT_STARTED
-    assert run_index_units(1, 1, 0, 0, 1) == 0
-    assert run_index_units(0, 1, 0, 0, 0) == 0
-    assert run_index_units(1, 0, 0, 0, 0) == 0
+    let failed = [0u64]
+    assert run_index_units(1, 1, 0, 0, 1, 0, mut failed) == 0
+    assert run_index_units(0, 1, 0, 0, 0, 0, mut failed) == 0
+    assert run_index_units(1, 0, 0, 0, 0, 0, mut failed) == 0
+}
+
+test "a panic wins over admission refusal and the first panicked input wins" {
+    let first = IndexFailure { index: 100, status: 1 }
+    record_index_failure(mut first, 1, 14)
+    record_index_failure(mut first, 9, 3)
+    record_index_failure(mut first, 4, 3)
+    record_index_failure(mut first, 0, 12)
+    assert first.index == 4 && first.status == 3
 }

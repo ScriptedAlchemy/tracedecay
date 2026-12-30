@@ -6,8 +6,7 @@ test "snapshot selection keeps registry order across duplicate and missing langu
         let a = ReportText { address: bytes.as_ptr(), length: 1 }
         let b = ReportText { address: bytes.as_ptr() + 1, length: 1 }
         let c = ReportText { address: bytes.as_ptr() + 2, length: 1 }
-        let rows = [RevisionPin { language: a, grammar: a, extractor: a },
-                    RevisionPin { language: c, grammar: c, extractor: c }]
+        let rows = [a, c]
         let selected = [0u8; 2]
         assert generation_languages(rows, [c, c], mut selected) == 1
         assert selected[0] == 0 && selected[1] == 1
@@ -15,40 +14,6 @@ test "snapshot selection keeps registry order across duplicate and missing langu
         assert selected[0] == 1 && selected[1] == 1
         assert generation_languages(rows, [a, b], mut selected) == 2
     }
-}
-
-test "inferred and declared causes merge once in language and trigger order" {
-    provide { std.Unsafe } {
-        let bytes = c"abc"
-        let a = ReportText { address: bytes.as_ptr(), length: 1 }
-        let b = ReportText { address: bytes.as_ptr() + 1, length: 1 }
-        let c = ReportText { address: bytes.as_ptr() + 2, length: 1 }
-        let rows = [RevisionPin { language: a, grammar: a, extractor: a },
-                    RevisionPin { language: c, grammar: c, extractor: c }]
-        let prior = [RevisionPin { language: c, grammar: a, extractor: a }]
-        let causes = [RevisionCause { kind: 0, ordinal: 0 }; 8]
-        let used = [0u64]
-        assert plan_revisions(rows, prior, [a, c], [b], true, true, true, mut causes, mut used) == 1
-        assert used[0] == 5
-        assert causes[0].kind == 1 && causes[0].ordinal == 2
-        assert causes[1].kind == 1 && causes[1].ordinal == 1
-        assert causes[2].kind == 2 && causes[2].ordinal == 2
-        assert causes[3].kind == 2 && causes[3].ordinal == 1
-        assert causes[4].kind == 3
-        assert plan_revisions(rows, rows, [], [], true, false, false, mut causes, mut used) == 2
-        assert used[0] == 0
-        assert plan_revisions(rows, rows, [], [], true, false, true, mut causes, mut used) == 3
-        assert plan_revisions(rows, [], [], [], false, false, true, mut causes, mut used) == 1
-    }
-}
-
-test "only an exact owner and scope may advance a published chain" {
-    assert generation_parent(true, true, true, true, true) == 1
-    assert generation_parent(false, true, true, true, true) == 2
-    assert generation_parent(true, false, true, true, true) == 2
-    assert generation_parent(true, true, false, true, true) == 2
-    assert generation_parent(true, true, true, false, true) == 2
-    assert generation_parent(true, true, true, true, false) == 2
 }
 
 test "a minted identity is canonical and admits exactly one successor" {
@@ -61,24 +26,20 @@ test "a minted identity is canonical and admits exactly one successor" {
     for i in 0..96 { assert identity[i] == expected[i] }
 
     let sequence = [0u64]
-    assert generation_sequence(identity, repository, true, true, true, true, mut sequence) == 1
+    assert generation_sequence(identity, repository, mut sequence) == 1
     assert sequence[0] == 421
     sequence[0] = 0
-    assert generation_sequence(identity, repository, false, true, true, true, mut sequence) == 2
-    assert generation_sequence(identity, other, true, true, true, true, mut sequence) == 3
-    assert generation_sequence(identity, repository, true, false, true, true, mut sequence) == 3
-    assert generation_sequence(identity, repository, true, true, false, true, mut sequence) == 4
-    assert generation_sequence(identity, repository, true, true, true, false, mut sequence) == 5
+    assert generation_sequence(identity, other, mut sequence) == 2
     for at in [0u64, 22, 23, 31, 95] {
         let held = identity[at]
         identity[at] = 71u8
-        assert generation_sequence(identity, repository, true, true, true, true, mut sequence) == 3
+        assert generation_sequence(identity, repository, mut sequence) == 2
         identity[at] = held
     }
     assert sequence[0] == 0
 
     assert generation_identity(repository, 99999999, digest, mut identity) == 1
-    assert generation_sequence(identity, repository, true, true, true, true, mut sequence) == 6
+    assert generation_sequence(identity, repository, mut sequence) == 3
     assert generation_identity(repository, 100000000, digest, mut identity) == 0
     assert generation_identity(repository, 0, digest, mut identity) == 0
     assert generation_identity(repository, 1, digest[7..71], mut identity) == 0

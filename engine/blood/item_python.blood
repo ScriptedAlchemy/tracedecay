@@ -27,35 +27,6 @@ priv fn python_async(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, 
     keyword.id != 0
 }
 
-priv fn python_doc_text(text: str) -> str {
-    let size = text.len()
-    if size >= 6 && ((text.starts_with("\"\"\"") && text.ends_with("\"\"\"")) ||
-                     (text.starts_with("'''") && text.ends_with("'''"))) {
-        return item_trim(text[3..size - 3])
-    }
-    if size >= 2 && (text.byte(0) == '"' || text.byte(0) == '\'') && text.byte(0) == text.byte(size - 1) {
-        return item_trim(text[1..size - 1])
-    }
-    text.clone()
-}
-
-priv fn python_doc(s: ItemSink, source: [u8], block: TSNode) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
-    if block.id == 0 { return .None }
-    let root = block
-    ItemOutput.reset(s.cursor, move root)
-    if !SyntaxWalkTree.first_child(s.cursor) { return .None }
-    let first = SyntaxWalkTree.current_node(s.cursor)
-    while recovery_kind(first, "comment") {
-        if !SyntaxWalkTree.next_sibling(s.cursor) { return .None }
-        first = SyntaxWalkTree.current_node(s.cursor)
-    }
-    if !recovery_kind(first, "expression_statement") { return .None }
-    let literal = item_find_child(s, first, ["string"])
-    if literal.id == 0 { return .None }
-    .Some(python_doc_text(item_trim_bytes(source[cpp_start(literal)..cpp_end(literal)])))
-}
-
 priv fn python_decorators(s: ItemSink, source: [u8], wrapper: TSNode, imports: Set<str>,
                           owner: str, attached: bool) -> bool needs { SyntaxWalkTree, ItemOutput } {
     let kind = if attached { IT_DECORATOR } else { IT_LOOSE_DECORATOR }
@@ -148,19 +119,17 @@ needs { SyntaxWalkTree, ItemOutput } {
         let name = item_name(source, item_find_child(s, node, ["identifier"]))
         let block = item_find_child(s, node, ["block"])
         let signature = python_signature(source, node, block)
-        let doc = python_doc(s, source, block)
         let flags = IT_SIGNATURE
-        if doc.is_some() { flags |= IT_DOC }
         if name.starts_with("_") && !(name.len() > 4 && name.starts_with("__") && name.ends_with("__")) {
             flags |= IT_PRIVATE
         }
         let is_class = recovery_kind(node, "class_definition")
         if is_class {
-            if !item_emit(s, node, IT_CLASS, flags, name, signature, doc ?? "") { return false }
+            if !item_emit(s, node, IT_CLASS, flags, name, signature, "") { return false }
         } else {
             let kind = if site.id == root.id { IT_FUNCTION } else { IT_METHOD }
             if python_async(s, site) { flags |= IT_ASYNC }
-            if !item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 4) {
+            if !item_emit(s, node, kind, flags, name, signature, "") {
                 return false
             }
         }
@@ -201,6 +170,6 @@ needs { SyntaxWalkTree, ItemOutput } {
         },
         _ => (),
     }
-    if !python_imports(s, source, node, true, mut imports) { return false }
+    if !python_imports(s, source, node, mut imports) { return false }
     !module_calls || python_calls(s, source, node, imports, "", true)
 }

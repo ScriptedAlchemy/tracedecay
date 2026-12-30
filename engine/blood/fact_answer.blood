@@ -1,0 +1,185 @@
+namespace engine
+
+// One read of a generation's facts. The transfer plan chooses whole files and
+// this module writes the rows it chose.
+priv struct FactRows {
+    tape: Tape
+    words: RelationWords
+    not_read: TapeList
+    files: TapeList
+    symbols: TapeList
+    relations: TapeList
+    imports: TapeList
+    unresolved: TapeList
+    // Cells of the texts that later rows repeat, by ordinal.
+    paths: Vec<u64>
+    ids: Vec<u64>
+    // Imports arrive once, before any file is admitted.
+    pending: Vec<ImportRecord>
+}
+
+priv fn measure_facts(view: SealedView, mut rows: FactRows, kind: u32, start: u64, mut page: [FactObservation])
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let ordinals = ordinal_range(start, start + page.len())
+    let none = FactObservation { slot: 0, name: 0, qualifier: 0, detail: 0, target: 0, admitted: false }
+    if kind == FACT_FILES {
+        let files = lend_files(view.records, ordinals)?
+        for i in 0..page.len() {
+            page[i] = FactObservation { name: files[i].path.length, admitted: view.files[start + i].admitted == 1, ..none }
+        }
+    } else if kind == FACT_SYMBOLS {
+        let symbols = lend_symbols(view.records, ordinals)?
+        for i in 0..page.len() {
+            let label = view.labels[start + i]
+            page[i] = FactObservation { name: label.simple.length, qualifier: label.qualified.length,
+                detail: symbols[i].signature.length, ..none }
+        }
+    } else if kind == FACT_REFERENCES {
+        let references = lend_references(view.records, ordinals)?
+        for i in 0..page.len() { page[i] = FactObservation { name: references[i].name.length, ..none } }
+    } else if kind == FACT_IMPORTS {
+        let imports = lend_imports(view.records, ordinals)?
+        for i in 0..page.len() {
+            let row = imports[i]
+            page[i] = FactObservation { slot: row.file, name: row.name.length, qualifier: row.specifier.length,
+                detail: row.target_path.length, target: row.target.length, ..none }
+            rows.pending.push(row)
+        }
+    } else { fail .Refused }
+}
+
+priv fn write_files(view: SealedView, mut rows: FactRows, ordinals: [u64])
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let files = lend_files(view.records, ordinals)?
+    for i in 0..ordinals.len() {
+        let path = text_cell(mut rows.tape, files[i].path)
+        rows.paths[ordinals[i]] = path
+        file_cells(mut rows.files, mut rows.tape, path, files[i])?
+    }
+}
+
+priv fn write_left_out(view: SealedView, mut rows: FactRows, ordinals: [u64])
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let files = lend_files(view.records, ordinals)?
+    let reason = word_cell(mut rows.tape, "its facts did not fit the 8 MiB transfer budget")
+    for file in files {
+        let path = text_cell(mut rows.tape, file.path)
+        put_record(mut rows.not_read, SHAPE_NOT_READ, [path, reason])
+    }
+}
+
+priv fn has_bit(words: [u64], id: u64) -> bool {
+    id / 64 < words.len() && words[id / 64] & (1u64 << (id % 64)) != 0
+}
+
+priv fn write_symbols(view: SealedView, mut rows: FactRows, ordinals: [u64])
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let symbols = lend_symbols(view.records, ordinals)?
+    for i in 0..ordinals.len() {
+        let id = ordinals[i]
+        let anchor = view.anchors[id]
+        if anchor.file_slot == 0 { fail .Refused }
+        let marked = has_bit(view.tests, id)
+        let cell = text_cell(mut rows.tape, symbols[i].occurrence)
+        rows.ids[id] = cell
+        let signature = optional_text(mut rows.tape, symbols[i].signature)
+        // Roots of a limited generation only exclude negative evidence. They
+        // never prove that a test reaches the declaration.
+        symbol_cells(mut rows.symbols, mut rows.tape, view.labels[id], anchor, symbols[i], SymbolCells {
+            id: cell, path: rows.paths[anchor.file_slot.to_u64() - 1], signature,
+            tested: flag_cell(marked && !view.limited),
+            potential: if view.limited { flag_cell(marked) } else { CELL_ABSENT },
+        })
+    }
+}
+
+priv fn write_relations(view: SealedView, mut rows: FactRows, ordinals: [u64])
+needs { RecordCalls } fails { Stop } {
+    let relations = lend_relations(view.records, ordinals)?
+    for i in 0..ordinals.len() {
+        let pair = view.pairs[ordinals[i]]
+        let row = relations[i]
+        relation_cells(mut rows.relations, RelationCells {
+            source: rows.ids[(pair & 0xffffffffu64) - 1], target: rows.ids[(pair >> 32) - 1],
+            kind: kind_cell(rows.words, row.kind), authority: authority_cell(rows.words, row.authority),
+            start: row.start.to_u32(), end: row.end.to_u32(), name: CELL_ABSENT,
+        })
+    }
+}
+
+priv fn write_references(view: SealedView, mut rows: FactRows, ordinals: [u64])
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let references = lend_references(view.records, ordinals)?
+    for i in 0..ordinals.len() {
+        let row = references[i]
+        let name = text_cell(mut rows.tape, row.name)
+        reference_cells(mut rows.unresolved, rows.ids[view.slots[ordinals[i]] - 1], name,
+            kind_cell(rows.words, row.kind), row.start, row.end)
+    }
+}
+
+// The target can be in a file that this read left out. It still exists.
+priv fn write_imports(mut rows: FactRows, ordinals: [u64]) needs { std.Unsafe } {
+    for ordinal in ordinals {
+        let row = rows.pending[ordinal]
+        let specifier = text_cell(mut rows.tape, row.specifier)
+        let target_path = optional_text(mut rows.tape, row.target_path)
+        let target = optional_text(mut rows.tape, row.target)
+        let name = optional_text(mut rows.tape, row.name)
+        put_record(mut rows.imports, SHAPE_IMPORT, [
+            rows.paths[row.file - 1], specifier, flag_cell(row.checked), number_cell(row.start.to_u32()),
+            target_path, target, name,
+            if row.statement { number_cell(row.statement_start.to_u32()) } else { CELL_ABSENT },
+            if row.statement { number_cell(row.statement_end.to_u32()) } else { CELL_ABSENT },
+        ])
+    }
+}
+
+priv fn write_facts(view: SealedView, mut rows: FactRows, kind: u32, ordinals: [u64])
+needs { RecordCalls, std.Unsafe } fails { Stop } {
+    if kind == FACT_FILES { write_files(view, mut rows, ordinals)? }
+    else if kind == FACT_LEFT_OUT { write_left_out(view, mut rows, ordinals)? }
+    else if kind == FACT_SYMBOLS { write_symbols(view, mut rows, ordinals)? }
+    else if kind == FACT_RELATIONS { write_relations(view, mut rows, ordinals)? }
+    else if kind == FACT_REFERENCES { write_references(view, mut rows, ordinals)? }
+    else if kind == FACT_IMPORTS { write_imports(mut rows, ordinals) }
+    else { fail .Refused }
+}
+
+priv fn serve_facts(view: SealedView, mut rows: FactRows, call: FactCall, mut page: [FactObservation],
+                    ordinals: [u64]) -> u32 needs { RecordCalls, std.Unsafe } fails { Stop } {
+    match call {
+        .Check => return alive(view.records),
+        .Measure { kind, start } => measure_facts(view, mut rows, kind, start, mut page)?,
+        .Emit(kind) => write_facts(view, mut rows, kind, ordinals)?,
+    }
+    1
+}
+
+priv fn facts_tape(move tape: Tape, move not_read: TapeList, move files: TapeList, move symbols: TapeList,
+                   move relations: TapeList, move imports: TapeList, move unresolved: TapeList) -> Tape {
+    let cells = [
+        list_cell(mut tape, move not_read), list_cell(mut tape, move files), list_cell(mut tape, move symbols),
+        list_cell(mut tape, move relations), list_cell(mut tape, move imports), list_cell(mut tape, move unresolved),
+    ]
+    push_record(mut tape.root, SHAPE_FACTS, cells)
+    tape
+}
+
+priv fn answer_facts(view: SealedView) -> Tape needs { RecordCalls, std.Unsafe } fails { Stop } {
+    let tape = new_tape()
+    let words = relation_words(mut tape)
+    let rows = FactRows {
+        tape: move tape, words: move words, not_read: new_list(), files: new_list(), symbols: new_list(),
+        relations: new_list(), imports: new_list(), unresolved: new_list(),
+        paths: Vec.filled(view.files.len(), 0u64), ids: Vec.filled(view.anchors.len(), 0u64), pending: Vec.new(),
+    }
+    let shape = FactShape { files: view.files.len(), symbols: view.anchors.len(), relations: view.pairs.len(),
+        references: view.slots.len(), imports: view.imports }
+    let complete = transfer_facts(shape, view.anchors, view.pairs, view.slots, { call, mut page, ordinals =>
+        serve_facts(view, mut rows, call, mut page, ordinals) catch { Stop.Refused => 0 }
+    })
+    if !complete { fail .Refused }
+    facts_tape(move rows.tape, move rows.not_read, move rows.files, move rows.symbols, move rows.relations,
+        move rows.imports, move rows.unresolved)
+}

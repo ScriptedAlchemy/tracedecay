@@ -1,136 +1,17 @@
-//! Symbol lineage resolution across generations (Plan 25, "Identity and
-//! lineage").
-//!
-//! Lineage is resolved only from evidence the extraction pipeline attests:
-//! the exact symbol identity tuple, the content identity digest, and the
-//! qualified structure (file identity, qualified name, kind). Tree-sitter
-//! object reuse, path, line, qualified-name similarity, or embedding
-//! similarity never proves lineage, so a current symbol with no exact
-//! evidence emits no candidate at all, lineage is never fabricated.
-//!
-//! Ambiguity abstains explicitly: when more than one prior symbol could be
-//! the ancestor, the resolver emits a candidate with
-//! [`LineageMethodV1::DeclaredAbstention`], confidence
-//! [`LineageConfidenceKindV1::Abstained`], every alternative occurrence, and
-//! a typed abstention reason instead of silently merging unrelated symbols.
-//! Digest-only evidence cannot prove a split or a merge; a candidate-count
-//! mismatch inside a qualified-structure group abstains with
-//! [`ABSTAIN_CANDIDATE_COUNT_MISMATCH`] rather than guessing one.
+//! The symbols of one sealed generation, in canonical occurrence order.
 
-mod choice;
 mod order;
 
-use crate::production::Records;
-use std::collections::HashSet;
+use std::ops::Deref;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tracedecay_domain::{
-    CodeGenerationId, ComplexityAnalysisV1, ContentDigest, FileIdentityDigest, ManifestDigest,
-    SymbolIdentityDigest, SymbolOccurrenceId, canonical_sha256,
-};
+use tracedecay_domain::{SourceSpan, SymbolIdentityDigest, SymbolOccurrenceId};
 
-/// One lineage candidate for a symbol across generations. Record rename,
-/// move, split, merge, and structural-continuity candidates with method,
-/// evidence, confidence kind, alternatives, and abstention; ambiguous
-/// lineage stays explicit and never silently merges unrelated symbols.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct SymbolLineageCandidateV1 {
-    pub prior_occurrence: SymbolOccurrenceId,
-    pub current_occurrence: SymbolOccurrenceId,
-    pub kind: LineageKindV1,
-    pub method: LineageMethodV1,
-    pub evidence: LineageEvidenceV1,
-    pub confidence: LineageConfidenceKindV1,
-    pub alternatives: Vec<SymbolOccurrenceId>,
-    pub abstention: Option<LineageAbstentionV1>,
-}
+use crate::production::Records;
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum LineageKindV1 {
-    Unchanged,
-    Renamed,
-    Moved,
-    Split,
-    Merged,
-    StructuralContinuity,
-}
-
-/// How a lineage candidate was derived. Tree-sitter object reuse, path,
-/// line, qualified-name similarity, or embedding similarity never proves
-/// lineage.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum LineageMethodV1 {
-    ExactIdentityTuple,
-    StructuralBoundaryMatch,
-    ContentDigestMatch,
-    QualifiedStructureMatch,
-    DeclaredAbstention,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct LineageEvidenceV1 {
-    pub prior_generation: CodeGenerationId,
-    pub current_generation: CodeGenerationId,
-    pub prior_digest: Option<ContentDigest>,
-    pub current_digest: Option<ContentDigest>,
-    pub evidence_digest: ManifestDigest,
-}
-
-/// Confidence kind; kept as a kind, not a scalar score. This preserves raw
-/// evidence and does not define a universal quality score.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum LineageConfidenceKindV1 {
-    Exact,
-    Structural,
-    Ambiguous,
-    Abstained,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct LineageAbstentionV1 {
-    pub reason: String,
-    pub candidate_count: u32,
-}
-
-/// Domain separator for canonical lineage evidence digests.
-pub const LINEAGE_EVIDENCE_SEPARATOR: &str = "tracedecay.code-lineage-evidence.v1";
-
-/// Abstention reason: several prior symbols share the current symbol's
-/// content digest and no unique qualified-name match disambiguates them.
-pub const ABSTAIN_AMBIGUOUS_CONTENT_MATCH: &str =
-    "multiple content-identical prior candidates without a unique qualified-name match";
-
-/// Abstention reason: a byte-identical body has no matching qualified name or
-/// file identity, so it cannot prove continuity on its own.
-pub const ABSTAIN_CONTENT_ONLY_MATCH: &str =
-    "content-identical prior candidate lacks structural continuity";
-
-/// Abstention reason: several prior symbols occupy the same qualified
-/// structure group (file identity, qualified name, kind) with matching group
-/// sizes, so no unique ancestor is identifiable.
-pub const ABSTAIN_AMBIGUOUS_NAME_GROUP: &str =
-    "multiple prior candidates in the qualified-structure group";
-
-/// Abstention reason: the prior and current qualified-structure group sizes
-/// differ (a possible split or merge); digest-only evidence cannot prove
-/// which, so the resolver abstains instead of fabricating split/merge
-/// lineage.
-pub const ABSTAIN_CANDIDATE_COUNT_MISMATCH: &str =
-    "prior and current qualified-structure group sizes differ; possible split or merge";
-
-/// The lineage evidence one symbol occurrence carries within one generation.
-/// Every field is extraction-attested: the occurrence and logical identity
-/// digests, the qualified structure, and the content identity digest.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+/// One declared symbol. Generations that share a file share its records.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineageSymbolRecordV1 {
     pub occurrence: SymbolOccurrenceId,
     /// The logical identity tuple (file identity, qualified name, kind,
@@ -140,916 +21,117 @@ pub struct LineageSymbolRecordV1 {
     pub simple_name: String,
     pub kind: String,
     pub visibility: String,
-    pub branches: u32,
-    pub loops: u32,
-    pub max_nesting: u32,
-    /// Whether `branches`, `loops`, and `max_nesting` cover the whole body.
-    /// Omitted on the wire when complete, so sealed records without it are
-    /// exact.
-    #[serde(default, skip_serializing_if = "ComplexityAnalysisV1::is_complete")]
-    pub complexity_analysis: ComplexityAnalysisV1,
     pub line_span: u32,
     pub start_line: u32,
     pub signature: Option<String>,
-    /// Extracted documentation. The key is required even when absent so an
-    /// older sealed generation cannot be mistaken for negative evidence.
-    #[serde(deserialize_with = "deserialize_required_option")]
-    pub docstring: Option<String>,
-    /// Parser-attested async state. This field is required so an older sealed
-    /// row cannot be mistaken for synchronous evidence.
     pub is_async: bool,
-    /// Exact derive names attached to this declaration. The list is sorted
-    /// and deduplicated during chunking; an empty list is negative evidence.
-    pub derives: Vec<String>,
-    pub skip_test_coverage: bool,
-    pub file_identity: FileIdentityDigest,
-    pub content_digest: ContentDigest,
+    /// The source shown for the symbol, including blank text folded into it.
+    pub span: SourceSpan,
 }
 
-fn deserialize_required_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::deserialize(deserializer)
-}
-
-/// Immutable symbol handles. A clone shares the allocation with its generation.
+/// A symbol and the ordinal of the file that declares it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SymbolRows(Arc<Records<Arc<LineageSymbolRecordV1>>>);
+pub struct GenerationSymbolV1 {
+    pub(crate) record: Arc<LineageSymbolRecordV1>,
+    pub(crate) file: usize,
+}
 
-impl std::ops::Deref for SymbolRows {
-    type Target = [Arc<LineageSymbolRecordV1>];
+impl Deref for GenerationSymbolV1 {
+    type Target = LineageSymbolRecordV1;
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
+}
+
+/// Immutable symbol rows. A clone shares the allocation with its generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolRows(Arc<Records<GenerationSymbolV1>>);
+
+impl Deref for SymbolRows {
+    type Target = [GenerationSymbolV1];
     fn deref(&self) -> &Self::Target {
         &self.0
     }
 }
 
-impl<'a> IntoIterator for &'a SymbolRows {
-    type Item = &'a Arc<LineageSymbolRecordV1>;
-    type IntoIter = std::slice::Iter<'a, Arc<LineageSymbolRecordV1>>;
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-impl Serialize for SymbolRows {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self[..].serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for SymbolRows {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let rows = Vec::<Arc<LineageSymbolRecordV1>>::deserialize(deserializer)?;
-        Records::seal(rows.len(), rows.into_iter(), |_| {})
-            .map(Self)
-            .map_err(serde::de::Error::custom)
-    }
-}
-
-/// The canonically ordered symbol records of one sealed generation.
-///
-/// Records are `Arc`-shared with the per-file artifacts they were flattened
-/// from; the wire form is the plain record.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+/// The symbol records of one sealed generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GenerationSymbolIndexV1 {
-    pub generation_id: CodeGenerationId,
-    /// Canonically ordered by occurrence identity; duplicates are rejected.
     pub symbols: SymbolRows,
 }
 
-impl GenerationSymbolIndexV1 {
-    /// Build the index, sorting records into canonical occurrence order and
-    /// rejecting duplicate occurrences.
-    pub fn new(
-        generation_id: CodeGenerationId,
-        symbols: Vec<Arc<LineageSymbolRecordV1>>,
-    ) -> Result<Self, LineageResolutionErrorV1> {
-        Self::from_rows(generation_id, symbols.len(), symbols.into_iter())
-    }
+#[derive(Clone, Debug, Error, PartialEq, Eq)]
+pub enum SymbolOrderErrorV1 {
+    #[error("a symbol occurrence appears twice in one generation index")]
+    DuplicateOccurrence,
+    #[error("contract violation: {0}")]
+    Contract(String),
+}
 
+impl GenerationSymbolIndexV1 {
     pub(crate) fn from_rows(
-        generation_id: CodeGenerationId,
         count: usize,
-        rows: impl Iterator<Item = Arc<LineageSymbolRecordV1>>,
-    ) -> Result<Self, LineageResolutionErrorV1> {
-        generation_id
-            .validate()
-            .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?;
+        rows: impl Iterator<Item = GenerationSymbolV1>,
+    ) -> Result<Self, SymbolOrderErrorV1> {
         let mut ordering = Ok(());
         let records = Records::seal(count, rows, |symbols| {
             ordering = order::order_symbols(symbols);
         })
-        .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?;
+        .map_err(|error| SymbolOrderErrorV1::Contract(error.to_string()))?;
         ordering?;
         Ok(Self {
-            generation_id,
             symbols: SymbolRows(records),
         })
     }
 }
 
-/// Lineage-resolution failures.
-#[derive(Clone, Debug, Error, PartialEq, Eq)]
-pub enum LineageResolutionErrorV1 {
-    #[error("lineage requires two distinct generations")]
-    SameGeneration,
-    #[error("a symbol occurrence appears twice in one generation index")]
-    DuplicateOccurrence,
-    #[error("a logical symbol identity appears twice in one generation index")]
-    DuplicateIdentity,
-    #[error("contract violation: {0}")]
-    Contract(String),
-}
-
-/// The deterministic symbol lineage resolver. Stateless: identical prior and
-/// current indexes always produce identical candidates.
-pub struct SymbolLineageResolver;
-
-impl SymbolLineageResolver {
-    pub fn new() -> Self {
-        Self
-    }
-
-    /// Resolve lineage candidates for every current symbol against the prior
-    /// generation. Candidates are returned in canonical current-occurrence
-    /// order; each prior symbol is consumed at most once.
-    pub fn resolve(
-        &self,
-        prior: &GenerationSymbolIndexV1,
-        current: &GenerationSymbolIndexV1,
-    ) -> Result<Vec<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        choice::resolve(prior, current, None)
-    }
-
-    /// Resolve lineage for an Arc-shared increment.
-    ///
-    /// Every Arc-shared symbol emits its own [`LineageKindV1::Unchanged`]
-    /// candidate. Fresh ancestors exclude only symbols whose prior file is
-    /// still Arc-shared; deleted or renamed prior files stay eligible so moves
-    /// across file identity can resolve. Candidates are returned in canonical
-    /// current-occurrence order, as [`Self::resolve`] returns them.
-    pub fn resolve_fresh_symbol_ptrs(
-        &self,
-        prior: &GenerationSymbolIndexV1,
-        current: &GenerationSymbolIndexV1,
-        fresh_symbol_ptrs: &HashSet<*const LineageSymbolRecordV1>,
-    ) -> Result<Vec<SymbolLineageCandidateV1>, LineageResolutionErrorV1> {
-        choice::resolve(prior, current, Some(fresh_symbol_ptrs))
-    }
-}
-
-impl Default for SymbolLineageResolver {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// The canonical evidence record for one candidate. An abstention carries no
-/// prior digest: no ancestor was chosen.
-fn evidence(
-    prior_generation: &CodeGenerationId,
-    current_generation: &CodeGenerationId,
-    symbol: &LineageSymbolRecordV1,
-    ancestor: Option<&LineageSymbolRecordV1>,
-    kind: LineageKindV1,
-    method: LineageMethodV1,
-) -> Result<LineageEvidenceV1, LineageResolutionErrorV1> {
-    let prior_digest = ancestor.map(|record| record.content_digest.clone());
-    let evidence_digest = canonical_sha256(&(
-        LINEAGE_EVIDENCE_SEPARATOR,
-        prior_generation,
-        current_generation,
-        &symbol.occurrence,
-        ancestor.map(|record| &record.occurrence),
-        kind,
-        method,
-        &prior_digest,
-        &symbol.content_digest,
-    ))
-    .map_err(|error| LineageResolutionErrorV1::Contract(error.to_string()))?;
-    Ok(LineageEvidenceV1 {
-        prior_generation: prior_generation.clone(),
-        current_generation: current_generation.clone(),
-        prior_digest,
-        current_digest: Some(symbol.content_digest.clone()),
-        evidence_digest,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
+    use tracedecay_domain::test_fixtures::{id, repeated_sha256_text};
 
-    fn digest(byte: char) -> ContentDigest {
-        ContentDigest::new(format!("sha256:{}", byte.to_string().repeat(64))).expect("valid digest")
-    }
-
-    fn identity(byte: char) -> SymbolIdentityDigest {
-        SymbolIdentityDigest::new(format!("sha256:{}", byte.to_string().repeat(64)))
-            .expect("valid digest")
-    }
-
-    fn file_identity(byte: char) -> FileIdentityDigest {
-        FileIdentityDigest::new(format!("sha256:{}", byte.to_string().repeat(64)))
-            .expect("valid digest")
-    }
-
-    fn generation(sequence: u64) -> CodeGenerationId {
-        CodeGenerationId::new(format!("generation.v1.aaaaaaaa.{sequence:08}"))
-            .expect("valid generation id")
-    }
-
-    fn record(
-        occurrence: &str,
-        identity_byte: char,
-        name: &str,
-        kind: &str,
-        file_byte: char,
-        content_byte: char,
-    ) -> LineageSymbolRecordV1 {
-        LineageSymbolRecordV1 {
-            occurrence: SymbolOccurrenceId::new(occurrence).expect("valid occurrence"),
-            identity: identity(identity_byte),
-            qualified_name: name.to_owned(),
-            simple_name: name.rsplit("::").next().unwrap_or(name).to_owned(),
-            kind: kind.to_owned(),
-            visibility: "private".to_owned(),
-            branches: 0,
-            loops: 0,
-            max_nesting: 0,
-            complexity_analysis: ComplexityAnalysisV1::Complete,
-            line_span: 1,
-            start_line: 0,
-            signature: None,
-            docstring: None,
-            is_async: false,
-            derives: Vec::new(),
-            skip_test_coverage: false,
-            file_identity: file_identity(file_byte),
-            content_digest: digest(content_byte),
-        }
-    }
-
-    fn index(
-        generation: CodeGenerationId,
-        symbols: Vec<LineageSymbolRecordV1>,
-    ) -> GenerationSymbolIndexV1 {
-        GenerationSymbolIndexV1::new(generation, symbols.into_iter().map(Arc::new).collect())
-            .expect("canonical index")
-    }
-
-    fn resolver() -> SymbolLineageResolver {
-        SymbolLineageResolver::new()
-    }
-
-    #[test]
-    fn generation_symbol_index_sorts_out_of_order_occurrences() {
-        let index = index(
-            generation(1),
-            vec![
-                record("sym.b", 'a', "crate::alpha", "function", 'f', '0'),
-                record("sym.c", 'b', "crate::beta", "function", 'f', '1'),
-                record("sym.a", 'c', "crate::gamma", "function", 'f', '2'),
-            ],
-        );
-
-        assert_eq!(
-            index
-                .symbols
-                .iter()
-                .map(|symbol| (symbol.occurrence.as_str(), symbol.qualified_name.as_str()))
-                .collect::<Vec<_>>(),
-            [
-                ("sym.a", "crate::gamma"),
-                ("sym.b", "crate::alpha"),
-                ("sym.c", "crate::beta"),
-            ]
-        );
-    }
-
-    #[test]
-    fn generation_symbol_index_rejects_duplicate_occurrences_before_identities() {
-        for key in ['b', 'a'] {
-            let result = GenerationSymbolIndexV1::new(
-                generation(1),
-                vec![
-                    Arc::new(record("sym.a", 'a', "crate::alpha", "function", 'f', '0')),
-                    Arc::new(record("sym.a", key, "crate::beta", "function", 'f', '1')),
-                ],
-            );
-
-            assert_eq!(result, Err(LineageResolutionErrorV1::DuplicateOccurrence));
+    fn row(occurrence: &str, file: usize) -> GenerationSymbolV1 {
+        GenerationSymbolV1 {
+            record: Arc::new(LineageSymbolRecordV1 {
+                occurrence: id(occurrence),
+                identity: id(&repeated_sha256_text('a')),
+                qualified_name: "src/lib.rs::item".to_owned(),
+                simple_name: "item".to_owned(),
+                kind: "function".to_owned(),
+                visibility: "private".to_owned(),
+                line_span: 1,
+                start_line: 0,
+                signature: None,
+                is_async: false,
+                span: SourceSpan {
+                    start_byte: 0,
+                    end_byte: 1,
+                },
+            }),
+            file,
         }
     }
 
     #[test]
-    fn generation_symbol_index_rejects_duplicate_identities_with_distinct_occurrences() {
-        let result = GenerationSymbolIndexV1::new(
-            generation(1),
-            vec![
-                Arc::new(record("sym.a", 'a', "crate::alpha", "function", 'f', '0')),
-                Arc::new(record("sym.b", 'a', "crate::beta", "function", 'f', '1')),
-            ],
-        );
-
-        assert_eq!(result, Err(LineageResolutionErrorV1::DuplicateIdentity));
-    }
-
-    #[test]
-    fn lineage_record_requires_documentation_evidence() {
-        let record = record("sym.c1", 'a', "crate::alpha", "function", 'f', '0');
-        let mut value = serde_json::to_value(record).expect("serialize lineage record");
-        assert_eq!(value["docstring"], serde_json::Value::Null);
-        value
-            .as_object_mut()
-            .expect("lineage record object")
-            .remove("docstring");
-
-        let error = serde_json::from_value::<LineageSymbolRecordV1>(value)
-            .expect_err("records without documentation evidence must require reindexing");
-        assert!(error.to_string().contains("missing field `docstring`"));
-    }
-
-    pub(super) fn move_and_rename_indexes() -> (GenerationSymbolIndexV1, GenerationSymbolIndexV1) {
-        let prior = index(
-            generation(1),
-            vec![
-                record("sym.p1", 'a', "crate::alpha", "function", 'f', '0'),
-                record("sym.p2", 'b', "crate::old_name", "function", 'f', '1'),
-            ],
-        );
-        let current = index(
-            generation(2),
-            vec![
-                // Same name and body, different file identity: moved.
-                record("sym.c1", 'c', "crate::alpha", "function", '9', '0'),
-                // Different name, same file and body: renamed.
-                record("sym.c2", 'd', "crate::new_name", "function", 'f', '1'),
-            ],
-        );
-        (prior, current)
-    }
-
-    #[test]
-    fn content_match_classifies_moved_and_renamed() {
-        let (prior, current) = move_and_rename_indexes();
-        let candidates = resolver().resolve(&prior, &current).expect("resolution");
-        assert_eq!(candidates.len(), 2);
-
-        let moved = &candidates[0];
-        assert_eq!(moved.kind, LineageKindV1::Moved);
-        assert_eq!(moved.method, LineageMethodV1::ContentDigestMatch);
-        assert_eq!(moved.confidence, LineageConfidenceKindV1::Exact);
-        assert_eq!(moved.prior_occurrence.as_str(), "sym.p1");
-
-        let renamed = &candidates[1];
-        assert_eq!(renamed.kind, LineageKindV1::Renamed);
-        assert_eq!(renamed.method, LineageMethodV1::ContentDigestMatch);
-        assert_eq!(renamed.confidence, LineageConfidenceKindV1::Exact);
-        assert_eq!(renamed.prior_occurrence.as_str(), "sym.p2");
-    }
-
-    #[test]
-    fn moves_compare_every_qualified_name_byte() -> Result<(), LineageResolutionErrorV1> {
-        let prior = index(
-            generation(1),
-            vec![
-                record("sym.p2", 'a', "mod::π\0b", "function", 'e', '0'),
-                record("sym.p1", 'b', "mod::π\0a", "function", 'f', '0'),
-            ],
-        );
-        let current = index(
-            generation(2),
-            vec![record("sym.c1", 'c', "mod::π\0b", "function", '9', '0')],
-        );
-        let rows = resolver().resolve(&prior, &current)?;
-        let [moved] = rows.as_slice() else {
-            panic!("expected one unambiguous move");
-        };
-        assert_eq!(moved.kind, LineageKindV1::Moved);
-        assert_eq!(moved.prior_occurrence, prior.symbols[1].occurrence);
-        assert_eq!(moved.alternatives, [prior.symbols[0].occurrence.clone()]);
-        assert_eq!(moved.confidence, LineageConfidenceKindV1::Structural);
-        Ok(())
-    }
-
-    #[test]
-    fn content_only_match_without_structural_continuity_abstains() {
-        let prior = index(
-            generation(1),
-            vec![record(
-                "sym.p1",
-                'a',
-                "crate::unrelated_prior",
-                "function",
-                'f',
-                '0',
-            )],
-        );
-        let current = index(
-            generation(2),
-            vec![record(
-                "sym.c1",
-                'b',
-                "crate::unrelated_current",
-                "function",
-                'e',
-                '0',
-            )],
-        );
-
-        let candidates = resolver().resolve(&prior, &current).expect("resolution");
-
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].method, LineageMethodV1::DeclaredAbstention);
-        assert_eq!(candidates[0].confidence, LineageConfidenceKindV1::Abstained);
-        assert!(candidates[0].evidence.prior_digest.is_none());
-    }
-
-    #[test]
-    fn ambiguous_content_match_abstains_with_every_alternative() {
-        let prior = index(
-            generation(1),
-            vec![
-                record("sym.p1", 'a', "crate::one", "function", 'f', '0'),
-                record("sym.p2", 'b', "crate::two", "function", 'f', '0'),
-            ],
-        );
-        let current = index(
-            generation(2),
-            vec![record("sym.c1", 'c', "crate::three", "function", 'f', '0')],
-        );
-        let candidates = resolver().resolve(&prior, &current).expect("resolution");
-        assert_eq!(candidates.len(), 1);
-
-        let abstained = &candidates[0];
-        assert_eq!(abstained.method, LineageMethodV1::DeclaredAbstention);
-        assert_eq!(abstained.confidence, LineageConfidenceKindV1::Abstained);
-        assert_eq!(abstained.kind, LineageKindV1::StructuralContinuity);
-        // The canonically first candidate occupies prior_occurrence; the
-        // other is an explicit alternative.
-        assert_eq!(abstained.prior_occurrence.as_str(), "sym.p1");
-        assert_eq!(abstained.alternatives.len(), 1);
-        assert_eq!(abstained.alternatives[0].as_str(), "sym.p2");
-        let abstention = abstained.abstention.as_ref().expect("abstention recorded");
-        assert_eq!(abstention.reason, ABSTAIN_AMBIGUOUS_CONTENT_MATCH);
-        assert_eq!(abstention.candidate_count, 2);
-        // No ancestor digest is attested for an abstention.
-        assert_eq!(abstained.evidence.prior_digest, None);
-        assert_eq!(
-            abstained.evidence.current_digest.as_ref(),
-            Some(&digest('0'))
-        );
-    }
-
-    #[test]
-    fn unique_name_or_file_disambiguates_content_matches_with_alternatives_recorded() {
-        let prior = index(
-            generation(1),
-            vec![
-                record("sym.p1", 'a', "crate::same", "function", 'f', '0'),
-                record("sym.p2", 'b', "crate::other", "function", 'e', '0'),
-            ],
-        );
-        // Same body, same name as one prior, different file: a moved
-        // candidate with the name-losing twin recorded as an alternative.
-        let current = index(
-            generation(2),
-            vec![record("sym.c1", 'c', "crate::same", "function", '9', '0')],
-        );
-        let candidates = resolver().resolve(&prior, &current).expect("resolution");
-        assert_eq!(candidates.len(), 1);
-        let moved = &candidates[0];
-        assert_eq!(moved.kind, LineageKindV1::Moved);
-        assert_eq!(moved.method, LineageMethodV1::ContentDigestMatch);
-        assert_eq!(moved.confidence, LineageConfidenceKindV1::Structural);
-        assert_eq!(moved.prior_occurrence.as_str(), "sym.p1");
-        assert_eq!(moved.alternatives.len(), 1);
-        assert_eq!(moved.alternatives[0].as_str(), "sym.p2");
-        assert!(moved.abstention.is_none());
-
-        let renamed = index(
-            generation(3),
-            vec![record("sym.c2", 'd', "crate::new", "function", 'e', '0')],
-        );
-        let candidates = resolver().resolve(&prior, &renamed).expect("resolution");
-        assert_eq!(candidates.len(), 1);
-        let candidate = &candidates[0];
-        assert_eq!(candidate.kind, LineageKindV1::Renamed);
-        assert_eq!(candidate.method, LineageMethodV1::ContentDigestMatch);
-        assert_eq!(candidate.confidence, LineageConfidenceKindV1::Structural);
-        assert_eq!(candidate.prior_occurrence.as_str(), "sym.p2");
-        assert_eq!(candidate.alternatives.len(), 1);
-        assert_eq!(candidate.alternatives[0].as_str(), "sym.p1");
-        assert!(candidate.abstention.is_none());
-        assert_eq!(
-            candidate.evidence,
-            evidence(
-                &prior.generation_id,
-                &renamed.generation_id,
-                &renamed.symbols[0],
-                Some(&prior.symbols[1]),
-                LineageKindV1::Renamed,
-                LineageMethodV1::ContentDigestMatch,
-            )
-            .expect("the same-file ancestor supplies the evidence")
-        );
-    }
-
-    #[test]
-    fn qualified_structure_match_and_count_mismatch_abstains() {
-        // Single candidate in the qualified-structure group: continuity via
-        // qualified structure (the identity tuple shifted, content evolved).
-        let prior = index(
-            generation(1),
-            vec![record("sym.p1", 'a', "crate::alpha", "function", 'f', '0')],
-        );
-        let current = index(
-            generation(2),
-            vec![record("sym.c1", 'b', "crate::alpha", "function", 'f', '1')],
-        );
-        let candidates = resolver().resolve(&prior, &current).expect("resolution");
-        assert_eq!(candidates.len(), 1);
-        let continuity = &candidates[0];
-        assert_eq!(continuity.kind, LineageKindV1::StructuralContinuity);
-        assert_eq!(continuity.method, LineageMethodV1::QualifiedStructureMatch);
-        assert_eq!(continuity.confidence, LineageConfidenceKindV1::Structural);
-
-        // Two priors in the group against two currents with equal group
-        // sizes and no digest evidence: ambiguous name group abstention.
-        let prior_two = index(
-            generation(1),
-            vec![
-                record("sym.p1", 'a', "crate::alpha", "function", 'f', '0'),
-                record("sym.p2", 'b', "crate::alpha", "function", 'f', '1'),
-            ],
-        );
-        let current_two = index(
-            generation(2),
-            vec![
-                record("sym.c1", 'c', "crate::alpha", "function", 'f', '2'),
-                record("sym.c2", 'd', "crate::alpha", "function", 'f', '4'),
-            ],
-        );
-        let candidates = resolver()
-            .resolve(&prior_two, &current_two)
-            .expect("resolution");
-        assert_eq!(candidates.len(), 2);
-        for candidate in &candidates {
-            assert_eq!(candidate.method, LineageMethodV1::DeclaredAbstention);
-            let abstention = candidate.abstention.as_ref().expect("abstention recorded");
-            assert_eq!(abstention.reason, ABSTAIN_AMBIGUOUS_NAME_GROUP);
-            assert_eq!(abstention.candidate_count, 2);
-        }
-
-        // Group sizes differ (two priors, one current): a possible split or
-        // merge. Digest evidence cannot prove which, so it abstains, split
-        // and merge kinds are never fabricated.
-        let prior_split = index(
-            generation(1),
-            vec![
-                record("sym.p1", 'a', "crate::alpha", "function", 'f', '0'),
-                record("sym.p2", 'b', "crate::alpha", "function", 'f', '1'),
-            ],
-        );
-        let current_split = index(
-            generation(2),
-            vec![record("sym.c1", 'c', "crate::alpha", "function", 'f', '2')],
-        );
-        let candidates = resolver()
-            .resolve(&prior_split, &current_split)
-            .expect("resolution");
-        assert_eq!(candidates.len(), 1);
-        let abstained = &candidates[0];
-        assert_eq!(abstained.method, LineageMethodV1::DeclaredAbstention);
-        assert_eq!(abstained.confidence, LineageConfidenceKindV1::Abstained);
-        assert_ne!(abstained.kind, LineageKindV1::Split);
-        assert_ne!(abstained.kind, LineageKindV1::Merged);
-        let abstention = abstained.abstention.as_ref().expect("abstention recorded");
-        assert_eq!(abstention.reason, ABSTAIN_CANDIDATE_COUNT_MISMATCH);
-        assert_eq!(abstention.candidate_count, 2);
-    }
-
-    #[test]
-    fn no_evidence_emits_no_candidate() {
-        // A name-similar prior with different identity, file, and content is
-        // not lineage: qualified-name similarity never proves lineage, so a
-        // genuinely new symbol emits no candidate at all.
-        let prior = index(
-            generation(1),
-            vec![
-                record("sym.p1", 'a', "crate::alpha", "function", 'f', '0'),
-                record("sym.p2", 'd', "crate::old_name", "function", 'f', '3'),
-            ],
-        );
-        let current = index(
-            generation(2),
-            vec![
-                record("sym.c1", 'b', "crate::alpha", "function", '9', '1'),
-                record("sym.c2", 'c', "crate::brand_new", "function", 'f', '2'),
-                // Same file and body under a new name: the one symbol with evidence.
-                record("sym.c3", 'e', "crate::new_name", "function", 'f', '3'),
-            ],
-        );
-        let candidates = resolver().resolve(&prior, &current).expect("resolution");
-        assert_eq!(
-            candidates
-                .iter()
-                .map(|candidate| (
-                    candidate.prior_occurrence.as_str(),
-                    candidate.current_occurrence.as_str(),
-                    candidate.kind,
-                ))
-                .collect::<Vec<_>>(),
-            [("sym.p2", "sym.c3", LineageKindV1::Renamed)]
-        );
-    }
-
-    #[test]
-    fn resolution_is_deterministic_generation_checked_and_serde_round_trips() {
-        let prior = index(
-            generation(1),
-            vec![record("sym.p1", 'a', "crate::alpha", "function", 'f', '0')],
-        );
-        let current = index(
-            generation(2),
-            vec![record("sym.c1", 'a', "crate::alpha", "function", 'f', '0')],
-        );
-        let wire = serde_json::to_value(&current).unwrap();
-        assert_eq!(
-            wire["symbols"],
-            serde_json::to_value(&current.symbols[..]).unwrap()
-        );
-        let decoded: GenerationSymbolIndexV1 = serde_json::from_value(wire).unwrap();
-        assert_eq!(decoded, current);
-        let shared = current.clone();
-        assert_eq!(shared.symbols.as_ptr(), current.symbols.as_ptr());
-        assert_ne!(decoded.symbols.as_ptr(), current.symbols.as_ptr());
-        let first = resolver().resolve(&prior, &current).expect("first");
-        let second = resolver().resolve(&prior, &current).expect("second");
-        assert_eq!(first, second);
-
-        // The evidence digest recomputes from the attested inputs.
-        let candidate = &first[0];
-        let expected = canonical_sha256(&(
-            LINEAGE_EVIDENCE_SEPARATOR,
-            &generation(1),
-            &generation(2),
-            &candidate.current_occurrence,
-            Some(&candidate.prior_occurrence),
-            candidate.kind,
-            candidate.method,
-            &candidate.evidence.prior_digest,
-            &digest('0'),
-        ))
-        .expect("evidence digest recomputes");
-        assert_eq!(candidate.evidence.evidence_digest, expected);
-
-        let bytes = serde_json::to_vec(&first).expect("serialize");
-        let decoded: Vec<SymbolLineageCandidateV1> =
-            serde_json::from_slice(&bytes).expect("deserialize");
-        assert_eq!(first, decoded);
-
-        // Lineage across one generation is meaningless.
-        assert_eq!(
-            resolver().resolve(&prior, &prior),
-            Err(LineageResolutionErrorV1::SameGeneration)
-        );
-
-        // Consumption is one-to-one: two identical current symbols cannot
-        // both claim the same prior symbol.
-        let twins = index(
-            generation(4),
-            vec![
-                record("sym.c1", 'a', "crate::alpha", "function", 'f', '0'),
-                record("sym.c2", 'b', "crate::alpha", "function", 'f', '0'),
-            ],
-        );
-        let single_prior = index(
-            generation(1),
-            vec![record("sym.p1", 'a', "crate::alpha", "function", 'f', '0')],
-        );
-        let candidates = resolver()
-            .resolve(&single_prior, &twins)
-            .expect("resolution");
-        // One-to-one consumption binds claims, not declared abstentions: an
-        // abstention candidate anchors to the ambiguous prior with typed
-        // alternatives (domain `prior_occurrence` is non-optional) without
-        // claiming it.
-        let claims: Vec<_> = candidates
+    fn rows_sort_by_occurrence_and_keep_their_file() {
+        let rows = [row("symbol.c", 0), row("symbol.a", 1), row("symbol.b", 0)];
+        let index = GenerationSymbolIndexV1::from_rows(rows.len(), rows.into_iter()).unwrap();
+        let order = index
+            .symbols
             .iter()
-            .filter(|candidate| candidate.abstention.is_none())
-            .collect();
-        let claimed: BTreeSet<&str> = claims
-            .iter()
-            .map(|candidate| candidate.prior_occurrence.as_str())
-            .collect();
-        assert_eq!(claimed.len(), claims.len());
-        // The second twin cannot claim the consumed prior and must abstain.
-        assert!(
-            candidates.iter().any(
-                |candidate| candidate.current_occurrence.as_str() == "sym.c2"
-                    && candidate.abstention.is_some()
-            ),
-            "the unclaimable twin must produce a typed abstention"
-        );
+            .map(|row| (row.occurrence.as_str(), row.file))
+            .collect::<Vec<_>>();
+        assert_eq!(order, [("symbol.a", 1), ("symbol.b", 0), ("symbol.c", 0)]);
     }
 
     #[test]
-    fn fresh_group_counts_exclude_exact_claims() -> Result<(), LineageResolutionErrorV1> {
-        let prior = index(
-            generation(1),
-            vec![record("sym.p1", 'a', "crate::alpha", "function", 'f', '0')],
-        );
-        let unresolved = record("sym.c1", 'b', "crate::alpha", "function", 'f', '1');
-        let current = index(
-            generation(2),
-            vec![
-                unresolved.clone(),
-                record("sym.c2", 'a', "crate::alpha", "function", 'f', '2'),
-            ],
-        );
-        let full = resolver().resolve(&prior, &current)?;
-        let [mismatch, exact] = full.as_slice() else {
-            panic!("expected a count mismatch followed by an exact claim");
-        };
+    fn a_repeated_occurrence_is_refused_and_released() {
+        let shared = row("symbol.a", 0);
+        let rows = [shared.clone(), row("symbol.b", 0), shared.clone()];
         assert_eq!(
-            mismatch.abstention,
-            Some(LineageAbstentionV1 {
-                reason: ABSTAIN_CANDIDATE_COUNT_MISMATCH.to_owned(),
-                candidate_count: 2,
-            })
+            GenerationSymbolIndexV1::from_rows(rows.len(), rows.into_iter()),
+            Err(SymbolOrderErrorV1::DuplicateOccurrence)
         );
-        assert!(mismatch.alternatives.is_empty());
-        assert_eq!(
-            mismatch.evidence,
-            evidence(
-                &prior.generation_id,
-                &current.generation_id,
-                &unresolved,
-                None,
-                LineageKindV1::StructuralContinuity,
-                LineageMethodV1::DeclaredAbstention,
-            )?
-        );
-        assert_eq!(exact.current_occurrence.as_str(), "sym.c2");
-        assert_eq!(exact.method, LineageMethodV1::ExactIdentityTuple);
-        assert_eq!(exact.kind, LineageKindV1::StructuralContinuity);
-        assert_eq!(exact.confidence, LineageConfidenceKindV1::Exact);
-
-        let fresh = current.symbols.iter().map(Arc::as_ptr).collect();
-        let incremental = resolver().resolve_fresh_symbol_ptrs(&prior, &current, &fresh)?;
-        assert_eq!(incremental.as_slice(), std::slice::from_ref(exact));
-        Ok(())
-    }
-
-    #[test]
-    fn arc_share_empty_fresh_persists_unchanged_continuity() {
-        let shared = Arc::new(record("sym.s1", 'a', "crate::alpha", "function", 'f', '0'));
-        let prior =
-            GenerationSymbolIndexV1::new(generation(1), vec![Arc::clone(&shared)]).expect("prior");
-        let current = GenerationSymbolIndexV1::new(generation(2), vec![Arc::clone(&shared)])
-            .expect("current");
-        let candidates = resolver()
-            .resolve_fresh_symbol_ptrs(&prior, &current, &HashSet::new())
-            .expect("shared continuity");
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].kind, LineageKindV1::Unchanged);
-        assert_eq!(candidates[0].prior_occurrence.as_str(), "sym.s1");
-        assert_eq!(
-            candidates[0].evidence.evidence_digest,
-            evidence(
-                &prior.generation_id,
-                &current.generation_id,
-                &shared,
-                Some(&shared),
-                LineageKindV1::Unchanged,
-                LineageMethodV1::ExactIdentityTuple,
-            )
-            .expect("evidence")
-            .evidence_digest
-        );
-    }
-
-    #[test]
-    fn arc_share_persists_unchanged_for_every_shared_symbol() {
-        let shared_a = Arc::new(record("sym.a", 'a', "crate::alpha", "function", 'f', '0'));
-        let shared_b = Arc::new(record("sym.b", 'b', "crate::beta", "function", 'f', '1'));
-        let prior = GenerationSymbolIndexV1::new(
-            generation(1),
-            vec![Arc::clone(&shared_a), Arc::clone(&shared_b)],
-        )
-        .expect("prior");
-        let current = GenerationSymbolIndexV1::new(
-            generation(2),
-            vec![Arc::clone(&shared_a), Arc::clone(&shared_b)],
-        )
-        .expect("current");
-        let candidates = resolver()
-            .resolve_fresh_symbol_ptrs(&prior, &current, &HashSet::new())
-            .expect("per-symbol continuity");
-        assert_eq!(candidates.len(), 2);
-        assert!(
-            candidates
-                .iter()
-                .all(|c| c.kind == LineageKindV1::Unchanged)
-        );
-        let order: Vec<_> = candidates
-            .iter()
-            .map(|c| c.current_occurrence.as_str())
-            .collect();
-        assert_eq!(order, vec!["sym.a", "sym.b"]);
-    }
-
-    #[test]
-    fn arc_share_reserves_shared_ancestor_from_fresh_content_match() {
-        let shared = Arc::new(record("sym.s1", 'a', "crate::alpha", "function", 'f', '0'));
-        let prior =
-            GenerationSymbolIndexV1::new(generation(1), vec![Arc::clone(&shared)]).expect("prior");
-        let fresh = Arc::new(record("sym.t1", 'c', "crate::alpha", "function", 'e', '0'));
-        let current = GenerationSymbolIndexV1::new(
-            generation(2),
-            vec![Arc::clone(&shared), Arc::clone(&fresh)],
-        )
-        .expect("current");
-        let fresh_ptrs = HashSet::from([Arc::as_ptr(&fresh)]);
-        let candidates = resolver()
-            .resolve_fresh_symbol_ptrs(&prior, &current, &fresh_ptrs)
-            .expect("reserved resolve");
-        // Shared Unchanged + no fresh claim (shared file reserved from lookup).
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].kind, LineageKindV1::Unchanged);
-        assert_eq!(candidates[0].prior_occurrence.as_str(), "sym.s1");
-        assert!(
-            candidates
-                .iter()
-                .all(|candidate| candidate.current_occurrence.as_str() != "sym.t1"),
-            "fresh must not consume the Arc-shared ancestor"
-        );
-    }
-
-    #[test]
-    fn arc_share_rename_emits_moved_from_deleted_prior_file() {
-        let prior_in_a = Arc::new(record("sym.old", 'a', "crate::alpha", "function", 'e', 'c'));
-        let prior = GenerationSymbolIndexV1::new(generation(1), vec![Arc::clone(&prior_in_a)])
-            .expect("prior");
-        // New file identity, same content + qualified name → Moved.
-        let fresh_in_b = Arc::new(record("sym.new", 'b', "crate::alpha", "function", 'f', 'c'));
-        let current = GenerationSymbolIndexV1::new(generation(2), vec![Arc::clone(&fresh_in_b)])
-            .expect("current");
-        let fresh_ptrs = HashSet::from([Arc::as_ptr(&fresh_in_b)]);
-        let candidates = resolver()
-            .resolve_fresh_symbol_ptrs(&prior, &current, &fresh_ptrs)
-            .expect("rename resolve");
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].kind, LineageKindV1::Moved);
-        assert_eq!(candidates[0].prior_occurrence.as_str(), "sym.old");
-        assert_eq!(candidates[0].current_occurrence.as_str(), "sym.new");
-    }
-
-    #[test]
-    fn arc_share_candidates_follow_current_occurrence_order() {
-        let shared_a = Arc::new(record("sym.a", 'a', "crate::alpha", "function", 'f', '0'));
-        let shared_b = Arc::new(record("sym.b", 'b', "crate::beta", "function", 'f', '1'));
-        let prior_for_fresh = Arc::new(record("sym.z", 'c', "crate::gamma", "function", 'd', '9'));
-        let prior = GenerationSymbolIndexV1::new(
-            generation(1),
-            vec![
-                Arc::clone(&shared_a),
-                Arc::clone(&shared_b),
-                Arc::clone(&prior_for_fresh),
-            ],
-        )
-        .expect("prior");
-        let fresh = Arc::new(record("sym.af", 'c', "crate::gamma", "function", 'd', '2'));
-        let current = GenerationSymbolIndexV1::new(
-            generation(2),
-            vec![
-                Arc::clone(&shared_a),
-                Arc::clone(&fresh),
-                Arc::clone(&shared_b),
-            ],
-        )
-        .expect("current");
-        let fresh_ptrs = HashSet::from([Arc::as_ptr(&fresh)]);
-        let candidates = resolver()
-            .resolve_fresh_symbol_ptrs(&prior, &current, &fresh_ptrs)
-            .expect("ordered resolve");
-        let order: Vec<_> = candidates
-            .iter()
-            .map(|candidate| (candidate.current_occurrence.as_str(), candidate.kind))
-            .collect();
-        assert_eq!(
-            order,
-            vec![
-                ("sym.a", LineageKindV1::Unchanged),
-                ("sym.af", LineageKindV1::StructuralContinuity),
-                ("sym.b", LineageKindV1::Unchanged),
-            ]
-        );
+        assert_eq!(Arc::strong_count(&shared.record), 1);
     }
 }

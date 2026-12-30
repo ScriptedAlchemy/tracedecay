@@ -1,26 +1,22 @@
 namespace engine
 
 // Rust lends one file's typed rows by ordinal and compares them on request.
-// Blood owns which defect a file artifact reports first, which symbol each
-// row belongs to, and the row order after its symbols are rebound.
+// Blood owns which defect a file reports first and which symbol a row names.
 extern service ArtifactRows {
     @indirect priv fn order(callback: u64, context: u64, relation: u32, left: u64, right: u64) -> u32;
 }
 
-// The rows for chunks, imports, schema facts, references and TypeScript types
-// follow each other in that order.
+// The rows for imports, references and TypeScript types follow each other in
+// that order. `extent` is how much of the source the parser read.
 @repr(C) @derive(Copy)
 pub struct ArtifactCounts {
-    chunks: u64
     imports: u64
-    facts: u64
     references: u64
     types: u64
-    issues: u64
     symbols: u64
     edges: u64
     abstentions: u64
-    schema: u64
+    extent: u64
 }
 
 @repr(C) @derive(Copy)
@@ -28,15 +24,6 @@ pub struct ArtifactRow {
     facts: u64
     start: u64
     end: u64
-}
-
-// `owner` and `target` are ordinals of prior symbols. Rows with one symbol
-// repeat it as their target.
-@repr(C) @derive(Copy)
-pub struct ReboundRow {
-    row: u64
-    owner: u64
-    target: u64
 }
 
 // `row` is the reference or import at fault, when the status concerns one.
@@ -48,79 +35,50 @@ priv struct ArtifactVerdict {
 
 // A table code compares two of its rows.
 priv const IMPORT_TABLE: u32 = 1
-priv const ISSUE_TABLE: u32 = 2
-priv const FACT_TABLE: u32 = 3
-priv const SYMBOL_TABLE: u32 = 4
-priv const EDGE_TABLE: u32 = 5
-priv const ABSTENTION_TABLE: u32 = 6
-priv const REFERENCE_TABLE: u32 = 7
-priv const ARITY_TABLE: u32 = 8
-priv const GO_METHOD_TABLE: u32 = 9
-priv const TYPE_TABLE: u32 = 10
+priv const SYMBOL_TABLE: u32 = 2
+priv const EDGE_TABLE: u32 = 3
+priv const ABSTENTION_TABLE: u32 = 4
+priv const REFERENCE_TABLE: u32 = 5
+priv const TYPE_TABLE: u32 = 6
 // A symbol link compares the occurrence a row names with a symbol's.
-priv const CHUNK_SYMBOL: u32 = 11
-priv const EDGE_FROM_SYMBOL: u32 = 12
-priv const EDGE_TO_SYMBOL: u32 = 13
-priv const REFERENCE_SYMBOL: u32 = 14
-priv const ARITY_SYMBOL: u32 = 15
-priv const GO_METHOD_SYMBOL: u32 = 16
-priv const TYPE_SYMBOL: u32 = 17
-// Compares the occurrences two symbols take in the next generation.
-priv const NEXT_SYMBOLS: u32 = 18
+priv const EDGE_FROM_SYMBOL: u32 = 7
+priv const EDGE_TO_SYMBOL: u32 = 8
+priv const REFERENCE_SYMBOL: u32 = 9
+priv const TYPE_SYMBOL: u32 = 10
 
-priv const CHUNK_HAS_SYMBOL: u64 = 1
-
-priv const IMPORT_FILE_VALID: u64 = 1
-priv const IMPORT_HAS_PATH: u64 = 2
-priv const IMPORT_HAS_SPECIFIER: u64 = 4
-priv const IMPORT_PUBLIC: u64 = 8
-priv const IMPORT_SCOPED: u64 = 16
-priv const IMPORT_GLOB: u64 = 32
-priv const IMPORT_OWN_FILE: u64 = 64
-priv const IMPORT_SHARED_PATH: u64 = 128
-priv const IMPORT_SIDE_EFFECT: u64 = 4096
+priv const IMPORT_HAS_PATH: u64 = 1
+priv const IMPORT_HAS_SPECIFIER: u64 = 2
+priv const IMPORT_PUBLIC: u64 = 4
+priv const IMPORT_SCOPED: u64 = 8
+priv const IMPORT_GLOB: u64 = 16
+priv const IMPORT_OWN_PATH: u64 = 32
+priv const IMPORT_SIDE_EFFECT: u64 = 1024
 
 priv const BINDING_ABSENT: u64 = 0
 priv const BINDING_EMPTY: u64 = 1
 priv const BINDING_STAR: u64 = 2
 
-priv const SCHEMA_PRESENT: u64 = 1
-priv const SCHEMA_HAS_PATH: u64 = 2
-priv const SCHEMA_COMPLETE: u64 = 4
-priv const SCHEMA_UNSUPPORTED: u64 = 8
-
-priv const REFERENCE_OWNER_VALID: u64 = 1
-priv const REFERENCE_NAMED: u64 = 2
-priv const REFERENCE_IS_CALL: u64 = 4
+priv const REFERENCE_NAMED: u64 = 1
+priv const REFERENCE_IS_CALL: u64 = 2
 
 priv const TYPE_RECEIVER_CALL: u64 = 1
 
 priv const ARTIFACT_REFUSED: u32 = 0
 priv const ARTIFACT_VALID: u32 = 1
 priv const ARTIFACT_IMPORTS_UNORDERED: u32 = 2
-priv const ARTIFACT_IMPORT_FILE_INVALID: u32 = 3
-priv const ARTIFACT_IMPORT_UNLOCATED: u32 = 4
-priv const ARTIFACT_IMPORT_EMPTY_SPAN: u32 = 5
-priv const ARTIFACT_IMPORT_EMPTY_NAME: u32 = 6
-priv const ARTIFACT_IMPORT_AUTHORITY: u32 = 7
-priv const ARTIFACT_IMPORT_NAMESPACE: u32 = 8
-priv const ARTIFACT_IMPORT_FOREIGN: u32 = 9
-priv const ARTIFACT_IMPORT_MULTI_FILE: u32 = 10
-priv const ARTIFACT_IMPORT_EXTENT: u32 = 11
-priv const ARTIFACT_SCHEMA_UNORDERED: u32 = 12
-priv const ARTIFACT_SCHEMA_STATUS: u32 = 13
-priv const ARTIFACT_SCHEMA_EXTENT: u32 = 14
-priv const ARTIFACT_SYMBOLS_UNORDERED: u32 = 15
-priv const ARTIFACT_SYMBOL_UNCHUNKED: u32 = 16
-priv const ARTIFACT_GRAPH: u32 = 17
-priv const ARTIFACT_REFERENCE_INVALID: u32 = 18
-priv const ARTIFACT_REFERENCE_UNNAMED: u32 = 19
-priv const ARTIFACT_REFERENCE_EMPTY_SPAN: u32 = 20
-priv const ARTIFACT_REFERENCE_UNANCHORED: u32 = 21
-priv const ARTIFACT_REFERENCES_UNORDERED: u32 = 22
-priv const ARTIFACT_SCHEMA_MISSING: u32 = 23
-priv const ARTIFACT_SCHEMA_LANGUAGE: u32 = 24
-priv const ARTIFACT_UNBOUND: u32 = 25
+priv const ARTIFACT_IMPORT_UNLOCATED: u32 = 3
+priv const ARTIFACT_IMPORT_EMPTY_SPAN: u32 = 4
+priv const ARTIFACT_IMPORT_EMPTY_NAME: u32 = 5
+priv const ARTIFACT_IMPORT_AUTHORITY: u32 = 6
+priv const ARTIFACT_IMPORT_NAMESPACE: u32 = 7
+priv const ARTIFACT_IMPORT_FOREIGN: u32 = 8
+priv const ARTIFACT_IMPORT_EXTENT: u32 = 9
+priv const ARTIFACT_SYMBOLS_UNORDERED: u32 = 10
+priv const ARTIFACT_GRAPH: u32 = 11
+priv const ARTIFACT_REFERENCE_UNNAMED: u32 = 12
+priv const ARTIFACT_REFERENCE_EMPTY_SPAN: u32 = 13
+priv const ARTIFACT_REFERENCE_UNANCHORED: u32 = 14
+priv const ARTIFACT_REFERENCES_UNORDERED: u32 = 15
 
 priv const NO_SYMBOL: u64 = std.u64.MAX
 
@@ -158,11 +116,10 @@ priv fn table_order(table: u32, count: u64, strict: bool, unordered: u32,
     ARTIFACT_VALID
 }
 
-priv fn import_row_status(row: ArtifactRow, chunked: bool, extent: u64) -> u32 {
+priv fn import_row_status(row: ArtifactRow, extent: u64) -> u32 {
     let has = row.facts
-    let imported = (has >> 8) & 3
-    let local = (has >> 10) & 3
-    if has & IMPORT_FILE_VALID == 0 { return ARTIFACT_IMPORT_FILE_INVALID }
+    let imported = (has >> 6) & 3
+    let local = (has >> 8) & 3
     if has & IMPORT_HAS_PATH == 0 || has & IMPORT_HAS_SPECIFIER == 0 { return ARTIFACT_IMPORT_UNLOCATED }
     if row.start >= row.end { return ARTIFACT_IMPORT_EMPTY_SPAN }
     if imported == BINDING_EMPTY || local == BINDING_EMPTY { return ARTIFACT_IMPORT_EMPTY_NAME }
@@ -176,23 +133,14 @@ priv fn import_row_status(row: ArtifactRow, chunked: bool, extent: u64) -> u32 {
         imported != BINDING_ABSENT && local != BINDING_ABSENT
     }
     if !bound { return ARTIFACT_IMPORT_NAMESPACE }
-    if has & IMPORT_OWN_FILE == 0 { return ARTIFACT_IMPORT_FOREIGN }
-    if has & IMPORT_SHARED_PATH == 0 { return ARTIFACT_IMPORT_MULTI_FILE }
-    if !chunked || row.end > extent { return ARTIFACT_IMPORT_EXTENT }
+    if has & IMPORT_OWN_PATH == 0 { return ARTIFACT_IMPORT_FOREIGN }
+    if row.end > extent { return ARTIFACT_IMPORT_EXTENT }
     ARTIFACT_VALID
 }
 
 priv fn reference_row_status(row: ArtifactRow) -> u32 {
-    if row.start > row.end || row.facts & REFERENCE_OWNER_VALID == 0 { return ARTIFACT_REFERENCE_INVALID }
     if row.facts & REFERENCE_NAMED == 0 { return ARTIFACT_REFERENCE_UNNAMED }
-    if row.start == row.end { return ARTIFACT_REFERENCE_EMPTY_SPAN }
-    ARTIFACT_VALID
-}
-
-// Only complete evidence has no issues, and unsupported evidence has no facts.
-priv fn schema_status(schema: u64, issues: u64, facts: u64) -> u32 {
-    if (schema & SCHEMA_COMPLETE != 0) != (issues == 0) { return ARTIFACT_SCHEMA_STATUS }
-    if schema & SCHEMA_UNSUPPORTED != 0 && facts > 0 { return ARTIFACT_SCHEMA_STATUS }
+    if row.start >= row.end { return ARTIFACT_REFERENCE_EMPTY_SPAN }
     ARTIFACT_VALID
 }
 
@@ -216,50 +164,18 @@ priv fn has_call_site(sites: [ArtifactRow], wanted: ArtifactRow) -> bool {
 
 priv fn judge_artifact(n: ArtifactCounts, rows: [ArtifactRow],
                        order: (u32, u64, u64) -> u32) -> ArtifactVerdict {
-    let first_fact = n.chunks + n.imports
-    let first_reference = first_fact + n.facts
-    let first_type = first_reference + n.references
+    let first_type = n.imports + n.references
     if first_type + n.types != rows.len() { return artifact_fault(ARTIFACT_REFUSED, 0) }
-    let extent = 0u64
-    for i in 0..n.chunks { extent = std.num.max(extent, rows[i].end) }
-
     let imports = table_order(IMPORT_TABLE, n.imports, true, ARTIFACT_IMPORTS_UNORDERED, order)
     if imports != ARTIFACT_VALID { return artifact_fault(imports, 0) }
     for i in 0..n.imports {
-        let status = import_row_status(rows[n.chunks + i], n.chunks > 0, extent)
+        let status = import_row_status(rows[i], n.extent)
         if status != ARTIFACT_VALID { return artifact_fault(status, i) }
-    }
-
-    if n.schema & SCHEMA_PRESENT != 0 {
-        if n.schema & SCHEMA_HAS_PATH == 0 { return artifact_fault(ARTIFACT_SCHEMA_UNORDERED, 0) }
-        let issues = table_order(ISSUE_TABLE, n.issues, true, ARTIFACT_SCHEMA_UNORDERED, order)
-        if issues != ARTIFACT_VALID { return artifact_fault(issues, 0) }
-        let facts = table_order(FACT_TABLE, n.facts, true, ARTIFACT_SCHEMA_UNORDERED, order)
-        if facts != ARTIFACT_VALID { return artifact_fault(facts, 0) }
-        let status = schema_status(n.schema, n.issues, n.facts)
-        if status != ARTIFACT_VALID { return artifact_fault(status, 0) }
-        for i in 0..n.facts {
-            let fact = rows[first_fact + i]
-            if fact.start >= fact.end || n.chunks == 0 || fact.end > extent {
-                return artifact_fault(ARTIFACT_SCHEMA_EXTENT, i)
-            }
-        }
     }
 
     // Every later rule finds symbols by search, so their order comes first.
     let symbols = table_order(SYMBOL_TABLE, n.symbols, true, ARTIFACT_SYMBOLS_UNORDERED, order)
     if symbols != ARTIFACT_VALID { return artifact_fault(symbols, 0) }
-    let chunked = Vec.filled(n.symbols, false)
-    for i in 0..n.chunks {
-        if rows[i].facts & CHUNK_HAS_SYMBOL == 0 { continue }
-        let .Some(symbol) = linked_symbol(CHUNK_SYMBOL, i, n.symbols, order)
-            else { return artifact_fault(ARTIFACT_REFUSED, i) }
-        if symbol != NO_SYMBOL { chunked[symbol] = true }
-    }
-    for i in 0..n.symbols {
-        if !chunked[i] { return artifact_fault(ARTIFACT_SYMBOL_UNCHUNKED, i) }
-    }
-
     for i in 0..n.edges {
         for link in [EDGE_FROM_SYMBOL, EDGE_TO_SYMBOL] {
             let .Some(symbol) = linked_symbol(link, i, n.symbols, order)
@@ -274,7 +190,7 @@ priv fn judge_artifact(n: ArtifactCounts, rows: [ArtifactRow],
 
     let calls = Vec.new<ArtifactRow>()
     for i in 0..n.references {
-        let row = rows[first_reference + i]
+        let row = rows[n.imports + i]
         let status = reference_row_status(row)
         if status != ARTIFACT_VALID { return artifact_fault(status, i) }
         let .Some(symbol) = linked_symbol(REFERENCE_SYMBOL, i, n.symbols, order)
@@ -301,70 +217,6 @@ priv fn judge_artifact(n: ArtifactCounts, rows: [ArtifactRow],
     artifact_fault(table_order(REFERENCE_TABLE, n.references, true, ARTIFACT_REFERENCES_UNORDERED, order), 0)
 }
 
-priv fn rank_order(ranks: [u64], a: ReboundRow, b: ReboundRow) -> u32 {
-    if ranks[a.owner] < ranks[b.owner] { return 1 }
-    if ranks[a.owner] > ranks[b.owner] { return 2 }
-    if ranks[a.target] < ranks[b.target] { return 1 }
-    if ranks[a.target] > ranks[b.target] { return 2 }
-    3
-}
-
-// Sort one table by its symbols' next occurrences. Rows of the same symbols
-// keep their typed order, and equal rows keep their arrival order.
-priv fn rebind_table(table: u32, count: u64, owner_link: u32, target_link: u32, ranks: [u64],
-                     mut plan: Vec<ReboundRow>, order: (u32, u64, u64) -> u32) -> u32 {
-    let rows = Vec.with_capacity<ReboundRow>(count)
-    for row in 0..count {
-        let .Some(owner) = linked_symbol(owner_link, row, ranks.len(), order) else { return ARTIFACT_REFUSED }
-        let .Some(target) = linked_symbol(target_link, row, ranks.len(), order) else { return ARTIFACT_REFUSED }
-        if owner == NO_SYMBOL || target == NO_SYMBOL { return ARTIFACT_UNBOUND }
-        rows.push(ReboundRow { row, owner, target })
-    }
-    let .Some(places) = ordinal_order(count, { a, b =>
-        let seen = rank_order(ranks, rows[a], rows[b])
-        if seen == 3 { order(table, a, b) } else { seen }
-    }) else { return ARTIFACT_REFUSED }
-    for place in places { plan.push(rows[place]) }
-    ARTIFACT_VALID
-}
-
-// `counts` holds symbols, edges, references, arities, Go methods and types.
-// The plan lists each table's rows in that order.
-priv fn rebind_artifact(counts: [u64], mut plan: Vec<ReboundRow>, order: (u32, u64, u64) -> u32) -> u32 {
-    let symbols = counts[0]
-    let .Some(places) = ordinal_order(symbols, { a, b => order(NEXT_SYMBOLS, a, b) })
-        else { return ARTIFACT_REFUSED }
-    // Colliding occurrences share a rank and leave the repeat for validation.
-    let ranks = Vec.filled(symbols, 0u64)
-    for i in 0..symbols {
-        let symbol = places[i]
-        ranks[symbol] = i
-        if i > 0 && order(NEXT_SYMBOLS, places[i - 1], symbol) == 3 { ranks[symbol] = ranks[places[i - 1]] }
-        plan.push(ReboundRow { row: symbol, owner: symbol, target: symbol })
-    }
-    let tables = [EDGE_TABLE, REFERENCE_TABLE, ARITY_TABLE, GO_METHOD_TABLE, TYPE_TABLE]
-    let owners = [EDGE_FROM_SYMBOL, REFERENCE_SYMBOL, ARITY_SYMBOL, GO_METHOD_SYMBOL, TYPE_SYMBOL]
-    for i in 0..5 {
-        let target = if tables[i] == EDGE_TABLE { EDGE_TO_SYMBOL } else { owners[i] }
-        let status = rebind_table(tables[i], counts[i + 1], owners[i], target, ranks, mut plan, order)
-        if status != ARTIFACT_VALID { return status }
-    }
-    ARTIFACT_VALID
-}
-
-// Schema evidence is 0 when absent, 1 for protobuf and 2 for SQL. Those two
-// languages require their own evidence and every other language forbids it.
-priv fn schema_language_status(language: str, evidence: u32) -> u32 {
-    let expected = match language {
-        "protobuf" => 1u32,
-        "sql" => 2,
-        _ => 0,
-    }
-    if evidence == expected { ARTIFACT_VALID }
-    else if evidence == 0 { ARTIFACT_SCHEMA_MISSING }
-    else { ARTIFACT_SCHEMA_LANGUAGE }
-}
-
 // `fault` receives the row at fault. 0 refuses, otherwise an ARTIFACT status.
 @export("td_validate_artifact")
 pub fn td_validate_artifact(counts: [ArtifactCounts], rows: [ArtifactRow], context: u64, order: u64,
@@ -376,28 +228,6 @@ pub fn td_validate_artifact(counts: [ArtifactCounts], rows: [ArtifactRow], conte
                 { relation, left, right => ArtifactRows.order(order, context, relation, left, right) })
             fault[0] = verdict.row
             verdict.status
-        }
-    }
-}
-
-@export("td_schema_language")
-pub fn td_schema_language(language: [u8], evidence: u32) -> u32 {
-    schema_language_status(std.text.from_utf8_slice(language) ?? "", evidence)
-}
-
-// `plan` holds one row for every counted row and is written only on success.
-@export("td_rebind_artifact")
-pub fn td_rebind_artifact(counts: [u64], context: u64, order: u64, mut plan: [ReboundRow]) -> u32 {
-    if counts.len() != 6 || context == 0 || order == 0 { return ARTIFACT_REFUSED }
-    provide { std.Unsafe } {
-        provide { ArtifactRows } {
-            let rows = Vec.with_capacity<ReboundRow>(plan.len())
-            let status = rebind_artifact(counts, mut rows,
-                { relation, left, right => ArtifactRows.order(order, context, relation, left, right) })
-            if status != ARTIFACT_VALID { return status }
-            if rows.len() != plan.len() { return ARTIFACT_REFUSED }
-            for i in 0..rows.len() { plan[i] = rows[i] }
-            ARTIFACT_VALID
         }
     }
 }

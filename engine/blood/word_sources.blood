@@ -1,0 +1,160 @@
+namespace engine
+
+// A refresh lends UTF-8 paths for the duration of planning. The plan keeps
+// only offsets into its owned JS inputs, never a pointer into a Blood string.
+@repr(C) @derive(Copy)
+pub struct WordPath { address: u64, length: u64 }
+
+@repr(C) @derive(Copy)
+pub struct WordSource {
+    editor: u64 = 0
+    hosted: u64 = 0
+    blob: u64 = 0
+    length: u64 = 0
+    changed: u64 = 0
+    modified: u64 = 0
+    inode: u64 = 0
+    size: u64 = 0
+}
+
+priv fn input_path(path: WordPath) -> str needs { std.Unsafe } {
+    let ptr = std.ffi.Ptr.from_raw<u8>(path.address)
+    let bytes = Vec.filled(path.length, 0u8)
+    for i in 0..path.length { bytes[i] = ptr.read_at(i) }
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv fn git_time(value: str) -> Option<u64> {
+    let .Some(pair) = (try value.split_once(":")).ok() else { return .None }
+    let .Some(sec) = (try std.num.parse_u64(pair.before)).ok() else { return .None }
+    let .Some(ns) = (try std.num.parse_u64(pair.after)).ok() else { return .None }
+    if sec > 0xffffffff || ns >= 1000000000 { return .None }
+    .Some(sec * 1000000000 + ns)
+}
+
+// Only stage-zero regular files whose stat data Git can prove are usable.
+// Unmerged, assumed unchanged, intent-to-add and sparse entries are excluded.
+priv fn git_entry(header: str, details: str, offset: u64) -> Option<WordSource> {
+    let head = header.split(" ")
+    if head.len() != 3 || (head[0] != "100644" && head[0] != "100755") || head[2] != "0" { return .None }
+    let length = head[1].len()
+    if length != 40 && length != 64 { return .None }
+    for byte in std.bytes.of_str(head[1]) {
+        let b = std.text.ascii_lower(byte)
+        if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') { return .None }
+    }
+    let fields = details.split_whitespace()
+    if fields.len() != 16 || fields[0] != "ctime:" || fields[2] != "mtime:" ||
+       fields[4] != "dev:" || fields[6] != "ino:" || fields[12] != "size:" || fields[14] != "flags:" { return .None }
+    let .Some(changed) = git_time(fields[1]) else { return .None }
+    let .Some(modified) = git_time(fields[3]) else { return .None }
+    let .Some(inode) = (try std.num.parse_u64(fields[7])).ok() else { return .None }
+    let .Some(size) = (try std.num.parse_u64(fields[13])).ok() else { return .None }
+    let .Some(flags) = (try std.num.parse_u64_radix(fields[15], 16)).ok() else { return .None }
+    if flags > 0xffffffff || flags & 0x6000b000 != 0 || inode > 0xffffffff { return .None }
+    .Some(WordSource { blob: offset + 7, length, changed, modified, inode, size })
+}
+
+priv fn clean_sources(entries: [u8], mut sources: Map<str, WordSource>) {
+    let at = 0u64
+    while at < entries.len() {
+        let start = at
+        let zero = std.bytes.find_byte(entries, at, entries.len(), 0)
+        if zero == entries.len() { break }
+        at = zero + 1
+        for _ in 0..5 {
+            at = std.bytes.find_byte(entries, at, entries.len(), 10)
+            if at == entries.len() { break }
+            at += 1
+        }
+        let tab = std.bytes.find_byte(entries, start, zero, 9)
+        if tab == zero { continue }
+        let path = std.text.from_utf8_lossy(entries[tab + 1..zero])
+        if sources.lookup(path).is_some() { continue }
+        let header = std.text.from_utf8_lossy(entries[start..tab])
+        let details = std.text.from_utf8_lossy(entries[zero + 1..at])
+        if git_entry(header, details, start) is .Some(entry) { sources.insert(path, entry) }
+    }
+}
+
+// Last edit wins. Hosted calls are closed over their input, even when the
+// supplied list is empty. They never inspect Git entries or converted paths.
+@export("td_word_sources")
+pub fn word_sources(paths: [WordPath], editors: [WordPath], hosted: [WordPath], supplied: bool,
+                    converted: [WordPath], entries: [u8], seed: u64, mut keys: [u64], mut out: [WordSource]) -> bool {
+    if paths.len() != keys.len() || paths.len() != out.len() { return false }
+    provide { std.Unsafe } {
+        let sources = Map.new<str, WordSource>()
+        if supplied {
+            for i in 0..hosted.len() { sources.insert(input_path(hosted[i]), WordSource { hosted: i + 1 }) }
+        } else {
+            for path in converted { sources.insert(input_path(path), WordSource {}) }
+            clean_sources(entries, mut sources)
+        }
+        for i in 0..editors.len() { sources.insert(input_path(editors[i]), WordSource { editor: i + 1 }) }
+        for i in 0..paths.len() {
+            let path = input_path(paths[i])
+            keys[i] = std.hash.wyhash(std.bytes.of_str(path), seed)
+            out[i] = sources.lookup(path) ?? WordSource {}
+        }
+    }
+    true
+}
+
+@repr(C) @derive(Copy)
+pub struct WordStat {
+    size: u64
+    inode: u64
+    device: u64
+    changed: u64
+    modified: u64
+    regular: u64
+    exists: u64
+}
+
+// 1 cached, 2 empty, 3 withheld, 4 disk, 5 Git candidate. Windows also
+// checks the NTFS change time on a handle opened without data access.
+@export("td_word_disk")
+pub fn word_disk(checkout: u64, seed: u64, source: WordSource, stat: WordStat, windows: bool,
+                 now: u64, before: f64, mut row: WordRow) -> u32 {
+    let changed = if windows { stat.modified } else { stat.changed }
+    row.size = stat.size
+    if stat.exists != 0 {
+        // Windows exposes neither device nor inode. Mix nonzero domain
+        // constants into both halves so zero metadata cannot erase the time.
+        let location = std.hash.wymix(stat.device ^ seed, stat.inode ^ 0x9e3779b97f4a7c15)
+        row.stamp = std.hash.wymix(location ^ changed, stat.modified ^ 0xd6e8feb86659fd93)
+    }
+    if checkout_known(checkout, row.key, false, [], row.size, row.stamp) { return 1 }
+    if now >= changed && now - changed >= 2000000000 { row.flags = 4 }
+    if stat.regular == 0 {
+        if stat.exists != 0 { row.flags |= 2 }
+        return 2
+    }
+    if stat.size > 1048576 { return 3 }
+    if source.length != 0 && source.size == stat.size && source.changed == stat.changed &&
+       source.modified == stat.modified && (windows || source.inode == (stat.inode & 0xffffffff)) &&
+       stat.changed.to_f64() / 1000000.0 < before && stat.modified.to_f64() / 1000000.0 < before { return 5 }
+    4
+}
+
+// A missing object leaves the stream aligned. Any other malformed reply
+// invalidates the whole batch, including an object too large to admit.
+@export("td_word_blob_size")
+pub fn word_blob_size(blob: [u8], header: [u8]) -> i32 {
+    if header.len() <= blob.len() || header[header.len() - 1] != 10 { return -2 }
+    for i in 0..blob.len() { if header[i] != blob[i] { return -2 } }
+    let answer = std.text.from_utf8_lossy(header[blob.len()..header.len() - 1])
+    if answer == " missing" { return -1 }
+    if !answer.starts_with(" blob ") { return -2 }
+    let .Some(size) = (try std.num.parse_u64(answer[6..answer.len()].clone())).ok() else { return -2 }
+    if size > 1048576 { return -2 }
+    size.to_i32()
+}
+
+test "only a missing Git object can be skipped without losing the stream" {
+    assert word_blob_size("abc", "abc blob 0\n") == 0
+    assert word_blob_size("abc", "abc missing\n") == -1
+    assert word_blob_size("abc", "def blob 1\n") == -2
+    assert word_blob_size("abc", "abc blob 1048577\n") == -2
+}

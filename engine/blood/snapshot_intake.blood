@@ -8,10 +8,9 @@ priv const SNAPSHOT_STRUCTURE: u32 = 1
 priv const SNAPSHOT_PRESENT: u32 = 2
 priv const SNAPSHOT_REGISTERED: u32 = 3
 
-priv fn admit_snapshot(age: i64, limit: i64, files: u64, fact: (u32, u64) -> u32) -> u32 {
-    if age > limit { return 2 }
+priv fn admit_snapshot(files: u64, fact: (u32, u64) -> u32) -> u32 {
     let structure = fact(SNAPSHOT_STRUCTURE, 0)
-    if structure == 2 { return 3 }
+    if structure == 2 { return 2 }
     if structure != 1 { return 0 }
     for file in 0..files {
         let present = fact(SNAPSHOT_PRESENT, file)
@@ -22,65 +21,12 @@ priv fn admit_snapshot(age: i64, limit: i64, files: u64, fact: (u32, u64) -> u32
 }
 
 @export("td_snapshot_intake")
-pub fn snapshot_intake(age: i64, limit: i64, files: u64, context: u64, read: u64) -> u32 {
+pub fn snapshot_intake(files: u64, context: u64, read: u64) -> u32 {
     if context == 0 || read == 0 { return 0 }
     provide { std.Unsafe } {
         provide { SnapshotProvider } {
-            admit_snapshot(age, limit, files,
+            admit_snapshot(files,
                 { field, index => SnapshotProvider.fact(read, context, field, index) })
-        }
-    }
-}
-
-// The roster is checked before domain validation. A cursor can skip earlier
-// files only after proving that equal paths cannot recur out of order.
-priv fn ignored_membership(dirty: bool, pinned: bool, admissions: u64, files: u64,
-                           load: (bool, u64, mut [u64]) -> u32,
-                           order: (SourcePath, SourcePath) -> Ordering) -> u32 {
-    if admissions == 0 { return 1 }
-    if !dirty || pinned { return 2 }
-    let span = [0u64; 2]
-    let previous: Option<SourcePath> = .None
-    let ordered = true
-    let cursor = 0u64
-    for i in 0..admissions {
-        if load(true, i, mut span) != 1 { return 0 }
-        let path = SourcePath { address: span[0], length: span[1], input: i }
-        if previous is .Some(last) && order(last, path) != .Less { return 3 }
-        previous = .Some(path)
-        let found = false
-        let prior: Option<SourcePath> = .None
-        let start = if ordered { cursor } else { 0 }
-        for index in start..files {
-            let status = load(false, index, mut span)
-            if status != 1 && status != 2 { return 0 }
-            let file = SourcePath { address: span[0], length: span[1], input: index }
-            let side = order(file, path)
-            if i > 0 && ordered && side == .Greater { break }
-            if i == 0 && admissions > 1 && ordered {
-                if prior is .Some(row) && order(row, file) == .Greater { ordered = false }
-                prior = .Some(file)
-            }
-            if side == .Equal {
-                if found || status != 1 { return 5 }
-                found = true
-                cursor = index + 1
-            }
-        }
-        if !found { return 4 }
-    }
-    1
-}
-
-@export("td_ignored_sources")
-pub fn ignored_sources(dirty: bool, pinned: bool, admissions: u64, files: u64,
-                       context: u64, load: u64) -> u32 {
-    if context == 0 || load == 0 { return 0 }
-    provide { std.Unsafe } {
-        provide { SourceProvider } {
-            ignored_membership(dirty, pinned, admissions, files,
-                { admission, index, mut path => SourceProvider.load(load, context, admission, index, mut path) },
-                { a, b => path_order(a, b) })
         }
     }
 }

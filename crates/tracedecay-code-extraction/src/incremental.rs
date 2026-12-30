@@ -1,127 +1,18 @@
-//! Bounded retained Tree-sitter parsing shared by saved indexing and LSP overlays.
+//! One file's parse and extraction.
 //!
-//! The retained tree is an operational optimization only. Callers bind every
-//! transition to either exact repository evidence or an opaque, exact LSP
-//! session scope. Tree-sitter node identity never leaves this module and never
-//! becomes code lineage or persisted generation identity.
+//! Blood owns the parser and its limits. The tree lives only as long as the
+//! extraction that reads it.
 
-use std::time::{Duration, Instant};
+use std::borrow::Cow;
 
 use thiserror::Error;
-use tracedecay_domain::{
-    CommitId, ContentDigest, ManifestDigest, ProjectId, RefId, RepositoryDirtyStateV1,
-    RepositoryId, TreeId, WorktreeId,
-};
-use tree_sitter::{InputEdit, Point, Tree};
-use tree_sitter_language::LanguageFn;
+use tree_sitter::{Point, Tree};
 
 use crate::parsed_extraction::{SyntaxRecoveryV1, syntax_recovery};
-use crate::ts_provider;
+use crate::{ExtractionArtifactV1, LanguageExtractor, ts_provider};
 
-mod delta;
-mod edits;
-mod extraction;
 pub(crate) mod native;
 pub(crate) use native::Grammar as ParseGrammar;
-pub(crate) mod recovery;
-
-use self::edits::{Reparse, admit_document, document_ranges, extraction_ranges, plan_reparse};
-
-/// Default per-document source bound. It matches the LSP overlay hard limit.
-pub const DEFAULT_MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
-/// A malformed edit stream cannot make range reporting itself unbounded.
-pub const DEFAULT_MAX_CHANGED_RANGES: usize = 256;
-/// Default synchronous parse quantum. An admitted enclosing operation may resume
-/// an expired quantum; standalone parsing stops at its cooperative deadline.
-/// Cooperative means tree-sitter polls it between parse actions; a grammar
-/// scanner that never returns from one call is outside its reach (#1104).
-pub const DEFAULT_MAX_PARSE_TIME: Duration = Duration::from_millis(250);
-
-/// Exact authority for source retained by one parser.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ParseDocumentIdentity {
-    /// Saved or captured repository content with its complete observable Git
-    /// identity. `None` commit/tree values truthfully represent an unborn or
-    /// otherwise unavailable Git object; they are never fabricated.
-    Repository {
-        project_id: ProjectId,
-        repository_id: RepositoryId,
-        worktree_id: Option<WorktreeId>,
-        reference: Option<RefId>,
-        commit: Option<CommitId>,
-        tree: Option<TreeId>,
-        dirty: RepositoryDirtyStateV1,
-        logical_path: String,
-    },
-    /// An unsaved LSP document. The LSP gateway owns the opaque scope and
-    /// document digests plus version/content identity; this leaf neither
-    /// widens them into repository identity nor persists them.
-    SessionOverlay {
-        scope_identity: ManifestDigest,
-        document_identity: ManifestDigest,
-        version: i64,
-        content_digest: ContentDigest,
-        logical_path: String,
-    },
-}
-
-impl ParseDocumentIdentity {
-    /// Whether two identities name successive states of the same authorized
-    /// document. Revision, dirty state, version, and content may move; project,
-    /// checkout/session scope, document, and logical path may not.
-    pub fn identifies_same_document(&self, next: &Self) -> bool {
-        match (self, next) {
-            (
-                Self::Repository {
-                    project_id,
-                    repository_id,
-                    worktree_id,
-                    logical_path,
-                    ..
-                },
-                Self::Repository {
-                    project_id: next_project,
-                    repository_id: next_repository,
-                    worktree_id: next_worktree,
-                    logical_path: next_path,
-                    ..
-                },
-            ) => {
-                project_id == next_project
-                    && repository_id == next_repository
-                    && worktree_id == next_worktree
-                    && logical_path == next_path
-            }
-            (
-                Self::SessionOverlay {
-                    scope_identity,
-                    document_identity,
-                    logical_path,
-                    ..
-                },
-                Self::SessionOverlay {
-                    scope_identity: next_scope,
-                    document_identity: next_document,
-                    logical_path: next_path,
-                    ..
-                },
-            ) => {
-                scope_identity == next_scope
-                    && document_identity == next_document
-                    && logical_path == next_path
-            }
-            _ => false,
-        }
-    }
-
-    pub fn logical_path(&self) -> &str {
-        match self {
-            Self::Repository { logical_path, .. } | Self::SessionOverlay { logical_path, .. } => {
-                logical_path
-            }
-        }
-    }
-}
 
 /// Leaf-owned byte row/column point. Columns are bytes, matching Tree-sitter;
 /// LSP UTF-16 conversion remains in the gateway.
@@ -130,12 +21,6 @@ impl ParseDocumentIdentity {
 pub struct ParsePoint {
     pub row: usize,
     pub column: usize,
-}
-
-impl From<ParsePoint> for Point {
-    fn from(point: ParsePoint) -> Self {
-        Self::new(point.row, point.column)
-    }
 }
 
 impl From<Point> for ParsePoint {
@@ -147,685 +32,117 @@ impl From<Point> for ParsePoint {
     }
 }
 
-/// One ordered edit expressed against the document state produced by the
-/// preceding edit in the same batch.
+/// Why a tree does not cover its whole source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(C)]
-pub struct ParseInputEdit {
-    pub start_byte: usize,
-    pub old_end_byte: usize,
-    pub new_end_byte: usize,
-    pub start_position: ParsePoint,
-    pub old_end_position: ParsePoint,
-    pub new_end_position: ParsePoint,
-}
-
-impl From<ParseInputEdit> for InputEdit {
-    fn from(edit: ParseInputEdit) -> Self {
-        Self {
-            start_byte: edit.start_byte,
-            old_end_byte: edit.old_end_byte,
-            new_end_byte: edit.new_end_byte,
-            start_position: edit.start_position.into(),
-            old_end_position: edit.old_end_position.into(),
-            new_end_position: edit.new_end_position.into(),
-        }
-    }
-}
-
-/// One bounded Tree-sitter changed range.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(C)]
-pub struct ParseChangedRange {
-    pub start_byte: usize,
-    pub end_byte: usize,
-    pub start_position: ParsePoint,
-    pub end_position: ParsePoint,
-}
-
-/// Resource bounds carried by a parser instance.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ParseLimits {
-    pub max_source_bytes: usize,
-    pub max_changed_ranges: usize,
-    pub max_parse_time: Duration,
-}
-
-impl Default for ParseLimits {
-    fn default() -> Self {
-        Self {
-            max_source_bytes: DEFAULT_MAX_SOURCE_BYTES,
-            max_changed_ranges: DEFAULT_MAX_CHANGED_RANGES,
-            max_parse_time: DEFAULT_MAX_PARSE_TIME,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParseResetReason {
-    FullReplacement,
-    LanguageChanged,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParseReuse {
-    Initial,
-    Incremental,
-    Noop,
-    Reset { reason: ParseResetReason },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ParsePartialReason {
     SyntaxErrors,
     /// Part of the source lies past the nesting limit and was not read.
     NestedTooDeeply,
-    ChangedRangesTruncated {
-        returned: usize,
-        total: usize,
-    },
-    ExtractionRangesTruncated {
-        returned: usize,
-        total: usize,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ParseCompleteness {
-    Complete,
-    Partial { reasons: Vec<ParsePartialReason> },
-}
-
-/// Direct operational instrumentation. Values describe work performed, not
-/// product identity; no Tree-sitter node or allocation address is exposed.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParseMetrics {
-    pub source_bytes: usize,
-    pub input_edit_count: usize,
-    pub changed_bytes: usize,
-    pub changed_range_count: usize,
-    pub returned_changed_range_count: usize,
-    pub extraction_range_count: usize,
-    pub returned_extraction_range_count: usize,
-    pub parse_elapsed: Duration,
-    pub reused_prior_tree: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParseReport {
-    pub reuse: ParseReuse,
-    pub completeness: ParseCompleteness,
-    /// Where the tree departs from its grammar. Coverage accounting reads
-    /// this; parse reuse keeps treating any error tree as partial.
-    pub syntax: SyntaxRecoveryV1,
-    /// Raw structural differences reported by Tree-sitter.
-    pub changed_ranges: Vec<ParseChangedRange>,
-    /// Complete top-level syntax regions that safely bound canonical
-    /// re-extraction. These include byte edits even when the grammar shape did
-    /// not change and Tree-sitter returned no structural range.
-    pub extraction_ranges: Vec<ParseChangedRange>,
-    /// One exact minimal source edit spanning the supplied ordered batch.
-    pub source_edit: Option<ParseInputEdit>,
-    // Tree-sitter and extraction share a potentially wider edit when a mask moved.
-    applied_edit: Option<ParseInputEdit>,
-    pub metrics: ParseMetrics,
-    state_epoch: u64,
 }
 
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum ParseError {
     #[error("no bundled Tree-sitter grammar is available for language {language_id}")]
     UnsupportedLanguage { language_id: String },
-    #[error("source is {size} bytes, exceeding the retained parser limit of {limit}")]
-    SourceTooLarge { size: usize, limit: usize },
     #[error("prepared parser source does not preserve original byte/newline positions")]
     PreparedSourceShapeMismatch,
-    #[error("the next parse identity names another document")]
-    IdentityMismatch,
-    #[error("the parse report does not describe the retained document's current state")]
-    StaleReport,
     #[error("Tree-sitter rejected the bundled grammar for {language_id}: {detail}")]
     GrammarRejected { language_id: String, detail: String },
-    #[error("Tree-sitter parsing exceeded {limit:?}")]
-    TimedOut { limit: Duration },
+    /// The caller refused to continue, or a syntax read ran out of time.
+    #[error("Tree-sitter parsing was stopped")]
+    TimedOut,
+    #[error("parser admission callback failed")]
+    AdmissionFailed,
     #[error("parser work limit exceeded")]
     WorkLimit,
     #[error("Blood syntax depth walk failed (status {status}, trap {trap})")]
     DepthWalkFailed { status: u32, trap: i32 },
     #[error("Blood grammar fitting failed (status {status}, trap {trap})")]
     GrammarFitFailed { status: u32, trap: i32 },
-    #[error("Blood edit planning failed (status {status}, trap {trap})")]
-    EditPlanFailed { status: u32, trap: i32 },
-    #[error("Blood extraction range planning failed (status {status}, trap {trap})")]
-    ExtractionRangesFailed { status: u64, trap: i32 },
-    #[error("Blood extraction delta failed (status {status}, trap {trap})")]
-    ExtractionDeltaFailed { status: u32, trap: i32 },
     #[error("Blood syntax recovery failed (status {status}, trap {trap})")]
     RecoveryFailed { status: u32, trap: i32 },
-    #[error("Blood retained parse pool {operation} failed (status {status}, trap {trap})")]
-    RetainedPoolFailed {
-        operation: &'static str,
-        status: u64,
-        trap: i32,
-    },
     #[error("Tree-sitter did not produce a syntax tree")]
     ParseFailed,
 }
 
-/// One session-local or indexing-owner-local retained parser and tree.
-///
-/// Updates are atomic: validation and parsing happen against cloned tree
-/// state, and a failure leaves the prior source, identity, and tree intact.
-pub struct RetainedParseDocument {
-    identity: ParseDocumentIdentity,
-    language_id: String,
-    source: String,
-    /// Masked parse text handed to Tree-sitter when it differs from `source`;
-    /// `None` means the parse text is byte-identical to `source` (every plain
-    /// grammar). Retaining only the divergent case avoids storing two
-    /// identical full-source copies per document.
-    parsed_source: Option<String>,
-    /// Each parse takes a fresh parser: a retained parser keeps its parse
-    /// stacks, which outweigh the tree (12.2 MB across 38 retained
-    /// documents), and the retained tree alone carries incremental reuse.
-    language_fn: LanguageFn,
-    grammar: recovery::Grammar,
-    // A repaired tree was built from temporary bytes. Never apply raw edits
-    // to it, even if an edit appears to be outside the repaired region.
-    recovered: bool,
-    /// Whether the tree leaves out source past the nesting limit.
-    cut: Option<ParsePartialReason>,
-    tree: Tree,
-    limits: ParseLimits,
-    state_epoch: u64,
+/// The canonical rows of one file and what its parse could not cover.
+#[derive(Debug)]
+pub struct ParsedFile {
+    pub artifact: ExtractionArtifactV1,
+    /// Empty when the tree covers the whole source.
+    pub incomplete: Vec<ParsePartialReason>,
+    /// Where the tree departs from its grammar.
+    pub syntax: SyntaxRecoveryV1,
 }
 
-/// One finished parse, after any repair and depth limit.
-struct ParsedTree {
-    tree: Tree,
-    /// The tree was built from temporary bytes, not from the source itself.
-    recovered: bool,
-    cut: Option<ParsePartialReason>,
-    elapsed: Duration,
+/// Source positions from a composite grammar also address the original text.
+pub(crate) fn prepare<'a>(
+    extractor: &(impl LanguageExtractor + ?Sized),
+    source: &'a str,
+) -> Result<Cow<'a, str>, ParseError> {
+    let prepared = extractor.prepare_parse_source(source)?;
+    if prepared.len() != source.len()
+        || (prepared.as_ptr() != source.as_ptr()
+            && !prepared.match_indices('\n').eq(source.match_indices('\n')))
+    {
+        return Err(ParseError::PreparedSourceShapeMismatch);
+    }
+    Ok(prepared)
 }
 
-/// `Some` only when the parse text diverges from `source`, so one document
-/// never retains two identical full-source `String`s.
-fn normalize_parsed_source(source: &str, parsed_source: String) -> Option<String> {
-    (parsed_source != source).then_some(parsed_source)
-}
-
-impl RetainedParseDocument {
-    pub fn open(
-        identity: ParseDocumentIdentity,
-        language_id: impl Into<String>,
-        source: impl Into<String>,
-        limits: ParseLimits,
-    ) -> Result<(Self, ParseReport), ParseError> {
-        let language_id = language_id.into();
-        let source = source.into();
-        let grammar_key = grammar_key(&language_id, identity.logical_path()).to_owned();
-        Self::open_normalized(
-            identity,
-            language_id,
-            grammar_key,
-            source,
-            None,
-            limits,
-            None,
-        )
-    }
-
-    /// Resume expired parse quanta while the enclosing operation remains admitted.
-    /// The control is checked by Tree-sitter between parse actions and is never retained.
-    pub fn open_prepared_with_control(
-        identity: ParseDocumentIdentity,
-        language_id: impl Into<String>,
-        grammar_key: impl Into<String>,
-        source: impl Into<String>,
-        parsed_source: impl Into<String>,
-        limits: ParseLimits,
-        control: Option<&dyn Fn() -> bool>,
-    ) -> Result<(Self, ParseReport), ParseError> {
-        let source = source.into();
-        let parsed_source = normalize_parsed_source(&source, parsed_source.into());
-        Self::open_normalized(
-            identity,
-            language_id.into(),
-            grammar_key.into(),
-            source,
-            parsed_source,
-            limits,
-            control,
-        )
-    }
-
-    fn open_normalized(
-        identity: ParseDocumentIdentity,
-        language_id: String,
-        grammar_key: String,
-        source: String,
-        parsed_source: Option<String>,
-        limits: ParseLimits,
-        control: Option<&dyn Fn() -> bool>,
-    ) -> Result<(Self, ParseReport), ParseError> {
-        let parse_text = parsed_source.as_deref().unwrap_or(&source);
-        admit_document(&source, parse_text, limits.max_source_bytes)?;
-        let language_fn = crate::observe::measure_language(|| {
-            ts_provider::try_grammar(&grammar_key).map_err(|_| ParseError::UnsupportedLanguage {
-                language_id: language_id.clone(),
-            })
-        })?;
-        let grammar = recovery::Grammar::for_key(&grammar_key);
-        let parsed = parse_with_deadline(
-            ParseGrammar::new(&language_id, language_fn),
-            grammar,
-            parse_text,
-            None,
-            limits,
-            control,
-        )?;
-        let changed_ranges = document_ranges(&source)?;
-        let report = report_for(
-            ParseReuse::Initial,
-            &parsed,
-            changed_ranges.clone(),
-            changed_ranges,
-            None,
-            source.len(),
-            0,
-            false,
-            limits.max_changed_ranges,
-            1,
-        )?;
-        Ok((
-            Self {
-                identity,
-                language_id,
-                source,
-                parsed_source,
-                language_fn,
-                grammar,
-                recovered: parsed.recovered,
-                cut: parsed.cut,
-                tree: parsed.tree,
-                limits,
-                state_epoch: 1,
-            },
-            report,
-        ))
-    }
-
-    pub fn identity(&self) -> &ParseDocumentIdentity {
-        &self.identity
-    }
-
-    pub fn language_id(&self) -> &str {
-        &self.language_id
-    }
-
-    pub fn source(&self) -> &str {
-        &self.source
-    }
-
-    /// The text used for extraction before any temporary grammar repair: the mask
-    /// for composite adapters, `source` itself for plain grammars.
-    fn parsed_source_text(&self) -> &str {
-        self.parsed_source.as_deref().unwrap_or(&self.source)
-    }
-
-    pub fn retained_source_bytes(&self) -> usize {
-        self.source.len()
-    }
-
-    /// Compute one byte-exact minimal edit and incrementally parse saved source.
-    pub fn reparse(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        new_source: impl Into<String>,
-    ) -> Result<ParseReport, ParseError> {
-        self.reparse_normalized(next_identity, new_source.into(), None, None)
-    }
-
-    pub fn reparse_prepared_with_control(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        new_source: impl Into<String>,
-        new_parsed_source: impl Into<String>,
-        control: Option<&dyn Fn() -> bool>,
-    ) -> Result<ParseReport, ParseError> {
-        let new_source = new_source.into();
-        let new_parsed_source = normalize_parsed_source(&new_source, new_parsed_source.into());
-        self.reparse_normalized(next_identity, new_source, new_parsed_source, control)
-    }
-
-    fn reparse_normalized(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        new_source: String,
-        new_parsed_source: Option<String>,
-        control: Option<&dyn Fn() -> bool>,
-    ) -> Result<ParseReport, ParseError> {
-        if !self.identity.identifies_same_document(&next_identity) {
-            return Err(ParseError::IdentityMismatch);
-        }
-        let parse_text = new_parsed_source.as_deref().unwrap_or(&new_source);
-        let mut raw_edit = None;
-        let edit = match plan_reparse(
-            (&self.source, self.parsed_source_text()),
-            (&new_source, parse_text),
-            self.limits.max_source_bytes,
-            self.recovered,
-        )? {
-            Reparse::Noop => return self.advance_identity(next_identity),
-            Reparse::Replace => None,
-            Reparse::Incremental(edit) => Some(edit),
-            Reparse::Remasked(edit) => {
-                raw_edit = Some(edits::minimal_edit(&self.source, &new_source)?);
-                Some(edit)
+/// Parse one file with its extractor's grammar and extract the whole document.
+/// `language` names the file's language in a refusal. `admitted` is polled
+/// while parsing, and a refusal stops the parse.
+pub fn parse_and_extract(
+    extractor: &dyn LanguageExtractor,
+    language: &str,
+    path: &str,
+    source: &str,
+    admitted: &dyn Fn() -> bool,
+) -> Result<ParsedFile, ParseError> {
+    let prepared = prepare(extractor, source)?;
+    let key = extractor.grammar_key(path)?;
+    let grammar =
+        crate::observe::measure_language(|| ts_provider::try_grammar(&key)).map_err(|_| {
+            ParseError::UnsupportedLanguage {
+                language_id: language.to_owned(),
             }
-        };
-        let edited_tree = edit.map(|edit| {
-            let mut tree = self.tree.clone();
-            tree.edit(&edit.into());
-            tree
-        });
-        let parsed = parse_with_deadline(
-            ParseGrammar::new(&self.language_id, self.language_fn),
-            self.grammar,
-            parse_text,
-            edited_tree.as_ref(),
-            self.limits,
-            control,
-        )?;
-        let (source_edit, edited_tree) = match (edit, edited_tree) {
-            (Some(edit), Some(tree)) if !parsed.recovered => (edit, tree),
-            // A substituted tree started from scratch and may change owners
-            // outside the edit, so replace the entire extraction artifact too.
-            _ => {
-                return self.install_replacement(
-                    next_identity,
-                    new_source,
-                    new_parsed_source,
-                    parsed,
-                );
-            }
-        };
-        let (changed_ranges, extraction_ranges) = crate::observe::measure_change_ranges(|| {
-            let changed_ranges = edited_tree
-                .changed_ranges(&parsed.tree)
-                .map(|range| ParseChangedRange {
-                    start_byte: range.start_byte,
-                    end_byte: range.end_byte,
-                    start_position: range.start_point.into(),
-                    end_position: range.end_point.into(),
-                })
-                .collect::<Vec<_>>();
-            extraction_ranges(
-                &parsed.tree,
-                new_source.len(),
-                &source_edit,
-                &changed_ranges,
-            )
-            .map(|ranges| (changed_ranges, ranges))
         })?;
-        let next_epoch = self.state_epoch.saturating_add(1);
-        let mut report = report_for(
-            ParseReuse::Incremental,
-            &parsed,
-            changed_ranges,
-            extraction_ranges,
-            Some(source_edit),
-            new_source.len(),
-            1,
-            true,
-            self.limits.max_changed_ranges,
-            next_epoch,
-        )?;
-        report.source_edit = raw_edit.or(report.applied_edit);
-        self.identity = next_identity;
-        self.source = new_source;
-        self.parsed_source = new_parsed_source;
-        self.tree = parsed.tree;
-        self.state_epoch = next_epoch;
-        Ok(report)
-    }
-
-    /// The retained tree already describes the next document's bytes.
-    fn advance_identity(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-    ) -> Result<ParseReport, ParseError> {
-        let syntax = syntax_recovery(&self.tree)?;
-        self.identity = next_identity;
-        self.state_epoch = self.state_epoch.saturating_add(1);
-        Ok(ParseReport {
-            reuse: ParseReuse::Noop,
-            completeness: completeness_for(&self.tree, self.cut.as_ref(), None, None),
-            syntax,
-            changed_ranges: Vec::new(),
-            extraction_ranges: Vec::new(),
-            source_edit: None,
-            applied_edit: None,
-            metrics: ParseMetrics {
-                source_bytes: self.source.len(),
-                input_edit_count: 0,
-                changed_bytes: 0,
-                changed_range_count: 0,
-                returned_changed_range_count: 0,
-                extraction_range_count: 0,
-                returned_extraction_range_count: 0,
-                parse_elapsed: Duration::ZERO,
-                reused_prior_tree: true,
-            },
-            state_epoch: self.state_epoch,
-        })
-    }
-
-    fn install_replacement(
-        &mut self,
-        next_identity: ParseDocumentIdentity,
-        new_source: String,
-        new_parsed_source: Option<String>,
-        parsed: ParsedTree,
-    ) -> Result<ParseReport, ParseError> {
-        let ranges = document_ranges(&new_source)?;
-        let report = report_for(
-            ParseReuse::Reset {
-                reason: ParseResetReason::FullReplacement,
-            },
-            &parsed,
-            ranges.clone(),
-            ranges,
-            None,
-            new_source.len(),
-            0,
-            false,
-            self.limits.max_changed_ranges,
-            self.state_epoch.saturating_add(1),
-        )?;
-        self.identity = next_identity;
-        self.source = new_source;
-        self.parsed_source = new_parsed_source;
-        self.tree = parsed.tree;
-        self.recovered = parsed.recovered;
-        self.cut = parsed.cut;
-        self.state_epoch = report.state_epoch;
-        Ok(report)
-    }
+    let (tree, cut) = crate::observe::measure_parse_file(|| {
+        native::parse(
+            ParseGrammar::new(language, grammar),
+            &key,
+            &prepared,
+            Some(admitted),
+        )
+    })?;
+    let syntax = syntax_recovery(&tree)?;
+    let errors = tree
+        .root_node()
+        .has_error()
+        .then_some(ParsePartialReason::SyntaxErrors);
+    let artifact = crate::observe::measure_extract_file(|| {
+        extractor.extract_parsed_artifact_prepared(path, source, &prepared, &tree)
+    });
+    Ok(ParsedFile {
+        artifact,
+        incomplete: errors.into_iter().chain(cut).collect(),
+        syntax,
+    })
 }
 
 /// Discovery and full extraction use the same work bound and repairs as indexing.
 pub(crate) fn parse_fresh(
-    parser: ParseGrammar<'_>,
+    grammar: ParseGrammar<'_>,
     key: &str,
     source: &str,
 ) -> Result<Tree, ParseError> {
-    let limits = ParseLimits {
-        max_parse_time: Duration::MAX,
-        ..ParseLimits::default()
-    };
-    parse_with_deadline(
-        parser,
-        recovery::Grammar::for_key(key),
-        source,
-        None,
-        limits,
-        None,
-    )
-    .map(|parsed| parsed.tree)
-}
-
-fn parse_with_deadline(
-    mut parser: ParseGrammar<'_>,
-    grammar: recovery::Grammar,
-    source: &str,
-    old_tree: Option<&Tree>,
-    limits: ParseLimits,
-    control: Option<&dyn Fn() -> bool>,
-) -> Result<ParsedTree, ParseError> {
-    let started = Instant::now();
-    // The range is local to this parse and its recovery attempts.
-    let (fuel, range) = grammar.plan(source)?;
-    parser.range = range;
-    crate::observe::measure_parse_file(|| {
-        let fitted = crate::grammar_limits::fit(grammar, source)?;
-        // The prior tree describes the author's bytes.
-        let old_tree = old_tree.filter(|_| fitted.is_none());
-        let source = fitted.as_ref().map_or(source, |fit| fit.text.as_str());
-        // Share fuel across recovery, depth repairs and scheduling quanta.
-        let fuel = std::cell::Cell::new(fuel);
-        let tree = native::parse(
-            parser,
-            source.as_bytes(),
-            old_tree,
-            limits,
-            control,
-            started,
-            &fuel,
-        )?;
-        let parse = |candidate: &str| {
-            native::parse(
-                parser,
-                candidate.as_bytes(),
-                None,
-                limits,
-                control,
-                started,
-                &fuel,
-            )
-        };
-        let (tree, repaired) = grammar.retry(source, tree, parse)?;
-        let (tree, nested_too_deeply) = crate::depth::limit(source, tree, parse)?;
-        let incomplete = fitted.as_ref().map(|fit| fit.incomplete);
-        let (recovered, cut) = grammar.settle(repaired, incomplete, nested_too_deeply)?;
-        Ok(ParsedTree {
-            tree,
-            recovered,
-            cut,
-            elapsed: started.elapsed(),
-        })
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn report_for(
-    reuse: ParseReuse,
-    parsed: &ParsedTree,
-    mut changed_ranges: Vec<ParseChangedRange>,
-    mut extraction_ranges: Vec<ParseChangedRange>,
-    source_edit: Option<ParseInputEdit>,
-    source_bytes: usize,
-    input_edit_count: usize,
-    reused_prior_tree: bool,
-    max_changed_ranges: usize,
-    state_epoch: u64,
-) -> Result<ParseReport, ParseError> {
-    let total_ranges = changed_ranges.len();
-    let total_extraction_ranges = extraction_ranges.len();
-    let changed_truncated = (total_ranges > max_changed_ranges).then_some(total_ranges);
-    let extraction_truncated =
-        (total_extraction_ranges > max_changed_ranges).then_some(total_extraction_ranges);
-    changed_ranges.truncate(max_changed_ranges);
-    extraction_ranges.truncate(max_changed_ranges);
-    let changed_bytes = extraction_ranges.iter().fold(0usize, |total, range| {
-        total.saturating_add(range.end_byte.saturating_sub(range.start_byte))
-    });
-    Ok(ParseReport {
-        reuse,
-        completeness: completeness_for(
-            &parsed.tree,
-            parsed.cut.as_ref(),
-            changed_truncated.map(|total| (changed_ranges.len(), total)),
-            extraction_truncated.map(|total| (extraction_ranges.len(), total)),
-        ),
-        syntax: syntax_recovery(&parsed.tree)?,
-        metrics: ParseMetrics {
-            source_bytes,
-            input_edit_count,
-            changed_bytes,
-            changed_range_count: total_ranges,
-            returned_changed_range_count: changed_ranges.len(),
-            extraction_range_count: total_extraction_ranges,
-            returned_extraction_range_count: extraction_ranges.len(),
-            parse_elapsed: parsed.elapsed,
-            reused_prior_tree,
-        },
-        changed_ranges,
-        extraction_ranges,
-        source_edit,
-        applied_edit: source_edit,
-        state_epoch,
-    })
-}
-
-fn completeness_for(
-    tree: &Tree,
-    cut: Option<&ParsePartialReason>,
-    changed_truncated: Option<(usize, usize)>,
-    extraction_truncated: Option<(usize, usize)>,
-) -> ParseCompleteness {
-    let mut reasons = Vec::new();
-    if tree.root_node().has_error() {
-        reasons.push(ParsePartialReason::SyntaxErrors);
-    }
-    reasons.extend(cut.cloned());
-    if let Some((returned, total)) = changed_truncated {
-        reasons.push(ParsePartialReason::ChangedRangesTruncated { returned, total });
-    }
-    if let Some((returned, total)) = extraction_truncated {
-        reasons.push(ParsePartialReason::ExtractionRangesTruncated { returned, total });
-    }
-    if reasons.is_empty() {
-        ParseCompleteness::Complete
-    } else {
-        ParseCompleteness::Partial { reasons }
-    }
-}
-
-fn grammar_key<'a>(language_id: &'a str, logical_path: &str) -> &'a str {
-    match language_id {
-        "astro" | "svelte" => "typescript",
-        "c#" | "csharp" => "c_sharp",
-        "c++" => "cpp",
-        "f#" => "fsharp",
-        "metal" => "cpp",
-        "objective-c" => "objc",
-        "quickbasic" => "qbasic",
-        "javascriptreact" | "jsx" => "javascript",
-        "typescript" => match logical_path.rsplit('.').next() {
-            Some("tsx") => "tsx",
-            Some("js" | "jsx") => "javascript",
-            _ => "typescript",
-        },
-        "typescriptreact" => "tsx",
-        _ => language_id,
-    }
+    crate::observe::measure_parse_file(|| native::parse(grammar, key, source, None))
+        .map(|(tree, _)| tree)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::edits::minimal_edit;
     use super::*;
 
     #[cfg(feature = "lang-objc")]
@@ -859,61 +176,5 @@ mod tests {
         assert_eq!(empty.root_node().named_child_count(), 0);
         let next = parse_fresh(parser, "elixir", "defmodule Next do end").unwrap();
         assert_eq!(next.root_node().named_child(0).unwrap().start_byte(), 0);
-    }
-
-    #[cfg(any(feature = "medium-grammars", feature = "large-grammars"))]
-    #[test]
-    fn exhausted_scanner_input_cannot_publish_a_truncated_tree() {
-        let grammar = ts_provider::try_grammar("rust").unwrap();
-        let parser = ParseGrammar::new("rust", grammar);
-        let source = format!("/*{}*/ fn intact() {{}}", "x".repeat(4096));
-        let fuel = std::cell::Cell::new(2);
-        let parsed = native::parse(
-            parser,
-            source.as_bytes(),
-            None,
-            ParseLimits::default(),
-            Some(&|| true),
-            Instant::now(),
-            &fuel,
-        );
-        assert!(matches!(parsed, Err(ParseError::WorkLimit)));
-        let tree = parse_fresh(parser, "rust", &source).unwrap();
-        assert_eq!(tree.root_node().end_byte(), source.len());
-    }
-
-    #[cfg(any(feature = "medium-grammars", feature = "large-grammars"))]
-    #[test]
-    fn rejected_range_length_leaves_the_tree_available_for_expansion() {
-        let grammar = ts_provider::try_grammar("rust").unwrap();
-        let source = "fn a() {}\n  fn b() {}";
-        let tree = parse_fresh(ParseGrammar::new("rust", grammar), "rust", source).unwrap();
-        let edit = minimal_edit("fn a() {}\n  fn c() {}", source).unwrap();
-        assert_eq!(
-            extraction_ranges(&tree, u32::MAX as usize + 1, &edit, &[]),
-            Err(ParseError::ExtractionRangesFailed { status: 0, trap: 0 })
-        );
-        assert_eq!(
-            extraction_ranges(&tree, source.len(), &edit, &[]).unwrap(),
-            [ParseChangedRange {
-                start_byte: 12,
-                end_byte: source.len(),
-                start_position: ParsePoint { row: 1, column: 2 },
-                end_position: ParsePoint { row: 1, column: 11 },
-            }]
-        );
-    }
-
-    #[test]
-    fn minimal_edit_is_confined_to_the_changed_token() {
-        let before = "fn unchanged() {}\nfn edited() -> u32 { 1 }\n";
-        let after = "fn unchanged() {}\nfn edited() -> u32 { 123 }\n";
-        let edit = minimal_edit(before, after).unwrap();
-
-        assert_eq!(&before[edit.start_byte..edit.old_end_byte], "");
-        assert_eq!(&after[edit.start_byte..edit.new_end_byte], "23");
-        assert_eq!(edit.start_position, ParsePoint { row: 1, column: 22 });
-        assert_eq!(edit.old_end_position, ParsePoint { row: 1, column: 22 });
-        assert_eq!(edit.new_end_position, ParsePoint { row: 1, column: 24 });
     }
 }

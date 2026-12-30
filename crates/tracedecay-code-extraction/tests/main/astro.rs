@@ -1,7 +1,6 @@
 use tracedecay_code_extraction::AstroExtractor;
 use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_code_extraction::TypeScriptExtractor;
-use tracedecay_code_extraction::parsed_extraction::ParsedExtractionScope;
 use tracedecay_domain::*;
 
 #[test]
@@ -123,24 +122,10 @@ fn test_astro_cold_extraction_matches_prepared_traversal() {
 
     let prepared_source = extractor.prepare_parse_source(source).unwrap();
     let tree = TypeScriptExtractor::parse_source(&prepared_source, "astro").unwrap();
-    let prepared = extractor
-        .extract_parsed_artifact_prepared(
-            "page.astro",
-            source,
-            &prepared_source,
-            &tree,
-            ParsedExtractionScope::FullDocument,
-        )
-        .artifact;
+    let prepared =
+        extractor.extract_parsed_artifact_prepared("page.astro", source, &prepared_source, &tree);
 
-    let normalize = |mut nodes: Vec<Node>| {
-        nodes.iter_mut().for_each(|node| node.updated_at = 0);
-        nodes
-    };
-    assert_eq!(
-        normalize(cold.result.nodes.clone()),
-        normalize(prepared.result.nodes)
-    );
+    assert_eq!(cold.result.nodes, prepared.result.nodes);
     assert_eq!(cold.result.edges, prepared.result.edges);
     assert_eq!(cold.result.unresolved_refs, prepared.result.unresolved_refs);
 }

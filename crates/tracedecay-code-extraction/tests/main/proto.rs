@@ -1,7 +1,5 @@
 use tracedecay_code_extraction::LanguageExtractor;
-use tracedecay_code_extraction::{
-    ExtractedSchemaFactV1, ProtoExtractor, SchemaEvidenceIssueV1, SchemaEvidenceStatusV1,
-};
+use tracedecay_code_extraction::ProtoExtractor;
 use tracedecay_domain::*;
 
 fn extract_sample() -> ExtractionResult {
@@ -9,99 +7,6 @@ fn extract_sample() -> ExtractionResult {
         .expect("failed to read sample.proto");
     let extractor = ProtoExtractor;
     extractor.extract_artifact("sample.proto", &source).result
-}
-
-#[test]
-fn schema_evidence_retains_qualified_messages_fields_services_and_rpcs() {
-    let source = r#"syntax = "proto3";
-package acme.billing.v1;
-
-message Invoice {
-  string id = 7;
-  map<string, int32> totals = 8;
-}
-
-service Billing {
-  rpc GetInvoice (Invoice) returns (Invoice);
-}
-"#;
-    let artifact = ProtoExtractor.extract_artifact("api/billing.proto", source);
-    let evidence = artifact.schema_evidence.expect("protobuf schema evidence");
-    assert_eq!(evidence.status, SchemaEvidenceStatusV1::Complete);
-    assert!(evidence.issues.is_empty());
-    assert!(evidence.facts.iter().any(|fact| matches!(
-        fact,
-        ExtractedSchemaFactV1::ProtobufMessage { qualified_name, span }
-            if qualified_name == "acme.billing.v1.Invoice"
-                && &source[span.start_byte as usize..span.end_byte as usize]
-                    == "message Invoice {\n  string id = 7;\n  map<string, int32> totals = 8;\n}"
-    )));
-    assert!(evidence.facts.iter().any(|fact| matches!(
-        fact,
-        ExtractedSchemaFactV1::ProtobufField {
-            message_qualified_name,
-            name,
-            type_name,
-            tag: 7,
-            ..
-        } if message_qualified_name == "acme.billing.v1.Invoice"
-            && name == "id"
-            && type_name == "string"
-    )));
-    assert!(evidence.facts.iter().any(|fact| matches!(
-        fact,
-        ExtractedSchemaFactV1::ProtobufRpc {
-            service_qualified_name,
-            name,
-            request_type,
-            response_type,
-            ..
-        } if service_qualified_name == "acme.billing.v1.Billing"
-            && name == "GetInvoice"
-            && request_type == "Invoice"
-            && response_type == "Invoice"
-    )));
-
-    let malformed = ProtoExtractor.extract_artifact(
-        "api/broken.proto",
-        "syntax = \"proto3\"; message Broken { string id = ; }",
-    );
-    let malformed = malformed.schema_evidence.expect("partial schema evidence");
-    assert_eq!(malformed.status, SchemaEvidenceStatusV1::Partial);
-    assert_eq!(malformed.issues, vec![SchemaEvidenceIssueV1::ParseError]);
-
-    let late_package_source = r#"syntax = "proto3";
-message Early { string id = 1; }
-package acme.late.v1;
-service Late { rpc Get (Early) returns (Early); }
-"#;
-    let late_package = ProtoExtractor.extract_artifact("api/late.proto", late_package_source);
-    let late_package = late_package
-        .schema_evidence
-        .expect("late package schema evidence");
-    assert!(late_package.facts.iter().any(|fact| matches!(
-        fact,
-        ExtractedSchemaFactV1::ProtobufMessage { qualified_name, .. }
-            if qualified_name == "acme.late.v1.Early"
-    )));
-    assert!(late_package.facts.iter().any(|fact| matches!(
-        fact,
-        ExtractedSchemaFactV1::ProtobufService { qualified_name, .. }
-            if qualified_name == "acme.late.v1.Late"
-    )));
-
-    let enum_schema = ProtoExtractor.extract_artifact(
-        "api/status.proto",
-        "syntax = \"proto3\"; package acme; enum Status { UNKNOWN = 0; READY = 1; }",
-    );
-    let enum_schema = enum_schema
-        .schema_evidence
-        .expect("partial enum schema evidence");
-    assert_eq!(enum_schema.status, SchemaEvidenceStatusV1::Partial);
-    assert_eq!(
-        enum_schema.issues,
-        vec![SchemaEvidenceIssueV1::UnsupportedSyntax]
-    );
 }
 
 #[test]
@@ -191,10 +96,6 @@ fn test_proto_enum() {
         .collect();
     assert_eq!(enums.len(), 1);
     assert_eq!(enums[0].name, "LogLevel");
-    assert_eq!(
-        enums[0].docstring.as_deref(),
-        Some("Represents the log level.")
-    );
 }
 
 #[test]
@@ -229,10 +130,6 @@ fn test_proto_service() {
         .collect();
     assert_eq!(services.len(), 1);
     assert_eq!(services[0].name, "ConnectionService");
-    assert_eq!(
-        services[0].docstring.as_deref(),
-        Some("Manages network connections.")
-    );
 }
 
 #[test]
@@ -253,12 +150,6 @@ fn test_proto_rpcs() {
     assert!(rpcs.iter().any(|r| r.name == "Connect"));
     assert!(rpcs.iter().any(|r| r.name == "Disconnect"));
     assert!(rpcs.iter().any(|r| r.name == "HealthCheck"));
-
-    let connect = rpcs.iter().find(|r| r.name == "Connect").unwrap();
-    assert_eq!(
-        connect.docstring.as_deref(),
-        Some("Establishes a new connection.")
-    );
 }
 
 #[test]
@@ -318,18 +209,6 @@ fn test_proto_oneof_fields() {
         .collect();
     assert!(fields.iter().any(|f| f.name == "round_robin"));
     assert!(fields.iter().any(|f| f.name == "least_connections"));
-}
-
-#[test]
-fn test_proto_docstrings() {
-    let result = extract_sample();
-
-    let endpoint = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::ProtoMessage && n.name == "Endpoint")
-        .unwrap();
-    assert_eq!(endpoint.docstring.as_deref(), Some("A network endpoint."));
 }
 
 #[test]

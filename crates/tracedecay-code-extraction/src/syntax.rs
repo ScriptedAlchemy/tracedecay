@@ -1,21 +1,14 @@
 //! One file's syntax tree as flat rows, for readers that need statement order.
 //!
-//! Blood owns the read: admission, limits, the walk and the state it reports.
-//! This host parses with the same grammar table, plan and recovery as
-//! extraction, so a consumer never carries a second parser.
+//! Blood owns the read: admission, limits, the parse, the walk and the state
+//! it reports. This host finds the grammar, answers for the job and copies the
+//! finished table.
 
-use std::cell::{Cell, OnceCell};
-use std::ffi::{CStr, c_char, c_void};
+use std::cell::OnceCell;
+use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::{Duration, Instant};
 
-use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
-use tree_sitter_language::LanguageFn;
-
-use crate::grammar_limits;
-use crate::incremental::{
-    ParseError, ParseGrammar, ParseLimits, native, recovery::Grammar as Recovery,
-};
+use crate::incremental::{ParseError, native};
 use crate::ts_provider::try_grammar;
 
 #[derive(Default)]
@@ -41,150 +34,61 @@ pub enum SyntaxFailure {
     Failed(String),
 }
 
-impl From<ParseError> for SyntaxFailure {
-    fn from(error: ParseError) -> Self {
-        Self::Parse(error)
-    }
-}
-
 unsafe extern "C" {
     fn td_read_syntax(
         indexed: bool,
         language: *const u8,
         language_len: usize,
+        source: *const u8,
+        source_len: usize,
         context: *mut c_void,
-        grammar: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u32,
-        parse: unsafe extern "C" fn(*mut c_void) -> u64,
-        clock: unsafe extern "C" fn(*mut c_void) -> u64,
-        name: unsafe extern "C" fn(*mut c_void, *const c_char) -> u32,
-        rows: unsafe extern "C" fn(*mut c_void, *const u32, usize) -> u32,
-        state: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u32,
+        grammar: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> u64,
+        admit: unsafe extern "C" fn(*mut c_void) -> u32,
+        finish: unsafe extern "C" fn(
+            *mut c_void,
+            *const u8,
+            usize,
+            *const u8,
+            usize,
+            *const u64,
+            usize,
+            *const u32,
+            usize,
+        ) -> u32,
+        refusal: *mut u64,
+        refusal_len: usize,
     ) -> u32;
-    fn td_syntax_proceed(reading: u64) -> bool;
     fn blood_last_trap_code() -> i32;
 }
 
-/// A tree and the cursor Blood moves over it.
-struct Parsed {
-    cursor: *mut TSTreeCursor,
-    _tree: Tree,
-}
-
-impl Parsed {
-    fn new(tree: Tree) -> Self {
-        let cursor = Box::into_raw(Box::new(tree.walk().into_raw()));
-        Self {
-            cursor,
-            _tree: tree,
-        }
-    }
-}
-
-impl Drop for Parsed {
-    fn drop(&mut self) {
-        // SAFETY: `new` made this cursor, and the tree it reads is still alive.
-        drop(unsafe { TreeCursor::from_raw(*Box::from_raw(self.cursor)) });
-    }
-}
-
 struct Host<'a> {
-    source: &'a str,
     admitted: &'a dyn Fn() -> bool,
-    started: Instant,
-    grammar: Option<(String, LanguageFn)>,
-    parsed: Option<Parsed>,
-    names: Vec<String>,
-    rows: Option<SyntaxRows>,
-    state: String,
-    /// Set for good once `admitted` panics.
-    faulted: Cell<bool>,
-    /// The first failure. Later ones only follow from it.
-    error: OnceCell<SyntaxFailure>,
+    read: OnceCell<SyntaxRead>,
+    /// The first failure. It is final: later ones only follow from it.
+    error: OnceCell<String>,
 }
-
-/// The clock readings Blood takes as a refused job and a failed admission.
-const REFUSED: u64 = u64::MAX;
-const FAULTED: u64 = u64::MAX - 1;
-/// In place of a cursor, a parse the clock stopped.
-const STOPPED: u64 = 1;
 
 impl Host<'_> {
-    fn record(&self, error: SyntaxFailure) {
+    /// Neither an error nor a panic may unwind through Blood.
+    fn answer<T>(&self, refused: T, fault: &str, work: impl FnOnce() -> Result<T, String>) -> T {
+        if self.error.get().is_some() {
+            return refused;
+        }
+        let error = match catch_unwind(AssertUnwindSafe(work)) {
+            Ok(Ok(value)) => return value,
+            Ok(Err(error)) => error,
+            Err(_) => fault.to_owned(),
+        };
         self.error.get_or_init(|| error);
-    }
-
-    /// The parser polls this from its own C callbacks, which abort on a panic.
-    fn reading(&self) -> u64 {
-        if self.faulted.get() {
-            return FAULTED;
-        }
-        match catch_unwind(AssertUnwindSafe(self.admitted)) {
-            Ok(true) => self.started.elapsed().as_millis() as u64,
-            Ok(false) => REFUSED,
-            Err(_) => {
-                self.faulted.set(true);
-                self.record(SyntaxFailure::Failed("syntax check panicked".to_owned()));
-                FAULTED
-            }
-        }
-    }
-
-    /// The document's plan and repair. Its nesting cut is for recursive
-    /// extractors, and would put a literal the author never wrote in the rows.
-    fn parse(&self) -> Result<Tree, SyntaxFailure> {
-        let Some((key, language)) = &self.grammar else {
-            return Err(SyntaxFailure::Failed("missing syntax grammar".to_owned()));
-        };
-        let recovery = Recovery::for_key(key);
-        let (fuel, range) = recovery.plan(self.source)?;
-        let fitted = grammar_limits::fit(recovery, self.source)?;
-        let source = match &fitted {
-            Some(fit) => fit.text.as_str(),
-            None => self.source,
-        };
-        let mut grammar = ParseGrammar::new(key, *language);
-        grammar.range = range;
-        // Blood's clock is the only time limit. The repair shares the fuel.
-        let limits = ParseLimits {
-            max_parse_time: Duration::MAX,
-            ..ParseLimits::default()
-        };
-        let fuel = Cell::new(fuel);
-        // SAFETY: Blood reads only the number.
-        let proceed = || unsafe { td_syntax_proceed(self.reading()) };
-        let parse = |text: &str| {
-            native::parse(
-                grammar,
-                text.as_bytes(),
-                None,
-                limits,
-                Some(&proceed),
-                self.started,
-                &fuel,
-            )
-        };
-        let tree = parse(source)?;
-        let (tree, _) = recovery.retry(source, tree, parse)?;
-        Ok(tree)
+        refused
     }
 }
 
-/// Neither an error nor a panic may unwind through Blood.
-unsafe fn answer<T>(
-    context: *mut c_void,
-    refused: T,
-    work: impl FnOnce(&mut Host<'_>) -> Result<T, SyntaxFailure>,
-) -> T {
-    // SAFETY: `read_syntax` lends its host to one synchronous call, and Blood
-    // calls back one at a time on that thread.
-    let host = unsafe { &mut *context.cast::<Host<'_>>() };
-    let error = match catch_unwind(AssertUnwindSafe(|| work(host))) {
-        Ok(Ok(value)) => return value,
-        Ok(Err(error)) => error,
-        Err(_) => SyntaxFailure::Failed("syntax provider panicked".to_owned()),
-    };
-    host.record(error);
-    refused
+/// # Safety
+/// `read_syntax` lends its host to one synchronous call.
+unsafe fn host<'a>(context: *mut c_void) -> &'a Host<'a> {
+    // SAFETY: the caller passes on the context Blood was lent.
+    unsafe { &*context.cast::<Host<'_>>() }
 }
 
 /// # Safety
@@ -198,82 +102,71 @@ unsafe fn lent<'a, T>(start: *const T, len: usize) -> &'a [T] {
     }
 }
 
-unsafe fn lent_text<'a>(start: *const u8, len: usize) -> Result<&'a str, SyntaxFailure> {
-    // SAFETY: the caller passes on a slice Blood lends for its callback.
-    std::str::from_utf8(unsafe { lent(start, len) })
-        .map_err(|error| SyntaxFailure::Failed(error.to_string()))
+fn text(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|error| error.to_string())
 }
 
-unsafe extern "C" fn find_grammar(context: *mut c_void, key: *const u8, len: usize) -> u32 {
-    // SAFETY: see `answer`. Blood lends the key for this call.
-    unsafe {
-        answer(context, 0, |host| {
-            let key = lent_text(key, len)?;
-            let Ok(language) = try_grammar(key) else {
-                return Ok(2);
-            };
-            host.grammar = Some((key.to_owned(), language));
-            Ok(1)
-        })
-    }
+unsafe extern "C" fn find_grammar(context: *mut c_void, key: *const u8, len: usize) -> u64 {
+    // SAFETY: Blood lends the key and the host for this call.
+    let (host, key) = unsafe { (host(context), lent(key, len)) };
+    host.answer(0, "syntax provider panicked", || {
+        Ok(try_grammar(text(key)?).map_or(0, native::entry))
+    })
 }
 
-unsafe extern "C" fn parse_tree(context: *mut c_void) -> u64 {
-    // SAFETY: see `answer`. The host keeps the cursor and its tree alive.
-    unsafe {
-        answer(context, 0, |host| {
-            match host.parse() {
-                Ok(tree) => Ok(host.parsed.insert(Parsed::new(tree)).cursor as u64),
-                // Only the clock can stop a parse without a deadline.
-                Err(error @ SyntaxFailure::Parse(ParseError::TimedOut { .. })) => {
-                    host.record(error);
-                    Ok(STOPPED)
-                }
-                Err(error) => Err(error),
-            }
-        })
-    }
+/// 1 lets the job continue, 0 refuses it and 2 says it could not be asked.
+unsafe extern "C" fn admit(context: *mut c_void) -> u32 {
+    // SAFETY: see `host`.
+    let host = unsafe { host(context) };
+    host.answer(2, "syntax check panicked", || {
+        Ok(u32::from((host.admitted)()))
+    })
 }
 
-unsafe extern "C" fn read_clock(context: *mut c_void) -> u64 {
-    // SAFETY: see `answer`. A reading never panics.
-    unsafe { &*context.cast::<Host<'_>>() }.reading()
-}
-
-unsafe extern "C" fn add_name(context: *mut c_void, spelling: *const c_char) -> u32 {
-    // SAFETY: see `answer`. Blood passes a live nul-terminated grammar string.
-    unsafe {
-        answer(context, 0, |host| {
-            let spelling = CStr::from_ptr(spelling)
-                .to_str()
-                .map_err(|error| SyntaxFailure::Failed(error.to_string()))?;
-            host.names.push(spelling.to_owned());
-            Ok(1)
-        })
-    }
-}
-
-unsafe extern "C" fn take_rows(context: *mut c_void, words: *const u32, len: usize) -> u32 {
-    // SAFETY: see `answer`. Blood lends the finished table for this call.
-    unsafe {
-        answer(context, 0, |host| {
-            host.rows = Some(SyntaxRows {
-                names: std::mem::take(&mut host.names),
-                nodes: lent(words, len).to_vec(),
-            });
-            Ok(1)
-        })
-    }
-}
-
-unsafe extern "C" fn take_state(context: *mut c_void, name: *const u8, len: usize) -> u32 {
-    // SAFETY: see `answer`. Blood lends the name for this call.
-    unsafe {
-        answer(context, 0, |host| {
-            host.state = lent_text(name, len)?.to_owned();
-            Ok(1)
-        })
-    }
+unsafe extern "C" fn finish(
+    context: *mut c_void,
+    state: *const u8,
+    state_len: usize,
+    names: *const u8,
+    names_len: usize,
+    ends: *const u64,
+    ends_len: usize,
+    nodes: *const u32,
+    nodes_len: usize,
+) -> u32 {
+    // SAFETY: Blood lends the host and the finished table for this call.
+    let (host, state, names, ends, nodes) = unsafe {
+        (
+            host(context),
+            lent(state, state_len),
+            lent(names, names_len),
+            lent(ends, ends_len),
+            lent(nodes, nodes_len),
+        )
+    };
+    host.answer(0, "syntax provider panicked", || {
+        let names = text(names)?;
+        let mut start = 0;
+        let names = ends
+            .iter()
+            .map(|&end| {
+                let name = names.get(start..end as usize).map(str::to_owned);
+                start = end as usize;
+                name.ok_or_else(|| "invalid syntax names".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let read = SyntaxRead {
+            state: text(state)?.to_owned(),
+            rows: (!nodes.is_empty()).then(|| SyntaxRows {
+                names,
+                nodes: nodes.to_vec(),
+            }),
+        };
+        host.read
+            .set(read)
+            .map_err(|_| "duplicate syntax table".to_owned())?;
+        Ok(1)
+    })
 }
 
 /// The syntax of one file, given its language identity and source, or the
@@ -284,48 +177,46 @@ pub fn read_syntax(
     admitted: &dyn Fn() -> bool,
 ) -> Result<SyntaxRead, SyntaxFailure> {
     let (language, source) = file.unwrap_or_default();
-    let mut host = Host {
-        source,
+    let host = Host {
         admitted,
-        started: Instant::now(),
-        grammar: None,
-        parsed: None,
-        names: vec![String::new()],
-        rows: None,
-        state: String::new(),
-        faulted: Cell::new(false),
+        read: OnceCell::new(),
         error: OnceCell::new(),
     };
-    // SAFETY: Blood borrows the language and the exclusive host only for this
-    // synchronous call. The host frees the cursor and tree on every return.
+    let mut refusal = [0; 2];
+    // SAFETY: Blood borrows the text, the host and the exclusive refusal only
+    // for this synchronous call, and the callbacks only share the host.
     let (status, trap) = unsafe {
         let status = td_read_syntax(
             file.is_some(),
             language.as_ptr(),
             language.len(),
-            std::ptr::from_mut(&mut host).cast(),
+            source.as_ptr(),
+            source.len(),
+            std::ptr::from_ref(&host).cast_mut().cast(),
             find_grammar,
-            parse_tree,
-            read_clock,
-            add_name,
-            take_rows,
-            take_state,
+            admit,
+            finish,
+            refusal.as_mut_ptr(),
+            refusal.len(),
         );
         (status, blood_last_trap_code())
     };
-    match (status, trap) {
-        // A parse the time limit stopped leaves an error behind its state.
-        (1, 0) => Ok(SyntaxRead {
-            state: host.state,
-            rows: host.rows,
-        }),
-        (2, 0) => Err(SyntaxFailure::Interrupted),
-        _ => Err(host.error.into_inner().unwrap_or_else(|| {
-            SyntaxFailure::Failed(format!(
-                "Blood syntax read failed (status {status}, trap {trap})"
-            ))
-        })),
+    if let (1, 0, Some(read)) = (status, trap, host.read.into_inner()) {
+        return Ok(read);
     }
+    if (status, trap) == (2, 0) {
+        return Err(SyntaxFailure::Interrupted);
+    }
+    Err(match (host.error.into_inner(), refusal) {
+        (Some(error), _) => SyntaxFailure::Failed(error),
+        (None, [0, _]) => SyntaxFailure::Failed(format!(
+            "Blood syntax read failed (status {status}, trap {trap})"
+        )),
+        // The grammar lookup used the language identity as its label.
+        (None, [code, detail]) => {
+            SyntaxFailure::Parse(native::refusal(language, code as u32, detail, trap))
+        }
+    })
 }
 
 #[cfg(test)]
@@ -445,7 +336,7 @@ mod tests {
         // Every newline inside the run scans the rest of it.
         let source = format!("a\n{}b\n", "  \n".repeat(16_384));
         let grammar = crate::ts_provider::try_grammar("elixir").unwrap();
-        let parser = super::ParseGrammar::new("elixir", grammar);
+        let parser = crate::incremental::ParseGrammar::new("elixir", grammar);
         let document = crate::incremental::parse_fresh(parser, "elixir", &source);
         assert_eq!(document.err(), Some(ParseError::WorkLimit));
         assert_eq!(

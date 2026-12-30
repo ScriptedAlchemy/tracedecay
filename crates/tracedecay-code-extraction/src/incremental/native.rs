@@ -1,249 +1,215 @@
-//! Synchronous Tree-sitter input and clock callbacks. Blood owns each parser,
-//! including suspension, resumption and disposal of rejected trees.
-use std::cell::Cell;
-use std::ffi::{c_char, c_void};
-use std::time::Instant;
+//! Blood owns every parser and each tree until its parse succeeds. Rust names
+//! the grammar, answers for admission and takes the finished tree.
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use tree_sitter::ffi::{TSParseState, TSPoint, TSRange, TSTree};
-use tree_sitter::{LANGUAGE_VERSION, LanguageError, MIN_COMPATIBLE_LANGUAGE_VERSION, Tree};
+use tree_sitter::ffi::TSTree;
+use tree_sitter::{LanguageError, Tree};
 use tree_sitter_language::LanguageFn;
 
-use super::{ParseError, ParseLimits};
+use super::{ParseError, ParsePartialReason};
+
+type Admit = unsafe extern "C" fn(*mut c_void) -> u32;
+
+#[repr(C)]
+#[derive(Default)]
+struct ParseAnswer {
+    tree: u64,
+    detail: u64,
+    cut: u64,
+}
 
 unsafe extern "C" {
-    fn td_parse(
+    fn td_parse_source(
+        key: *const u8,
+        key_len: usize,
         entry: u64,
-        minimum: u32,
-        maximum: u32,
-        old: *const TSTree,
-        ranges: *const TSRange,
-        count: u32,
+        source: *const u8,
+        source_len: usize,
+        admit: Option<Admit>,
         context: *mut c_void,
-        read: unsafe extern "C" fn(*mut c_void, u32, TSPoint, *mut u32) -> *const c_char,
-        progress: unsafe extern "C" fn(*mut TSParseState) -> bool,
-        begin: unsafe extern "C" fn(*mut c_void, bool) -> bool,
-        observe: unsafe extern "C" fn(*mut c_void) -> u32,
-        quantum: bool,
-        controlled: bool,
-        result: *mut u64,
-        len: usize,
+        answer: *mut ParseAnswer,
+    ) -> u32;
+    fn td_parse_fragment(
+        entry: u64,
+        source: *const u8,
+        source_len: usize,
+        start: u32,
+        start_row: u32,
+        start_column: u32,
+        end: u32,
+        end_row: u32,
+        end_column: u32,
+        answer: *mut ParseAnswer,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
 
+/// A grammar and the language that a refusal names.
 #[derive(Clone, Copy)]
 pub(crate) struct Grammar<'a> {
     label: &'a str,
     language: LanguageFn,
-    pub(crate) range: Option<TSRange>,
 }
 
 impl<'a> Grammar<'a> {
-    pub(crate) fn new(label: &'a str, language: LanguageFn) -> Self {
-        Self {
-            label,
-            language,
-            range: None,
-        }
+    pub(crate) const fn new(label: &'a str, language: LanguageFn) -> Self {
+        Self { label, language }
     }
 }
 
-struct Input<'a> {
-    bytes: &'a [u8],
-    fuel: &'a Cell<usize>,
-    control: Option<&'a dyn Fn() -> bool>,
-    started: Instant,
-    limits: ParseLimits,
-    interrupted: bool,
-    expired: bool,
+/// The address Blood calls for a grammar's parse table.
+pub(crate) fn entry(language: LanguageFn) -> u64 {
+    language.into_raw() as *const () as u64
 }
 
-impl Input<'_> {
-    fn exhausted(&self) -> bool {
-        self.fuel.set(self.fuel.get().saturating_sub(1));
-        self.fuel.get() == 0
-    }
-}
-
-unsafe extern "C" fn read(
-    ctx: *mut c_void,
-    offset: u32,
-    _: TSPoint,
-    len: *mut u32,
-) -> *const c_char {
-    // SAFETY: Tree-sitter supplies the live input payload and writable byte count.
-    let input = unsafe { &*ctx.cast::<Input<'_>>() };
-    let rest = if input.exhausted() {
-        &[]
-    } else {
-        input.bytes.get(offset as usize..).unwrap_or_default()
-    };
-    unsafe { len.write(rest.len().min(512) as u32) };
-    rest.as_ptr().cast()
-}
-
-unsafe extern "C" fn progress(state: *mut TSParseState) -> bool {
-    // SAFETY: The parser invokes callbacks serially on the calling thread.
-    let input = unsafe { &mut *(*state).payload.cast::<Input<'_>>() };
-    input.interrupted = input.control.is_some_and(|admit| !admit());
-    input.expired = input.started.elapsed() >= input.limits.max_parse_time;
-    input.exhausted() || input.interrupted || input.expired
-}
-
-unsafe extern "C" fn begin(ctx: *mut c_void, resume: bool) -> bool {
-    // SAFETY: This callback runs between parser calls with exclusive access.
-    let input = unsafe { &mut *ctx.cast::<Input<'_>>() };
-    if let Some(admit) = input.control {
-        if resume {
-            std::thread::yield_now();
-        }
-        if !admit() {
-            return false;
-        }
-        input.started = Instant::now();
-    }
-    input.expired = false;
-    input.interrupted = false;
-    true
-}
-
-unsafe extern "C" fn observe(ctx: *mut c_void) -> u32 {
-    // SAFETY: Blood observes the payload only after Tree-sitter returns.
-    let input = unsafe { &*ctx.cast::<Input<'_>>() };
-    u32::from(input.fuel.get() == 0)
-        | (u32::from(input.interrupted) << 1)
-        | (u32::from(input.expired) << 2)
-}
-
-/// An embedded grammar can produce a deeper tree than its containing file.
-/// Only lend recursive extractors fragments within the same nesting limit.
-pub(crate) fn parse_embedded(
-    mut grammar: Grammar<'_>,
-    source: &[u8],
-    range: tree_sitter::Range,
-) -> Result<Option<Tree>, ParseError> {
-    grammar.range = Some(range.into());
-    let tree = parse(
-        grammar,
-        source,
-        None,
-        ParseLimits {
-            max_parse_time: std::time::Duration::MAX,
-            ..ParseLimits::default()
-        },
-        None,
-        Instant::now(),
-        &Cell::new(usize::MAX),
-    )?;
-    Ok((!crate::depth::is_too_deep(&tree)?).then_some(tree))
-}
-
-pub(crate) fn parse(
-    grammar: Grammar<'_>,
-    source: &[u8],
-    old_tree: Option<&Tree>,
-    limits: ParseLimits,
-    control: Option<&dyn Fn() -> bool>,
-    started: Instant,
-    fuel: &Cell<usize>,
-) -> Result<Tree, ParseError> {
-    let timeout = ParseError::TimedOut {
-        limit: limits.max_parse_time,
-    };
-    let mut input = Input {
-        bytes: source,
-        fuel,
-        control,
-        started,
-        limits,
-        interrupted: false,
-        expired: started.elapsed() >= limits.max_parse_time,
-    };
-    let mut result = 0;
-    let ranges = grammar.range.as_slice();
-    let old = old_tree.map_or(std::ptr::null(), |tree| tree.root_node().into_raw().tree);
-    // SAFETY: All pointers remain live until the synchronous parse returns.
-    // The old tree is borrowed. Only a successful result transfers ownership.
-    let (status, trap) = unsafe {
-        let status = td_parse(
-            grammar.language.into_raw() as *const () as u64,
-            MIN_COMPATIBLE_LANGUAGE_VERSION as u32,
-            LANGUAGE_VERSION as u32,
-            old,
-            ranges.as_ptr(),
-            ranges.len() as u32,
-            std::ptr::from_mut(&mut input).cast(),
-            read,
-            progress,
-            begin,
-            observe,
-            !limits.max_parse_time.is_zero(),
-            control.is_some(),
-            &mut result,
-            1,
-        );
-        (status, blood_last_trap_code())
-    };
+/// The one reading of the refusal codes shared by the Blood parse exports.
+pub(crate) fn refusal(label: &str, status: u32, detail: u64, trap: i32) -> ParseError {
     let rejected = |detail| ParseError::GrammarRejected {
-        language_id: grammar.label.to_owned(),
+        language_id: label.to_owned(),
         detail,
     };
     if trap != 0 {
-        return Err(rejected(format!("Blood parser trapped ({trap})")));
+        return rejected(format!("Blood parser trapped ({trap})"));
     }
     match status {
-        // SAFETY: Blood relinquishes exactly one non-null tree on success.
-        1 if result != 0 => Ok(unsafe { Tree::from_raw(result as *mut TSTree) }),
-        2 => Err(rejected(
-            LanguageError::Version(result as usize).to_string(),
-        )),
-        3 => Err(rejected(LanguageError::NotParseable.to_string())),
-        4 => Err(rejected(
-            "Tree-sitter refused grammar installation".to_owned(),
-        )),
-        5 => Err(ParseError::ParseFailed),
-        6 => Err(timeout),
-        7 => Err(ParseError::WorkLimit),
-        _ => Err(rejected(format!("invalid Blood parser status ({status})"))),
+        2 => rejected(LanguageError::Version(detail as usize).to_string()),
+        3 => rejected(LanguageError::NotParseable.to_string()),
+        4 => rejected("Tree-sitter refused grammar installation".to_owned()),
+        5 => ParseError::ParseFailed,
+        6 => ParseError::TimedOut,
+        7 => ParseError::WorkLimit,
+        8 => ParseError::RecoveryFailed { status, trap },
+        9 => ParseError::DepthWalkFailed { status, trap },
+        _ => rejected(format!("invalid Blood parser status ({status})")),
+    }
+}
+
+struct Admission<'a> {
+    poll: &'a dyn Fn() -> bool,
+    failed: bool,
+}
+
+unsafe extern "C" fn admit(context: *mut c_void) -> u32 {
+    // SAFETY: parse lends this state exclusively for one synchronous call.
+    let state = unsafe { &mut *context.cast::<Admission<'_>>() };
+    match catch_unwind(AssertUnwindSafe(state.poll)) {
+        Ok(allowed) => u32::from(allowed),
+        Err(_) => {
+            state.failed = true;
+            0
+        }
+    }
+}
+
+/// Parse under the document's work limit, repairs and nesting limit. The reason
+/// names source that the tree leaves out without an error of its own.
+pub(crate) fn parse(
+    grammar: Grammar<'_>,
+    key: &str,
+    source: &str,
+    control: Option<&dyn Fn() -> bool>,
+) -> Result<(Tree, Option<ParsePartialReason>), ParseError> {
+    let mut answer = ParseAnswer::default();
+    let mut admission = control.map(|poll| Admission {
+        poll,
+        failed: false,
+    });
+    let context: *mut c_void = admission.as_mut().map_or(std::ptr::null_mut(), |control| {
+        std::ptr::from_mut(control).cast()
+    });
+    // SAFETY: Blood borrows every input for this synchronous call. Only a
+    // successful answer transfers a tree.
+    let (status, trap) = unsafe {
+        let status = td_parse_source(
+            key.as_ptr(),
+            key.len(),
+            entry(grammar.language),
+            source.as_ptr(),
+            source.len(),
+            (!context.is_null()).then_some(admit as Admit),
+            context,
+            &mut answer,
+        );
+        (status, blood_last_trap_code())
+    };
+    if admission.is_some_and(|state| state.failed) {
+        return Err(ParseError::AdmissionFailed);
+    }
+    if (status, trap) != (1, 0) {
+        return Err(refusal(grammar.label, status, answer.detail, trap));
+    }
+    // SAFETY: Blood gave up exactly one live tree with this answer.
+    let tree = unsafe { Tree::from_raw(answer.tree as *mut TSTree) };
+    let cut = match answer.cut {
+        1 => Some(ParsePartialReason::NestedTooDeeply),
+        2 => Some(ParsePartialReason::SyntaxErrors),
+        _ => None,
+    };
+    Ok((tree, cut))
+}
+
+/// Parse part of a file with an embedded grammar. `None` is a fragment nested
+/// past the limit, which no recursive extractor may walk.
+pub(crate) fn parse_embedded(
+    grammar: Grammar<'_>,
+    source: &[u8],
+    range: tree_sitter::Range,
+) -> Result<Option<Tree>, ParseError> {
+    let mut answer = ParseAnswer::default();
+    // SAFETY: as in `parse`. Blood checks the range against the source.
+    let (status, trap) = unsafe {
+        let status = td_parse_fragment(
+            entry(grammar.language),
+            source.as_ptr(),
+            source.len(),
+            range.start_byte as u32,
+            range.start_point.row as u32,
+            range.start_point.column as u32,
+            range.end_byte as u32,
+            range.end_point.row as u32,
+            range.end_point.column as u32,
+            &mut answer,
+        );
+        (status, blood_last_trap_code())
+    };
+    match (status, trap) {
+        // SAFETY: Blood gave up exactly one live tree with this answer.
+        (1, 0) => Ok(Some(unsafe { Tree::from_raw(answer.tree as *mut TSTree) })),
+        (10, 0) => Ok(None),
+        _ => Err(refusal(grammar.label, status, answer.detail, trap)),
     }
 }
 
 #[cfg(all(test, any(feature = "medium-grammars", feature = "large-grammars")))]
 mod tests {
     use std::cell::Cell;
-    use std::time::{Duration, Instant};
 
     use super::{Grammar, parse};
-    use crate::incremental::{ParseError, ParseLimits};
+    use crate::incremental::ParseError;
     use crate::ts_provider::rust_grammar;
 
     #[test]
-    fn suspended_parser_requires_readmission_before_resuming() {
+    fn a_refusal_at_any_poll_stops_the_parse_and_a_retry_starts_clean() {
         let grammar = Grammar::new("rust", rust_grammar::LANGUAGE);
         let source = "fn item() { call(); }\n".repeat(512);
-        let limits = ParseLimits {
-            max_parse_time: Duration::from_nanos(1),
-            ..ParseLimits::default()
-        };
-        let run = |control: &dyn Fn() -> bool| {
-            parse(
-                grammar,
-                source.as_bytes(),
-                None,
-                limits,
-                Some(control),
-                Instant::now(),
-                &Cell::new(4096 + source.len() / 2),
-            )
-        };
         let polls = Cell::new(0);
-        let denied = run(&|| {
-            polls.set(polls.get() + 1);
-            polls.get() < 3
-        });
-        assert!(matches!(denied, Err(ParseError::TimedOut { .. })));
-        assert_eq!(polls.get(), 3);
-        let tree = run(&|| true).unwrap();
+        let run = |last: usize| {
+            polls.set(0);
+            let admitted = || {
+                polls.set(polls.get() + 1);
+                polls.get() < last
+            };
+            parse(grammar, "rust", &source, Some(&admitted)).map(|(tree, _)| tree)
+        };
+        run(usize::MAX).unwrap();
+        let total = polls.get();
+        assert!(total > 10, "{total}");
+        for last in [1, 2, total / 2, total] {
+            assert_eq!(run(last).err(), Some(ParseError::TimedOut), "{last}");
+            assert_eq!(polls.get(), last);
+        }
+        let tree = run(usize::MAX).unwrap();
         assert!(!tree.root_node().has_error());
         assert_eq!(tree.root_node().named_child_count(), 512);
         assert_eq!(tree.root_node().end_byte(), source.len());

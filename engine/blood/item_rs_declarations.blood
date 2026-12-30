@@ -83,9 +83,8 @@ needs { SyntaxWalkTree, ItemOutput } {
             let ty = cpp_field(child, "type")
             if ty.id != 0 && !rs_type_refs(s, source, ty, IT_TYPE_OF) { return false }
         } else {
-            let doc = rs_doc(source, child)
-            let flags = if doc.is_some() { IT_SIGNATURE | IT_DOC } else { IT_SIGNATURE }
-            if !rs_declare(s, source, child, IT_VARIANT, flags, name, text[0..end].clone(), doc ?? "") {
+            let flags = IT_SIGNATURE
+            if !rs_declare(s, source, child, IT_VARIANT, flags, name, text[0..end].clone(), "") {
                 return false
             }
         }
@@ -199,9 +198,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         else if kind == IT_MODULE { "mod $name" }
         else if kind == IT_ALIAS { item_trim_bytes(source[cpp_start(node)..cpp_end(node)]) }
         else { rs_first_line(source, node) }
-    let doc = rs_doc(source, node)
     let flags = IT_SIGNATURE | visibility
-    if doc.is_some() { flags |= IT_DOC }
     if function {
         let end = cpp_end(node)
         let start = token_trim_start(source, cpp_start(node), end)
@@ -209,7 +206,7 @@ needs { SyntaxWalkTree, ItemOutput } {
            token_starts(source, start, end, "pub(crate) async ") ||
            token_starts(source, start, end, "pub(super) async ") { flags |= IT_ASYNC }
     }
-    if !rs_declare(s, source, node, kind, flags, name, signature, doc ?? "") { return false }
+    if !rs_declare(s, source, node, kind, flags, name, signature, "") { return false }
     if function { return rs_function_refs(s, source, node, ctx, frame) }
     if kind == IT_CONST || kind == IT_STATIC { return rs_calls(s, source, node, ctx, frame, false) }
     if kind == IT_ALIAS { return true }

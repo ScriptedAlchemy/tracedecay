@@ -1,4 +1,5 @@
-use super::worker_tests::{worker_config, worker_id, worker_request_with_source};
+use super::increment_tests::answers;
+use super::worker_tests::{worker_config, worker_id, worker_request};
 use super::*;
 use std::path::Path;
 use tracedecay_domain::LanguageId;
@@ -47,33 +48,34 @@ pub(super) fn language_for(path: &str) -> &'static str {
         other => panic!("fixture file {path} has an unexpected extension {other:?}"),
     }
 }
+/// Index `files`. The edited file has its own occurrence, and `sparse` captures
+/// nothing else.
 fn fixture_request(
     files: &[(String, String)],
-    fresh: Option<usize>,
-    over_parent: bool,
-    sealed_at: i64,
+    edited: Option<usize>,
+    sparse: bool,
 ) -> CodeIndexBuildRequestV1 {
-    let mut request = worker_request_with_source("file.changed.seed", sealed_at, b"");
+    let mut request = worker_request("file.changed.seed", b"");
     request.snapshot.files.clear();
     request.captured_files.clear();
     let mut identity = Vec::new();
     for (ordinal, (path, source)) in files.iter().enumerate() {
-        let edit = if fresh == Some(ordinal) {
-            format!(".edited.{sealed_at}")
+        let suffix = if edited == Some(ordinal) {
+            ".edited"
         } else {
-            String::new()
+            ""
         };
         let file_occurrence_id =
-            worker_id::<FileOccurrenceId>(&format!("file.changed.{ordinal:03}{edit}"));
+            worker_id::<FileOccurrenceId>(&format!("file.changed.{ordinal:03}{suffix}"));
         let bytes = source.as_bytes();
         request.snapshot.files.push(CodeSnapshotFileV1 {
             file_occurrence_id: file_occurrence_id.clone(),
             logical_path: path.clone(),
             language: Some(worker_id::<LanguageId>(language_for(path))),
-            content_digest: content_digest(bytes),
+            content_digest: ContentDigest::of_bytes(bytes),
             disposition: SnapshotFileDispositionV1::Present,
         });
-        if !over_parent || fresh == Some(ordinal) {
+        if !sparse || edited == Some(ordinal) {
             request.captured_files.push(CodeIndexCapturedFileV1 {
                 file_occurrence_id,
                 source_bytes: Arc::from(bytes),
@@ -83,10 +85,7 @@ fn fixture_request(
         identity.push(0);
         identity.extend_from_slice(bytes);
     }
-    if let Some(fresh) = fresh {
-        request.changed_files.insert(files[fresh].0.clone());
-    }
-    request.snapshot.content_identity = content_digest(&identity);
+    request.snapshot.content_identity = ContentDigest::of_bytes(&identity);
     request
 }
 
@@ -117,7 +116,6 @@ struct DifferentialCounts {
 }
 fn assert_seals_like_cold(
     base_tree: &[(String, String)],
-    base_fresh: Option<usize>,
     edited_tree: &[(String, String)],
     index: usize,
     counts: &mut DifferentialCounts,
@@ -125,15 +123,11 @@ fn assert_seals_like_cold(
     let owner = CodeIndexProductionOwnerV1::new(worker_config()).unwrap();
     let control = &UninterruptibleCodeIndexControlV1;
     let parent = owner
-        .build(
-            fixture_request(base_tree, base_fresh, false, 1100000),
-            None,
-            control,
-        )
+        .build(fixture_request(base_tree, None, false), None, control)
         .unwrap();
     let edited = owner
         .build(
-            fixture_request(edited_tree, Some(index), true, 1200000),
+            fixture_request(edited_tree, Some(index), true),
             Some(&parent),
             control,
         )
@@ -141,27 +135,19 @@ fn assert_seals_like_cold(
     let cold = CodeIndexProductionOwnerV1::new(worker_config())
         .unwrap()
         .build(
-            fixture_request(edited_tree, Some(index), false, 1200000),
+            fixture_request(edited_tree, Some(index), false),
             None,
             control,
         )
         .unwrap();
-    assert_eq!(edited.edges(), cold.edges());
-    assert!(
-        edited
-            .unresolved_references()
-            .eq(cold.unresolved_references())
-    );
-    assert_eq!(edited.statistics, cold.statistics);
-    assert_eq!(edited.coverage, cold.coverage);
-    assert_eq!(edited.imports(), cold.imports());
+    assert_eq!(answers(&edited), answers(&cold));
     for file in edited.files.iter() {
         let prior = parent
             .files
             .iter()
-            .find(|f| f.authority.logical_path == file.authority.logical_path)
+            .find(|f| f.logical_path == file.logical_path)
             .unwrap();
-        if file.authority.logical_path != edited_tree[index].0 {
+        if file.logical_path != edited_tree[index].0 {
             assert!(Arc::ptr_eq(file, prior));
         }
     }
@@ -176,7 +162,7 @@ fn differential_counts(language: &str) -> DifferentialCounts {
     let base = CodeIndexProductionOwnerV1::new(worker_config())
         .unwrap()
         .build(
-            fixture_request(&tree, None, false, 1000000),
+            fixture_request(&tree, None, false),
             None,
             &UninterruptibleCodeIndexControlV1,
         )
@@ -189,15 +175,14 @@ fn differential_counts(language: &str) -> DifferentialCounts {
         }
         let mut shifted = tree.clone();
         shifted[index].1 = format!("\n\n{source}");
-        assert_seals_like_cold(&tree, None, &shifted, index, &mut counts);
+        assert_seals_like_cold(&tree, &shifted, index, &mut counts);
 
         let file = base
             .files
             .iter()
-            .find(|file| &file.authority.logical_path == path)
+            .find(|file| &file.logical_path == path)
             .expect("fixture file sealed");
         let mut names = file
-            .artifacts
             .symbols
             .iter()
             .map(|symbol| symbol.simple_name.clone())
@@ -211,8 +196,8 @@ fn differential_counts(language: &str) -> DifferentialCounts {
         for name in names {
             let mut renamed = tree.clone();
             renamed[index].1 = rename_identifier(source, &name, &format!("{name}Renamed"));
-            assert_seals_like_cold(&tree, None, &renamed, index, &mut counts);
-            assert_seals_like_cold(&renamed, Some(index), &tree, index, &mut counts);
+            assert_seals_like_cold(&tree, &renamed, index, &mut counts);
+            assert_seals_like_cold(&renamed, &tree, index, &mut counts);
         }
     }
     counts

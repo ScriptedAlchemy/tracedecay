@@ -79,16 +79,7 @@ priv const IT_OPEN_MODULE: u32 = 75
 priv const IT_PROTO_MESSAGE: u32 = 76
 priv const IT_PROTO_SERVICE: u32 = 77
 priv const IT_PROTO_RPC: u32 = 78
-priv const IT_MESSAGE_FACT: u32 = 79
-priv const IT_SERVICE_FACT: u32 = 80
-priv const IT_FIELD_FACT: u32 = 81
-priv const IT_RPC_FACT: u32 = 82
-priv const IT_SQL_CHANGE: u32 = 83
-priv const IT_SCHEMA_ISSUE: u32 = 84
 priv const IT_GO_TYPE_LIMIT: u32 = 98
-priv const SC_PARSE: u32 = 1
-priv const SC_DYNAMIC: u32 = 2
-priv const SC_UNSUPPORTED: u32 = 3
 priv const IT_GO_PACKAGE: u32 = 85
 priv const IT_GO_MANIFEST: u32 = 86
 priv const IT_STRUCT_METHOD: u32 = 87
@@ -129,19 +120,16 @@ priv const IT_VARIADIC: u32 = 4194304
 priv const IT_PRIVATE: u32 = 1
 priv const IT_SCOPE: u32 = 2
 priv const IT_SIGNATURE: u32 = 4
-priv const IT_COMMENT: u32 = 8
 priv const IT_RAW: u32 = 16
 priv const IT_FILE: u32 = 32
 priv const IT_ZERO_COLUMNS: u32 = 64
 priv const IT_SELF_PARENT: u32 = 128
 priv const IT_OWNER_NAME: u32 = 256
 priv const IT_PARENT: u32 = 512
-priv const IT_DOC: u32 = 1024
 priv const IT_ASYNC: u32 = 2048
 priv const IT_OWNER_LINE: u32 = 4096
 priv const IT_END_BODY: u32 = 8192
 priv const IT_OUTER_NAME: u32 = 16384
-priv const IT_PARENT_COMMENT: u32 = 32768
 priv const IT_OUTER_SCOPE: u32 = 65536
 priv const IT_PUB_CRATE: u32 = 131072
 priv const IT_PUB_SUPER: u32 = 262144
@@ -152,7 +140,6 @@ priv const IT_ANNOTATED: u32 = 1048576
 priv struct ItemSink {
     cursor: u64
     context: u64
-    emit: u64
     parse: u64
     budget: u64
     dialect: u32
@@ -164,11 +151,12 @@ priv struct ItemSink {
 // document's graph between their events.
 priv service ItemOutput {
     priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
+    priv fn discard(callback: u64, context: u64, site: TSNode) -> u32;
     priv fn properties(callback: u64, codepoint: u32) -> u32;
-    priv fn send(callback: u64, context: u64, kind: u32, flags: u32, detail: u32, sites: [TSNode],
-                 name: [u8], signature: str, doc: str, suffix: str, metrics: [u32]) -> u32;
+    priv fn send(kind: u32, flags: u32, detail: u32, sites: [TSNode],
+                 name: [u8], signature: str, extra: str, suffix: str, tokens: [u32]) -> u32;
     priv fn reset(cursor: u64, move node: TSNode);
-    priv fn finish(complete: bool) -> u32;
+    priv fn finish(complete: bool, emit: u64, context: u64) -> u32;
 }
 
 priv layer ItemOutput.Graph(source: [u8], move state: Shared<Mutex<ItemGraph>>): ItemOutput
@@ -184,6 +172,11 @@ needs { ItemHost, SyntaxWalkTree } {
         }
     }
 
+    fn discard(callback: u64, context: u64, site: TSNode) -> u32 {
+        let unused = [site]
+        ItemHost.parse(callback, context, [site], mut unused)
+    }
+
     fn properties(callback: u64, codepoint: u32) -> u32 {
         ItemHost.properties(callback, codepoint)
     }
@@ -192,8 +185,8 @@ needs { ItemHost, SyntaxWalkTree } {
         ItemHost.reset(cursor, move node)
     }
 
-    fn send(callback: u64, context: u64, kind: u32, flags: u32, detail: u32, sites: [TSNode],
-            name: [u8], signature: str, doc: str, suffix: str, metrics: [u32]) -> u32 {
+    fn send(kind: u32, flags: u32, detail: u32, sites: [TSNode],
+            name: [u8], signature: str, extra: str, suffix: str, tokens: [u32]) -> u32 {
         if sites.len() == 0 {
             return state.with_mutex<ItemGraph, u32> { mut g =>
                 if g.fault == 0 { g.fault = FAULT_SITE }
@@ -201,31 +194,19 @@ needs { ItemHost, SyntaxWalkTree } {
             }
         }
         let span = if sites.len() > 1 { sites[1] } else { sites[0] }
-        let event = ItemEvent { callback, context, kind, flags, detail, count: sites.len(), site: sites[0], span }
+        let event = ItemEvent { kind, flags, detail, count: sites.len(), site: sites[0], span }
         state.with_mutex<ItemGraph, u32> { mut g =>
-            item_accept(mut g, event, source, name, signature, doc, suffix, metrics)
+            item_accept(mut g, event, source, name, signature, extra, suffix, tokens)
         }
     }
 
-    fn finish(complete: bool) -> u32 {
+    fn finish(complete: bool, emit: u64, context: u64) -> u32 {
         state.with_mutex<ItemGraph, u32> { mut g =>
             if g.fault == 0 && complete && g.scopes.len() != 1 { g.fault = FAULT_UNCLOSED_SCOPE }
+            if !publish_facts(mut g.facts, true, emit, context) { return FAULT_HOST }
             g.fault
         }
     }
-}
-
-priv fn item_selected(start: u64, end: u64, ranges: [u64]) -> bool {
-    let i: u64 = 0
-    while i < ranges.len() {
-        let left = ranges[i]
-        let right = ranges[i + 1]
-        if left == right {
-            if start <= left && end >= left { return true }
-        } else if start < right && end > left { return true }
-        i += 2
-    }
-    false
 }
 
 priv fn visit_item(s: ItemSink, source: [u8], node: TSNode, properties: u64) -> bool
@@ -268,7 +249,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 // Visitors reset the scratch cursor freely. The document cursor always stays
 // on the current root child, including across nested declarations.
 priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: [u8], properties: u64,
-                      full: bool, ranges: [u64], mut metrics: [u64]) -> bool
+                      mut metrics: [u64]) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if s.dialect == 45 && std.bytes.ends_with(path, ".mod") {
         let manifest = (path.len() == 6 && std.bytes.ends_with(path, "go.mod")) ||
@@ -301,69 +282,44 @@ needs { SyntaxWalkTree, ItemOutput } {
     let modules: u64 = 0
     let member = false
     let imports = Set.new<str>()
-    let context_end: u64 = 0
-    if s.dialect == 34 {
-        for offset in ranges { context_end = std.num.max(context_end, offset) }
-    }
     let lines = Vec.new<BasicLine>()
-    let order: u32 = 0
-    if (s.dialect == 43 || s.dialect == 44) && cpp_damaged(root) &&
-       !item_emit(s, root, IT_SCHEMA_ISSUE, SC_PARSE, "", "", "") { return false }
-    let package_name = if s.dialect == 43 { proto_package(s, source, root) } else { "" }
     let quint = quint_state()
     let stages = docker_stages()
-    let comment: Option<str> = .None
-    let last_start = std.u64.MAX
-    let last_end = std.u64.MAX
     if SyntaxWalkTree.first_child(document) {
         loop {
             let node = SyntaxWalkTree.current_node(document)
-            let start = cpp_start(node)
-            let end = cpp_end(node)
-            if full || item_selected(start, end, ranges) {
-                // Equal sibling spans are adjacent, including missing tokens at EOF.
-                if start != last_start || end != last_end {
-                    metrics[0] += 1
-                    metrics[1] += end - start
-                    last_start = start
-                    last_end = end
-                }
-                // Each visitor starts at its declaration, regardless of where the last walk stopped.
-                let selected = node
-                ItemOutput.reset(s.cursor, move selected)
-                let ok = match s.dialect {
-                    29 => item_cobol(s, source, node, mut modules),
-                    32 => item_batch(s, source, batch, index),
-                    33 => item_perl(s, source, node, mut member),
-                    34 => item_python(s, source, node, mut imports),
-                    35 => item_json(s, source, node, s.package_json),
-                    36 => item_toml(s, source, node),
-                    37 => item_lean(s, source, node),
-                    38 => item_quint(s, source, node, mut quint),
-                    39 => item_dockerfile(s, source, node, mut stages),
-                    40 => item_qbasic(s, source, node, mut comment),
-                    41 | 42 => basic_line(s, source, node, mut lines),
-                    43 => item_proto(s, source, node, mut package_name),
-                    44 => item_sql(s, source, node, mut order),
-                    45 => item_go(s, source, node, properties, packages, mut structs),
-                    46 => rs_visit(s, source, node, mut rust, RsFrame {
-                        path: "", self_ty: "", method: false, trait_visibility: .None,
-                    }),
-                    47 | 48 => ts_visit(s, source, node, mut ts) &&
-                               (!ts_unowned(s, source, node) || ts_module_calls(s, source, node, mut ts)),
-                    _ => visit_item(s, source, node, properties),
-                }
-                if !ok { return false }
-            } else if start < context_end && std.bytes.find(source, start, end, "import") < end {
-                // Imports in unchanged conditional suites can still shadow receivers.
-                if !python_imports(s, source, node, false, mut imports) { return false }
+            // Each visitor starts at its declaration, regardless of where the last walk stopped.
+            let selected = node
+            ItemOutput.reset(s.cursor, move selected)
+            let ok = match s.dialect {
+                29 => item_cobol(s, source, node, mut modules),
+                32 => item_batch(s, source, batch, index),
+                33 => item_perl(s, source, node, mut member),
+                34 => item_python(s, source, node, mut imports),
+                35 => item_json(s, source, node, s.package_json),
+                36 => item_toml(s, source, node),
+                37 => item_lean(s, source, node),
+                38 => item_quint(s, source, node, mut quint),
+                39 => item_dockerfile(s, source, node, mut stages),
+                40 => item_qbasic(s, source, node),
+                41 | 42 => basic_line(s, source, node, mut lines),
+                43 => item_proto(s, source, node),
+                44 => item_sql(s, source, node),
+                45 => item_go(s, source, node, properties, packages, mut structs),
+                46 => rs_visit(s, source, node, mut rust, RsFrame {
+                    path: "", self_ty: "", method: false, trait_visibility: .None,
+                }),
+                47 | 48 => ts_visit(s, source, node, mut ts) &&
+                           (!ts_unowned(s, source, node) || ts_module_calls(s, source, node, mut ts)),
+                _ => visit_item(s, source, node, properties),
             }
+            if !ok { return false }
             index += 1
             if !SyntaxWalkTree.next_sibling(document) { break }
         }
     }
     if typescript {
-        metrics[2] = ts.receivers.visits
+        metrics[0] = ts.receivers.visits
         return ts.depth == 0 && ts_finish(s, source, mut ts)
     }
     if s.dialect == 41 || s.dialect == 42 { return basic_finish(s, source, lines, properties) }
@@ -379,48 +335,34 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 @export("td_extract_document")
 pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8], path: [u8],
-                           budget: u64, context: u64, properties: u64, parse: u64, emit: u64, full: u32,
-                           ranges: [u64], mut metrics: [u64]) -> u32 {
+                           budget: u64, context: u64, properties: u64, parse: u64, emit: u64,
+                           mut metrics: [u64]) -> u32 {
     if document == 0 || cursor == 0 || document == cursor || context == 0 ||
-       properties == 0 || parse == 0 || emit == 0 || full > 1 || ranges.len() % 2 != 0 || metrics.len() != 4 { return 0 }
+       properties == 0 || parse == 0 || emit == 0 || metrics.len() != 2 { return 0 }
     for i in 0..metrics.len() { metrics[i] = 0 }
     let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
     provide { std.Unsafe } {
         provide { SyntaxWalkTree } {
             let root = SyntaxWalkTree.current_node(document)
-            let graph = Shared.new_mutex<ItemGraph>(item_graph(file, dialect, root.tree))
+            let g = item_graph(file, dialect, root.tree)
+            g.properties = properties
+            let valid = provide { ItemHost } { item_file(mut g, root, source, file) }
+            let graph = Shared.new_mutex<ItemGraph>(move g)
             provide { ItemHost, ItemOutput.Graph(source, move graph) } {
                 let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
                 let package_json = dialect == 35 && std.bytes.ends_with(path, "package.json")
-                let s = ItemSink { cursor, context, emit, parse, budget, dialect, flake, package_json }
-                // Scopes, pending declarations and ordered schema evidence can span root siblings.
-                let reset = match dialect {
-                    31 | 32 | 33 | 38 | 39 | 40 | 41 | 42 | 43 | 44 => full == 0,
-                    _ => false,
-                }
-                // Reset remains authoritative even if a full walk rejects a stale tree.
-                let ok = item_file(emit, context, root, source, file) &&
-                    item_document(s, document, root, source, path, properties, full == 1 || reset, ranges, mut metrics)
-                metrics[3] = ItemOutput.finish(ok).to_u64()
-                let status: u32 = if ok { 1 } else { 0 }
-                if reset { status | 2 } else { status }
+                let s = ItemSink { cursor, context, parse, budget, dialect, flake, package_json }
+                let ok = valid && item_document(s, document, root, source, path, properties, mut metrics)
+                metrics[1] = ItemOutput.finish(ok, emit, context).to_u64()
+                if ok { 1 } else { 0 }
             }
         }
     }
 }
 
-test "document regions include both sides of an insertion and exclude abutting replacements" {
-    assert item_selected(1, 4, [4, 4])
-    assert item_selected(4, 8, [4, 4])
-    assert !item_selected(1, 4, [4, 6])
-    assert !item_selected(6, 7, [4, 6])
-    assert item_selected(10, 18, [1, 4, 11, 14, 14, 17])
-    assert !item_selected(0, 4, [])
-}
-
 priv fn item_end_line(s: ItemSink, node: TSNode, kind: u32, flags: u32, name: str,
                       signature: str, doc: str, line: u32) -> bool needs { ItemOutput } {
-    ItemOutput.send(s.emit, s.context, kind, flags | IT_END_LINE, line, [node],
+    ItemOutput.send(kind, flags | IT_END_LINE, line, [node],
                     name, signature, doc, "", []) == 1
 }
 
@@ -529,82 +471,50 @@ priv fn item_qualified(s: ItemSink, node: TSNode, kind: u32, flags: u32,
 needs { SyntaxWalkTree, ItemOutput } {
     if node.id == 0 || node.tree == 0 { return false }
     if flags & IT_ANNOTATED != 0 {
-        return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, item_after_annotations(s, node)],
+        return ItemOutput.send(kind, flags, 0, [node, item_after_annotations(s, node)],
                                name, signature, doc, suffix, []) == 1
     }
-    ItemOutput.send(s.emit, s.context, kind, flags, 0, [node], name, signature, doc, suffix, []) == 1
+    ItemOutput.send(kind, flags, 0, [node], name, signature, doc, suffix, []) == 1
 }
 
 priv fn item_arity(s: ItemSink, node: TSNode, count: u32, variadic: bool) -> bool
 needs { ItemOutput } {
     let flags = if variadic { IT_VARIADIC } else { 0u32 }
-    ItemOutput.send(s.emit, s.context, IT_ARITY, flags, count, [node], "", "", "", "", []) == 1
+    ItemOutput.send(IT_ARITY, flags, count, [node], "", "", "", "", []) == 1
 }
 
 priv fn item_counted_call(s: ItemSink, site: TSNode, name: str, count: u32) -> bool
 needs { ItemOutput } {
-    ItemOutput.send(s.emit, s.context, IT_COUNTED_CALL, IT_RAW, count, [site], name, "", "", "", []) == 1
+    ItemOutput.send(IT_COUNTED_CALL, IT_RAW, count, [site], name, "", "", "", []) == 1
 }
 
 priv fn item_loose_attribute(s: ItemSink, child: TSNode, name: str, signature: str,
                              target: TSNode, target_kind: u32, target_name: str) -> bool
 needs { ItemOutput } {
     if target.id == 0 {
-        return ItemOutput.send(s.emit, s.context, IT_LOOSE_ATTRIBUTE, 0, 0, [child],
+        return ItemOutput.send(IT_LOOSE_ATTRIBUTE, 0, 0, [child],
                                name, signature, "", "", []) == 1
     }
-    ItemOutput.send(s.emit, s.context, IT_LOOSE_ATTRIBUTE, 0, target_kind, [child, target],
+    ItemOutput.send(IT_LOOSE_ATTRIBUTE, 0, target_kind, [child, target],
                     name, signature, "", target_name, []) == 1
 }
 
 priv fn item_reference_line(s: ItemSink, node: TSNode, kind: u32, name: str, offset: u32) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if node.id == 0 { return false }
-    ItemOutput.send(s.emit, s.context, kind, IT_ZERO_COLUMNS, offset, [node], name, "", "", "", []) == 1
+    ItemOutput.send(kind, IT_ZERO_COLUMNS, offset, [node], name, "", "", "", []) == 1
 }
 
 priv fn item_spanned(s: ItemSink, node: TSNode, span: TSNode, kind: u32, flags: u32,
                      name: str, signature: str, doc: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
     if node.id == 0 || span.id == 0 { return false }
-    ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, span], name, signature, doc, "", []) == 1
+    ItemOutput.send(kind, flags, 0, [node, span], name, signature, doc, "", []) == 1
 }
 
 priv fn item_emit(s: ItemSink, node: TSNode, kind: u32, flags: u32,
                   name: str, signature: str, doc: str) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     item_qualified(s, node, kind, flags, name, signature, doc, "")
-}
-
-priv fn item_measured_id(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
-                         signature: str, doc: str, measured: TSNode, profile: u32, suffix: str) -> u32
-needs { SyntaxWalkTree, ItemOutput } {
-    if measured.id == 0 || node.id == 0 { return 0 }
-    let root = measured
-    ItemOutput.reset(s.cursor, move root)
-    let metrics = [0u32; 8]
-    if !walk_complexity(s.cursor, profile, source, s.budget, mut metrics) { return 0 }
-    if flags & IT_END_BODY != 0 {
-        return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, measured],
-                               name, signature, doc, suffix, metrics)
-    }
-    if flags & IT_ANNOTATED != 0 {
-        return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, item_after_annotations(s, node)],
-                               name, signature, doc, suffix, metrics)
-    }
-    let detail = if flags & IT_RS_ATTRS != 0 { rs_attrs(node) } else { 0u32 }
-    ItemOutput.send(s.emit, s.context, kind, flags, detail, [node], name, signature, doc, suffix, metrics)
-}
-
-priv fn item_measured_as(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
-                         signature: str, doc: str, measured: TSNode, profile: u32, suffix: str) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    item_measured_id(s, source, node, kind, flags, name, signature, doc, measured, profile, suffix) == 1
-}
-
-priv fn item_measured(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,
-                      signature: str, doc: str, measured: TSNode, profile: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
-    item_measured_as(s, source, node, kind, flags, name, signature, doc, measured, profile, "")
 }
 
 priv fn item_open(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {

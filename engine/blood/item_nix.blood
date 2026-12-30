@@ -116,28 +116,16 @@ needs { SyntaxWalkTree, ItemOutput } {
         return item_emit(s, node, IT_FIELD, flags, name, signature, "")
     }
 
-    let anchor = node
-    if item_prev_named(node).id == 0 {
-        let parent = cpp_parent(node)
-        if recovery_kind(parent, "binding_set") { anchor = parent }
-    }
-    let comments = item_doc_lines(source, anchor, "comment", "", "#", false)
-    if comments.is_some() { flags |= IT_DOC }
-    let doc = comments ?? ""
     let expr = cpp_field(node, "expression")
     let kind = nix_binding_kind(s.flake, name, expr)
     if kind == IT_FUNCTION {
         flags |= IT_SCOPE
-        let emitted = if cpp_count(expr) > 0 {
-            item_measured(s, source, node, kind, flags, name, signature, doc, expr, 19)
-        } else {
-            item_emit(s, node, kind, flags, name, signature, doc)
-        }
+        let emitted = item_emit(s, node, kind, flags, name, signature, "")
         return emitted && nix_references(s, source, expr, true) &&
             nix_visit(s, source, expr, true) && item_close(s, node)
     }
     if kind == IT_MODULE && recovery_kind(expr, "attrset_expression") {
-        return item_emit(s, node, kind, flags | IT_SCOPE, name, signature, doc) &&
+        return item_emit(s, node, kind, flags | IT_SCOPE, name, signature, "") &&
             nix_attrset(s, source, expr, .Bindings) && item_close(s, node)
     }
     if recovery_kind(expr, "apply_expression") {
@@ -145,11 +133,11 @@ needs { SyntaxWalkTree, ItemOutput } {
         if recovery_kind(argument, "attrset_expression") &&
            nix_builder_name(cpp_text(source, nix_callee(expr))) {
             let fields: NixMembers = if kind == IT_MODULE { .Fields } else { .OuterFields }
-            return item_emit(s, node, kind, flags | IT_SCOPE, name, signature, doc) &&
+            return item_emit(s, node, kind, flags | IT_SCOPE, name, signature, "") &&
                 nix_attrset(s, source, argument, fields) && item_close(s, node)
         }
     }
-    item_emit(s, node, kind, flags, name, signature, doc) &&
+    item_emit(s, node, kind, flags, name, signature, "") &&
         (kind == IT_MODULE || nix_references(s, source, expr, false))
 }
 

@@ -14,18 +14,9 @@ needs { SyntaxWalkTree, ItemOutput } {
     ident.id == 0 || item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, qbasic_name(source, ident), "", "")
 }
 
-priv fn qbasic_line(s: ItemSink, source: [u8], line: TSNode, flags: u32, doc: str,
-                    mut comment: Option<str>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+priv fn qbasic_line(s: ItemSink, source: [u8], line: TSNode, flags: u32) -> bool needs { SyntaxWalkTree, ItemOutput } {
     let list = item_find_child(s, line, ["statement_list"])
     let statement = item_find_child(s, list, ["statement"])
-    let note = item_find_child(s, statement, ["apostrophe_comment"])
-    if note.id != 0 {
-        let start = cpp_start(note)
-        let end = cpp_end(note)
-        while start < end && source[start] == '\'' { start += 1 }
-        comment = .Some(item_trim_bytes(source[start..end]))
-        return true
-    }
     let child = cpp_child(statement, 0)
     if child.id == 0 { return true }
     let kind = match complexity_child_kind(child) {
@@ -40,17 +31,14 @@ priv fn qbasic_line(s: ItemSink, source: [u8], line: TSNode, flags: u32, doc: st
         item_find_child(s, child, ["dim_variable"])
     } else { child }
     let ident = item_find_child(s, binding, ["identifier"])
-    ident.id == 0 || item_emit(s, line, kind, flags, qbasic_name(source, ident), item_trim(text), doc)
+    ident.id == 0 || item_emit(s, line, kind, flags, qbasic_name(source, ident), item_trim(text), "")
 }
 
-priv fn item_qbasic(s: ItemSink, source: [u8], node: TSNode, mut comment: Option<str>) -> bool
+priv fn item_qbasic(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    let pending = std.mem.replace(mut comment, .None)
     let flags = IT_SIGNATURE
-    if pending.is_some() { flags |= IT_DOC }
-    let doc = pending ?? ""
     let kind = match complexity_child_kind(node) {
-        "line" => return qbasic_line(s, source, node, flags, doc, mut comment),
+        "line" => return qbasic_line(s, source, node, flags),
         "type_definition" => IT_STRUCT,
         "sub_definition" | "function_definition" => IT_FUNCTION,
         _ => return true,
@@ -61,7 +49,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let signature = item_first_line(source, node)
     flags |= IT_SCOPE
     if kind == IT_STRUCT {
-        if !item_emit(s, node, kind, flags, name, signature, doc) { return false }
+        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
         for member in item_children(s, node) {
             if !recovery_kind(member, "type_member") { continue }
             let field = item_find_child(s, member, ["identifier"])
@@ -70,7 +58,7 @@ needs { SyntaxWalkTree, ItemOutput } {
                           item_trim_bytes(source[cpp_start(member)..cpp_end(member)]), "") { return false }
         }
     } else {
-        if !item_measured(s, source, node, kind, flags, name, signature, doc, node, 24) { return false }
+        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
         let ok = item_walk(s, node, [], { site, tag =>
             tag != "call_statement" || qbasic_call(s, source, site)
         })

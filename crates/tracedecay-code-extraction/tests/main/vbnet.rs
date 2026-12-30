@@ -3,25 +3,6 @@ use tracedecay_code_extraction::VbNetExtractor;
 use tracedecay_domain::*;
 
 #[test]
-fn test_vb_class_docstring() {
-    let source = r#"
-''' <summary>
-''' A test class.
-''' </summary>
-Class MyClass
-End Class
-"#;
-    let extractor = VbNetExtractor;
-    let result = extractor.extract_artifact("test.vb", source).result;
-    let class = result
-        .nodes
-        .iter()
-        .find(|n| n.kind == NodeKind::Class && n.name == "MyClass")
-        .expect("MyClass not found");
-    assert_eq!(class.docstring.as_deref(), Some("A test class."));
-}
-
-#[test]
 fn test_vb_interface() {
     let source = r#"
 Interface ISerializable

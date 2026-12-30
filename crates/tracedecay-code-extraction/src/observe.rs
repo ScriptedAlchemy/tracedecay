@@ -32,29 +32,3 @@ pub(crate) fn measure_query<T>(f: impl FnOnce() -> T) -> T {
     let _span = telemetry::span("code_extraction.query");
     f()
 }
-
-/// Time file-level graph emit / canonicalize. Not a per-token emit.
-#[inline]
-pub(crate) fn measure_emit<T>(f: impl FnOnce() -> T) -> T {
-    let _span = telemetry::span("code_extraction.emit");
-    f()
-}
-
-/// Time the one-time grammar table construction (every enabled tier's
-/// tree-sitter `Language` conversion). This serial cost is paid once per
-/// process by whichever worker first touches the table; without its own
-/// span it hides inside one outlier `code_extraction.language` sample.
-#[inline]
-pub(crate) fn measure_grammar_table_init<T>(f: impl FnOnce() -> T) -> T {
-    let _span = telemetry::span("code_extraction.grammar_table_init");
-    f()
-}
-
-/// Time the post-parse changed-range collection and extraction-range
-/// expansion (bounded tree walks that scope incremental re-extraction).
-/// Runs once per edit batch, never per node.
-#[inline]
-pub(crate) fn measure_change_ranges<T>(f: impl FnOnce() -> T) -> T {
-    let _span = telemetry::span("code_extraction.change_ranges");
-    f()
-}

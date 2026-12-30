@@ -95,9 +95,15 @@ priv fn import_statement(enclosed: bool, side_effect: bool, language: str) -> u3
     }
 }
 
-@export("td_import_statement")
-pub fn td_import_statement(enclosed: bool, side_effect: bool, language: [u8]) -> u32 {
-    import_statement(enclosed, side_effect, std.text.from_utf8_slice(language) ?? "")
+// Replace the enclosing statement that the host lent by the one to show.
+priv fn settle_statement(mut row: ImportRecord) needs { std.Unsafe } {
+    let language = if row.side_effect { copy_report_span(row.language).to_str() ?? "" } else { "" }
+    let shown = import_statement(row.statement, row.side_effect, language)
+    row.statement = shown != NO_STATEMENT
+    if shown == OWN_STATEMENT {
+        row.statement_start = row.start
+        row.statement_end = row.end
+    }
 }
 
 test "only an unenclosed side-effect import stands as its own statement" {

@@ -116,6 +116,10 @@ needs { WordPins, PoolPins, WordMemory, std.Unsafe } fails { PublishError }
     let address = store_words(words)
     if address == 0 { fail .Row }
     let pin = PoolPins.create(host.create, address, words.len())
+    if pin == 0 {
+        WordMemory.release(std.ffi.MutPtr.from_raw<u32>(address))
+        fail .Row
+    }
     insert_pool(mut pool, PoolRow { hash: hash, address: address, count: words.len(), pin: pin, next: 0 })
     .Some(pin)
 }

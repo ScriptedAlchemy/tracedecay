@@ -1,109 +1,60 @@
 //! Production composition for immutable code-index generation publication.
 
-use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex, OnceLock, Weak},
-};
-
-use serde::Serialize;
-#[cfg(test)]
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::num::NonZeroU64;
+use std::sync::{Arc, OnceLock};
+
 use thiserror::Error;
-use tracedecay_code_extraction::ExtractedSchemaEvidenceV1;
-use tracedecay_code_extraction::incremental::{ParseDocumentIdentity, ParseError};
+use tracedecay_code_extraction::incremental::ParseError;
 use tracedecay_domain::{
-    CanonicalRelationEdgeV1, ChangedCodeChunkSetV1, CodeGenerationManifestV1,
-    CodeIndexCapabilityManifestV1, CodeSnapshotFileV1, CodeSnapshotV1, ComponentVersion,
-    ContentDigest, CoverageSummaryV1, ExtractorRevision, FileOccurrenceId, ManifestDigest,
-    ProjectId, ProjectionBatchRequestV1, ProjectionKeyV1, ProjectionReplayReasonV1,
-    ProviderEvaluationStateV1, RelationEdgeKindV1, RepositoryId, SnapshotFileDispositionV1,
-    SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1, canonical_sha256,
+    CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
+    ContentDigest, FileOccurrenceId, ProjectId, RelationEdgeKindV1, RepositoryId,
+    SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId,
 };
 use tracedecay_process_resources::resident_memory::{
-    ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1,
+    ProcessResidentMemoryV1, ProcessSharedMemoryReservationV1, ResidentMemoryAdmissionFailureV1,
     ResidentMemoryComponentIdV1, ResidentMemoryOperationV1,
 };
 
 use super::{
-    capabilities::{
-        BaseCapabilityEmitter, CapabilityEmissionErrorV1, expected_seal_digest,
-        generation_language_revisions_match,
-    },
     chunks::{
-        ChunkingFailureV1, CodeFileIndexArtifactsV1, CodeIndexEdgeAbstentionV1,
-        CodeIndexImportEvidenceV1, CodeIndexUnresolvedReferenceV1, DeterministicCodeChunker,
-        ExactExtractionAuthorityV1, content_digest,
+        ChunkingFailureV1, CodeIndexEdgeAbstentionV1, CodeIndexImportEvidenceV1,
+        CodeIndexUnresolvedReferenceV1, IndexedFileV1, index_file, is_typescript_family,
     },
-    extract::{ExtractionCancellation, TreeSitterExtractor, rebind_extraction_batch},
-    generations::{
-        GenerationPlanner, GenerationPlanningErrorV1, GenerationReuse, registry_for_snapshot,
-    },
-    incremental::{ChunkIncrementErrorV1, GenerationChunkManifestV1, validate_reused_complement},
-    intake::{
-        AdmittedSnapshotV1, BoundCodeFileAuthorityV1, BoundCodeFileV1, CodeIndexIntake,
-        SnapshotCodeIntake,
-    },
+    extract::{DeclarationNames, ExtractionFailureV1, ParseOutcomeV1, TreeSitterExtractor},
+    generations::{GenerationPlanningErrorV1, plan_generation, registry_for_snapshot},
+    intake::{AdmittedSnapshotV1, IntakeRejectionV1},
     languages::{LanguageRegistry, LanguageRegistryError, StaticLanguageRegistry},
-    lineage::{GenerationSymbolIndexV1, LineageResolutionErrorV1},
-    projection::{
-        ProjectionPublicationErrorV1, ProjectionPublicationHandoffV1, expected_request_digest,
-    },
-    provider::{
-        GenerationProviderCoverageV1, GenerationProviderReadV1,
-        GenerationTestAttributionJoinReadPort,
-    },
-    retained_parse::{RetainedParsePoolStats, SharedRetainedParsePool},
-    test_attribution::{
-        GenerationTestJoinErrorV1, GenerationTestJoinV1, TestAttributionJoinInputCoverageV1,
-        TestAttributionSealV1,
-    },
+    lineage::{GenerationSymbolIndexV1, LineageSymbolRecordV1, SymbolOrderErrorV1},
 };
 
 mod binding_facts;
 mod cross_bindings;
-use cross_bindings::CrossBindings;
 mod go_satisfaction;
 mod helpers;
 mod materialization;
 mod module_facts;
 mod module_resolution;
+mod parser_artifacts;
 mod records;
+pub(crate) mod resident_bytes;
 mod resolution_view;
-use helpers::*;
+mod test_roots;
+
+use cross_bindings::CrossBindings;
+use helpers::captured_files;
 use materialization::Materialization;
 use module_resolution::{BindingIndex, Group};
-pub(crate) use records::Records;
-use resolution_view::ResolutionFileV1;
-mod ignored_sources;
-use ignored_sources::IgnoredSourceRosterV1;
-pub use ignored_sources::{
-    CodeIndexBuildRequestV1, CodeIndexIgnoredSourceAdmissionV1, CodeIndexRepositoryParseIdentityV1,
-};
-mod import_evidence;
-use import_evidence::validate_import_evidence;
-mod parser_artifacts;
-use crate::chunks::CodeSearchEligibilityV1;
-use crate::extract::{DeclarationNames, ExtractionBatchV1, ExtractionFailureV1};
-use crate::intake::{IntakeRejectionV1, ValidatedCodeSnapshotV1};
-use crate::lineage::SymbolLineageCandidateV1;
 pub(crate) use parser_artifacts::parse_for_indexing;
-mod generation_attribution;
-use generation_attribution::AttributionPlan;
-pub use generation_attribution::PublishedGenerationTestAttributionAuthorityV1;
-mod generation_statistics;
-pub use generation_statistics::CodeIndexGenerationStatisticsV1;
-pub(crate) mod resident_bytes;
+pub(crate) use records::Records;
+pub use test_roots::PublishedTestRootsV1;
 
 /// Immutable configuration retained by one production index owner.
 #[derive(Clone, Debug)]
 pub struct CodeIndexProductionConfigV1 {
-    pub include_submodules: bool,
     pub project_id: ProjectId,
     pub repository: RepositoryId,
-    pub chunker_revision: tracedecay_domain::ChunkerRevision,
-    /// When set, intake rejects source snapshots older than this bound.
-    pub max_snapshot_age_micros: Option<i64>,
+    pub chunker_revision: ChunkerRevision,
 }
 
 impl CodeIndexProductionConfigV1 {
@@ -114,11 +65,17 @@ impl CodeIndexProductionConfigV1 {
         {
             return Err(CodeIndexProductionOpenErrorV1::InvalidConfiguration);
         }
-        if self.max_snapshot_age_micros.is_some_and(|age| age < 0) {
-            return Err(CodeIndexProductionOpenErrorV1::InvalidSnapshotAge);
-        }
         Ok(())
     }
+}
+
+/// Inputs for one complete immutable code-index generation.
+#[derive(Clone, Debug)]
+pub struct CodeIndexBuildRequestV1 {
+    /// The invoking process's memory ledger and pressure authority.
+    pub resident_memory: Arc<ProcessResidentMemoryV1>,
+    pub snapshot: CodeSnapshotV1,
+    pub captured_files: Vec<CodeIndexCapturedFileV1>,
 }
 
 /// One captured byte payload paired with immutable snapshot metadata.
@@ -126,8 +83,7 @@ impl CodeIndexProductionConfigV1 {
 pub struct CodeIndexCapturedFileV1 {
     pub file_occurrence_id: FileOccurrenceId,
     /// Canonical source allocation retained by the snapshot while
-    /// production reads it. Domain intake materializes only bounded per-file
-    /// `Vec` inputs where its serializable contract requires ownership.
+    /// production reads it.
     pub source_bytes: Arc<[u8]>,
 }
 
@@ -179,16 +135,6 @@ impl CodeIndexExecutionControlV1 for UninterruptibleCodeIndexControlV1 {
 pub enum CodeIndexInterruptionV1 {
     Cancelled,
     DeadlineExceeded,
-}
-
-struct ExtractionControlBridge<'a> {
-    control: &'a dyn CodeIndexExecutionControlV1,
-}
-
-impl ExtractionCancellation for ExtractionControlBridge<'_> {
-    fn is_cancelled(&self) -> bool {
-        self.control.is_cancelled() || self.control.is_deadline_exceeded()
-    }
 }
 
 #[derive(Debug)]
@@ -255,177 +201,15 @@ impl ConstructionMemoryV1 {
     }
 }
 
-/// A canonical hash keeps its per-thread scratch until explicitly released.
-/// Pair its real lifetime with the construction reservation on every exit.
-pub(super) struct ConstructionCanonicalScratchV1;
+/// Hashing a snapshot leaves scratch as large as its rows on this thread.
+struct CanonicalScratch;
 
-fn canonical_scratch_workspace_bytes() -> usize {
-    // Canonical SHA's sink and the eight-slot object-buffer pool coexist
-    // with the separately measured DTO ObjectWriter allocations.
-    64_usize
-        .saturating_mul(1024)
-        .saturating_add(8_usize.saturating_mul(std::mem::size_of::<(
-            String,
-            Vec<(std::borrow::Cow<'static, str>, std::ops::Range<usize>)>,
-        )>()))
-}
-
-impl Drop for ConstructionCanonicalScratchV1 {
+impl Drop for CanonicalScratch {
     fn drop(&mut self) {
         tracedecay_domain::research::release_thread_canonical_scratch();
     }
 }
 
-impl ConstructionMemoryV1 {
-    pub(super) fn canonical<T>(
-        &mut self,
-        base: usize,
-        objects: usize,
-        work: impl FnOnce() -> Result<T, CodeIndexProductionErrorV1>,
-    ) -> Result<T, CodeIndexProductionErrorV1> {
-        tracedecay_domain::research::release_thread_canonical_scratch();
-        self.resize(
-            base.saturating_add(objects)
-                .saturating_add(canonical_scratch_workspace_bytes()) as u64,
-        )?;
-        let _scratch = ConstructionCanonicalScratchV1;
-        work()
-    }
-}
-
-fn changed_set_hash_workspace(
-    changes: &ChangedCodeChunkSetV1,
-) -> Result<usize, CodeIndexProductionErrorV1> {
-    let row = changes
-        .added_or_changed
-        .iter()
-        .chain(&changes.deleted)
-        .try_fold(0_usize, |largest, row| {
-            encoded_json_rows_length(row).map(|bytes| largest.max(bytes))
-        })?;
-    // The changed-set and both digest DTOs stream their checked, ordered
-    // fields. Only one changed-row object is buffered at a time.
-    let domains = encoded_json_rows_length(&(
-        "tracedecay.changed-code-chunk-set.v1",
-        "tracedecay.code-source-parent-delta.v1",
-        &changes.from_generation,
-    ))?;
-    Ok(canonical_object_workspace_bytes(domains, 8)
-        .saturating_add(canonical_object_workspace_bytes(row, 3))
-        .saturating_add(resident_bytes::btree_bytes(
-            changes
-                .added_or_changed
-                .len()
-                .saturating_add(changes.deleted.len()),
-            std::mem::size_of::<&tracedecay_domain::CodeSearchChunkId>(),
-        )))
-}
-
-fn manifest_hash_workspace(
-    manifest: &CodeGenerationManifestV1,
-) -> Result<usize, CodeIndexProductionErrorV1> {
-    Ok(
-        canonical_object_workspace_bytes(encoded_json_rows_length(manifest)?, 16).saturating_add(
-            canonical_object_workspace_bytes(
-                encoded_json_rows_length(&manifest.source_commitments)?,
-                3,
-            ),
-        ),
-    )
-}
-
-fn emit_capability(
-    memory: &mut ConstructionMemoryV1,
-    base: usize,
-    intake: &SnapshotCodeIntake<StaticLanguageRegistry>,
-    manifest: &CodeGenerationManifestV1,
-    coverage: CoverageSummaryV1,
-) -> Result<CodeIndexCapabilityManifestV1, CodeIndexProductionErrorV1> {
-    // Intake already owns the exact snapshot-scoped registry. Rebuilding the
-    // complete compiled registry here would allocate unrelated descriptors.
-    let handles = manifest
-        .grammar_revisions
-        .len()
-        .saturating_mul(std::mem::size_of::<&tracedecay_domain::LanguageDescriptorV1>());
-    memory.resize(base.saturating_add(handles) as u64)?;
-    let descriptors = intake.registry().descriptors();
-    let workspace = resident_bytes::capability_construction_workspace(&descriptors, manifest);
-    let length = encoded_json_rows_length(&(
-        manifest,
-        &descriptors,
-        crate::capabilities::BASE_EXACT_TERM_KINDS,
-        crate::capabilities::BASE_EDGE_AUTHORITY_CLASSES,
-        tracedecay_domain::CodeSearchChunkGrainV1::ORDER,
-    ))?;
-    let descriptor_json = descriptors
-        .iter()
-        .try_fold(0_usize, |largest, descriptor| {
-            encoded_json_rows_length(descriptor).map(|bytes| largest.max(bytes))
-        })?;
-    let hash_workspace = canonical_object_workspace_bytes(length, 13)
-        .saturating_add(canonical_object_workspace_bytes(descriptor_json, 12))
-        .saturating_add(canonical_object_workspace_bytes(
-            encoded_json_rows_length(&coverage)?,
-            8,
-        ));
-    memory.canonical(
-        base.saturating_add(handles).saturating_add(workspace),
-        hash_workspace,
-        || {
-            BaseCapabilityEmitter::new(intake.registry(), coverage)
-                .emit(manifest)
-                .map_err(CodeIndexProductionErrorV1::Capability)
-        },
-    )
-}
-
-struct EncodedRowsLengthV1(usize);
-
-impl std::io::Write for EncodedRowsLengthV1 {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_add(bytes.len())
-            .ok_or_else(|| std::io::Error::other("sealed row length overflowed"))?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Count the existing serde representation without allocating a JSON buffer.
-pub(super) fn encoded_json_rows_length<T: Serialize + ?Sized>(
-    value: &T,
-) -> Result<usize, CodeIndexProductionErrorV1> {
-    let mut length = EncodedRowsLengthV1(0);
-    serde_json::to_writer(&mut length, value).map_err(|error| {
-        CodeIndexProductionErrorV1::Contract(format!("sealed row length counting failed: {error}"))
-    })?;
-    Ok(length.0)
-}
-
-/// Workspace of one canonical `ObjectWriter`, beyond its caller's sink.
-/// Its String starts at `fields * 32`; geometric growth can hold the old
-/// allocation beside a new allocation of at most twice the required length.
-/// Entries are `(Cow<str>, Range<usize>)`; reserve/growth and stable key sorting
-/// can additionally overlap their old/new vector and half-length sort scratch.
-/// Callers sum the simultaneously buffered known DTO objects, not all rows.
-pub(super) fn canonical_object_workspace_bytes(json_bytes: usize, fields: usize) -> usize {
-    let values = json_bytes.max(fields.saturating_mul(32)).max(8);
-    let entries = fields.max(4);
-    values
-        .saturating_add(values.saturating_mul(2))
-        .saturating_add(
-            entries
-                .saturating_mul(3)
-                .saturating_add(entries.div_ceil(2))
-                .saturating_mul(std::mem::size_of::<(
-                    std::borrow::Cow<'static, str>,
-                    std::ops::Range<usize>,
-                )>()),
-        )
-}
 pub(super) fn checkpoint(
     control: &dyn CodeIndexExecutionControlV1,
 ) -> Result<(), CodeIndexProductionErrorV1> {
@@ -441,41 +225,16 @@ pub(super) fn checkpoint(
         Ok(())
     }
 }
+
 /// One file's declarations, from [`CodeIndexProductionOwnerV1::outline`].
 #[derive(Clone, Debug)]
 pub struct CodeIndexFileOutlineV1 {
     pub path: String,
-    pub symbols: Vec<(
-        Arc<crate::lineage::LineageSymbolRecordV1>,
-        tracedecay_domain::SourceSpan,
-    )>,
+    pub symbols: Vec<(Arc<LineageSymbolRecordV1>, SourceSpan)>,
     /// `(annotation, declaration)` pairs within the file.
     pub annotated: Vec<(SymbolOccurrenceId, SymbolOccurrenceId)>,
-    pub parse_outcome: crate::extract::ParseOutcomeV1,
+    pub parse_outcome: ParseOutcomeV1,
 }
-
-#[derive(Clone, Debug)]
-struct FileGenerationArtifactsV1 {
-    authority: BoundCodeFileAuthorityV1,
-    extraction: ExtractionBatchV1,
-    artifacts: CodeFileIndexArtifactsV1,
-    exact_authority: ExactExtractionAuthorityV1,
-}
-
-impl AsRef<FileGenerationArtifactsV1> for FileGenerationArtifactsV1 {
-    fn as_ref(&self) -> &FileGenerationArtifactsV1 {
-        self
-    }
-}
-
-const PHYSICAL_CODE_ARTIFACT_REUSE_DIGEST_DOMAIN: &str =
-    "tracedecay.physical-code-artifact-reuse.v1";
-const MAX_PHYSICAL_CODE_ARTIFACTS: usize = 1_024;
-/// What all tests of one generation may reach together. Every reached occurrence is copied, hashed
-/// and retained once per test, which costs about 450 bytes at the peak. Roots times symbols does not
-/// predict that cost: 4,000 tests of one function reach 8,001 occurrences, and 1,000 tests that
-/// each call the next reach 500,501. The largest of 107 samples from three repositories reached 12,801.
-const MAX_RETAINED_TEST_OCCURRENCES: usize = 128 * 1024;
 
 /// Return discovery hints in source order without resolving or publishing a graph.
 pub fn discover_declarations(
@@ -526,10 +285,9 @@ where
     F: Fn(&T) -> Result<R, CodeIndexProductionErrorV1> + Sync,
 {
     let identify = |item: &T, error: CodeIndexProductionErrorV1| match error {
-        error @ (CodeIndexProductionErrorV1::Parallelism(
+        error @ CodeIndexProductionErrorV1::Parallelism(
             crate::parallelism::CodeIndexParallelismErrorV1::WorkerPanic { .. },
-        )
-        | CodeIndexProductionErrorV1::Chunk(ChunkingFailureV1::WorkerPanic { .. })) => {
+        ) => {
             let (logical_path, content_digest) = source(item);
             CodeIndexProductionErrorV1::SourceFilePanicked {
                 logical_path: logical_path.to_owned(),
@@ -539,13 +297,7 @@ where
         }
         error => error,
     };
-    // A chunk sweep can already have contained the panic. Attribute that
-    // typed failure while its owning file is still in scope; its chunk index
-    // must never be interpreted as an index into the file window.
-    collect_bounded_ordered(items, |item| {
-        operation(item).map_err(|error| identify(item, error))
-    })
-    .map_err(|error| match &error {
+    collect_bounded_ordered(items, operation).map_err(|error| match &error {
         CodeIndexProductionErrorV1::Parallelism(
             crate::parallelism::CodeIndexParallelismErrorV1::WorkerPanic { index, .. },
         ) => match items.get(*index) {
@@ -558,190 +310,23 @@ where
     })
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PhysicalCodeArtifactPoolStatsV1 {
-    pub inserted: u64,
-    pub reused: u64,
-    /// Artifact allocations still owned by a published or staged generation.
-    /// The physical pool indexes these allocations weakly and never extends
-    /// their lifetime.
-    pub resident: u64,
-}
-
-#[derive(Default)]
-struct PhysicalCodeArtifactPoolStateV1 {
-    artifacts: BTreeMap<ManifestDigest, Weak<FileGenerationArtifactsV1>>,
-    insertion_order: VecDeque<ManifestDigest>,
-    inserted: u64,
-    reused: u64,
-}
-
-/// Registry-scoped physical parse/chunk artifact pool. The key binds every
-/// input that can change extraction or chunking; generation-local artifacts
-/// are rematerialized before they leave the pool.
-#[derive(Clone, Default)]
-pub struct SharedPhysicalCodeArtifactPoolV1 {
-    state: Arc<Mutex<PhysicalCodeArtifactPoolStateV1>>,
-}
-
-fn upgrade_weak_under_lock<S, T>(
-    state: &Mutex<S>,
-    select: impl FnOnce(&S) -> Option<Weak<T>>,
-) -> Option<Arc<T>> {
-    let state = state
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    select(&state).and_then(|value| value.upgrade())
-}
-
-impl SharedPhysicalCodeArtifactPoolV1 {
-    fn reuse(
-        &self,
-        key: &ManifestDigest,
-        file: &BoundCodeFileV1,
-        extractor_revision: &ExtractorRevision,
-    ) -> Option<Arc<FileGenerationArtifactsV1>> {
-        crate::observe::measure_hot_loop!("code_index.artifact_pool.reuse", {
-            let artifact =
-                upgrade_weak_under_lock(&self.state, |state| state.artifacts.get(key).cloned())?;
-            let rebound = Arc::new(
-                artifact
-                    .rematerialize_for_file(file, extractor_revision)
-                    .ok()?,
-            );
-            {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                state.reused = state.reused.saturating_add(1);
-            }
-            Some(rebound)
-        })
-    }
-
-    /// Record one generation-owned artifact under its physical reuse key.
-    /// The pool retains only a weak index entry, so indexing a cold generation
-    /// never deep-clones or pins the parsed/chunked payload.
-    fn insert(&self, key: ManifestDigest, artifact: &Arc<FileGenerationArtifactsV1>) {
-        crate::observe::measure_hot_loop!("code_index.artifact_pool.insert", {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(retained) = state.artifacts.get_mut(&key) {
-                *retained = Arc::downgrade(artifact);
-                return;
-            }
-            while state.artifacts.len() >= MAX_PHYSICAL_CODE_ARTIFACTS {
-                let Some(evicted) = state.insertion_order.pop_front() else {
-                    break;
-                };
-                state.artifacts.remove(&evicted);
-            }
-            state.insertion_order.push_back(key.clone());
-            state.artifacts.insert(key, Arc::downgrade(artifact));
-            state.inserted = state.inserted.saturating_add(1);
-        })
-    }
-
-    /// Drop the index entries whose artifact no generation owns any more. A
-    /// `Weak` keeps its allocation, so a dead entry still pins the artifact's
-    /// header, and it can never be reused.
-    pub fn release_dead_entries(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state
-            .artifacts
-            .retain(|_, artifact| artifact.strong_count() > 0);
-        let PhysicalCodeArtifactPoolStateV1 {
-            artifacts,
-            insertion_order,
-            ..
-        } = &mut *state;
-        insertion_order.retain(|key| artifacts.contains_key(key));
-    }
-
-    pub fn stats(&self) -> PhysicalCodeArtifactPoolStatsV1 {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        PhysicalCodeArtifactPoolStatsV1 {
-            inserted: state.inserted,
-            reused: state.reused,
-            resident: u64::try_from(
-                state
-                    .artifacts
-                    .values()
-                    .filter(|artifact| artifact.strong_count() > 0)
-                    .count(),
-            )
-            .unwrap_or(u64::MAX),
-        }
-    }
-}
-
-impl FileGenerationArtifactsV1 {
-    fn rematerialize_for_file(
-        &self,
-        file: &BoundCodeFileV1,
-        extractor_revision: &ExtractorRevision,
-    ) -> Result<Self, ChunkingFailureV1> {
-        crate::observe::measure_hot_loop!("code_index.artifact_pool.rematerialize", {
-            let target = file.validated_file();
-            if &self.extraction.extractor_revision != extractor_revision {
-                return Err(ChunkingFailureV1::GenerationMismatch);
-            }
-            let artifacts = self.artifacts.rematerialize_for_generation(
-                target.generation_id.clone(),
-                target.file.file_occurrence_id.clone(),
-            )?;
-            let exact_authority = self
-                .exact_authority
-                .rematerialize_for_generation(&self.artifacts.chunks, &artifacts.chunks)?;
-            let extraction = rebind_extraction_batch(&self.authority, &self.extraction, file)
-                .map_err(|_| ChunkingFailureV1::GenerationMismatch)?;
-            Ok(Self {
-                authority: file.authority().clone(),
-                extraction,
-                artifacts,
-                exact_authority,
-            })
-        })
-    }
-}
-
 /// The complete, immutable output of one production index generation.
 ///
 /// All fields are private so callers can inspect evidence but cannot assemble
-/// a generation that bypasses intake, parser-backed exact admission, receipt
-/// verification, or atomic publication.
+/// a generation that bypasses intake or parsing.
 #[derive(Clone, Debug)]
 pub struct CodeIndexPublishedGenerationV1 {
-    manifest: CodeGenerationManifestV1,
+    generation_id: CodeGenerationId,
+    project_id: ProjectId,
     snapshot: CodeSnapshotV1,
-    repository_parse_identity: CodeIndexRepositoryParseIdentityV1,
-    ignored_source_roster: IgnoredSourceRosterV1,
-    files: Arc<Records<Arc<FileGenerationArtifactsV1>>>,
-    chunks: GenerationChunkManifestV1,
+    /// Ordered by file occurrence.
+    files: Arc<Records<Arc<IndexedFileV1>>>,
     symbols: GenerationSymbolIndexV1,
-    lineage: Arc<Records<SymbolLineageCandidateV1>>,
     imports: Arc<Records<CodeIndexImportEvidenceV1>>,
     edges: Arc<Records<CanonicalRelationEdgeV1>>,
     edge_abstentions: Arc<Records<CodeIndexEdgeAbstentionV1>>,
-    statistics: CodeIndexGenerationStatisticsV1,
-    coverage: CoverageSummaryV1,
-    capability: CodeIndexCapabilityManifestV1,
-    projection: ProjectionPublicationHandoffV1,
-    /// Amortized test-attribution join. The traversal and its evidence digest
-    /// are a pure function of the immutable generation. Only success is cached.
-    attribution: Arc<OnceLock<PublishedGenerationTestAttributionAuthorityV1>>,
-    /// Serialize fallible cold construction without blocking cached reads or
-    /// resident accounting behind it. Failures leave the memo uninitialized.
-    attribution_build: Arc<Mutex<ProviderEvaluationStateV1>>,
+    /// Selected on first use. Only success is kept.
+    test_roots: OnceLock<PublishedTestRootsV1>,
     retained_bytes: OnceLock<u64>,
 }
 
@@ -750,25 +335,38 @@ pub struct ResolvedImport<'a> {
     pub symbol: Option<SymbolOccurrenceId>,
 }
 
+/// The import rows of every file in path order, with each row's file and the
+/// row's ordinal in it.
+fn ordered_imports(
+    files: &[Arc<IndexedFileV1>],
+) -> impl Iterator<Item = (usize, usize, &CodeIndexImportEvidenceV1)> {
+    let mut files = files.iter().enumerate().collect::<Vec<_>>();
+    files.sort_by_key(|(_, file)| &file.logical_path);
+    files.into_iter().flat_map(|(index, file)| {
+        let rows = file.imports.iter().enumerate();
+        rows.map(move |(ordinal, row)| (index, ordinal, row))
+    })
+}
+
 impl CodeIndexPublishedGenerationV1 {
-    pub fn manifest(&self) -> &CodeGenerationManifestV1 {
-        &self.manifest
+    pub fn generation_id(&self) -> &CodeGenerationId {
+        &self.generation_id
     }
 
     pub fn snapshot(&self) -> &CodeSnapshotV1 {
         &self.snapshot
     }
 
-    pub fn chunks(&self) -> &GenerationChunkManifestV1 {
-        &self.chunks
-    }
-
     pub fn symbols(&self) -> &GenerationSymbolIndexV1 {
         &self.symbols
     }
 
-    pub fn lineage(&self) -> &[SymbolLineageCandidateV1] {
-        &self.lineage
+    /// The file occurrence and source span of every symbol, in symbol order.
+    pub fn symbol_spans(&self) -> impl Iterator<Item = (&FileOccurrenceId, SourceSpan)> {
+        self.symbols
+            .symbols
+            .iter()
+            .map(|row| (&self.files[row.file].file_occurrence_id, row.span))
     }
 
     pub fn imports(&self) -> &[CodeIndexImportEvidenceV1] {
@@ -789,60 +387,50 @@ impl CodeIndexPublishedGenerationV1 {
         let rust = CrossBindings::resolve(&self.files, true, &mut |_| Ok(()), control)?;
         let python = BindingIndex::imports(&self.files, Group::Modules, control)?;
         Ok(
-            import_evidence::ordered_imports(self.files.iter().map(AsRef::as_ref)).map(
-                move |(index, ordinal, _)| {
-                    checkpoint(control)?;
-                    let language = self.files[index].language();
-                    if language == "rust" {
-                        let Some((target, symbol)) = rust.targets(index, ordinal).next().flatten()
-                        else {
-                            return Ok(None);
-                        };
-                        let file = &self.files[target];
-                        return Ok(Some(ResolvedImport {
-                            path: Some(file.authority.logical_path.as_str()),
-                            symbol: Some(file.artifacts.symbols[symbol].occurrence.clone()),
-                        }));
-                    }
-                    let answer = match language {
-                        "python" => python.import(index, ordinal)?,
-                        language if crate::chunks::is_typescript_family(language) => {
-                            typescript.import(index, ordinal)?
-                        }
-                        _ => return Ok(None),
+            ordered_imports(&self.files).map(move |(index, ordinal, _)| {
+                checkpoint(control)?;
+                let language = self.files[index].language.as_str();
+                if language == "rust" {
+                    let Some((target, symbol)) = rust.targets(index, ordinal).next().flatten()
+                    else {
+                        return Ok(None);
                     };
-                    let path = self
-                        .files
-                        .get(answer.target as usize)
-                        .map(|file| file.logical_path());
-                    let symbol = answer.occurrence(&self.files)?;
-                    Ok(Some(ResolvedImport { path, symbol }))
-                },
-            ),
+                    let file = &self.files[target];
+                    return Ok(Some(ResolvedImport {
+                        path: Some(&file.logical_path),
+                        symbol: Some(file.symbols[symbol].occurrence.clone()),
+                    }));
+                }
+                let answer = match language {
+                    "python" => python.import(index, ordinal)?,
+                    language if is_typescript_family(language) => {
+                        typescript.import(index, ordinal)?
+                    }
+                    _ => return Ok(None),
+                };
+                let path = self
+                    .files
+                    .get(answer.target as usize)
+                    .map(|file| file.logical_path.as_str());
+                let symbol = answer.occurrence(&self.files)?;
+                Ok(Some(ResolvedImport { path, symbol }))
+            }),
         )
-    }
-
-    pub fn schema_evidence(&self) -> impl Iterator<Item = &ExtractedSchemaEvidenceV1> {
-        self.files
-            .iter()
-            .filter_map(|file| file.artifacts.schema_evidence.as_ref())
     }
 
     pub fn unresolved_references(
         &self,
     ) -> impl Iterator<Item = (&str, &CodeIndexUnresolvedReferenceV1)> {
         self.files.iter().flat_map(|file| {
-            file.artifacts
-                .unresolved_references
-                .iter()
-                .map(|reference| (file.authority.logical_path.as_str(), reference))
+            let rows = file.unresolved_references.iter();
+            rows.map(|reference| (file.logical_path.as_str(), reference))
         })
     }
 
-    pub fn analysis_coverage(&self) -> impl Iterator<Item = (&str, &ExtractionBatchV1)> {
+    pub fn analysis_coverage(&self) -> impl Iterator<Item = (&str, &IndexedFileV1)> {
         self.files
             .iter()
-            .map(|file| (file.authority.logical_path.as_str(), &file.extraction))
+            .map(|file| (file.logical_path.as_str(), file.as_ref()))
     }
 
     pub fn edges(&self) -> &[CanonicalRelationEdgeV1] {
@@ -853,393 +441,19 @@ impl CodeIndexPublishedGenerationV1 {
         &self.edge_abstentions
     }
 
-    pub fn coverage(&self) -> &CoverageSummaryV1 {
-        &self.coverage
-    }
-
-    pub fn capability(&self) -> &CodeIndexCapabilityManifestV1 {
-        &self.capability
-    }
-
-    pub fn projection(&self) -> &ProjectionPublicationHandoffV1 {
-        &self.projection
-    }
-
-    /// Bytes held by this generation, including the test
-    /// attribution once built. The index is measured from the lengths of its
-    /// own allocations (every chunk's text, terms, subtokens and identifiers,
-    /// every symbol, edge and per-file record). Containers count their element
-    /// slots. The estimate excludes allocator headers and spare capacity, so
-    /// it provides a lower bound on resident memory.
+    /// Bytes held by this generation, including its test roots once selected.
+    /// Measured from the lengths of its own allocations, without allocator
+    /// headers and spare capacity, so it is a lower bound on resident memory.
     #[must_use]
     pub fn retained_bytes(&self) -> u64 {
         let retained = *self
             .retained_bytes
             .get_or_init(|| u64::try_from(self.measure_resident_bytes()).unwrap_or(u64::MAX));
-        let attribution = self.attribution.get().map_or(
-            0,
-            PublishedGenerationTestAttributionAuthorityV1::retained_bytes,
-        );
-        retained.saturating_add(attribution)
-    }
-
-    /// Read the immutable authority without joining cold construction. The
-    /// mounted worker owns preparation; a warming or failed generation never
-    /// masquerades as a completed empty join.
-    pub fn test_attribution_read(&self) -> Arc<GenerationProviderReadV1<GenerationTestJoinV1>> {
-        if let Some(attribution) = self.attribution.get() {
-            return Arc::clone(&attribution.read);
-        }
-        let provider_state = match self.attribution_build.try_lock() {
-            Ok(state) => *state,
-            Err(std::sync::TryLockError::WouldBlock) => ProviderEvaluationStateV1::Indexing,
-            Err(std::sync::TryLockError::Poisoned(_)) => ProviderEvaluationStateV1::Failed,
-        };
-        Arc::new(GenerationProviderReadV1 {
-            provider_state,
-            coverage: GenerationProviderCoverageV1::Unavailable,
-            evidence: None,
-        })
-    }
-
-    /// Prepare once under the generation owner, retaining failures as typed
-    /// read states. An explicit subsequent preparation may retry a failure.
-    pub fn prepare_test_attribution(
-        &self,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<PublishedGenerationTestAttributionAuthorityV1, CodeIndexProductionErrorV1> {
-        if let Some(attribution) = self.attribution.get() {
-            return Ok(attribution.clone());
-        }
-        let mut state = self.attribution_build.lock().map_err(|error| {
-            CodeIndexProductionErrorV1::Contract(format!(
-                "test attribution construction lock is poisoned: {error}"
-            ))
-        })?;
-        if let Some(attribution) = self.attribution.get() {
-            return Ok(attribution.clone());
-        }
-        let unprepared = *state;
-        *state = ProviderEvaluationStateV1::Indexing;
-        match self.build_test_attribution_authority(control) {
-            Ok(authority) => {
-                let _ = self.attribution.set(authority.clone());
-                Ok(authority)
-            }
-            Err(error) => {
-                *state = match &error {
-                    CodeIndexProductionErrorV1::Interrupted(CodeIndexInterruptionV1::Cancelled) => {
-                        ProviderEvaluationStateV1::Cancelled
-                    }
-                    CodeIndexProductionErrorV1::Interrupted(
-                        CodeIndexInterruptionV1::DeadlineExceeded,
-                    ) => ProviderEvaluationStateV1::TimedOut,
-                    CodeIndexProductionErrorV1::TestAttributionLimit => unprepared,
-                    _ => ProviderEvaluationStateV1::Failed,
-                };
-                Err(error)
-            }
-        }
-    }
-
-    fn build_test_attribution_authority(
-        &self,
-        control: &dyn CodeIndexExecutionControlV1,
-    ) -> Result<PublishedGenerationTestAttributionAuthorityV1, CodeIndexProductionErrorV1> {
-        let _span = tracedecay_domain::telemetry::span("code_index.test_attribution.build");
-        checkpoint(control)?;
-        let attribution_revision =
-            ComponentVersion::new("code-index.test-attribution.conservative.v1")
-                .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-        let AttributionPlan {
-            occurrences,
-            records,
-            root_words,
-        } = AttributionPlan::build(
-            self,
-            &attribution_revision,
-            MAX_RETAINED_TEST_OCCURRENCES,
-            control,
-        )?;
-        let unknown = self.edge_abstentions.len() as u64
-            + self.coverage.files_partial
-            + self.coverage.files_unsupported
-            + self.coverage.ranges_unsupported;
-        let input_coverage = if unknown == 0 {
-            TestAttributionJoinInputCoverageV1::Complete
-        } else {
-            TestAttributionJoinInputCoverageV1::Partial {
-                reason: "canonical graph or source coverage is incomplete".to_owned(),
-            }
-        };
-        let eligible = records.len() as u64;
-        checkpoint(control)?;
-        let joining = tracedecay_domain::telemetry::span("code_index.test_attribution.join");
-        let snapshot = ValidatedCodeSnapshotV1 {
-            snapshot: self.snapshot.clone(),
-            intake_digest: self.manifest.snapshot_digest.clone(),
-            validated_at: self.manifest.seal.sealed_at,
-        };
-        let join = GenerationTestJoinV1::produce(
-            &self.manifest,
-            &snapshot,
-            records,
-            &occurrences,
-            TestAttributionSealV1::Issue {
-                revision: attribution_revision,
-                coverage: input_coverage,
-            },
-            &|| control.is_cancelled() || control.is_deadline_exceeded(),
-        )
-        .map_err(|error| match error {
-            GenerationTestJoinErrorV1::Interrupted => interruption_error(control),
-            other => CodeIndexProductionErrorV1::Contract(other.to_string()),
-        })?;
-        drop(joining);
-        checkpoint(control)?;
-        let (provider_state, coverage) = if unknown == 0 {
-            (
-                ProviderEvaluationStateV1::SupportedCompletedComplete,
-                GenerationProviderCoverageV1::Complete {
-                    examined: eligible,
-                    eligible,
-                    excluded: 0,
-                },
-            )
-        } else {
-            (
-                ProviderEvaluationStateV1::Partial,
-                GenerationProviderCoverageV1::Partial {
-                    examined: eligible.saturating_add(unknown),
-                    eligible,
-                    excluded: 0,
-                    unknown,
-                    capped: false,
-                },
-            )
-        };
-        let read = GenerationProviderReadV1::new(provider_state, coverage, Some(join))
-            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-        let measuring =
-            tracedecay_domain::telemetry::span("code_index.test_attribution.retained_bytes");
-        let retained_bytes = read
-            .evidence
-            .as_ref()
-            .map_or(0, GenerationTestJoinV1::retained_bytes)
-            .saturating_add(size_of_val(root_words.as_ref()) as u64);
-        drop(measuring);
-        checkpoint(control)?;
-        Ok(PublishedGenerationTestAttributionAuthorityV1 {
-            generation_id: self.manifest.generation_id.clone(),
-            read: Arc::new(read),
-            root_words,
-            retained_bytes,
-        })
-    }
-
-    /// `base` is the construction charge already held, which `resize` restores
-    /// once the validation scratch is released.
-    fn validate(
-        &self,
-        base: u64,
-        control: &dyn CodeIndexExecutionControlV1,
-        resize: impl FnMut(u64) -> Result<(), CodeIndexProductionErrorV1>,
-    ) -> Result<(), CodeIndexProductionErrorV1> {
-        self.manifest
-            .validate()
-            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-        let commitments = self
-            .manifest
-            .source_commitments
-            .as_ref()
-            .ok_or_else(missing_source_commitments)?;
-        let expected_seal = expected_seal_digest(&self.manifest)
-            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-        if expected_seal != self.manifest.seal.expected_digest {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "code generation manifest seal does not authenticate its source commitments"
-                    .to_owned(),
-            ));
-        }
-        if commitments.incremental_manifest_digest
-            != self.projection.request().changes.manifest_digest
-        {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "code generation incremental source commitment does not match its projection"
-                    .to_owned(),
-            ));
-        }
-        // Check the complete current corpus against the parent commitment
-        // before releasing the candidate to the engine.
-        validate_reused_complement(
-            &self.projection.request().changes,
-            commitments.parent_full_replay_digest.as_ref(),
-            &self.chunks,
-            base,
-            control,
-            resize,
-        )
-        .map_err(|error| match error {
-            CodeIndexProductionErrorV1::Increment(error) => {
-                CodeIndexProductionErrorV1::Contract(error.to_string())
-            }
-            other => other,
-        })?;
-        {
-            commitments
-                .validate_for_changes(&self.projection.request().changes)
-                .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-        }
-        self.ignored_source_roster
-            .validate(&self.snapshot, &self.repository_parse_identity)?;
-        if self.chunks.generation_id() != &self.manifest.generation_id
-            || self.symbols.generation_id != self.manifest.generation_id
-            || self.capability.generation_id != self.manifest.generation_id
-            || self.projection.source_generation() != &self.manifest.generation_id
-            || self.capability.source_coverage != self.coverage
-        {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "published generation mixes immutable generation evidence".to_owned(),
-            ));
-        }
-        self.capability
-            .validate()
-            .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))?;
-
-        let files = &self.files[..];
-        if files.windows(2).any(|pair| {
-            pair[0].artifacts.chunks.document.file_occurrence_id
-                >= pair[1].artifacts.chunks.document.file_occurrence_id
-        }) {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "published file occurrences are not strictly ordered".to_owned(),
-            ));
-        }
-        let occurrences_by_id = self
-            .snapshot
-            .files
-            .iter()
-            .map(|candidate| (&candidate.file_occurrence_id, candidate))
-            .collect::<HashMap<_, _>>();
-        {
-            let _span = tracedecay_domain::telemetry::span("code_index.collect.validate_files");
-            collect_source_files_bounded_ordered(
-                files,
-                |file| (&file.authority.logical_path, &file.authority.content_digest),
-                |file| {
-                    {
-                        file.artifacts
-                            .validate()
-                            .map_err(CodeIndexProductionErrorV1::Chunk)?;
-                    }
-                    let occurrence = occurrences_by_id
-                        .get(&file.artifacts.chunks.document.file_occurrence_id)
-                        .copied();
-                    if file.authority.project_id != self.manifest.project_id {
-                        return Err(CodeIndexProductionErrorV1::Contract(
-                        "published file authority project does not match the generation manifest"
-                            .to_owned(),
-                    ));
-                    }
-                    if file.authority.repository_id != self.snapshot.repository
-                        || occurrence.is_none_or(|occurrence| {
-                            occurrence.logical_path != file.authority.logical_path
-                                || occurrence.content_digest != file.authority.content_digest
-                        })
-                        || file
-                            .artifacts
-                            .schema_evidence
-                            .as_ref()
-                            .is_some_and(|evidence| {
-                                evidence.logical_path != file.authority.logical_path
-                            })
-                        || file.extraction.content_digest != file.authority.content_digest
-                        || file.extraction.file_occurrence_id
-                            != file.artifacts.chunks.document.file_occurrence_id
-                        || file.artifacts.chunks.document.generation_id
-                            != file.extraction.generation_id
-                    {
-                        return Err(CodeIndexProductionErrorV1::Contract(
-                    "extraction authority does not match its published project, repository, scope, path, or content"
-                        .to_owned(),
-                ));
-                    }
-                    file.exact_authority
-                        .validate_all(&file.artifacts.chunks.chunks)
-                        .map_err(CodeIndexProductionErrorV1::Chunk)?;
-                    Ok(())
-                },
-            )
-        }?;
-        {
-            let _span =
-                tracedecay_domain::telemetry::span("code_index.collect.validate_aggregates");
-            {
-                let file_refs = files.iter().map(Arc::as_ref).collect::<Vec<_>>();
-                validate_import_evidence(&file_refs, &self.imports)?;
-                let mut file_chunk_count = 0usize;
-                let mut file_symbol_count = 0usize;
-                for file in files {
-                    file_chunk_count += file.artifacts.chunks.chunks.len();
-                    file_symbol_count += file.artifacts.symbols.len();
-                }
-                if file_chunk_count != self.chunks.chunks().len()
-                    || file_symbol_count != self.symbols.symbols.len()
-                {
-                    return Err(CodeIndexProductionErrorV1::Contract(
-                        "published generation does not match file artifacts".to_owned(),
-                    ));
-                }
-                let chunk_ptrs = self
-                    .chunks
-                    .chunks()
-                    .iter()
-                    .map(Arc::as_ptr)
-                    .collect::<HashSet<_>>();
-                for file in files {
-                    for chunk in &file.artifacts.chunks.chunks {
-                        if !chunk_ptrs.contains(&Arc::as_ptr(chunk)) {
-                            return Err(CodeIndexProductionErrorV1::Contract(
-                                "published generation does not match file artifacts".to_owned(),
-                            ));
-                        }
-                    }
-                }
-                let symbol_ptrs = self
-                    .symbols
-                    .symbols
-                    .iter()
-                    .map(Arc::as_ptr)
-                    .collect::<HashSet<_>>();
-                for file in files {
-                    for symbol in &file.artifacts.symbols {
-                        if !symbol_ptrs.contains(&Arc::as_ptr(symbol)) {
-                            return Err(CodeIndexProductionErrorV1::Contract(
-                                "published generation does not match file artifacts".to_owned(),
-                            ));
-                        }
-                    }
-                }
-                // Resolution already derived the edges from these files.
-                // Check the independent file evidence against the aggregate.
-                let mut edge_abstentions = files
-                    .iter()
-                    .flat_map(|file| file.artifacts.edge_abstentions.iter())
-                    .collect::<Vec<_>>();
-                edge_abstentions.sort();
-                let abstentions_match = edge_abstentions.len() == self.edge_abstentions.len()
-                    && edge_abstentions
-                        .iter()
-                        .zip(self.edge_abstentions())
-                        .all(|(left, right)| *left == right);
-                if !abstentions_match {
-                    return Err(CodeIndexProductionErrorV1::Contract(
-                        "published graph evidence does not match file artifacts".to_owned(),
-                    ));
-                }
-                Ok::<_, CodeIndexProductionErrorV1>(())
-            }
-        }
+        let roots = self
+            .test_roots
+            .get()
+            .map_or(0, |roots| size_of_val(roots.root_words().as_ref()));
+        retained.saturating_add(roots as u64)
     }
 }
 
@@ -1248,8 +462,6 @@ impl CodeIndexPublishedGenerationV1 {
 pub enum CodeIndexProductionOpenErrorV1 {
     #[error("code-index production configuration is invalid")]
     InvalidConfiguration,
-    #[error("maximum snapshot age cannot be negative")]
-    InvalidSnapshotAge,
 }
 
 /// Input evidence that cannot be associated with exactly one
@@ -1283,19 +495,12 @@ pub enum CodeIndexProductionErrorV1 {
     LanguageRegistry(#[from] LanguageRegistryError),
     #[error("language extraction failed: {0:?}")]
     Extraction(ExtractionFailureV1),
-    #[error("retained Tree-sitter parsing failed: {0}")]
-    RetainedParse(#[from] ParseError),
-    #[error("chunking failed: {0}")]
-    Chunk(ChunkingFailureV1),
-    #[error("incremental materialization failed: {0}")]
-    Increment(ChunkIncrementErrorV1),
-    #[error("lineage construction failed: {0}")]
-    Lineage(LineageResolutionErrorV1),
-    #[error("capability emission failed: {0}")]
-    Capability(CapabilityEmissionErrorV1),
-    #[error("projection receipt verification failed: {0}")]
-    Projection(ProjectionPublicationErrorV1),
-
+    #[error("Tree-sitter parsing failed: {0}")]
+    Parse(#[from] ParseError),
+    #[error("file indexing failed: {0}")]
+    Chunk(#[from] ChunkingFailureV1),
+    #[error("symbol ordering failed: {0}")]
+    Symbols(#[from] SymbolOrderErrorV1),
     #[error("building the generation exceeds the resident-memory budget: {0}")]
     ResidentMemoryRefused(String),
     /// The tests of this generation reach too much in total to retain. The
@@ -1314,35 +519,21 @@ pub enum CodeIndexProductionErrorV1 {
     },
 }
 
-/// Every sealed manifest carries the source commitments its seal
-/// authenticates; only the planner holds a manifest without them.
-pub(crate) fn missing_source_commitments() -> CodeIndexProductionErrorV1 {
-    CodeIndexProductionErrorV1::Contract(
-        "sealed code generation manifest carries no source commitments".to_owned(),
-    )
-}
-
 pub struct CodeIndexProductionOwnerV1 {
     config: CodeIndexProductionConfigV1,
-    physical_artifacts: SharedPhysicalCodeArtifactPoolV1,
-    retained_parses: SharedRetainedParsePool,
 }
 
 /// A single-use plan bound to the parent, admitted snapshot and operation.
 /// Source capture may omit unchanged files only when this plan permits it.
 pub struct CodeIndexBuildPlanV1<'a> {
     _span: Option<tracedecay_domain::telemetry::Span>,
-    owner: &'a CodeIndexProductionOwnerV1,
+    config: &'a CodeIndexProductionConfigV1,
     control: &'a dyn CodeIndexExecutionControlV1,
     operation: ResidentMemoryOperationV1,
-    intake: SnapshotCodeIntake<StaticLanguageRegistry>,
-    capability: AdmittedSnapshotV1,
-    manifest: CodeGenerationManifestV1,
-    repository_parse_identity: CodeIndexRepositoryParseIdentityV1,
-    ignored_source_roster: IgnoredSourceRosterV1,
+    registry: StaticLanguageRegistry,
+    snapshot: CodeSnapshotV1,
+    generation_id: CodeGenerationId,
     parent: Option<&'a CodeIndexPublishedGenerationV1>,
-    incremental: Option<&'a CodeIndexPublishedGenerationV1>,
-    target_projection_key: ProjectionKeyV1,
     pub captured_files: Vec<CodeIndexCapturedFileV1>,
 }
 
@@ -1352,38 +543,19 @@ impl CodeIndexBuildPlanV1<'_> {
     }
 
     pub fn materialize(self) -> Result<CodeIndexPublishedGenerationV1, CodeIndexProductionErrorV1> {
-        let captured_files = captured_files(
-            &self.capability.snapshot().snapshot,
-            self.captured_files,
-            self.control,
-        )?;
+        let captured_files = captured_files(&self.snapshot, self.captured_files, self.control)?;
         checkpoint(self.control)?;
         Materialization {
-            owner: self.owner,
-            intake: &self.intake,
-            capability: &self.capability,
-            manifest: self.manifest,
-            repository_parse_identity: self.repository_parse_identity,
-            ignored_source_roster: self.ignored_source_roster,
+            config: self.config,
+            registry: &self.registry,
+            snapshot: self.snapshot,
+            generation_id: self.generation_id,
             parent: self.parent,
-            incremental: self.incremental,
             captured_files,
-            target_projection_key: self.target_projection_key,
             control: self.control,
         }
         .run(self.operation)
     }
-}
-
-unsafe extern "C" {
-    fn td_generation_parent(
-        scope: bool,
-        project: bool,
-        policy: bool,
-        chunker: bool,
-        revisions: bool,
-    ) -> u32;
-    fn blood_last_trap_code() -> i32;
 }
 
 impl CodeIndexProductionOwnerV1 {
@@ -1391,32 +563,7 @@ impl CodeIndexProductionOwnerV1 {
         config: CodeIndexProductionConfigV1,
     ) -> Result<Self, CodeIndexProductionOpenErrorV1> {
         config.validate()?;
-        Ok(Self {
-            config,
-            physical_artifacts: SharedPhysicalCodeArtifactPoolV1::default(),
-            retained_parses: SharedRetainedParsePool::default(),
-        })
-    }
-
-    pub fn with_physical_artifact_pool(
-        mut self,
-        physical_artifacts: SharedPhysicalCodeArtifactPoolV1,
-    ) -> Self {
-        self.physical_artifacts = physical_artifacts;
-        self
-    }
-
-    pub fn with_retained_parse_pool(mut self, retained_parses: SharedRetainedParsePool) -> Self {
-        self.retained_parses = retained_parses;
-        self
-    }
-
-    pub fn retained_parse_stats(&self) -> RetainedParsePoolStats {
-        self.retained_parses.stats()
-    }
-
-    pub fn physical_artifact_pool_stats(&self) -> PhysicalCodeArtifactPoolStatsV1 {
-        self.physical_artifacts.stats()
+        Ok(Self { config })
     }
 
     /// Build an isolated candidate. The engine publishes it only after selector
@@ -1431,6 +578,9 @@ impl CodeIndexProductionOwnerV1 {
             .materialize()
     }
 
+    /// Admit the snapshot and plan its generation. `previous` becomes the
+    /// parent, whose unchanged files are shared, only within the same project
+    /// and checkout.
     pub fn prepare_build<'a>(
         &'a self,
         request: CodeIndexBuildRequestV1,
@@ -1438,117 +588,41 @@ impl CodeIndexProductionOwnerV1 {
         control: &'a dyn CodeIndexExecutionControlV1,
     ) -> Result<CodeIndexBuildPlanV1<'a>, CodeIndexProductionErrorV1> {
         let _span = tracedecay_domain::telemetry::span("code_index.build");
+        let _scratch = CanonicalScratch;
         let operation = request.resident_memory.begin_operation();
-        crate::observe::record_generation_state("building");
-        crate::observe::record_rebuild_state("unknown");
         checkpoint(control)?;
-        if request.repository_parse_identity.include_submodules != self.config.include_submodules {
-            return Err(CodeIndexProductionErrorV1::Contract(
-                "snapshot submodule policy differs from owner".to_owned(),
-            ));
-        }
-        let ignored_source_roster = IgnoredSourceRosterV1::admit(
-            &request.snapshot,
-            &request.repository_parse_identity,
-            &request.ignored_source_admissions,
-        )?;
-        let available = StaticLanguageRegistry::try_new()?;
-        let parent = if let Some(prior) = previous {
-            let old = prior.snapshot();
-            let new = &request.snapshot;
-            let scope = old.repository == new.repository
+        let parent = previous.filter(|prior| {
+            let (old, new) = (&prior.snapshot, &request.snapshot);
+            prior.project_id == self.config.project_id
+                && old.repository == new.repository
                 && old.reference == new.reference
-                && old.worktree == new.worktree;
-            let revisions = scope
-                && generation_language_revisions_are_current(
-                    &available,
-                    prior.manifest(),
-                    old,
-                    control,
-                )?;
-            // SAFETY: the export takes scalar facts and retains no state.
-            let (status, trap) = unsafe {
-                let status = td_generation_parent(
-                    scope,
-                    prior.manifest.project_id == self.config.project_id,
-                    prior.repository_parse_identity().include_submodules
-                        == self.config.include_submodules,
-                    prior.manifest.chunker_revision == self.config.chunker_revision,
-                    revisions,
-                );
-                (status, blood_last_trap_code())
-            };
-            match (status, trap) {
-                (1, 0) => Some(prior),
-                (2, 0) => None,
-                _ => {
-                    return Err(CodeIndexProductionErrorV1::Contract(format!(
-                        "generation parent refused (status {status}, trap {trap})"
-                    )));
-                }
-            }
-        } else {
-            None
-        };
-        let registry = registry_for_snapshot(&available, &request.snapshot, control)?;
-        let intake = self.intake_at(request.sealed_at, registry);
-        let capability = intake
-            .admit(request.snapshot)
-            .map_err(CodeIndexProductionErrorV1::Intake)?;
-
-        checkpoint(control)?;
-
-        let planner = GenerationPlanner::new(
-            self.config.project_id.clone(),
-            self.config.repository.clone(),
-            intake.registry(),
-            self.config.chunker_revision.clone(),
-        );
-        let (manifest, reuse) = planner.plan_admitted(
-            &capability,
-            parent.map(|prior| {
-                (
-                    prior.manifest(),
-                    prior.snapshot(),
-                    prior.projection.target_projection_key() == &request.target_projection_key,
-                )
-            }),
-            &request.invalidations,
-            request.sealed_at,
-            control,
-        )?;
-        checkpoint(control)?;
-
-        crate::observe::record_generation_state(if parent.is_some() {
+                && old.worktree == new.worktree
+        });
+        let state = if parent.is_some() {
             "resume"
         } else {
             "initial"
-        });
-
-        let (reusable, incremental) = match reuse {
-            GenerationReuse::None => (None, None),
-            GenerationReuse::Files => (parent, None),
-            GenerationReuse::Incremental => (parent, parent),
         };
-        crate::observe::record_rebuild_state(if incremental.is_some() {
-            "increment"
-        } else {
-            "full"
-        });
+        crate::observe::record_generation_state(state);
+        let (registry, snapshot) = admit(request.snapshot, control)?;
+        let generation_id = plan_generation(
+            &self.config,
+            &registry,
+            &snapshot,
+            parent.map(CodeIndexPublishedGenerationV1::generation_id),
+            control,
+        )?;
+        checkpoint(control)?;
         Ok(CodeIndexBuildPlanV1 {
             _span,
-            owner: self,
-            operation,
-            intake,
-            capability,
-            manifest,
-            repository_parse_identity: request.repository_parse_identity,
-            ignored_source_roster,
-            parent: reusable,
-            incremental,
-            captured_files: request.captured_files,
-            target_projection_key: request.target_projection_key,
+            config: &self.config,
             control,
+            operation,
+            registry,
+            snapshot: snapshot.into_snapshot(),
+            generation_id,
+            parent,
+            captured_files: request.captured_files,
         })
     }
 
@@ -1560,274 +634,99 @@ impl CodeIndexProductionOwnerV1 {
         request: CodeIndexBuildRequestV1,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Vec<CodeIndexFileOutlineV1>, CodeIndexProductionErrorV1> {
+        let _scratch = CanonicalScratch;
         checkpoint(control)?;
-        let registry = registry_for_snapshot(
-            &StaticLanguageRegistry::try_new()?,
-            &request.snapshot,
-            control,
-        )?;
-        let intake = self.intake_at(request.sealed_at, registry);
-        let capability = intake
-            .admit(request.snapshot)
-            .map_err(CodeIndexProductionErrorV1::Intake)?;
-        let snapshot = &capability.snapshot().snapshot;
+        let (registry, snapshot) = admit(request.snapshot, control)?;
+        let snapshot = snapshot.snapshot();
         let captured_files = captured_files(snapshot, request.captured_files, control)?;
-        let (manifest, _) = GenerationPlanner::new(
-            self.config.project_id.clone(),
-            self.config.repository.clone(),
-            intake.registry(),
-            self.config.chunker_revision.clone(),
-        )
-        .plan_admitted(
-            &capability,
-            None,
-            &request.invalidations,
-            request.sealed_at,
-            control,
-        )?;
         let extractor = TreeSitterExtractor::new();
-        let chunker = DeterministicCodeChunker::new(
-            manifest.generation_id.clone(),
-            self.config.repository.clone(),
-            self.config.chunker_revision.clone(),
-        );
         let present = snapshot
             .files
             .iter()
             .filter(|file| file.disposition == SnapshotFileDispositionV1::Present)
             .collect::<Vec<_>>();
-        let (config, physical_artifacts, retained_parses) = (
-            &self.config,
-            &self.physical_artifacts,
-            &self.retained_parses,
-        );
         let operation = request.resident_memory.begin_operation();
         collect_source_files_bounded_ordered(
             &present,
             |file| (&file.logical_path, &file.content_digest),
             |file| {
-                let (_, artifact) = extract_file(
-                    config,
-                    physical_artifacts,
-                    retained_parses,
-                    false,
-                    &intake,
-                    &capability,
-                    &manifest,
+                let file = extract_file(
+                    &self.config,
+                    &registry,
                     &extractor,
-                    &chunker,
-                    &request.repository_parse_identity,
                     file,
                     &captured_files,
                     &operation,
                     control,
                 )?;
-                let mut spans =
-                    BTreeMap::<&SymbolOccurrenceId, tracedecay_domain::SourceSpan>::new();
-                for chunk in &artifact.artifacts.chunks.chunks {
-                    if let Some(id) = &chunk.anchor.symbol_occurrence_id {
-                        let own = chunk.anchor.source_span;
-                        let span = spans.entry(id).or_insert(own);
-                        span.start_byte = span.start_byte.min(own.start_byte);
-                        span.end_byte = span.end_byte.max(own.end_byte);
-                    }
-                }
-                Ok::<_, CodeIndexProductionErrorV1>(CodeIndexFileOutlineV1 {
-                    path: file.logical_path.clone(),
-                    symbols: artifact
-                        .artifacts
+                let annotates =
+                    |edge: &&CanonicalRelationEdgeV1| edge.kind == RelationEdgeKindV1::Annotates;
+                Ok(CodeIndexFileOutlineV1 {
+                    symbols: file
                         .symbols
                         .iter()
-                        .filter_map(|symbol| {
-                            Some((Arc::clone(symbol), *spans.get(&symbol.occurrence)?))
-                        })
+                        .map(|symbol| (Arc::clone(symbol), symbol.span))
                         .collect(),
-                    annotated: artifact
-                        .artifacts
+                    annotated: file
                         .edges
                         .iter()
-                        .filter(|edge| edge.kind == RelationEdgeKindV1::Annotates)
+                        .filter(annotates)
                         .map(|edge| (edge.from_occurrence.clone(), edge.to_occurrence.clone()))
                         .collect(),
-                    parse_outcome: artifact.extraction.parse_outcome.clone(),
+                    path: file.logical_path,
+                    parse_outcome: file.parse_outcome,
                 })
             },
         )
     }
-
-    fn intake_at(
-        &self,
-        reference_time: UtcMicros,
-        registry: StaticLanguageRegistry,
-    ) -> SnapshotCodeIntake<StaticLanguageRegistry> {
-        let intake = SnapshotCodeIntake::new(registry, reference_time);
-        match self.config.max_snapshot_age_micros {
-            Some(max_age) => intake.with_max_snapshot_age_micros(max_age),
-            None => intake,
-        }
-    }
 }
-/// Park a cold build after it extracted every present file and before it
-/// assembles and publishes the generation, while the file
-/// `TRACEDECAY_TEST_HOLD_AFTER_COLD_EXTRACTION` names exists and the build is
-/// not cancelled. Records `<hold>.entered` on arrival. Builds that run before
-/// the test creates the file pass straight through.
-///
-/// Compiled only under `test-helpers`, so a default or `production` build
-/// does not read the variable.
-#[cfg(any(test, feature = "test-helpers"))]
-fn hold_after_cold_extraction_for_test(
+
+fn admit(
+    snapshot: CodeSnapshotV1,
     control: &dyn CodeIndexExecutionControlV1,
-) -> Result<(), CodeIndexProductionErrorV1> {
-    let Some(hold) = std::env::var_os("TRACEDECAY_TEST_HOLD_AFTER_COLD_EXTRACTION") else {
-        return Ok(());
-    };
-    let hold = std::path::PathBuf::from(hold);
-    if !hold.exists() {
-        return Ok(());
-    }
-    let entered = std::path::PathBuf::from(format!("{}.entered", hold.display()));
-    std::fs::write(&entered, b"cold-extraction").map_err(|error| {
-        CodeIndexProductionErrorV1::Contract(format!(
-            "could not record the test hold at {}: {error}",
-            entered.display()
-        ))
-    })?;
-    while hold.exists() && !control.is_cancelled() {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    Ok(())
+) -> Result<(StaticLanguageRegistry, AdmittedSnapshotV1), CodeIndexProductionErrorV1> {
+    let registry = registry_for_snapshot(&StaticLanguageRegistry::try_new()?, &snapshot, control)?;
+    let snapshot = AdmittedSnapshotV1::admit(snapshot, &registry)
+        .map_err(CodeIndexProductionErrorV1::Intake)?;
+    checkpoint(control)?;
+    Ok((registry, snapshot))
 }
 
-fn interruption_error(control: &dyn CodeIndexExecutionControlV1) -> CodeIndexProductionErrorV1 {
-    if control.is_deadline_exceeded() {
-        CodeIndexProductionErrorV1::Interrupted(CodeIndexInterruptionV1::DeadlineExceeded)
-    } else {
-        CodeIndexProductionErrorV1::Interrupted(CodeIndexInterruptionV1::Cancelled)
-    }
-}
-
-/// Extract one file's generation artifacts, returning the physical reuse
-/// key alongside them: callers record artifacts into the pool in canonical
-/// snapshot order after the parallel sweep, and the key binds the same
-/// inputs either way, so recomputing it per recording was pure waste.
-#[allow(clippy::too_many_arguments)]
 fn extract_file(
     config: &CodeIndexProductionConfigV1,
-    physical_artifacts: &SharedPhysicalCodeArtifactPoolV1,
-    retained_parses: &SharedRetainedParsePool,
-    retain_parse: bool,
-    intake: &SnapshotCodeIntake<StaticLanguageRegistry>,
-    capability: &AdmittedSnapshotV1,
-    manifest: &CodeGenerationManifestV1,
+    registry: &StaticLanguageRegistry,
     extractor: &TreeSitterExtractor,
-    chunker: &DeterministicCodeChunker,
-    repository_parse_identity: &CodeIndexRepositoryParseIdentityV1,
     file: &CodeSnapshotFileV1,
     captured_files: &BTreeMap<FileOccurrenceId, CodeIndexCapturedFileV1>,
     operation: &ResidentMemoryOperationV1,
     control: &dyn CodeIndexExecutionControlV1,
-) -> Result<(ManifestDigest, Arc<FileGenerationArtifactsV1>), CodeIndexProductionErrorV1> {
+) -> Result<IndexedFileV1, CodeIndexProductionErrorV1> {
     crate::observe::measure_hot_loop!("code_index.materialize.file", {
         checkpoint(control)?;
         let captured = captured_files
             .get(&file.file_occurrence_id)
             .ok_or(CodeIndexInputErrorV1::MissingCapturedFile)?;
-        let bound = intake
-            .bind_file(
-                capability,
-                &config.project_id,
-                ValidatedCodeFileV1 {
-                    generation_id: manifest.generation_id.clone(),
-                    file: file.clone(),
-                    snapshot_digest: capability.snapshot().intake_digest.clone(),
-                    source_bytes: captured.source_bytes.to_vec(),
-                },
-            )
-            .map_err(CodeIndexProductionErrorV1::Intake)?;
-        let language = file.language.as_ref().ok_or_else(|| {
-            CodeIndexProductionErrorV1::Contract(
-                "present snapshot file has no declared language".to_owned(),
-            )
-        })?;
-        let descriptor = intake.registry().descriptor(language).ok_or_else(|| {
-            CodeIndexProductionErrorV1::Contract(
-                "validated snapshot language has no descriptor".to_owned(),
-            )
-        })?;
-        let physical_reuse_key = physical_reuse_key(config, file, descriptor)?;
-        if let Some(reused) =
-            physical_artifacts.reuse(&physical_reuse_key, &bound, &descriptor.extractor_revision)
-        {
-            checkpoint(control)?;
-            return Ok((physical_reuse_key, reused));
-        }
-        let snapshot = &capability.snapshot().snapshot;
-        let cancellation = ExtractionControlBridge { control };
-        let extraction = parse_for_indexing(
-            extractor,
-            retained_parses,
-            retain_parse,
-            ParseDocumentIdentity::Repository {
-                project_id: config.project_id.clone(),
-                repository_id: snapshot.repository.clone(),
-                worktree_id: snapshot.worktree.clone(),
-                reference: snapshot.reference.clone(),
-                commit: snapshot.source_revision.clone(),
-                tree: repository_parse_identity.tree.clone(),
-                dirty: repository_parse_identity.dirty,
-                logical_path: file.logical_path.clone(),
-            },
-            &bound,
-            descriptor,
-            operation,
-            control,
-        )?;
-        checkpoint(control)?;
-        let (artifacts, exact_authority) = chunker
-            .index_file_with_authority_from_extraction(
-                &bound,
-                &extraction,
-                descriptor,
-                &cancellation,
-            )
-            .map_err(|error| match error {
-                ChunkingFailureV1::Cancelled => interruption_error(control),
-                error => CodeIndexProductionErrorV1::Chunk(error),
+        let source = std::str::from_utf8(&captured.source_bytes)
+            .map_err(|_| CodeIndexProductionErrorV1::Intake(IntakeRejectionV1::InvalidSnapshot))?;
+        let descriptor = file
+            .language
+            .as_ref()
+            .and_then(|language| registry.descriptor(language))
+            .ok_or_else(|| {
+                CodeIndexProductionErrorV1::Contract(
+                    "admitted snapshot language has no descriptor".to_owned(),
+                )
             })?;
-        checkpoint(control)?;
-        let (authority, extraction, _) = extraction.into_parts();
-        let artifact = Arc::new(FileGenerationArtifactsV1 {
-            authority,
-            extraction,
-            artifacts,
-            exact_authority,
-        });
-        Ok((physical_reuse_key, artifact))
-    })
-}
-
-fn physical_reuse_key(
-    config: &CodeIndexProductionConfigV1,
-    file: &CodeSnapshotFileV1,
-    descriptor: &tracedecay_domain::LanguageDescriptorV1,
-) -> Result<ManifestDigest, CodeIndexProductionErrorV1> {
-    crate::observe::measure_hot_loop!("code_index.materialize.reuse_key", {
-        canonical_sha256(&(
-            PHYSICAL_CODE_ARTIFACT_REUSE_DIGEST_DOMAIN,
-            &config.project_id,
+        let extraction =
+            parse_for_indexing(extractor, file, source, descriptor, operation, control)?;
+        index_file(
             &config.repository,
-            // The file occurrence id is worktree-local identity and must
-            // stay out of the byte-reuse key: linked worktrees share
-            // physical parse/chunk artifacts for identical content, and
-            // `rematerialize_for_file` rebinds the shared artifact onto
-            // each worktree's own occurrence after a hit.
-            &file.logical_path,
-            &file.content_digest,
+            file,
+            source,
+            extraction,
             descriptor,
-            &config.chunker_revision,
-        ))
-        .map_err(|error| CodeIndexProductionErrorV1::Contract(error.to_string()))
+            control,
+        )
     })
 }
 

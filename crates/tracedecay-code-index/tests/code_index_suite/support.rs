@@ -1,73 +1,93 @@
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use tracedecay_code_index::chunks::{CodeIndexUnresolvedReferenceV1, content_digest};
-use tracedecay_code_index::intake::{BoundCodeFileV1, CodeIndexIntake, SnapshotCodeIntake};
-use tracedecay_code_index::languages::{LanguageRegistry, StaticLanguageRegistry};
-use tracedecay_code_index::production::CodeIndexPublishedGenerationV1;
+use tracedecay_code_index::lineage::GenerationSymbolV1;
+use tracedecay_code_index::production::{
+    CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexPublishedGenerationV1,
+};
 use tracedecay_domain::{
-    CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageDescriptorV1,
-    LanguageId, ProjectId, RelationEdgeKindV1, RepositoryId, SnapshotFileDispositionV1,
-    SymbolOccurrenceId, UtcMicros, ValidatedCodeFileV1,
+    CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, RelationEdgeKindV1,
+    SnapshotFileDispositionV1, SymbolOccurrenceId, UtcMicros,
+};
+use tracedecay_process_resources::resident_memory::{
+    ProcessResidentMemoryV1, detected_process_resident_memory_limit_v1,
 };
 
 pub const RUST_SOURCE: &str = "//! Module documentation.\n\nuse std::collections::HashMap;\n\n/// Increment a value.\npub fn alpha(value: u32) -> u32 {\n    value + 1\n}\n\npub struct Holder {\n    map: HashMap<u32, u32>,\n}\n\nimpl Holder {\n    pub fn get(&self, key: u32) -> Option<u32> {\n        self.map.get(&key).copied()\n    }\n}\n\n// trailing window text\n";
 
 pub use tracedecay_domain::test_fixtures::id;
 
-pub use tracedecay_domain::test_fixtures::digest;
-
-pub fn rust_source_with_unsupported_tail() -> String {
-    // Cross the source cap without also exceeding the per-file facts budget.
-    let cap = tracedecay_code_index::extract::MAX_EXTRACTION_SOURCE_BYTES;
-    let padding = " ".repeat(cap - RUST_SOURCE.len() - 1);
-    format!("{RUST_SOURCE}{padding}\npub fn outside_cap() {{}}\n")
-}
-
-pub fn registry() -> StaticLanguageRegistry {
-    StaticLanguageRegistry::try_new().unwrap()
-}
-
-pub fn rust_descriptor() -> LanguageDescriptorV1 {
-    registry()
-        .descriptor(&id::<LanguageId>("rust"))
-        .expect("rust descriptor")
-        .clone()
-}
-
-pub fn validated_rust_file(source: &[u8]) -> BoundCodeFileV1 {
-    let file = CodeSnapshotFileV1 {
-        file_occurrence_id: id::<FileOccurrenceId>("file.fixture"),
-        logical_path: "src/lib.rs".to_owned(),
-        language: Some(id::<LanguageId>("rust")),
-        content_digest: content_digest(source),
-        disposition: SnapshotFileDispositionV1::Present,
+/// A request for `(occurrence, path, language, source)` rows, all captured.
+pub fn request(sources: &[(&str, &str, &str, &str)]) -> CodeIndexBuildRequestV1 {
+    let mut sources = sources.to_vec();
+    sources.sort_by_key(|&(occurrence, path, ..)| (path, occurrence));
+    let identity = sources
+        .iter()
+        .map(|(_, path, _, source)| format!("{path}\0{source}\0"))
+        .collect::<String>();
+    let snapshot = CodeSnapshotV1 {
+        repository: id("repository.production"),
+        worktree: None,
+        reference: None,
+        source_revision: None,
+        content_identity: content_digest(identity.as_bytes()),
+        captured_at: UtcMicros(1_000_000),
+        files: sources
+            .iter()
+            .map(|&(occurrence, path, language, source)| CodeSnapshotFileV1 {
+                file_occurrence_id: id(occurrence),
+                logical_path: path.to_owned(),
+                language: Some(id(language)),
+                content_digest: content_digest(source.as_bytes()),
+                disposition: SnapshotFileDispositionV1::Present,
+            })
+            .collect(),
+        omitted_sources: Vec::new(),
     };
-    let intake = SnapshotCodeIntake::new(registry(), UtcMicros(1_000_000));
-    let capability = intake
-        .admit(CodeSnapshotV1 {
-            repository: id::<RepositoryId>("repo.fixture"),
-            worktree: None,
-            reference: None,
-            source_revision: None,
-            content_identity: content_digest(source),
-            captured_at: UtcMicros(1_000_000),
-            files: vec![file.clone()],
-            omitted_sources: Vec::new(),
-        })
-        .expect("snapshot capability");
-    intake
-        .bind_file(
-            &capability,
-            &id::<ProjectId>("project.fixture"),
-            ValidatedCodeFileV1 {
-                generation_id: id::<CodeGenerationId>("generation.fixture"),
-                file,
-                snapshot_digest: capability.snapshot().intake_digest.clone(),
-                source_bytes: source.to_vec(),
-            },
-        )
-        .expect("bound rust source")
+    snapshot.validate().expect("fixture snapshot is canonical");
+    CodeIndexBuildRequestV1 {
+        resident_memory: Arc::new(ProcessResidentMemoryV1::new(
+            detected_process_resident_memory_limit_v1(),
+        )),
+        snapshot,
+        captured_files: sources
+            .iter()
+            .map(|&(occurrence, _, _, source)| CodeIndexCapturedFileV1 {
+                file_occurrence_id: id(occurrence),
+                source_bytes: Arc::from(source.as_bytes()),
+            })
+            .collect(),
+    }
+}
+
+/// Withhold every capture except those of `paths`.
+pub fn capture_only(request: &mut CodeIndexBuildRequestV1, paths: &[&str]) {
+    let kept = request
+        .snapshot
+        .files
+        .iter()
+        .filter(|file| paths.contains(&file.logical_path.as_str()))
+        .map(|file| file.file_occurrence_id.clone())
+        .collect::<BTreeSet<_>>();
+    request
+        .captured_files
+        .retain(|file| kept.contains(&file.file_occurrence_id));
+}
+
+/// The published symbols of one file, in symbol order.
+pub fn file_symbols<'g>(
+    generation: &'g CodeIndexPublishedGenerationV1,
+    file: &str,
+) -> Vec<&'g GenerationSymbolV1> {
+    let file = id::<FileOccurrenceId>(file);
+    generation
+        .symbols()
+        .symbols
+        .iter()
+        .zip(generation.symbol_spans())
+        .filter_map(|(symbol, (owner, _))| (*owner == file).then_some(symbol))
+        .collect()
 }
 
 /// Retained call references without an edge at the same caller, kind and span.

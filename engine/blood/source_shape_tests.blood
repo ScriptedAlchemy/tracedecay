@@ -8,14 +8,6 @@ test "whole module use excludes import lines and qualified uses" {
     assert bare_module(bare, name)
 }
 
-test "preparation preserves byte length and LF offsets only" {
-    let source = std.bytes.of_str("é\r\n")
-    assert prepared_shape_matches(source, std.bytes.of_str("abc\n"))
-    assert !prepared_shape_matches(source, std.bytes.of_str("abc\nx"))
-    assert !prepared_shape_matches(source, std.bytes.of_str("ab\nc"))
-    assert !prepared_shape_matches(source, std.bytes.of_str("abcd"))
-}
-
 test "recovery reports the last changed byte before the unchanged suffix" {
     let source = std.bytes.of_str("aé\r\nbc")
     assert last_substitution(source, std.bytes.of_str("Xé\r\nYc")) == .Some(5)

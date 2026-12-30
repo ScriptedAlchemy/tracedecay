@@ -76,22 +76,10 @@ sha2.workspace = true
 # Self dev-dependency: the integration suite forces indexing width through
 # the `test-helpers` hooks; production builds never select them.
 tracedecay-code-index = { path = ".", default-features = false, features = ["test-helpers"] }
-criterion.workspace = true
 hex.workspace = true
 ignore = "0.4"
 tempfile.workspace = true
 tracedecay-code-extraction = { path = "../tracedecay-code-extraction", default-features = false, features = ["lite", "test-helpers"] }
-tree-sitter.workspace = true
-
-[[bench]]
-name = "code_index_chunks"
-harness = false
-test = false
-
-[[bench]]
-name = "retained_parse"
-harness = false
-test = false
 
 [[bench]]
 name = "index_build"

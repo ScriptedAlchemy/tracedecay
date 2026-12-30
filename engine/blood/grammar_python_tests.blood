@@ -12,13 +12,13 @@ test "Python counts distinct 16-bit widths and trims the widest line even when i
     for _ in 0..8192 { source.push_byte(9) }
     source.push_str("z\n")
     let probe = Vec.new<u8>()
-    assert td_fit_grammar(3, source.view_of(), mut probe) == 1
+    assert !fit_python(source.view_of(), mut probe)
     for _ in 0..379 { source.push_byte(32) }
     source.push_str("w\n")
-    assert td_fit_grammar(3, source.view_of(), mut probe) == 2
+    assert fit_python(source.view_of(), mut probe)
     let output = Vec.new<u8>()
     for byte in source.view_of() { output.push(byte) }
-    assert td_fit_grammar(3, source.view_of(), mut output) == 2
+    assert fit_python(source.view_of(), mut output)
     let input = source.view_of()
     assert input[383] == 'x'
     for i in 0..input.len() {

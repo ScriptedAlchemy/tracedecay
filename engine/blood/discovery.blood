@@ -1,103 +1,43 @@
 namespace engine
 
 // Discovery parses every new source in one batch and then reports each file
-// in roster order. An oversized file is listed as partial without a parse.
-extern service DiscoveryProvider {
-    @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn queue(callback: u64, context: u64, file: u64) -> u32;
-    @indirect priv fn parse(callback: u64, context: u64) -> u32;
-    @indirect priv fn advance(callback: u64, context: u64, mut found: [u64]) -> u32;
-    @indirect priv fn measure(callback: u64, context: u64, name: u64) -> u64;
-    @indirect priv fn commit(callback: u64, context: u64, file: u64, accepted: u64, partial: bool) -> u32;
-}
-
+// in roster order. What one file leaves of the budget carries to later files.
 @derive(Copy)
 priv struct NamePrefix {
     accepted: u64
     remaining: u64
 }
 
-@derive(Copy, Eq)
-priv enum DiscoveryExit { Complete, Refused, Retained }
-
-// Names are measured in UTF-8 bytes plus one owned Rust string per name. A
-// file stops at its first name that does not fit. None is a refused length.
-priv fn name_prefix(count: u64, budget: u64, overhead: u64, measure: u64 -> u64) -> Option<NamePrefix> {
+// Names are measured in UTF-8 bytes plus the host's string that owns them. A
+// file stops at its first name that does not fit.
+priv fn name_prefix(lengths: [u64], budget: u64, overhead: u64) -> NamePrefix {
     let remaining = budget
     let accepted = 0u64
-    while accepted < count {
-        let length = measure(accepted)
-        if length == std.u64.MAX { return .None }
+    while accepted < lengths.len() {
+        let length = lengths[accepted]
         if overhead > remaining || length > remaining - overhead { break }
         remaining -= length + overhead
         accepted += 1
     }
-    .Some(NamePrefix { accepted, remaining })
+    NamePrefix { accepted, remaining }
 }
 
-// The host advances to the next parsed file and reports its name count and
-// whether the parser stopped early. What one file leaves of the budget
-// carries to later files.
-priv fn discover_sources(inputs: [SourceInput], budget: u64, overhead: u64, check: () -> bool,
-                         queue: u64 -> bool, parse: () -> bool, advance: (mut [u64]) -> bool,
-                         measure: u64 -> u64, commit: (u64, u64, bool) -> bool) -> DiscoveryExit {
-    for file in 0..inputs.len() {
-        let kind = inputs[file].kind
-        if kind == SOURCE_RETAINED { return .Retained }
-        if kind == SOURCE_OVERSIZED { continue }
-        if kind != SOURCE_NEW || !queue(file) { return .Refused }
-    }
-    if !parse() { return .Refused }
-    let remaining = budget
-    let found = [0u64; 2]
-    for file in 0..inputs.len() {
-        if !check() { return .Refused }
-        if inputs[file].kind == SOURCE_OVERSIZED {
-            if !commit(file, 0, true) { return .Refused }
-            continue
-        }
-        if !advance(mut found) { return .Refused }
-        let .Some(prefix) = name_prefix(found[0], remaining, overhead, measure) else { return .Refused }
-        remaining = prefix.remaining
-        if !commit(file, prefix.accepted, found[1] != 0 || prefix.accepted < found[0]) { return .Refused }
-    }
-    .Complete
-}
-
-@export("td_discover_sources")
-pub fn source_discovery(inputs: [SourceInput], budget: u64, overhead: u64, context: u64, check: u64,
-                        queue: u64, parse: u64, advance: u64, measure: u64, commit: u64) -> u32 {
-    if context == 0 || inputs.len() > SOURCE_FILES { return 0 }
-    provide { std.Unsafe } {
-        provide { DiscoveryProvider } {
-            let result = discover_sources(inputs, budget, overhead,
-                { => DiscoveryProvider.check(check, context) == 1 },
-                { file => DiscoveryProvider.queue(queue, context, file) == 1 },
-                { => DiscoveryProvider.parse(parse, context) == 1 },
-                { mut found => DiscoveryProvider.advance(advance, context, mut found) == 1 },
-                { name => DiscoveryProvider.measure(measure, context, name) },
-                { file, accepted, partial =>
-                    DiscoveryProvider.commit(commit, context, file, accepted, partial) == 1
-                })
-            match result {
-                .Refused => 0,
-                .Complete => 1,
-                .Retained => 2,
-            }
-        }
-    }
+@export("td_name_prefix")
+pub fn td_name_prefix(lengths: [u64], overhead: u64, mut remaining: [u64]) -> u64 {
+    if remaining.len() != 1 { return 0 }
+    let prefix = name_prefix(lengths, remaining[0], overhead)
+    remaining[0] = prefix.remaining
+    prefix.accepted
 }
 
 test "a file stops at its first name over the budget" {
-    let lengths = [3u64, 5, 1]
-    let .Some(prefix) = name_prefix(3, 7, 1, { name => lengths[name] }) else { assert false; return }
+    let prefix = name_prefix([3u64, 5, 1], 7, 1)
     assert prefix.accepted == 1 && prefix.remaining == 3
-    let .Some(empty) = name_prefix(0, 0, 8, { _name => std.u64.MAX }) else { assert false; return }
+    let empty = name_prefix([], 0, 8)
     assert empty.accepted == 0 && empty.remaining == 0
 }
 
-test "name cost arithmetic never wraps and a refused length ends the file" {
-    let .Some(prefix) = name_prefix(2, std.u64.MAX, 2, { _name => std.u64.MAX - 1 }) else { assert false; return }
+test "name cost arithmetic never wraps" {
+    let prefix = name_prefix([std.u64.MAX - 1], std.u64.MAX, 2)
     assert prefix.accepted == 0 && prefix.remaining == std.u64.MAX
-    assert name_prefix(1, std.u64.MAX, 0, { _name => std.u64.MAX }).is_none()
 }

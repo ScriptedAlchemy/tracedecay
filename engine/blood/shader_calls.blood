@@ -25,7 +25,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     ItemOutput.reset(s.cursor, move root)
     walk_call_sites(s.cursor, kind, { site, callee =>
         let name = source[cpp_start(callee)..cpp_end(callee)]
-        ItemOutput.send(s.emit, s.context, IT_CALL, flags, 0, [site], name, "", "", "", []) == 1
+        ItemOutput.send(IT_CALL, flags, 0, [site], name, "", "", "", []) == 1
     })
 }
 
@@ -36,8 +36,8 @@ needs { SyntaxWalkTree, ItemOutput } {
     if measured.id == 0 {
         return item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, name, signature, doc)
     }
-    let flags = if dialect == 1 { IT_SIGNATURE | IT_COMMENT } else { IT_SIGNATURE }
-    if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc, measured, 6) { return false }
+    let flags = if dialect == 1 { IT_SIGNATURE } else { IT_SIGNATURE }
+    if !item_emit(s, node, IT_FUNCTION, flags, name, signature, doc) { return false }
     if body.id == 0 { return true }
 
     if dialect == 3 {

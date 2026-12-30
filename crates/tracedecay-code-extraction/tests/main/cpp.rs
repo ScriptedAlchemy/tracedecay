@@ -2,10 +2,6 @@ use tracedecay_code_extraction::CppExtractor;
 use tracedecay_code_extraction::LanguageExtractor;
 use tracedecay_domain::*;
 
-// Inlined rather than `mod`: `include!` splices the shared docstring helpers
-// into this module's own namespace, so the tests below call them unqualified
-// without each extractor module re-declaring the support module.
-include!("support/docstrings.rs");
 include!("support/edges.rs");
 
 #[test]
@@ -469,51 +465,6 @@ using namespace std;
     assert_eq!(uses.len(), 1, "nodes: {:?}", result.nodes);
 }
 
-/// Every comment style C++ must lift into a function docstring. The table is a
-/// fixed-size array, so it can never iterate empty.
-#[test]
-fn test_cpp_docstring_comment_styles() {
-    let cases: [(&str, &str, &[&str]); 3] = [
-        (
-            "block comment",
-            r#"
-/* Adds two integers together. */
-int add(int a, int b) {
-    return a + b;
-}
-"#,
-            &["Adds two integers"],
-        ),
-        (
-            "line comment",
-            r#"
-// Multiplies two numbers.
-int mul(int a, int b) {
-    return a * b;
-}
-"#,
-            &["Multiplies two numbers"],
-        ),
-        (
-            "triple slash",
-            r#"
-/// Divides two numbers.
-/// Returns the quotient.
-int divide(int a, int b) {
-    return a / b;
-}
-"#,
-            &["Divides two numbers", "Returns the quotient"],
-        ),
-    ];
-
-    for (style, source, expected) in cases {
-        let extractor = CppExtractor;
-        let result = extractor.extract_artifact("math.cpp", source).result;
-        assert_node_docstring(style, &result, NodeKind::Function, None, expected);
-    }
-}
-
 #[test]
 fn test_cpp_call_site_tracking() {
     let source = r#"
@@ -783,19 +734,6 @@ typedef int (*compare_fn)(const void *, const void *);
         .collect();
     assert_eq!(typedefs.len(), 1, "typedef nodes: {:?}", typedefs);
     assert_eq!(typedefs[0].name, "compare_fn");
-}
-
-#[test]
-fn test_cpp_docstring_needs_an_adjacent_own_line_comment() {
-    let source = "// Section banner\n\nint detached() { return 0; }\nint x = 1; // trailing note\nint trailing() { return 0; }\n/// Adjacent doc.\nint documented() { return 0; }\n";
-    let result = CppExtractor.extract_artifact("docs.cpp", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(docs, [("documented", "Adjacent doc.")]);
 }
 
 #[test]

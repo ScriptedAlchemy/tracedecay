@@ -59,32 +59,6 @@ fn test_perl_call_sites() {
 }
 
 #[test]
-fn test_perl_docstrings() {
-    let source = std::fs::read_to_string("../../tests/fixtures/sample.pl").unwrap();
-    let result = PerlExtractor.extract_artifact("sample.pl", &source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(
-        docs,
-        [
-            ("MAX_RETRIES", "Maximum number of retries."),
-            ("DEFAULT_PORT", "Default port for connections."),
-            ("log_message", "Logs a message with the given level."),
-            ("new", "Creates a new Connection object."),
-            ("connect", "Connects to the remote host."),
-            ("disconnect", "Disconnects from the remote host."),
-            ("is_connected", "Checks if the connection is active."),
-            ("new", "Creates a new Pool."),
-            ("acquire", "Acquires a connection from the pool."),
-        ]
-    );
-}
-
-#[test]
 fn test_perl_signatures() {
     let source = std::fs::read_to_string("../../tests/fixtures/sample.pl").unwrap();
     let extractor = PerlExtractor;

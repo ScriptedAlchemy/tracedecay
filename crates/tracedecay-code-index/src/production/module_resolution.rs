@@ -12,9 +12,9 @@ use super::binding_facts::{
     pack_typescript_facts, split_parent,
 };
 use super::module_facts::{needs_import_answers, pack_module_facts};
-use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_vec};
+use super::resolution_view::{ResolutionMemoryChangeV1, reserve_resolution_vec};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
-use crate::chunks::is_typescript_family;
+use crate::chunks::{IndexedFileV1, is_typescript_family};
 use crate::lineage::LineageSymbolRecordV1;
 
 // Exclusive ends. Each path precedes its key/value pairs in text.
@@ -43,16 +43,16 @@ pub(super) struct BindingAnswer {
 }
 
 impl BindingAnswer {
-    pub(super) fn occurrence<T: ResolutionFileV1>(
+    pub(super) fn occurrence(
         &self,
-        files: &[T],
+        files: &[Arc<IndexedFileV1>],
     ) -> Result<Option<SymbolOccurrenceId>, Error> {
         // The complete table is validated against this immutable file set before publication.
         if !matches!(self.status, 1 | 5) {
             return Ok(None);
         }
         Ok(Some(
-            files[self.file as usize].binding()?.symbols()[self.symbol as usize]
+            files[self.file as usize].symbols[self.symbol as usize]
                 .occurrence
                 .clone(),
         ))
@@ -298,16 +298,16 @@ impl Input {
         Ok(())
     }
 
-    fn pack<T: ResolutionFileV1>(
-        files: &[T],
+    fn pack(
+        files: &[Arc<IndexedFileV1>],
         charge: &mut Charge<'_>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, Error> {
         let mut input = Self::default();
         for (index, file) in files.iter().enumerate() {
             checkpoint_at(index, control)?;
-            let path = file.logical_path();
-            let kind = match file.language() {
+            let path = &file.logical_path;
+            let kind = match file.language.as_str() {
                 language if is_typescript_family(language) => 0,
                 "json" => match split_parent(path).1 {
                     "package.json" => 1,
@@ -320,7 +320,7 @@ impl Input {
             reserve_resolution_vec(&mut input.files, 1, charge)?;
             let path = input.append(path, charge)?;
             if kind != 0 {
-                let symbols = file.binding()?.symbols();
+                let symbols = &file.symbols;
                 for key in SETTING_KEYS[kind as usize - 1] {
                     if let Some(value) = pair_value(symbols, key, charge)? {
                         input.json(0, key, &value, charge)?;
@@ -358,16 +358,16 @@ pub(super) struct BindingIndex {
 }
 
 impl BindingIndex {
-    pub(super) fn references<T: ResolutionFileV1>(
-        files: &[T],
+    pub(super) fn references(
+        files: &[Arc<IndexedFileV1>],
         group: Group,
         charge: &mut Charge<'_>,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, Error> {
         Self::resolve(files, group, BindingRequest::References, charge, control)
     }
-    pub(super) fn imports<T: ResolutionFileV1>(
-        files: &[T],
+    pub(super) fn imports(
+        files: &[Arc<IndexedFileV1>],
         group: Group,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<Self, Error> {
@@ -380,8 +380,8 @@ impl BindingIndex {
         )
     }
 
-    fn resolve<T: ResolutionFileV1>(
-        files: &[T],
+    fn resolve(
+        files: &[Arc<IndexedFileV1>],
         group: Group,
         request: BindingRequest,
         charge: &mut Charge<'_>,
@@ -391,7 +391,7 @@ impl BindingIndex {
         let mut count = 0_usize;
         for (index, file) in files.iter().enumerate() {
             checkpoint_at(index, control)?;
-            let language = file.language();
+            let language = file.language.as_str();
             let included = match group {
                 Group::TypeScript => is_typescript_family(language),
                 Group::Modules if request == BindingRequest::Imports => language == "python",
@@ -400,15 +400,14 @@ impl BindingIndex {
             if !included {
                 continue;
             }
-            let facts = file.binding()?;
             // Interface matching consumes Go imports even in files without calls.
-            let imports = if needs_import_answers(facts, request == BindingRequest::Imports) {
-                facts.imports().len()
+            let imports = if needs_import_answers(file, request == BindingRequest::Imports) {
+                file.imports.len()
             } else {
                 0
             };
             let length = if request == BindingRequest::References {
-                facts.unresolved_references().len()
+                file.unresolved_references.len()
             } else {
                 0
             };
@@ -484,9 +483,9 @@ impl BindingIndex {
         Ok(index)
     }
 
-    fn validate<T: ResolutionFileV1>(
+    fn validate(
         &self,
-        files: &[T],
+        files: &[Arc<IndexedFileV1>],
         group: Group,
         control: &dyn CodeIndexExecutionControlV1,
     ) -> Result<(), Error> {
@@ -494,8 +493,8 @@ impl BindingIndex {
             let file = rows.file;
             let compatible = |id: u64| {
                 files.get(id as usize).filter(|candidate| match group {
-                    Group::TypeScript => is_typescript_family(candidate.language()),
-                    Group::Modules => candidate.language() == files[file].language(),
+                    Group::TypeScript => is_typescript_family(candidate.language.as_str()),
+                    Group::Modules => candidate.language.as_str() == files[file].language.as_str(),
                 })
             };
             for (ordinal, answer) in self.answers[rows.start..rows.end].iter().enumerate() {
@@ -505,7 +504,7 @@ impl BindingIndex {
                     if index < rows.references {
                         matches!(answer.status, 1 | 3)
                             && (answer.target == UNRESOLVED || compatible(answer.target).is_some())
-                            && (files[file].language() != "go" || answer.status == 3)
+                            && (files[file].language.as_str() != "go" || answer.status == 3)
                     } else {
                         answer.status <= 1 && answer.target == UNRESOLVED
                     }
@@ -520,7 +519,7 @@ impl BindingIndex {
                 };
                 let valid_symbol = if matches!(answer.status, 1 | 5) {
                     match compatible(answer.file) {
-                        Some(file) => (answer.symbol as usize) < file.binding()?.symbols().len(),
+                        Some(file) => (answer.symbol as usize) < file.symbols.len(),
                         None => false,
                     }
                 } else {
@@ -559,8 +558,8 @@ impl BindingIndex {
     }
 }
 
-fn resolve_typescript<T: ResolutionFileV1>(
-    files: &[T],
+fn resolve_typescript(
+    files: &[Arc<IndexedFileV1>],
     request: BindingRequest,
     answers: &mut [BindingAnswer],
     charge: &mut Charge<'_>,

@@ -124,3 +124,93 @@ test "an unopened cell or an inconsistent row changes nothing" {
     assert resident_settle(mut ledger, mut charges, 0, 5, 0) == 0
     assert ledger.used == 4 && charges[0].bytes == 4 && request.held == 4
 }
+
+test "kernel charges exclude clean file pages and include swapped anonymous pages" {
+    assert proc_charge("VmRSS: 999 kB\nRssAnon: 10 kB\nRssShmem: 4 kB\nVmSwap: 3 kB\n") == .Some(17408)
+    assert proc_charge("VmRSS: 999 kB\n") == .None
+    assert memory_room(100, 95, 20, 10) == 15
+    assert memory_room(100, 101, 0, 0) == 0
+}
+
+test "unified membership stays under the mount and finite ancestors tighten independently" {
+    assert unified_directory("1:cpu:/a\n0::/b/c") == .Some("/sys/fs/cgroup/b/c")
+    assert unified_directory("0::/") == .Some("/sys/fs/cgroup")
+    assert unified_directory("0::/a/../b") == .None
+    assert unified_directory("1:cpu:/a") == .None
+    assert tighter_limit(memory_control("max"), memory_control(" 80\n")) == 80
+    assert tighter_limit(100, memory_control("max")) == 100
+    assert tighter_limit(100, memory_control("0")) == 1
+}
+
+priv fn blank_decision() -> MemoryDecision {
+    MemoryDecision { lease: 0, used: 0, requested: 0, limit: 0, high: 0, floor: 0 }
+}
+
+test "generation and operation leases compete, shrink independently and release exactly once" {
+    let handle = open_ledger(20, resident_budget(20))
+    let op = memory_begin(handle)
+    let a = blank_decision()
+    let b = blank_decision()
+    let c = blank_decision()
+    assert reserve_region(handle, .Construction { id: op }, 8, .None, mut a) == 1
+    assert reserve_region(handle, .Construction { id: op }, 6, .None, mut b) == 1
+    assert memory_retain(handle, std.bytes.of_str("p"), std.bytes.of_str("w"), std.bytes.of_str("g"), 7, mut c) == 2
+    assert c.used == 14 && c.requested == 7 && c.limit == 20
+    let prior = [0u64]
+    assert memory_shrink(a.lease, 9, mut prior) == 2 && prior[0] == 8
+    assert memory_shrink(a.lease, 5, mut prior) == 1
+    assert memory_retain(handle, std.bytes.of_str("p"), std.bytes.of_str("w"), std.bytes.of_str("g"), 9, mut c) == 1
+    assert memory_used(handle) == 20
+    assert memory_release(a.lease) == 1 && memory_release(a.lease) == 0
+    assert memory_used(handle) == 15
+    assert memory_release(c.lease) == 1 && memory_used(handle) == 6
+    assert memory_close(handle) == 1
+    assert memory_release(b.lease) == 1
+}
+
+test "every live operation region counts toward pressure, including after a missing sample" {
+    let handle = open_ledger(100000000, resident_budget(100000000))
+    let op = memory_begin(handle)
+    let a = blank_decision()
+    let b = blank_decision()
+    let nominal = [1u64, 0, std.u64.MAX]
+    let pressure = [85000000u64, 5000000, std.u64.MAX]
+    let missing = Vec.new<u64>()
+    assert memory_grow(handle, op, 0, RESIDENT_FLOOR_BYTES - 1, 0, nominal, mut a) == 1
+    assert memory_grow(handle, op, 0, 1, 0, pressure, mut b) == 1
+    let result = blank_decision()
+    assert memory_grow(handle, op, b.lease, 1, 0, missing, mut result) == 3
+    assert result.requested == RESIDENT_FLOOR_BYTES + 1 && result.used == 90000000
+    assert result.floor == RESIDENT_FLOOR_BYTES && memory_used(handle) == RESIDENT_FLOOR_BYTES
+    assert memory_grow(handle, op, b.lease, 1, 0, nominal, mut result) == 1
+    assert memory_release(a.lease) == 1 && memory_used(handle) == 2
+    assert memory_release(b.lease) == 1 && memory_used(handle) == 0
+    assert memory_close(handle) == 1
+}
+
+test "procfs supplies live anonymous memory even with a zero stat size" {
+    provide { std.sys.Host } {
+        let reading = proc_charge(kernel_text("/proc/self/status"))
+        assert (reading.unwrap_or(0) > 0) == std.os.linux()
+    }
+}
+
+test "concurrent operations cannot overcommit the last available byte" {
+    let handle = open_ledger(1, resident_budget(1))
+    provide { std.tasks.PoolTasks } {
+        let leases = std.tasks.run_workers(8, { index =>
+            let decision = blank_decision()
+            let status = reserve_region(handle, .Construction { id: index + 1 }, 1, .None, mut decision)
+            if status == 1 { decision.lease } else { 0 }
+        })
+        let admitted = 0u64
+        for lease in leases {
+            if lease != 0 {
+                admitted += 1
+                assert memory_release(lease) == 1
+            }
+        }
+        assert admitted == 1
+    }
+    assert memory_used(handle) == 0 && memory_close(handle) == 1
+}

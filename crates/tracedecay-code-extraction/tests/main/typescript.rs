@@ -478,12 +478,11 @@ export function documented(): void {}
     let extractor = TypeScriptExtractor;
     let result = extractor.extract_artifact("empty-jsdoc.ts", source).result;
     assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let function = result
+    result
         .nodes
         .iter()
         .find(|n| n.kind == NodeKind::Function && n.name == "documented")
         .expect("function should be extracted");
-    assert_eq!(function.docstring.as_deref(), Some(""));
 }
 
 #[test]
@@ -887,59 +886,6 @@ namespace A.B {
             ("ns.ts::Outer::Inner::deep", Visibility::Pub),
             ("ns.ts::Outer::hidden", Visibility::Private),
         ]
-    );
-}
-
-#[test]
-fn test_ts_jsdoc_docstring() {
-    let source = r#"
-/** Adds two numbers together. */
-function add(a: number, b: number): number {
-    return a + b;
-}
-"#;
-    let extractor = TypeScriptExtractor;
-    let result = extractor.extract_artifact("doc.ts", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    assert_eq!(fns.len(), 1);
-    let docstring = fns[0].docstring.as_ref().expect("should have docstring");
-    assert!(
-        docstring.contains("Adds two numbers together"),
-        "docstring should contain the JSDoc text, got: {docstring}"
-    );
-}
-
-#[test]
-fn test_ts_jsdoc_on_exported_function() {
-    let source = r#"
-/** Greets someone by name. */
-export function greet(name: string): string {
-    return "Hello, " + name;
-}
-"#;
-    let extractor = TypeScriptExtractor;
-    let result = extractor.extract_artifact("doc_export.ts", source).result;
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    assert_eq!(fns.len(), 1);
-    let docstring = fns[0]
-        .docstring
-        .as_ref()
-        .expect("exported function should have docstring");
-    assert!(
-        docstring.contains("Greets someone by name"),
-        "docstring should contain the JSDoc text, got: {docstring}"
     );
 }
 

@@ -1,0 +1,127 @@
+namespace engine
+
+// Expected digests come from the Rust serializer and SHA-256 these replaced.
+priv const REPOSITORY: [u8; 12] = b"repo.fixture"
+
+priv fn repeated(text: str, count: u64) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    for _ in 0..count { bytes.push_str(text) }
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn is_text(digest: [u8], text: str) -> bool { std.bytes.eq(digest, text) }
+
+// Every byte that JSON escapes, then neighbors that it leaves alone.
+priv fn odd_text() -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    for byte in 0..32 { bytes.push_byte(byte.to_u8()) }
+    bytes.push_str("\"\\/\u{7f}\u{80}\u{2028}雪😀é")
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+// What the writer has not hashed yet, which is a whole short document.
+priv fn unhashed(c: Canonical) -> str { c.text.to_str() ?? "" }
+
+priv fn write_shapes(mut c: Canonical) {
+    canonical_object(mut c)
+    canonical_key(mut c, "a")
+    canonical_array(mut c)
+    canonical_null(mut c)
+    canonical_text(mut c, b"")
+    canonical_text(mut c, odd_text())
+    canonical_array_end(mut c)
+    canonical_key(mut c, "b")
+    canonical_object(mut c)
+    canonical_key(mut c, "m")
+    canonical_array(mut c)
+    canonical_array_end(mut c)
+    canonical_key(mut c, "n")
+    canonical_object(mut c)
+    canonical_object_end(mut c)
+    canonical_key(mut c, "z")
+    canonical_array(mut c)
+    canonical_array(mut c)
+    canonical_array_end(mut c)
+    canonical_array(mut c)
+    canonical_number(mut c, 1)
+    canonical_array_end(mut c)
+    canonical_array_end(mut c)
+    canonical_object_end(mut c)
+    canonical_key(mut c, "u")
+    canonical_array(mut c)
+    for value in [0u64, 9, 10, std.u64.MAX] { canonical_number(mut c, value) }
+    canonical_array_end(mut c)
+    canonical_key(mut c, "é")
+    canonical_text(mut c, b"last")
+    canonical_object_end(mut c)
+}
+
+test "every canonical shape matches the host's bytes" {
+    let expected = "{\"a\":[null,\"\",\"\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\\\"\\\\/\u{7f}\u{80}\u{2028}雪😀é\"],\"b\":{\"m\":[],\"n\":{},\"z\":[[],[1]]},\"u\":[0,9,10,18446744073709551615],\"é\":\"last\"}"
+    let c = canonical()
+    // A finished writer starts over.
+    for _ in 0..2 {
+        write_shapes(mut c)
+        assert unhashed(c) == expected
+        assert std.bytes.eq(canonical_digest(mut c), content_digest(expected))
+    }
+}
+
+test "text longer than a batch hashes the same as one document" {
+    let c = canonical()
+    canonical_array(mut c)
+    canonical_text(mut c, repeated("\u{1}雪", 5000))
+    canonical_array_end(mut c)
+    assert c.text.len() <= CANONICAL_BATCH + 6
+    assert is_text(canonical_digest(mut c), "sha256:cd64c51e5726758bbce99a50faf2a8681a1261b725cc60e33b05b3c1c91001fc")
+}
+
+test "content digests cover the exact bytes" {
+    assert is_text(content_digest(b""), "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    assert is_text(content_digest(b"abc"), "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    assert is_text(content_digest("雪😀é\n"), "sha256:6c6e6bf5705e2f48d2f1feb3220ba20d05c85263bae3723c351a9e3b6cbc18f1")
+    assert is_text(content_digest(repeated("x", 1048576)), "sha256:8f990ba0b577b51cf009ea049368c16bbda1b21e1b93be07a824758bb253c39b")
+}
+
+test "file identities match the host" {
+    let c = canonical()
+    let longest = repeated("r", 512)
+    let path = repeated("p", 4094)
+    path.append_copy(std.bytes.of_str("é"))
+    let content = content_digest(b"abc")
+    let fixture = std.slice.to_vec(REPOSITORY)
+    let empty = Vec.new<u8>()
+    let repositories = [fixture.clone(), empty.clone(), fixture.clone(), longest.clone()]
+    let paths = [std.bytes.of_str("src/lib.rs"), empty.clone(), std.bytes.of_str("src/naïve \"quoted\".rs"), path.clone()]
+    let sources = ["sha256:70dde7f2a5784769bea0c42b7b6a85bbf7434cfb8f56db19cb1c7ebd91758296", "sha256:9f4faa73955fec13fd85e5675f1a5bf2eb978a79fe408b3e7f5fff04a5ee7b39",
+        "sha256:915ab1921087d801112a1cbaa75899988ceb7e599f9a5efb266687f78f6bb634", "sha256:f48e964edfc84164d4fef5bc548a2526a3e7fb656042990c7223232a11dcf3d6"]
+    let omitted = ["sha256:4cdaf71ffe9a529383a267310279a580954ba31b54c218d4b7b631aef3759de7", "sha256:d2e296b5d5153342478b42087e48d71fe73cfd8a31b6a6094ff7ba2ae2d0ff16",
+        "sha256:2958ba9680305399ffd876a9f14bf07eac1548a9f2d458b20391f0b5922385f1", "sha256:078dd9320b79b17925fe54c24095021f4e0d5bbcf748b692dd34d9f5d516a738"]
+    let identities = ["sha256:e6aa2511838960edd26dfc3cd44c33f75f2af67ee8b4ae1bf525571753880150", "sha256:4b8fbfa22839c388283b6e9414f5634af455fb68ee83e739b15ebd24529dbb48",
+        "sha256:756c25642e2ead1f1e0687ec953763dd252dc3e10b505c93837d46ecd2ff6aa6", "sha256:02022e5a91d16023307a6f55b0e631d6551863bd6e24f996aff8b3eed7485882"]
+    for i in 0..4 {
+        assert is_text(file_occurrence_id(mut c, repositories[i], paths[i], content), sources[i])
+        assert is_text(omitted_occurrence_id(mut c, repositories[i], paths[i], content), omitted[i])
+        assert is_text(file_identity(mut c, repositories[i], paths[i]), identities[i])
+    }
+}
+
+test "symbol identities match the host" {
+    let c = canonical()
+    let file = file_identity(mut c, REPOSITORY, b"src/lib.rs")
+    let source = file_occurrence_id(mut c, REPOSITORY, b"src/lib.rs", content_digest(b"abc"))
+    let names = [std.bytes.of_str("Point::new"), [], std.bytes.of_str("módulo::雪<\"T\">"), repeated("\u{1}雪", 5000)]
+    let kinds = ["method", "", "function", "function"]
+    let counts = [0u32, 1, std.u32.MAX, 7]
+    let symbols = ["sha256:b5a0099e1d1ea5a9dfdb07682387936bd564e6d41d292283fa622f1421bafd56", "sha256:966fcf2deada4ade7f40ad87bd651d22dda698443d4481d19d2d8f3fcfecbb60",
+        "sha256:ab6ef08707ee822d6038d03cd7e570032186c065ecc57551ed60b4719caaf412", "sha256:86253ce9b126cc692c11bb47572500e993189546904248be093aa3dbbc3b10dd"]
+    let occurrences = ["symbol.v1.sha256:9d3856b9fd505b8cf4d576ed5e556388a252d0ff09c0bcb8a4ec8bba5da933e3",
+        "symbol.v1.sha256:12aaba6e4586c8515b4570bd30f6450a6e17d53bb1bf6980b8b2182a7bac925b",
+        "symbol.v1.sha256:20d4bda9223a24a837ed392d72bfa91c553a2ede25dfdd06201207b6185ba6b8",
+        "symbol.v1.sha256:1b034a643a469aa9102dde76733954f85a8354065d5b86b32c8d6e244fe8096f"]
+    for i in 0..4 {
+        let symbol = symbol_identity(mut c, file, names[i], std.bytes.of_str(kinds[i]), counts[i])
+        assert is_text(symbol, symbols[i])
+        assert is_text(symbol_occurrence_id(mut c, source, symbol), occurrences[i])
+    }
+}

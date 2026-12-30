@@ -1,13 +1,5 @@
 namespace engine
 
-priv fn prepared_shape_matches(source: [u8], prepared: [u8]) -> bool {
-    if source.len() != prepared.len() { return false }
-    for i in 0..source.len() {
-        if (source[i] == '\n') != (prepared[i] == '\n') { return false }
-    }
-    true
-}
-
 // Recovery must preserve UTF-8 boundaries and both bytes of CRLF.
 priv fn replaceable_byte(byte: u8) -> bool {
     byte < 128 && byte != '\r' && byte != '\n'

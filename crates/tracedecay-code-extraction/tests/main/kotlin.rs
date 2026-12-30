@@ -321,22 +321,7 @@ fn test_kt_extension_function() {
 }
 
 // -----------------------------------------------------------------------
-// KDoc docstring
 // -----------------------------------------------------------------------
-
-#[test]
-fn test_kt_kdoc() {
-    let source = "/** This is a KDoc comment */\nfun documented() {}";
-    let result = extract(source);
-    assert!(result.errors.is_empty(), "errors: {:?}", result.errors);
-    let fns: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .collect();
-    assert_eq!(fns.len(), 1);
-    assert_eq!(fns[0].docstring.as_deref(), Some("This is a KDoc comment"));
-}
 
 // -----------------------------------------------------------------------
 // Visibility modifiers

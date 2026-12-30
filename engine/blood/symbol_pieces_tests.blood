@@ -1,0 +1,95 @@
+namespace engine
+
+priv fn planned_pieces(source: [u8], spans: [u64], parents: [u64], stable_members: bool) -> Vec<SpanPiece> {
+    let rows = Vec.new<SpanPiece>()
+    let lines: Vec<u64> = [0]
+    for i in 0..source.len() {
+        if source[i] == '\n' { lines.push(i + 1) }
+    }
+    let status = plan_pieces(source, lines, spans, parents, stable_members, { => 1 }, { symbol, start, end, gap =>
+        rows.push(SpanPiece { symbol, start, end, gap })
+        true
+    })
+    assert status == 1
+    rows
+}
+
+priv fn piece_is(piece: SpanPiece, symbol: u64, start: u64, end: u64, gap: bool) -> bool {
+    piece.symbol == symbol && piece.start == start && piece.end == end && piece.gap == gap
+}
+
+test "an oversized symbol splits at its sorted members whatever their input order" {
+    let source = Vec.filled(200000, 97u8)
+    // Child 0 follows parent 2 while child 1 precedes it in the input.
+    let rows = planned_pieces(source, [60000u64, 60010, 30000, 30010, 0, 200000], [2u64, 2, std.u64.MAX], true)
+    assert piece_is(rows[0], 0, 60000, 60010, false) && piece_is(rows[2], 1, 30000, 30010, false)
+    assert piece_is(rows[4], 2, 0, 30000, false)
+    assert piece_is(rows[5], 2, 30000, 60000, false)
+    assert piece_is(rows[6], 2, 60000, 76384, false)
+}
+
+test "unstable member spans use overlapping windows instead of member boundaries" {
+    let source = Vec.filled(200000, 97u8)
+    let rows = planned_pieces(source, [60000u64, 60010, 30000, 30010, 0, 200000], [2u64, 2, std.u64.MAX], false)
+    assert piece_is(rows[4], 2, 0, 16384, false)
+    assert piece_is(rows[5], 2, 15360, 31744, false)
+}
+
+test "windows and the first line snap to UTF-8 boundaries" {
+    let source = Vec.filled(70000, 97u8)
+    // Three-byte euro signs straddle the first window end and the line cap.
+    for at in [16382u64, 65534] {
+        source[at] = 226u8
+        source[at + 1] = 130u8
+        source[at + 2] = 172u8
+    }
+    let rows = planned_pieces(source, [0u64, 70000], [std.u64.MAX], false)
+    assert piece_is(rows[0], 0, 0, 16382, false) && piece_is(rows[1], 0, 15360, 31744, false)
+    assert piece_is(rows[rows.len() - 1], 0, 0, 65534, false)
+}
+
+test "text before the first symbol is no gap, and later gaps follow the symbols" {
+    let source = std.bytes.of_str("head\nfn a() {}\n\nfn b() {}\ntail\n")
+    let none = std.u64.MAX
+    for spans in [[5u64, 14, 16, 25], [16u64, 25, 5, 14]] {
+        let rows = planned_pieces(source, spans, [none, none], false)
+        assert rows.len() == 7
+        assert piece_is(rows[4], none, 0, 5, false)
+        assert piece_is(rows[5], none, 14, 16, true) && piece_is(rows[6], none, 25, 31, true)
+    }
+}
+
+test "cancellation and refused emissions stop planning" {
+    let source = Vec.filled(1300, 97u8)
+    let spans = Vec.new<u64>()
+    let parents = Vec.new<u64>()
+    for i in 0..130 {
+        spans.push(i * 10)
+        spans.push(i * 10 + 5)
+        parents.push(std.u64.MAX)
+    }
+    let checks = 0u64
+    let emitted = 0u64
+    let status = plan_pieces(source, [0], spans, parents, false,
+        { => checks += 1; if checks == 3 { 0 } else { 1 } }, { _symbol, _start, _end, _gap => emitted += 1; true })
+    assert status == 2 && checks == 3 && emitted == 128
+    let calls = 0u64
+    let refused = plan_pieces(source, [0], [0u64, 5], [std.u64.MAX], false, { => 1 },
+        { _symbol, _start, _end, _gap => calls += 1; false })
+    assert refused == 0 && calls == 1
+}
+
+priv fn plan_status(source: [u8], spans: [u64], parent: u64) -> u32 {
+    plan_pieces(source, [0], spans, [parent], false, { => 1 }, { _symbol, _start, _end, _gap => assert false; true })
+}
+
+test "invalid plan inputs are refused before emission" {
+    let source = std.bytes.of_str("abcdef")
+    let none = std.u64.MAX
+    assert plan_status(source, [0u64, 1, 2], none) == 0
+    assert plan_status(source, [0u64, 1], 1) == 0
+    assert plan_status(source, [2u64, 1], none) == 0
+    assert plan_status(source, [2u64, 2], none) == 0
+    assert plan_status(source, [0u64, 7], none) == 0
+    assert plan_status(std.bytes.of_str("é"), [0u64, 1], none) == 0
+}

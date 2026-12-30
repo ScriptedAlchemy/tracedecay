@@ -21,18 +21,6 @@ needs { SyntaxWalkTree, ItemOutput } {
         item_emit(s, node, IT_USES, 0, path, "", "")
 }
 
-priv fn kotlin_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
-    let prev = item_prev_named(node)
-    while recovery_kind(prev, "multiline_comment") || recovery_kind(prev, "line_comment") {
-        if recovery_kind(prev, "multiline_comment") {
-            let text = cpp_text(source, prev)
-            if text.starts_with("/**") { return .Some(item_clean_doc(text)) }
-        }
-        prev = item_prev_named(prev)
-    }
-    .None
-}
-
 priv fn kotlin_keyword(s: ItemSink, node: TSNode, keyword: str) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let child = item_find_child(s, node, [keyword.clone()])
@@ -327,30 +315,27 @@ needs { SyntaxWalkTree, ItemOutput } {
         return item_emit(s, node, kind, flags, name, item_first_line(source, node), "")
     }
     flags |= kotlin_visibility(source, parts)
-    let doc = kotlin_doc(source, node)
-    if doc.is_some() { flags |= IT_DOC }
     if kind == IT_PROPERTY {
         let binding = item_find_child(s, node, ["binding_pattern_kind"])
         let variable = item_trim(cpp_text(source, binding)) == "var"
         let signature = kotlin_property_signature(cpp_text(source, node), variable)
-        return item_emit(s, node, kind, flags, kotlin_property_name(s, source, node), signature, doc ?? "")
+        return item_emit(s, node, kind, flags, kotlin_property_name(s, source, node), signature, "")
     }
     if kind == IT_CONSTRUCTOR {
-        return item_measured(s, source, node, kind, flags, "constructor",
-                             item_first_line(source, node), doc ?? "", node, 8)
+        return item_emit(s, node, kind, flags, "constructor", item_first_line(source, node), "")
     }
     let body = item_find_child(s, node, ["function_body"])
     if kind == IT_FUNCTION || kind == IT_METHOD || kind == IT_ABSTRACT_METHOD {
         let name = item_name(source, item_find_child(s, node, ["simple_identifier"]))
         if kotlin_modifier(s, source, node, parts, "suspend") { flags |= IT_ASYNC }
         let signature = kotlin_signature(source, node, body.id != 0 || kotlin_extension(node))
-        return item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 8) &&
+        return item_emit(s, node, kind, flags, name, signature, "") &&
             kotlin_annotations(s, source, parts) && kotlin_type_refs(s, source, children) &&
             kotlin_calls(s, source, node, body, members)
     }
     let name = item_name(source, item_find_child(s, node, ["type_identifier"]))
     let signature = kotlin_signature(source, node, body.id != 0)
-    if !item_emit(s, node, kind, flags, name, signature, doc ?? "") { return false }
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
     if kind != IT_KOTLIN_OBJECT && !kotlin_annotations(s, source, parts) { return false }
     if kind == IT_CLASS || kind == IT_INNER_CLASS || kind == IT_DATA_CLASS || kind == IT_KOTLIN_OBJECT {
         return kotlin_delegations(s, source, children)

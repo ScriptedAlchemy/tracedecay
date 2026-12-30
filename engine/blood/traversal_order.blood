@@ -3,8 +3,8 @@ namespace engine
 // A row shares its source (outgoing) or target (incoming). Only the
 // opposite endpoint needs a rank or declaration. File keys are odd and
 // zero means the declaration has no file.
-@repr(C) @derive(Copy)
-pub struct EdgeKey {
+@derive(Copy)
+priv struct EdgeKey {
     id: u64
     ordinal: u64
     node: u64

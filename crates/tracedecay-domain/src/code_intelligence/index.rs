@@ -1,27 +1,20 @@
-//! Generation, snapshot, relation, and test-attribution contracts shared
-//! across the workspace.
+//! Snapshot and relation contracts shared across the workspace.
 //!
-//! These are storage-neutral logical records.
-//!
-//! Intake-rejection, extraction, and lineage records are owned by
-//! `tracedecay-code-index`, whose ports produce and consume them, so edits to
-//! those shapes do not invalidate every crate that depends on this one.
+//! These are storage-neutral logical records. Generations, extraction and
+//! symbol records belong to `tracedecay-code-index`.
 
 use std::collections::BTreeSet;
 
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::research::DomainError;
-use crate::research::id::{CommitId, ManifestDigest, ProjectId, RefId, RepositoryId, WorktreeId};
+use crate::research::id::{CommitId, RefId, RepositoryId, WorktreeId};
 use crate::research::time::UtcMicros;
 
 use super::identity::{
-    ChunkerRevision, CodeGenerationId, ContentDigest, ExtractorRevision, FileOccurrenceId,
-    GrammarRevision, LanguageId, LanguageRegistryRevision, SourceSpan, SymbolOccurrenceId,
+    ContentDigest, FileOccurrenceId, LanguageId, SourceSpan, SymbolOccurrenceId,
 };
 use super::language::EdgeAuthorityV1;
-use super::search::CodeGenerationSourceCommitmentsV1;
 
 /// One repository snapshot, the only legal intake. Carries repository, checkout,
 /// worktree, ref, source revision, and content identity.
@@ -184,54 +177,6 @@ pub enum SnapshotFileDispositionV1 {
     UnsupportedLanguage,
 }
 
-/// One file drawn from a validated snapshot, the extractor input unit.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ValidatedCodeFileV1 {
-    /// The planned immutable generation this extraction input belongs to.
-    pub generation_id: CodeGenerationId,
-    pub file: CodeSnapshotFileV1,
-    pub snapshot_digest: ManifestDigest,
-    pub source_bytes: Vec<u8>,
-}
-
-/// The sealed manifest of one immutable logical generation. Generations are
-/// planned, sealed, digested, and never mutated after publication.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct CodeGenerationManifestV1 {
-    pub project_id: ProjectId,
-    pub generation_id: CodeGenerationId,
-    pub snapshot_digest: ManifestDigest,
-    /// Canonical digest of every input that controls incremental invalidation
-    /// and therefore the generation's immutable publication fence.
-    pub invalidation_digest: ManifestDigest,
-    pub registry_revision: LanguageRegistryRevision,
-    pub grammar_revisions: Vec<(LanguageId, GrammarRevision)>,
-    pub extractor_revisions: Vec<(LanguageId, ExtractorRevision)>,
-    pub chunker_revision: ChunkerRevision,
-    pub parent_generation: Option<CodeGenerationId>,
-    /// Source identities computed after canonical chunk materialization and
-    /// authenticated by `seal.expected_digest`. `None` exists only while the
-    /// production planner is materializing that source; published readers
-    /// refuse it as a contract failure.
-    pub source_commitments: Option<CodeGenerationSourceCommitmentsV1>,
-    pub seal: GenerationSealV1,
-}
-
-/// The seal applied before rows and the expected digest are handed to the
-/// store publication port.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GenerationSealV1 {
-    pub expected_digest: ManifestDigest,
-    pub sealed_at: UtcMicros,
-    pub planner: GenerationPlannerIdV1,
-}
-
-/// Identity of the deterministic generation planner that produced a seal.
-pub type GenerationPlannerIdV1 = crate::research::id::ComponentVersion;
-
 /// One recorded relationship edge with its authority class. Every graph path
 /// preserves its weakest edge authority; unresolved dispatch cannot become
 /// semantic fact.
@@ -277,164 +222,6 @@ impl RelationEdgeKindV1 {
     }
 }
 
-/// Test-attribution evidence for one generation. Map test definitions and
-/// runs to the generation, source revision, and candidate production symbols
-/// they cover; no candidate mode proves execution, correctness, or
-/// universal safety.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct GenerationTestAttributionV1 {
-    pub generation_id: CodeGenerationId,
-    pub source_revision: Option<CommitId>,
-    pub test_occurrence: SymbolOccurrenceId,
-    pub covered_occurrences: Vec<SymbolOccurrenceId>,
-    pub evidence_class: TestAttributionEvidenceClassV1,
-    pub attribution_revision: crate::research::id::ComponentVersion,
-}
-
-/// The declared attribution evidence classes
-/// (`conservative_dependency_candidates`, `observed_coverage_candidates`,
-/// `predictive_ranked_candidates`, stale evidence, or
-/// `unknown_unsupported`).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum TestAttributionEvidenceClassV1 {
-    ConservativeDependencyCandidates,
-    ObservedCoverageCandidates,
-    PredictiveRankedCandidates,
-    StaleEvidence,
-    UnknownUnsupported,
-}
-
-impl CodeGenerationManifestV1 {
-    /// A manifest is single-generation: it names exactly one generation and
-    /// at most one parent. Mixed-generation manifests are rejected before
-    /// publication.
-    pub fn validate(&self) -> Result<(), DomainError> {
-        self.project_id.validate()?;
-        self.generation_id.validate()?;
-        self.snapshot_digest.validate()?;
-        self.invalidation_digest.validate()?;
-        self.registry_revision.validate()?;
-        self.chunker_revision.validate()?;
-        if let Some(commitments) = &self.source_commitments {
-            commitments.validate()?;
-        }
-        self.seal.expected_digest.validate()?;
-        self.seal.planner.validate()?;
-        let expected = crate::canonical_text::sha256_hex_body(
-            self.invalidation_digest.as_str(),
-            "generation invalidation digest",
-        )?;
-        if generation_identity_fingerprint(&self.generation_id)? != expected {
-            return Err(DomainError::DigestMismatch);
-        }
-        if self.parent_generation.as_ref() == Some(&self.generation_id) {
-            return Err(DomainError::SelfSupersession);
-        }
-        if let Some(parent_generation) = &self.parent_generation {
-            parent_generation.validate()?;
-            generation_identity_fingerprint(parent_generation)?;
-        }
-        validate_language_revisions(
-            &self.grammar_revisions,
-            "generation grammar revisions",
-            |revision| revision.validate(),
-        )?;
-        validate_language_revisions(
-            &self.extractor_revisions,
-            "generation extractor revisions",
-            |revision| revision.validate(),
-        )?;
-        if self
-            .grammar_revisions
-            .iter()
-            .map(|(language, _)| language)
-            .ne(self
-                .extractor_revisions
-                .iter()
-                .map(|(language, _)| language))
-        {
-            return Err(DomainError::SnapshotMismatch {
-                field: "generation language revision sets",
-            });
-        }
-        Ok(())
-    }
-}
-
-/// The invalidation fingerprint of a canonical
-/// `generation.v1.<repo>.<sequence>.<fingerprint>` identity.
-fn generation_identity_fingerprint(generation_id: &CodeGenerationId) -> Result<&str, DomainError> {
-    let mut parts = generation_id.as_str().split('.');
-    let scheme = parts.next();
-    let version = parts.next();
-    let discriminator = parts.next();
-    let sequence = parts.next();
-    let fingerprint = parts.next();
-    if scheme != Some("generation")
-        || version != Some("v1")
-        || parts.next().is_some()
-        || discriminator.is_none_or(|value| !crate::canonical_text::is_lowercase_hex(value, 8))
-        || sequence.is_none_or(|value| {
-            value.len() != 8 || !value.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    {
-        return Err(DomainError::NonCanonical {
-            field: "code generation identity",
-        });
-    }
-    match fingerprint {
-        Some(value) if crate::canonical_text::is_lowercase_hex(value, 64) => Ok(value),
-        _ => Err(DomainError::NonCanonical {
-            field: "code generation identity fingerprint",
-        }),
-    }
-}
-
-fn validate_language_revisions<T>(
-    revisions: &[(LanguageId, T)],
-    field: &'static str,
-    validate_revision: impl Fn(&T) -> Result<(), DomainError>,
-) -> Result<(), DomainError> {
-    for (language, revision) in revisions {
-        language.validate()?;
-        validate_revision(revision)?;
-    }
-    if revisions.windows(2).any(|pair| pair[0].0 >= pair[1].0) {
-        return Err(DomainError::NonCanonical { field });
-    }
-    Ok(())
-}
-
-/// Complete provider states remain distinct. Empty findings are clean only
-/// when every requested provider completed with complete supported coverage.
-#[derive(
-    Clone, Copy, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord, Hash,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderEvaluationStateV1 {
-    SupportedCompletedComplete,
-    Unsupported,
-    Absent,
-    Indexing,
-    Stale,
-    Cancelled,
-    TimedOut,
-    Failed,
-    Partial,
-    Unavailable,
-}
-
-/// Repository working-state evidence when it was observable.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[serde(rename_all = "snake_case")]
-pub enum RepositoryDirtyStateV1 {
-    Clean,
-    Dirty,
-    Conflicted,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,73 +256,6 @@ mod tests {
             ],
             omitted_sources: Vec::new(),
         }
-    }
-
-    fn generation_manifest() -> CodeGenerationManifestV1 {
-        CodeGenerationManifestV1 {
-            project_id: id("project.fixture"),
-            generation_id: id(&format!(
-                "generation.v1.aaaaaaaa.00000002.{}",
-                "b".repeat(64)
-            )),
-            snapshot_digest: id(&digest('a')),
-            invalidation_digest: id(&digest('b')),
-            registry_revision: id("registry.v1"),
-            grammar_revisions: vec![
-                (id("go"), id("grammar.go.v1")),
-                (id("rust"), id("grammar.rust.v1")),
-            ],
-            extractor_revisions: vec![
-                (id("go"), id("extractor.go.v1")),
-                (id("rust"), id("extractor.rust.v1")),
-            ],
-            chunker_revision: id("chunker.v1"),
-            parent_generation: Some(id(&format!(
-                "generation.v1.aaaaaaaa.00000001.{}",
-                "c".repeat(64)
-            ))),
-            source_commitments: None,
-            seal: GenerationSealV1 {
-                expected_digest: id(&digest('d')),
-                sealed_at: UtcMicros(20),
-                planner: id("planner.v1"),
-            },
-        }
-    }
-
-    #[test]
-    fn generation_manifest_requires_fingerprinted_identities() {
-        let mut unfingerprinted = generation_manifest();
-        unfingerprinted.generation_id = id("generation.v1.aaaaaaaa.00000002");
-        assert_eq!(
-            unfingerprinted.validate().unwrap_err().to_string(),
-            "code generation identity fingerprint is not canonical"
-        );
-
-        let mut unfingerprinted_parent = generation_manifest();
-        unfingerprinted_parent.parent_generation = Some(id("generation.v1.aaaaaaaa.00000001"));
-        assert_eq!(
-            unfingerprinted_parent.validate().unwrap_err().to_string(),
-            "code generation identity fingerprint is not canonical"
-        );
-
-        let mut mismatched = generation_manifest();
-        mismatched.invalidation_digest = id(&digest('e'));
-        assert_eq!(
-            mismatched.validate().unwrap_err().to_string(),
-            "manifest digest does not match its canonical domain-separated payload"
-        );
-
-        let mut wire = serde_json::to_value(generation_manifest()).expect("serialize");
-        wire.as_object_mut()
-            .expect("manifest object")
-            .remove("invalidation_digest");
-        assert_eq!(
-            serde_json::from_value::<CodeGenerationManifestV1>(wire)
-                .unwrap_err()
-                .to_string(),
-            "missing field `invalidation_digest`"
-        );
     }
 
     #[test]
@@ -619,27 +339,6 @@ mod tests {
             representable.validate().unwrap_err().to_string(),
             "snapshot omitted source reason is not canonical",
             "a path a row could name is not unrepresentable"
-        );
-    }
-
-    #[test]
-    fn generation_manifest_requires_matching_canonical_language_revisions() {
-        generation_manifest()
-            .validate()
-            .expect("canonical generation manifest");
-
-        let mut reordered = generation_manifest();
-        reordered.grammar_revisions.reverse();
-        assert_eq!(
-            reordered.validate().unwrap_err().to_string(),
-            "generation grammar revisions is not canonical"
-        );
-
-        let mut mismatched = generation_manifest();
-        mismatched.extractor_revisions.pop();
-        assert_eq!(
-            mismatched.validate().unwrap_err().to_string(),
-            "generation language revision sets is not pinned to the required snapshot"
         );
     }
 }

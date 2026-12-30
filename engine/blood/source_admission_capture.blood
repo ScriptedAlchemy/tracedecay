@@ -1,130 +1,124 @@
 namespace engine
 
-// Capture walks the admitted roster in its canonical order. The previous
-// generation used the same order, so one cursor finds every prior file.
-@repr(C) @derive(Copy)
-pub struct SourceInput {
-    kind: u32
-    rank: u32
-    ranked: bool
-}
-
-// Payload borrows the source bytes for a read or the digest for a retained
-// file. Materialization consumes the current row's buffers.
-@repr(C) @derive(Copy)
-pub struct CaptureInput {
-    input: SourceInput
-    path: ReportText
-    payload: ReportText
-    language: ReportText
-}
-
-extern service CaptureProvider {
-    @indirect priv fn check(callback: u64, context: u64) -> u32;
-    @indirect priv fn materialize(callback: u64, context: u64, kind: u32, prior: u64, rank: u32, mut output: [BuildIdentity]) -> u32;
-    @indirect priv fn commit(callback: u64, context: u64, identical: bool) -> u32;
-}
-
-priv const SOURCE_READY: u32 = 1
-priv const SOURCE_UNREAD: u32 = 2
-
-priv fn lent_text(field: ReportText, text: str) -> bool needs { std.Unsafe } {
-    field.length == text.len() && same_tail(field.address, text)
-}
-
-priv fn holds_imports(language: ReportText, source: ReportText) -> bool needs { std.Unsafe } {
-    if !lent_text(language, "typescript") && !lent_text(language, "tsx") &&
-       !lent_text(language, "javascript") && !lent_text(language, "python") {
-        return false
-    }
-    if source.length < 6 { return false }
-    let bytes = std.ffi.Ptr.from_raw<u8>(source.address)
-    for at in 0..(source.length - 5) {
-        if bytes.read_at(at) == 'i' && same_tail(source.address + at, "import") { return true }
-    }
-    false
-}
-
-priv fn same_snapshot_file(a: BuildIdentity, b: BuildIdentity) -> bool needs { std.Unsafe } {
-    a.present == b.present && same_build_text(a.path, b.path) &&
-        same_build_text(a.occurrence, b.occurrence) && same_build_text(a.content, b.content) &&
-        same_build_text(a.language, b.language)
-}
-
+// Capture gives each admitted source its identities, or shares the file that
+// the previous generation holds at the same path.
 @derive(Copy, Eq)
-priv enum CaptureResult { Complete, Refused, Stale, Empty }
+priv enum CaptureResult { Changed, Identical, Stale, Unread }
 
-// Commit reports whether the roster now has a readable file. A record's
-// identity is borrowed only between materialization and commit.
-priv fn capture_sources(inputs: [CaptureInput], prior: [BuildIdentity], check: () -> bool,
-                        materialize: (u32, u64, u32, mut [BuildIdentity]) -> u32,
-                        commit: bool -> u32) -> CaptureResult needs { std.Unsafe } {
-    let cursor = 0u64
-    let unread = false
-    let readable = false
-    let empty = ReportText { address: 0, length: 0 }
-    let pending = [BuildIdentity { path: empty, occurrence: empty, content: empty, language: empty, present: false }]
-    for file in 0..inputs.len() {
-        if !check() { return .Refused }
-        let CaptureInput { input, path, payload, language } = inputs[file]
-        if input.kind < SOURCE_NEW || input.kind > SOURCE_RETAINED { return .Refused }
-        let rank = if input.ranked { input.rank } else { file.to_u32() }
-        let matched = false
-        while cursor < prior.len() {
-            let side = path_order(build_key(path), build_key(prior[cursor].path))
-            if side != .Greater {
-                matched = side == .Equal
-                break
-            }
-            cursor += 1
-        }
-        let kind = input.kind
-        if kind == SOURCE_RETAINED {
-            if !matched || !same_build_text(payload, prior[cursor].content) { return .Stale }
-        } else if kind == SOURCE_NEW {
-            if language.length == 0 { kind = SOURCE_UNSUPPORTED }
-            else if holds_imports(language, payload) { kind = SOURCE_IMPORTS }
-        }
-        let status = materialize(kind, cursor, rank, mut pending)
-        if status == SOURCE_UNREAD && (kind == SOURCE_OVERSIZED || kind == SOURCE_IMPORTS) {
-            unread = true
-            continue
-        }
-        if status != SOURCE_READY || kind == SOURCE_OVERSIZED { return .Refused }
-        let identical = kind == SOURCE_RETAINED || (matched && same_snapshot_file(pending[0], prior[cursor]))
-        let total = commit(identical)
-        if total != 1 && total != 2 { return .Refused }
-        readable = total == 2
+// Only these languages have an import statement worth a parse of its own.
+priv fn holds_imports(language: [u8], text: [u8]) -> bool {
+    let parsed = match std.text.from_utf8_slice(language) ?? "" {
+        "typescript" | "tsx" | "javascript" | "python" => true,
+        _ => false,
     }
-    if !unread && !readable { return .Empty }
-    .Complete
+    parsed && std.bytes.find(text, 0, text.len(), b"import") < text.len()
 }
 
-@export("td_capture_sources")
-pub fn source_capture(inputs: [CaptureInput], prior: [BuildIdentity], context: u64, check: u64,
-                      materialize: u64, commit: u64) -> u32 {
-    if context == 0 || inputs.len() > SOURCE_FILES || prior.len() > SOURCE_FILES { return 0 }
+@export("td_holds_imports")
+pub fn td_holds_imports(language: [u8], text: [u8]) -> bool { holds_imports(language, text) }
+
+priv fn identify_source(mut file: SourceFile, repository: [u8], language: [u8], statements: [ModuleSpan]) {
+    let c = canonical()
+    let digest = content_digest(file.text)
+    let occurrence = if language.len() == 0 { omitted_occurrence_id(mut c, repository, file.path, digest) }
+                     else { file_occurrence_id(mut c, repository, file.path, digest) }
+    file.kind = if language.len() == 0 { SOURCE_UNSUPPORTED } else { SOURCE_PRESENT }
+    file.digest = std.slice.to_vec(digest)
+    file.occurrence = std.slice.to_vec(occurrence)
+    file.language = std.slice.to_vec(language)
+    file.statements = std.slice.to_vec(statements)
+}
+
+// An occurrence covers the repository, path, content and whether the file has
+// a language, so only the language itself needs another comparison.
+priv fn same_source(file: SourceFile, prior: SourceFile) -> bool {
+    if file.kind == SOURCE_RETAINED { return std.bytes.eq(file.text, prior.digest) }
+    std.bytes.eq(file.occurrence, prior.occurrence) && std.bytes.eq(file.language, prior.language)
+}
+
+// `prior` is the previous generation's file at this path, or zero.
+priv fn capture_source(file: u64, prior: u64, repository: [u8], language: [u8],
+                       statements: [ModuleSpan]) -> CaptureResult {
+    let kind = std.hot.with_box<SourceFile, u32>(file, { row => row.kind })
+    if kind == SOURCE_OVERSIZED { return .Unread }
+    if kind == SOURCE_NEW {
+        std.hot.with_box_mut<SourceFile, ()>(file, { mut row => identify_source(mut row, repository, language, statements) })
+    }
+    let same = prior != 0 && std.hot.with_box<SourceFile, bool>(file, { row =>
+        std.hot.with_box<SourceFile, bool>(prior, { held => same_source(row, held) })
+    })
+    if same { .Identical } else if kind == SOURCE_NEW { .Changed } else { .Stale }
+}
+
+// The captured row is one more owner of its file. 1 is a new or changed file,
+// 2 one identical to the previous generation's, 3 a retained digest which that
+// generation does not hold and 4 a file listed without being read.
+@export("td_capture_source")
+pub fn td_capture_source(file: u64, position: u32, prior: u64, repository: [u8], language: [u8],
+                         statements: [ModuleSpan], address: u64, mut captured: [SourceRow]) -> u32 {
+    if file == 0 || file == prior || address == 0 || captured.len() != 1 { return 0 }
+    let result = capture_source(file, prior, repository, language, statements)
+    if result == .Stale { return 3 }
+    if result == .Unread { return 4 }
+    let rank = std.hot.with_box<SourceFile, u32>(file, { row => if row.ranked { row.rank } else { position } })
+    let retained = std.hot.with_box<SourceFile, bool>(file, { row => row.kind == SOURCE_RETAINED })
+    let held = if retained { prior } else { file }
+    hold_source(held)
     provide { std.Unsafe } {
-        provide { CaptureProvider } {
-            let result = capture_sources(inputs, prior,
-                { => CaptureProvider.check(check, context) == 1 },
-                { kind, at, rank, mut output => CaptureProvider.materialize(materialize, context, kind, at, rank, mut output) },
-                { identical => CaptureProvider.commit(commit, context, identical) })
-            match result {
-                .Refused => 0,
-                .Complete => 1,
-                .Stale => 2,
-                .Empty => 3,
-            }
-        }
+        provide { SourceHost } { captured[0] = lend_source(held, rank, address) }
     }
+    if result == .Identical { 2 } else { 1 }
 }
 
-// Statements are disjoint and in source order. The result is one past the
-// statement that holds the whole binding, or zero.
-@export("td_enclosing_statement")
-pub fn enclosing_statement(statements: [ModuleSpan], start: u64, end: u64) -> u64 {
+// Statements are disjoint and in source order. Only one that holds the whole
+// binding is its statement.
+priv fn enclosing_statement(statements: [ModuleSpan], start: u64, end: u64) -> Option<ModuleSpan> {
     let at = std.slice.partition_point(statements, { row => row.end <= start })
-    if at == statements.len() || statements[at].start > start || end > statements[at].end { return 0 }
-    at + 1
+    if at == statements.len() || statements[at].start > start || end > statements[at].end { return .None }
+    .Some(statements[at])
+}
+
+@export("td_source_statement")
+pub fn source_statement(file: u64, start: u64, end: u64, mut statement: [ModuleSpan]) -> bool {
+    if file == 0 || statement.len() != 1 { return false }
+    let found = std.hot.with_box<SourceFile, Option<ModuleSpan>>(file, { row => enclosing_statement(row.statements, start, end) })
+    let .Some(span) = found else { return false }
+    statement[0] = span
+    true
+}
+
+// The files in the form of the host's snapshot, with their keys in order.
+priv fn roster_identity(files: [u64]) -> [u8; 71] {
+    let c = canonical()
+    canonical_array(mut c)
+    canonical_text(mut c, b"node.source-roster.v2")
+    canonical_array(mut c)
+    for file in files {
+        std.hot.with_box<SourceFile, ()>(file, { row =>
+            canonical_object(mut c)
+            canonical_key(mut c, "content_digest")
+            canonical_text(mut c, row.digest)
+            canonical_key(mut c, "disposition")
+            if row.kind == SOURCE_PRESENT { canonical_text(mut c, b"present") }
+            else { canonical_text(mut c, b"unsupported_language") }
+            canonical_key(mut c, "file_occurrence_id")
+            canonical_text(mut c, row.occurrence)
+            canonical_key(mut c, "language")
+            if row.language.is_empty() { canonical_null(mut c) } else { canonical_text(mut c, row.language) }
+            canonical_key(mut c, "logical_path")
+            canonical_text(mut c, row.path)
+            canonical_object_end(mut c)
+        })
+    }
+    canonical_array_end(mut c)
+    canonical_array_end(mut c)
+    content_digest(canonical_digest(mut c))
+}
+
+@export("td_roster_identity")
+pub fn td_roster_identity(files: [u64], mut identity: [u8]) -> bool {
+    if identity.len() != 71 { return false }
+    let digest = roster_identity(files)
+    for i in 0..71 { identity[i] = digest[i] }
+    true
 }

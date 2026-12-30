@@ -26,41 +26,6 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
 }
 
-priv fn vbnet_strip_xml(text: str) -> str {
-    let result = ""
-    let start: u64 = 0
-    let in_tag = false
-    for i in 0..text.len() {
-        let byte = text.byte(i)
-        if byte != '<' && byte != '>' { continue }
-        if !in_tag { result.push(text[start..i]) }
-        in_tag = byte == '<'
-        start = i + 1
-    }
-    if !in_tag { result.push(text[start..text.len()]) }
-    item_trim(result)
-}
-
-priv fn vbnet_doc(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    let lines = Vec.new<str>()
-    let prev = cpp_prev(node)
-    while prev.id != 0 {
-        if recovery_kind(prev, "comment") {
-            let text = item_trim(cpp_text(source, prev))
-            if !text.starts_with("'''") { break }
-            let line = vbnet_strip_xml(text[3..text.len()])
-            if !line.is_empty() { lines.push(move line) }
-        } else if !recovery_kind(prev, "blank_line") { break }
-        prev = cpp_prev(prev)
-    }
-    let doc = ""
-    for i in 0..lines.len() {
-        if i != 0 { doc.push("\n") }
-        doc.push(lines[lines.len() - i - 1])
-    }
-    doc
-}
-
 priv fn vbnet_annotations(s: ItemSink, source: [u8], block: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let children = item_children(s, block)
@@ -121,7 +86,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let name = if kind == IT_CONSTRUCTOR { "New" } else { item_name(source, vbnet_ident(s, node)) }
     let flags = vbnet_visibility(s, node, source)
     if cpp_start(node) < cpp_end(node) { flags |= IT_SIGNATURE }
-    if !item_measured(s, source, node, kind, flags, name, item_first_line(source, node), "", node, 29) {
+    if !item_emit(s, node, kind, flags, name, item_first_line(source, node), "") {
         return false
     }
     if kind == IT_METHOD {
@@ -185,7 +150,7 @@ needs { SyntaxWalkTree, ItemOutput } {
       else if text.starts_with("Const ") { 1 }
       else { return true }
     let name = item_word(text, word) ?? "<anonymous>"
-    item_emit(s, node, IT_CONST, flags, name, text, vbnet_doc(source, node))
+    item_emit(s, node, IT_CONST, flags, name, text, "")
 }
 
 priv fn vbnet_import(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -212,7 +177,7 @@ needs { SyntaxWalkTree, ItemOutput } {
                       else { "Class" }
         signature = "$keyword ${cpp_text(source, ident)}"
     }
-    if !item_emit(s, node, kind, IT_SIGNATURE, name, signature, vbnet_doc(source, decl)) {
+    if !item_emit(s, node, kind, IT_SIGNATURE, name, signature, "") {
         return false
     }
     if (kind == IT_CLASS || kind == IT_INNER_CLASS) && !vbnet_class_refs(s, source, node, decl) {
@@ -303,10 +268,4 @@ needs { SyntaxWalkTree, ItemOutput } {
             frames.truncate(last)
         }
     }
-}
-
-test "VB XML documentation strips tags and keeps interior whitespace" {
-    assert vbnet_strip_xml("  <summary>λ  <b>文</b>  x</summary>  ") == "λ  文  x"
-    assert vbnet_strip_xml("  <summary>") == ""
-    assert vbnet_strip_xml("a > b <incomplete") == "a  b"
 }

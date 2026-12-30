@@ -23,8 +23,6 @@ impl verify.Model<u64, u64> for DiscoveryPrefixes {
     }
 }
 
-priv fn discovery_input(kind: u32) -> SourceInput { SourceInput { kind, rank: 0, ranked: false } }
-
 priv fn correct_discovery(state: u64) -> bool {
     let lengths = [state % 3, (state / 3) % 3, (state / 9) % 3]
     let split = (state / 27) % 4
@@ -44,79 +42,12 @@ priv fn correct_discovery(state: u64) -> bool {
             }
         }
     }
-
-    // An oversized file sits between the two parsed ones.
-    let inputs = [discovery_input(SOURCE_NEW), discovery_input(SOURCE_OVERSIZED), discovery_input(SOURCE_NEW)]
-    let opened = Atomic.new(0u64)
-    let commits = Atomic.new(0u64)
-    let faults = Atomic.new(0u64)
-    let result = discover_sources(inputs, budget, overhead, { => true }, { _file => true }, { => true },
-        { mut found =>
-            found[0] = if opened.fetch_add(1, .Relaxed) == 0 { split } else { second }
-            found[1] = 0
-            true
-        },
-        { name =>
-            let start = if opened.load(.Relaxed) == 1 { 0u64 } else { split }
-            lengths[start + name]
-        },
-        { file, accepted, partial =>
-            let expected = if file == 0 { best_first } else if file == 1 { 0 } else { best_second }
-            let limited = if file == 0 { best_first < split } else if file == 1 { true } else { best_second < second }
-            if commits.fetch_add(1, .Relaxed) != file || accepted != expected || partial != limited {
-                faults.store(1, .Relaxed)
-            }
-            true
-        })
-    result == .Complete && commits.load(.Relaxed) == 3 && faults.load(.Relaxed) == 0
+    let head = name_prefix(lengths[0..split], budget, overhead)
+    let rest = name_prefix(lengths[split..3], head.remaining, overhead)
+    head.accepted == best_first && rest.accepted == best_second
 }
 
 test "discovery limits match lexicographically maximal feasible prefixes" {
     let space = verify.spec<DiscoveryPrefixes, u64, u64>(DiscoveryPrefixes {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 2160
-}
-
-test "a refused discovery callback leaves no later file touched" {
-    let inputs = [discovery_input(SOURCE_NEW), discovery_input(SOURCE_OVERSIZED)]
-    for stop in 0..9 {
-        let calls = Atomic.new(0u64)
-        let result = discover_sources(inputs, 8, 1,
-            { => calls.fetch_add(1, .Relaxed) != stop },
-            { _file => calls.fetch_add(1, .Relaxed) != stop },
-            { => calls.fetch_add(1, .Relaxed) != stop },
-            { mut found =>
-                found[0] = 1
-                calls.fetch_add(1, .Relaxed) != stop
-            },
-            { _name => if calls.fetch_add(1, .Relaxed) == stop { std.u64.MAX } else { 1 } },
-            { _file, _accepted, _partial => calls.fetch_add(1, .Relaxed) != stop })
-        if stop == 8 {
-            assert result == .Complete && calls.load(.Relaxed) == 8
-        } else {
-            assert result == .Refused && calls.load(.Relaxed) == stop + 1
-        }
-    }
-}
-
-test "a parser that stopped early marks its file partial and a retained file is rejected" {
-    let partials = Atomic.new(0u64)
-    let result = discover_sources([discovery_input(SOURCE_NEW)], 8, 1, { => true }, { _file => true }, { => true },
-        { mut found =>
-            found[0] = 0
-            found[1] = 1
-            true
-        },
-        { _name => 0 },
-        { _file, _accepted, partial =>
-            if partial { partials.store(1, .Relaxed) }
-            true
-        })
-    assert result == .Complete && partials.load(.Relaxed) == 1
-    let parsed = Atomic.new(0u64)
-    let retained = discover_sources([discovery_input(SOURCE_RETAINED)], 8, 1, { => true }, { _file => true },
-        { =>
-            parsed.store(1, .Relaxed)
-            true
-        }, { mut _found => true }, { _name => 0 }, { _file, _accepted, _partial => true })
-    assert retained == .Retained && parsed.load(.Relaxed) == 0
 }

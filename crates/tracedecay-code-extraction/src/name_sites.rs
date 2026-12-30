@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use thiserror::Error;
 use tree_sitter::{Tree, TreeCursor, ffi::TSTreeCursor};
 
-use crate::{LanguageRegistry, TypeScriptExtractor, ts_provider};
+use crate::LanguageRegistry;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,24 +79,9 @@ fn parse<'s>(
     path: &str,
     source: &'s str,
 ) -> Option<(Cow<'s, str>, Tree)> {
-    let parser = parsers.extractor_for_file(path)?;
-    if parser.indexes_configuration()
-        || matches!(parser.language_name(), "Svelte" | "Astro" | "Markdown")
-    {
-        return None;
-    }
-    let parsed = parser.prepare_parse_source(source).ok()?;
-    let tree = match parser.language_name() {
-        "TypeScript" => {
-            TypeScriptExtractor::parse_source(&parsed, path.rsplit('.').next().unwrap_or("ts"))
-        }
-        language => ts_provider::parse_extractor_source(
-            &parser.retained_grammar_key(path),
-            language,
-            &parsed,
-        ),
-    }
-    .ok()?;
+    let parser = parsers.visitor(path).filter(|row| row.sites)?.extractor();
+    let parsed = crate::incremental::prepare(parser, source).ok()?;
+    let tree = parser.parse_prepared(path, &parsed).ok()?;
     Some((parsed, tree))
 }
 

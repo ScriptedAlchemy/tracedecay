@@ -5,12 +5,6 @@ priv fn proto_ident(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWal
     (try std.text.from_utf8_slice(source[cpp_start(node)..cpp_end(node)])).ok()
 }
 
-priv fn proto_package(s: ItemSink, source: [u8], root: TSNode) -> str
-needs { SyntaxWalkTree, ItemOutput } {
-    let declaration = item_find_child(s, root, ["package"])
-    cpp_text(source, item_find_child(s, declaration, ["fullIdent"]))
-}
-
 priv fn proto_import_name(s: ItemSink, source: [u8], node: TSNode) -> str
 needs { SyntaxWalkTree, ItemOutput } {
     let literal = item_find_child(s, node, ["strLit"])
@@ -27,9 +21,8 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv fn proto_enum(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
-    if !item_emit(s, node, IT_SCHEMA_ISSUE, SC_UNSUPPORTED, "", "", "") { return false }
     let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["enumName"]), "ident")) else { return false }
-    if !item_emit(s, node, IT_ENUM, IT_SIGNATURE | IT_COMMENT | IT_SCOPE, name, "enum $name", "") {
+    if !item_emit(s, node, IT_ENUM, IT_SIGNATURE | IT_SCOPE, name, "enum $name", "") {
         return false
     }
     let body = item_find_child(s, node, ["enumBody"])
@@ -47,30 +40,25 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 priv struct ProtoMessage {
     node: TSNode
-    qualified: str
     children: Vec<TSNode>
     next: u64
 }
 
-priv fn proto_open_message(s: ItemSink, source: [u8], node: TSNode, package_name: str,
+priv fn proto_open_message(s: ItemSink, source: [u8], node: TSNode,
                            mut messages: Vec<ProtoMessage>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["messageName"]), "ident")) else { return false }
-    let qualified = if !messages.is_empty() {
-        "${messages[messages.len() - 1].qualified}.$name"
-    } else if package_name.is_empty() { name.clone() } else { "${package_name}.$name" }
-    if !item_emit(s, node, IT_MESSAGE_FACT, 0, qualified, "", "") ||
-       !item_emit(s, node, IT_PROTO_MESSAGE, IT_SIGNATURE | IT_COMMENT | IT_SCOPE,
+    if !item_emit(s, node, IT_PROTO_MESSAGE, IT_SIGNATURE | IT_SCOPE,
                   name, "message $name", "") { return false }
     let body = item_find_child(s, node, ["messageBody"])
-    messages.push(ProtoMessage { node, qualified: move qualified, children: item_children(s, body), next: 0 })
+    messages.push(ProtoMessage { node, children: item_children(s, body), next: 0 })
     true
 }
 
-priv fn proto_messages(s: ItemSink, source: [u8], node: TSNode, package_name: str) -> bool
+priv fn proto_messages(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let messages = Vec.new<ProtoMessage>()
-    if !proto_open_message(s, source, node, package_name, mut messages) { return false }
+    if !proto_open_message(s, source, node, mut messages) { return false }
     while !messages.is_empty() {
         let last = messages.len() - 1
         let next = messages[last].next
@@ -83,18 +71,18 @@ needs { SyntaxWalkTree, ItemOutput } {
         messages[last].next += 1
         match complexity_child_kind(child) {
             "message" => {
-                if !proto_open_message(s, source, child, package_name, mut messages) { return false }
+                if !proto_open_message(s, source, child, mut messages) { return false }
             },
             "enum" => {
                 if !proto_enum(s, source, child) { return false }
             },
-            "field" | "mapField" => {
-                if !proto_field(s, source, child, messages[last].qualified) { return false }
+            "field" => {
+                if !proto_field(s, source, child) { return false }
             },
             "oneof" => {
                 for field in item_children(s, child) {
                     if recovery_kind(field, "oneofField") &&
-                       !proto_field(s, source, field, messages[last].qualified) { return false }
+                       !proto_field(s, source, field) { return false }
                 }
             },
             _ => {},
@@ -103,12 +91,11 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
-priv fn item_proto(s: ItemSink, source: [u8], node: TSNode, mut package_name: str) -> bool
+priv fn item_proto(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     match complexity_child_kind(node) {
         "package" => {
             let full = item_find_child(s, node, ["fullIdent"])
-            package_name = cpp_text(source, full)
             let first = item_find_child(s, full, ["ident"])
             let name = if first.id == 0 { "<unknown>" } else { cpp_text(source, first) }
             item_emit(s, node, IT_PACKAGE, IT_SIGNATURE, name, dart_strip_semicolons(cpp_text(source, node)), "")
@@ -117,16 +104,14 @@ needs { SyntaxWalkTree, ItemOutput } {
             let name = proto_import_name(s, source, node)
             item_emit(s, node, IT_USE, IT_SIGNATURE, name, dart_strip_semicolons(cpp_text(source, node)), "")
         },
-        "message" => proto_messages(s, source, node, package_name),
+        "message" => proto_messages(s, source, node),
         "enum" => proto_enum(s, source, node),
         "service" => {
             let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["serviceName"]), "ident")) else { return false }
-            let qualified = if package_name.is_empty() { name.clone() } else { "${package_name}.$name" }
-            if !item_emit(s, node, IT_SERVICE_FACT, 0, qualified, "", "") ||
-               !item_emit(s, node, IT_PROTO_SERVICE, IT_SIGNATURE | IT_COMMENT | IT_SCOPE,
+            if !item_emit(s, node, IT_PROTO_SERVICE, IT_SIGNATURE | IT_SCOPE,
                           name, "service $name", "") { return false }
             for child in item_children(s, node) {
-                if recovery_kind(child, "rpc") && !proto_rpc(s, source, child, qualified) { return false }
+                if recovery_kind(child, "rpc") && !proto_rpc(s, source, child) { return false }
             }
             item_close(s, node)
         },

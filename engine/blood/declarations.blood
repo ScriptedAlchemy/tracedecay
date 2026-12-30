@@ -17,10 +17,6 @@ priv struct Positioned {
     offset: u64
 }
 
-extern service Declarations {
-    @indirect priv fn visit(callback: u64, context: u64, phase: u32, id: u32) -> u32;
-}
-
 priv fn order_declarations(mut rows: [Positioned]) {
     rows.sort_by { a, b =>
         if a.rank != b.rank { a.rank.cmp(b.rank) }
@@ -123,13 +119,4 @@ priv fn render_groups(mut ids: [u32], visit: (u32, u32) -> u32) -> bool {
         }
     }
     true
-}
-
-@export("td_groups")
-pub fn groups(mut ids: [u32], context: u64, visit: u64) -> bool {
-    provide { std.Unsafe } {
-        provide { Declarations } {
-            render_groups(mut ids, { phase, id => Declarations.visit(visit, context, phase, id) })
-        }
-    }
 }

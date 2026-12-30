@@ -34,46 +34,6 @@ fn test_gwbasic_gosub_calls() {
 }
 
 #[test]
-fn test_gwbasic_docstrings() {
-    let result = extract_fixture();
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(
-        docs,
-        [
-            ("VALIDATE_CONFIGURATION", "VALIDATE CONFIGURATION"),
-            ("CONNECT_TO_SERVER", "CONNECT TO SERVER"),
-            ("DISCONNECT", "DISCONNECT"),
-        ]
-    );
-}
-
-#[test]
-fn test_gwbasic_subroutine_complexity() {
-    let result = extract_fixture();
-
-    // VALIDATE_CONFIGURATION has two `IF`s, CONNECT_TO_SERVER one `WHILE`.
-    let complexity: Vec<_> = result
-        .nodes
-        .iter()
-        .filter(|n| n.kind == NodeKind::Function)
-        .map(|n| (n.name.as_str(), n.branches, n.loops))
-        .collect();
-    assert_eq!(
-        complexity,
-        [
-            ("FNLOG", 0, 0),
-            ("VALIDATE_CONFIGURATION", 2, 0),
-            ("CONNECT_TO_SERVER", 0, 1),
-            ("DISCONNECT", 0, 0),
-        ]
-    );
-}
-
-#[test]
 fn test_gwbasic_subroutine_signatures() {
     let result = extract_fixture();
 

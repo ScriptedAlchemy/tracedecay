@@ -1,15 +1,16 @@
 //! Materialize ordinal answers against the same generation that supplied the
 //! facts. One site may bind several cfg variants in a single file.
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
 
 use tracedecay_domain::RelationEdgeKindV1;
 
 use super::binding_facts::{
     BindingFact, Charge, checkpoint_at, is_module_import_language, pack_import, push_fact,
 };
-use super::resolution_view::{ResolutionFileV1, ResolutionMemoryChangeV1, reserve_resolution_vec};
+use super::resolution_view::{ResolutionMemoryChangeV1, reserve_resolution_vec};
 use super::{CodeIndexExecutionControlV1, CodeIndexProductionErrorV1 as Error, checkpoint};
-use crate::chunks::is_typescript_family;
+use crate::chunks::{IndexedFileV1, is_typescript_family};
 
 unsafe extern "C" {
     fn td_cross_bindings(
@@ -94,8 +95,8 @@ fn manifest_value(signature: Option<&str>, key: &str) -> Option<String> {
     Some(pair.get(key)?.as_str()?.to_owned())
 }
 
-fn pack<T: ResolutionFileV1>(
-    files: &[T],
+fn pack(
+    files: &[Arc<IndexedFileV1>],
     imports: bool,
     words: &mut Vec<u8>,
     facts: &mut Vec<BindingFact>,
@@ -105,17 +106,16 @@ fn pack<T: ResolutionFileV1>(
     let mut languages = Vec::new();
     for (i, file) in files.iter().enumerate() {
         checkpoint_at(i, control)?;
-        let language = file.language();
+        let language = file.language.as_str();
         if is_module_import_language(language) || languages.contains(&language) {
             continue;
         }
-        let rows = file.binding()?;
         let needed = if imports {
-            language == "rust" && !rows.imports().is_empty()
+            language == "rust" && !file.imports.is_empty()
         } else {
             let ts = is_typescript_family(language);
             let mut found = false;
-            for (ordinal, row) in rows.unresolved_references().iter().enumerate() {
+            for (ordinal, row) in file.unresolved_references.iter().enumerate() {
                 checkpoint_at(ordinal, control)?;
                 if !row.ambiguous_local && (!ts || row.reference_name.contains("::")) {
                     found = true;
@@ -137,16 +137,15 @@ fn pack<T: ResolutionFileV1>(
     };
     for (index, file) in files.iter().enumerate() {
         checkpoint_at(index, control)?;
-        let language = file.language();
-        let path = file.logical_path();
+        let language = file.language.as_str();
+        let path = &file.logical_path;
         let manifest = path.rsplit('/').next() == Some("Cargo.toml");
         let rust = language == "rust";
         if !(languages.contains(&language) || manifest && languages.contains(&"rust")) {
             continue;
         }
-        let rows = file.binding()?;
         let package = if manifest {
-            rows.symbols()
+            file.symbols
                 .iter()
                 .find(|s| s.simple_name == "name" && s.qualified_name.ends_with("::package::name"))
                 .and_then(|s| manifest_value(s.signature.as_deref(), "name"))
@@ -158,7 +157,7 @@ fn pack<T: ResolutionFileV1>(
             [path, language, package.as_deref().unwrap_or(""), ""],
             [index as u64, u64::from(package.is_some()), 0],
         )?;
-        for symbol in rows.symbols() {
+        for symbol in &file.symbols {
             if manifest
                 && symbol.simple_name == "path"
                 && symbol.qualified_name.ends_with("::bin::path")
@@ -168,8 +167,8 @@ fn pack<T: ResolutionFileV1>(
             }
             let tuple = rust
                 && symbol.kind == "struct"
-                && rows
-                    .callable_arities()
+                && file
+                    .callable_arities
                     .binary_search_by(|a| a.occurrence.cmp(&symbol.occurrence))
                     .is_ok();
             push(
@@ -188,7 +187,7 @@ fn pack<T: ResolutionFileV1>(
             )?;
         }
         if rust {
-            for (i, edge) in rows.edges().iter().enumerate() {
+            for (i, edge) in file.edges.iter().enumerate() {
                 checkpoint_at(i, control)?;
                 if edge.kind == RelationEdgeKindV1::Contains {
                     push(
@@ -204,11 +203,11 @@ fn pack<T: ResolutionFileV1>(
                 }
             }
         }
-        for row in rows.imports() {
+        for row in &file.imports {
             pack_import(row, imports && rust, &mut push)?;
         }
         if !imports {
-            for (ordinal, row) in rows.unresolved_references().iter().enumerate() {
+            for (ordinal, row) in file.unresolved_references.iter().enumerate() {
                 checkpoint_at(ordinal, control)?;
                 if row.ambiguous_local
                     || (is_typescript_family(language) && !row.reference_name.contains("::"))
@@ -227,8 +226,8 @@ fn pack<T: ResolutionFileV1>(
 }
 
 impl CrossBindings {
-    pub(super) fn resolve<T: ResolutionFileV1>(
-        files: &[T],
+    pub(super) fn resolve(
+        files: &[Arc<IndexedFileV1>],
         imports: bool,
         charge: &mut Charge<'_>,
         control: &dyn CodeIndexExecutionControlV1,
@@ -295,11 +294,10 @@ impl CrossBindings {
             let invalid =
                 || Error::Contract(format!("invalid cross-file answer at {source}:{ordinal}"));
             let file = files.get(source).ok_or_else(invalid)?;
-            let rows = file.binding()?;
             let length = if imports {
-                rows.imports().len()
+                file.imports.len()
             } else {
-                rows.unresolved_references().len()
+                file.unresolved_references.len()
             };
             if ordinal >= length
                 || previous.is_some_and(|p| {
@@ -314,8 +312,8 @@ impl CrossBindings {
             }
             if let Some((target, symbol)) = hit.target {
                 let candidate = files.get(target).ok_or_else(invalid)?;
-                if candidate.language() != file.language()
-                    || candidate.binding()?.symbols().get(symbol).is_none()
+                if candidate.language.as_str() != file.language.as_str()
+                    || candidate.symbols.get(symbol).is_none()
                     || (!imports && target == source)
                 {
                     return Err(invalid());

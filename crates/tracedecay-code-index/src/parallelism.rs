@@ -4,12 +4,12 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use thiserror::Error;
 use tracedecay_code_extraction::depth::EXTRACTION_STACK_BYTES;
 use tracedecay_domain::configuration::{
     CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
@@ -28,7 +28,6 @@ struct WorkerAllocation {
 // Blood targets 64-bit hosts.
 unsafe extern "C" {
     fn td_indexing_worker_target(total_cores: usize) -> usize;
-    fn td_memory_safe_worker_count(available_bytes: u64) -> usize;
     fn td_worker_reservation_bytes(workers: usize) -> u64;
     fn td_allocate_index_workers(
         exact: bool,
@@ -44,6 +43,9 @@ unsafe extern "C" {
         run: usize,
         leave: usize,
         context: usize,
+        budget: u64,
+        failed: *mut usize,
+        failed_len: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -55,83 +57,39 @@ pub fn indexing_worker_target(total_cores: usize) -> usize {
     unsafe { td_indexing_worker_target(total_cores) }
 }
 
-/// Workers whose scratch fits beside the process headroom.
 #[must_use]
-pub fn memory_safe_worker_count(available_bytes: u64) -> usize {
-    // SAFETY: the scalar query is total for every input.
-    unsafe { td_memory_safe_worker_count(available_bytes) }
-}
-
-#[must_use]
-pub fn worker_reservation_bytes(workers: usize) -> u64 {
+fn worker_reservation_bytes(workers: usize) -> u64 {
     // SAFETY: the scalar query is total for every input.
     unsafe { td_worker_reservation_bytes(workers) }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum CodeIndexWorkerPlanErrorV1 {
-    InvalidAllocation {
-        decision: u32,
-        trap: i32,
-    },
-    NoMemorySafeWorker {
-        available_bytes: u64,
-    },
-    InvalidExactWorkerCount {
-        workers: u16,
-    },
+    #[error("invalid code-index worker allocation (decision {decision}, trap {trap})")]
+    InvalidAllocation { decision: u32, trap: i32 },
+    #[error(
+        "code-index worker admission needs {} scratch bytes after non-worker headroom, but only {available_bytes} total bytes are available",
+        worker_reservation_bytes(1)
+    )]
+    NoMemorySafeWorker { available_bytes: u64 },
+    #[error("exact code-index worker count must be positive, got {workers}")]
+    InvalidExactWorkerCount { workers: u16 },
+    #[error(
+        "explicit code-index width {requested_workers} exceeds the {available_logical_cpus} available logical CPUs"
+    )]
     ExplicitWidthExceedsLogicalCpus {
         requested_workers: usize,
         available_logical_cpus: usize,
     },
+    #[error(
+        "explicit code-index width {requested_workers} exceeds the memory-safe width {memory_safe_workers}"
+    )]
     ExplicitWidthExceedsMemorySafe {
         requested_workers: usize,
         memory_safe_workers: usize,
     },
-    BackgroundCpu(BackgroundCpuErrorV1),
-}
-
-impl fmt::Display for CodeIndexWorkerPlanErrorV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidAllocation { decision, trap } => write!(
-                formatter,
-                "invalid code-index worker allocation (decision {decision}, trap {trap})"
-            ),
-            Self::NoMemorySafeWorker { available_bytes } => write!(
-                formatter,
-                "code-index worker admission needs {} scratch bytes after non-worker headroom, but only {available_bytes} total bytes are available",
-                worker_reservation_bytes(1)
-            ),
-            Self::InvalidExactWorkerCount { workers } => write!(
-                formatter,
-                "exact code-index worker count must be positive, got {workers}"
-            ),
-            Self::ExplicitWidthExceedsLogicalCpus {
-                requested_workers,
-                available_logical_cpus,
-            } => write!(
-                formatter,
-                "explicit code-index width {requested_workers} exceeds the {available_logical_cpus} available logical CPUs"
-            ),
-            Self::ExplicitWidthExceedsMemorySafe {
-                requested_workers,
-                memory_safe_workers,
-            } => write!(
-                formatter,
-                "explicit code-index width {requested_workers} exceeds the memory-safe width {memory_safe_workers}"
-            ),
-            Self::BackgroundCpu(error) => write!(formatter, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for CodeIndexWorkerPlanErrorV1 {}
-
-impl From<BackgroundCpuErrorV1> for CodeIndexWorkerPlanErrorV1 {
-    fn from(error: BackgroundCpuErrorV1) -> Self {
-        Self::BackgroundCpu(error)
-    }
+    #[error(transparent)]
+    BackgroundCpu(#[from] BackgroundCpuErrorV1),
 }
 
 struct InstalledCodeIndexWorkerRuntimeV1 {
@@ -279,21 +237,19 @@ fn worker_plan_from(
     Ok((width, status))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Error, PartialEq)]
 pub enum CodeIndexParallelismErrorV1 {
-    PoolBuild {
-        message: String,
-    },
+    #[error("code-index worker pool is unavailable: {message}")]
+    PoolBuild { message: String },
     /// The owner's CPU budget refused a unit or could not take one back.
-    Admission(BackgroundCpuErrorV1),
+    #[error(transparent)]
+    Admission(#[from] BackgroundCpuErrorV1),
     /// A per-item unit fanned out on the indexing pool panicked. Per-file work
     /// runs over arbitrary user source, so a malformed input must be contained
     /// to its own unit and named, never allowed to unwind out of the pool and
     /// take an entire generation with it.
-    WorkerPanic {
-        index: usize,
-        message: String,
-    },
+    #[error("code-index worker unit {index} panicked: {message}")]
+    WorkerPanic { index: usize, message: String },
 }
 
 impl CodeIndexParallelismErrorV1 {
@@ -316,47 +272,11 @@ pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "non-string panic payload".to_owned())
 }
 
-impl fmt::Display for CodeIndexParallelismErrorV1 {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::PoolBuild { message } => {
-                write!(
-                    formatter,
-                    "code-index worker pool is unavailable: {message}"
-                )
-            }
-            Self::Admission(error) => write!(formatter, "{error}"),
-            Self::WorkerPanic { index, message } => {
-                write!(
-                    formatter,
-                    "code-index worker unit {index} panicked: {message}"
-                )
-            }
-        }
-    }
-}
-
-impl std::error::Error for CodeIndexParallelismErrorV1 {}
-
-impl From<BackgroundCpuErrorV1> for CodeIndexParallelismErrorV1 {
-    fn from(error: BackgroundCpuErrorV1) -> Self {
-        Self::Admission(error)
-    }
-}
-
 #[cfg(any(test, feature = "test-helpers"))]
 thread_local! {
     /// Forced worker width. Thread-scoped so one equivalence or batching
     /// test cannot change a sibling test's scheduling policy.
     static FORCED_WORKERS: Cell<usize> = const { Cell::new(0) };
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Forces [`install`] on this thread to return
-    /// [`CodeIndexParallelismErrorV1::PoolBuild`]. Thread-scoped so a fault
-    /// test cannot leak into sibling tests running in the same process.
-    static FORCE_INSTALL_FAILURE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Indexing width callers should fan out to. A width below 2 means "run
@@ -390,51 +310,21 @@ pub fn clear_forced_indexing_workers_for_test() {
     FORCED_WORKERS.with(|forced| forced.set(0));
 }
 
-/// Force [`install`] to fail so callers can assert operational pool errors stay
-/// typed as parallelism failures instead of identity corruption.
-#[cfg(test)]
-pub(crate) fn force_install_failure_for_test(force: bool) {
-    FORCE_INSTALL_FAILURE.with(|flag| flag.set(force));
-}
-
-/// Run one active work unit under the entered worker runtime's background CPU
-/// authority. Callers outside a runtime run directly.
-pub(crate) fn with_background_cpu_permit<R>(
-    operation: impl FnOnce() -> R,
-) -> Result<R, BackgroundCpuErrorV1> {
-    match current_runtime() {
-        Some(runtime) => runtime.background_cpu.with_permit(operation),
-        None => Ok(operation()),
-    }
-}
-
 /// Run `operation` on an indexing thread and wait for it.
 ///
 /// The outermost call starts one Blood thread with the stack an extractor
 /// needs. Calls made from indexing work already have one and run in place.
-/// [`map_ordered`] and [`find_first`] fan out from there.
-///
-/// This yields the caller's CPU unit for the join only, so the units it waits
-/// for can take it.
+/// [`map_ordered`] fans out from there.
 pub fn install<R, F>(operation: F) -> Result<R, CodeIndexParallelismErrorV1>
 where
     F: FnOnce() -> R + Send,
     R: Send,
 {
     let _span = tracedecay_domain::telemetry::span("code_index.workers.install");
-    #[cfg(test)]
-    check_forced_install_failure()?;
-    let runtime = current_runtime();
-    let join = || {
-        if ON_INDEX_THREAD.with(Cell::get) {
-            Ok(operation())
-        } else {
-            run_on_index_thread(operation)
-        }
-    };
-    match &runtime {
-        Some(runtime) => runtime.background_cpu.with_yielded_permit(join)?,
-        None => join(),
+    if ON_INDEX_THREAD.with(Cell::get) {
+        Ok(operation())
+    } else {
+        run_on_index_thread(operation)
     }
 }
 
@@ -514,28 +404,25 @@ where
 
 struct Units<'a> {
     runtime: Option<Arc<InstalledCodeIndexWorkerRuntimeV1>>,
-    /// Answers whether lanes may keep claiming units.
-    run: &'a (dyn Fn(usize) -> bool + Sync),
-    panic: Mutex<Option<(usize, PanicPayload)>>,
-    refusal: Mutex<Option<(usize, BackgroundCpuErrorV1)>>,
+    run: &'a (dyn Fn(usize) + Sync),
+    panics: Mutex<Vec<(usize, PanicPayload)>>,
 }
 
 unsafe extern "C" fn run_unit(context: usize, index: usize) -> u32 {
     // SAFETY: run_units keeps this shared value alive until every lane joins.
     let units = unsafe { &*(context as *const Units<'_>) };
-    let _scope = IndexThreadScope::enter(units.runtime.clone());
     match catch_unwind(AssertUnwindSafe(|| {
-        with_background_cpu_permit(|| (units.run)(index))
+        let _scope = IndexThreadScope::enter(units.runtime.clone());
+        (units.run)(index)
     })) {
-        Ok(Ok(true)) => 1,
-        Ok(Ok(false)) => 2,
-        Ok(Err(error)) => {
-            keep_lowest(&units.refusal, index, error);
-            2
-        }
+        Ok(()) => 1,
         Err(payload) => {
-            keep_lowest(&units.panic, index, payload);
-            2
+            units
+                .panics
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((index, payload));
+            3
         }
     }
 }
@@ -545,19 +432,12 @@ unsafe extern "C" fn leave_lane(_: usize) -> u32 {
     u32::from(catch_unwind(release_thread_canonical_scratch).is_ok())
 }
 
-fn keep_lowest<T>(slot: &Mutex<Option<(usize, T)>>, index: usize, value: T) {
-    let mut lowest = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    if lowest.as_ref().is_none_or(|(held, _)| index < *held) {
-        *lowest = Some((index, value));
-    }
-}
-
 /// Fan `count` units out over the owner's width and join every lane. A panic
 /// stops further claims and resumes here, lowest index first. A refused CPU
 /// permit also stops them, and fails the fan-out unless a unit panicked.
 fn run_units(
     count: usize,
-    run: &(dyn Fn(usize) -> bool + Sync),
+    run: &(dyn Fn(usize) + Sync),
 ) -> Result<(), CodeIndexParallelismErrorV1> {
     if count == 0 {
         return Ok(());
@@ -565,34 +445,39 @@ fn run_units(
     let units = Units {
         runtime: current_runtime(),
         run,
-        panic: Mutex::new(None),
-        refusal: Mutex::new(None),
+        panics: Mutex::new(Vec::new()),
     };
+    let budget = units
+        .runtime
+        .as_ref()
+        .map_or(0, |owner| owner.background_cpu.handle());
+    let mut failed = count;
     // SAFETY: Units is shared immutably, its closure is Sync, and Blood joins
     // every lane before returning. The callbacks contain every unwind.
     let (status, trap) = unsafe {
         let status = td_run_index_units(
             count,
-            indexing_workers().clamp(1, count),
+            indexing_workers(),
             run_unit as *const () as usize,
             leave_lane as *const () as usize,
             std::ptr::from_ref(&units) as usize,
+            budget,
+            &mut failed,
+            1,
         );
         (status, blood_last_trap_code())
     };
-    let panic = units
-        .panic
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, payload)) = panic {
-        resume_unwind(payload);
+    if (status, trap) == (3, 0) {
+        let panics = units
+            .panics
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, payload)) = panics.into_iter().find(|(index, _)| *index == failed) {
+            resume_unwind(payload);
+        }
     }
-    let refusal = units
-        .refusal
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, error)) = refusal {
-        return Err(error.into());
+    if status >= 10 && trap == 0 {
+        return Err(ProcessBackgroundCpuV1::refusal(status - 10).into());
     }
     if (status, trap) != (1, 0) {
         return Err(CodeIndexParallelismErrorV1::PoolBuild {
@@ -614,7 +499,6 @@ pub(crate) fn map_ordered<R: Send>(
         run_units(count, &|index| {
             let row = unit(index);
             *rows[index].lock().unwrap_or_else(PoisonError::into_inner) = Some(row);
-            true
         })
     })??;
     rows.into_iter()
@@ -627,39 +511,6 @@ pub(crate) fn map_ordered<R: Send>(
                 })
         })
         .collect()
-}
-
-/// Return the lowest-index `Some`, claiming no further units once one exists.
-///
-/// Each unit holds one CPU permit and must not start another fan-out.
-pub(crate) fn find_first<R: Send>(
-    count: usize,
-    unit: impl Fn(usize) -> Option<R> + Sync,
-) -> Result<Option<R>, CodeIndexParallelismErrorV1> {
-    let found = Mutex::new(None);
-    install(|| {
-        run_units(count, &|index| match unit(index) {
-            Some(value) => {
-                keep_lowest(&found, index, value);
-                false
-            }
-            None => true,
-        })
-    })??;
-    Ok(found
-        .into_inner()
-        .unwrap_or_else(PoisonError::into_inner)
-        .map(|(_, value)| value))
-}
-
-#[cfg(test)]
-fn check_forced_install_failure() -> Result<(), CodeIndexParallelismErrorV1> {
-    if FORCE_INSTALL_FAILURE.with(Cell::get) {
-        return Err(CodeIndexParallelismErrorV1::PoolBuild {
-            message: "forced code-index worker pool failure for test".to_owned(),
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -791,21 +642,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn find_first_returns_the_lowest_hit_and_stops_claiming() {
-        let owner = exact_owner(2);
-        let _entered = owner.enter();
-        let ran = AtomicUsize::new(0);
-        let found = find_first(100_000, |index| {
-            ran.fetch_add(1, Ordering::SeqCst);
-            (index >= 7).then_some(index)
-        })
-        .expect("units");
-        assert_eq!(found, Some(7));
-        assert!(ran.into_inner() < 100_000);
-        assert_eq!(find_first(10, |_| None::<usize>), Ok(None));
-    }
-
     /// A permit that a panic kept would leave the last fan-out waiting.
     #[test]
     fn a_unit_panic_reaches_the_caller_after_every_permit_returns() {
@@ -813,10 +649,8 @@ mod tests {
             let owner = exact_owner(workers);
             let _entered = owner.enter();
             let panic = catch_unwind(AssertUnwindSafe(|| {
-                with_background_cpu_permit(|| {
-                    map_ordered(64, |index| {
-                        assert!(index < 5, "unit {index}");
-                    })
+                map_ordered(64, |index| {
+                    assert!(index < 5, "unit {index}");
                 })
             }))
             .expect_err("the panic is not swallowed");
@@ -829,16 +663,12 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_permit_keeps_its_type_through_unit_and_join() {
+    fn a_closed_budget_refuses_every_unit_before_its_callback() {
         let owner = exact_owner(2);
         let _entered = owner.enter();
         let budget = &owner.0.background_cpu;
         let stale = CodeIndexParallelismErrorV1::Admission(BackgroundCpuErrorV1::Stale);
-        // The caller yields its unit and cannot get it back after the join.
-        assert_eq!(
-            with_background_cpu_permit(|| install(|| budget.invalidate())),
-            Ok(Err(stale.clone()))
-        );
+        install(|| budget.invalidate()).expect("close owner");
         let ran = AtomicUsize::new(0);
         assert_eq!(
             map_ordered(8, |_| ran.fetch_add(1, Ordering::SeqCst)),

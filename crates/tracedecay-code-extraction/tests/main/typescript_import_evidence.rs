@@ -1,6 +1,3 @@
-use tracedecay_code_extraction::parsed_extraction::{
-    ParsedExtractionDisposition, ParsedExtractionScope,
-};
 use tracedecay_code_extraction::{
     AstroExtractor, ImportModuleKindV1, ImportNamespaceV1, LanguageExtractor, SvelteExtractor,
     TypeScriptExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1,
@@ -109,26 +106,15 @@ fn parser_owned_tree_import_rows_do_not_disappear_from_parsed_artifact() {
     let tree = parser.parse(source, None).expect("parse TypeScript source");
     let extractor = TypeScriptExtractor;
 
-    let parsed = extractor.extract_parsed_artifact_prepared(
-        "src/parsed.ts",
-        source,
-        source,
-        &tree,
-        ParsedExtractionScope::FullDocument,
-    );
+    let parsed = extractor.extract_parsed_artifact_prepared("src/parsed.ts", source, source, &tree);
 
-    assert_eq!(
-        parsed.disposition,
-        ParsedExtractionDisposition::FullDocument
-    );
     assert!(
-        parsed.artifact.result.errors.is_empty(),
+        parsed.result.errors.is_empty(),
         "errors: {:?}",
-        parsed.artifact.result.errors
+        parsed.result.errors
     );
     assert_eq!(
         parsed
-            .artifact
             .imports
             .iter()
             .map(|row| (

@@ -1,7 +1,6 @@
 //! `CodeIndexPublishedGenerationV1::retained_bytes` is what admission charges
 //! for a built index. Count live allocations to check the charge.
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use tracedecay_process_resources::resident_memory::{
@@ -12,14 +11,12 @@ use sha2::{Digest, Sha256};
 use tracedecay_code_index::chunks::content_digest;
 use tracedecay_code_index::production::{
     CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexExecutionControlV1,
-    CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1, CodeIndexRepositoryParseIdentityV1,
-    SharedPhysicalCodeArtifactPoolV1,
+    CodeIndexProductionConfigV1, CodeIndexProductionOwnerV1,
 };
 use tracedecay_domain::research::release_thread_canonical_scratch;
 use tracedecay_domain::test_fixtures::id;
 use tracedecay_domain::{
-    ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId,
-    ManifestDigest, ProjectId, ProjectionKeyV1, ProjectionKindV1, RepositoryDirtyStateV1,
+    ChunkerRevision, CodeSnapshotFileV1, CodeSnapshotV1, FileOccurrenceId, LanguageId, ProjectId,
     RepositoryId, SnapshotFileDispositionV1, UtcMicros,
 };
 
@@ -131,30 +128,14 @@ fn request(files: usize) -> CodeIndexBuildRequestV1 {
             omitted_sources: Vec::new(),
         },
         captured_files: captured,
-        changed_files: BTreeSet::new(),
-        invalidations: BTreeSet::new(),
-        ignored_source_admissions: Vec::new(),
-        repository_parse_identity: CodeIndexRepositoryParseIdentityV1 {
-            include_submodules: false,
-            tree: None,
-            dirty: RepositoryDirtyStateV1::Dirty,
-        },
-        sealed_at: UtcMicros(2_000_000),
-        target_projection_key: ProjectionKeyV1 {
-            kind: ProjectionKindV1::Lexical,
-            schema_revision: "lexical.v1".to_owned(),
-            profile_digest: id::<ManifestDigest>(&format!("sha256:{}", "e".repeat(64))),
-        },
     }
 }
 
 fn config() -> CodeIndexProductionConfigV1 {
     CodeIndexProductionConfigV1 {
-        include_submodules: false,
         project_id: id::<ProjectId>("project.accounting"),
         repository: id::<RepositoryId>("repository.accounting"),
         chunker_revision: id::<ChunkerRevision>("chunker.v2"),
-        max_snapshot_age_micros: None,
     }
 }
 
@@ -174,45 +155,35 @@ fn a_built_generation_leaves_live_only_what_its_generation_charges() {
     let generation = owner.build(request(300), None, &Active).expect("build");
     let live = settled_live() - before;
     let retained = usize::try_from(generation.retained_bytes()).expect("retained");
-    assert_eq!(owner.retained_parse_stats().initial_parses, 300);
     assert!(
         live * 10 <= retained * 11,
         "a built generation left {live} bytes live but its generation charges {retained}"
     );
 }
 
-/// A `Weak`
-/// keeps its allocation, so every index entry whose generation is gone pins
-/// that artifact's allocation until the pool drops the entry.
+/// Blood fills the record tables that Rust adopts, so a mistake in either's
+/// ownership would leave rows behind.
 #[test]
-fn a_dropped_generation_leaves_nothing_once_the_pool_drops_its_dead_entries() {
+fn a_dropped_generation_leaves_nothing_live() {
     let _measurement = MEASUREMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let owner = CodeIndexProductionOwnerV1::new(config()).expect("owner");
     drop(
-        CodeIndexProductionOwnerV1::new(config())
-            .expect("owner")
+        owner
             .build(request(300), None, &Active)
             .expect("warm build"),
     );
-    let pool = SharedPhysicalCodeArtifactPoolV1::default();
     let before = settled_live();
-    {
-        let owner = CodeIndexProductionOwnerV1::new(config())
-            .expect("owner")
-            .with_physical_artifact_pool(pool.clone());
-        drop(owner.build(request(300), None, &Active).expect("build"));
-        // Only the
-        // process-lifetime pool's weak entries remain in this measurement.
-    }
-    let pinned = settled_live().saturating_sub(before);
-    pool.release_dead_entries();
+    let parent = owner.build(request(300), None, &Active).expect("build");
+    let retained = usize::try_from(parent.retained_bytes()).expect("retained");
+    let mut unchanged = request(300);
+    unchanged.captured_files.clear();
+    let child = owner
+        .build(unchanged, Some(&parent), &Active)
+        .expect("successor");
+    drop((parent, child));
     let left = settled_live().saturating_sub(before);
-    assert_eq!(pool.stats().resident, 0);
     assert!(
-        pinned >= 300 * 512,
-        "300 dead entries pin their artifacts' allocations: {pinned} bytes"
-    );
-    assert!(
-        left <= pinned / 20,
-        "dropping the dead entries left {left} of {pinned} bytes live"
+        left * 100 <= retained,
+        "two dropped generations left {left} of {retained} bytes live"
     );
 }

@@ -14,32 +14,20 @@ pub mod text;
 
 pub use canonical_text::{encode_lowercase_hex, sha256_hex_suffix};
 pub use code_intelligence::{
-    BoundedChunkText, CanonicalRelationEdgeV1, ChangedCodeChunkSetV1, ChangedCodeChunkV1,
-    ChunkLogicalIdentityV1, ChunkerRevision, CodeChunkProjectionReceiptV1, CodeGenerationId,
-    CodeGenerationManifestV1, CodeGenerationSourceCommitmentsV1, CodeIndexCapabilityManifestV1,
-    CodeSearchChunkAnchorV1, CodeSearchChunkGrainV1, CodeSearchChunkId, CodeSearchChunkV1,
-    CodeSnapshotFileV1, CodeSnapshotV1, CodeSourceOmissionReasonV1, ComplexityAnalysisV1,
-    ContentDigest, CoverageSummaryV1, ELIDED_CALL_TEXT, Edge, EdgeAuthorityV1, EdgeKind,
-    ExactTechnicalTermKindV1, ExactTechnicalTermV1, ExpandoBehaviorV1, ExtractionResult,
-    ExtractorRevision, FileIdentityDigest, FileOccurrenceId, GenerationPlannerIdV1,
-    GenerationSealV1, GenerationTestAttributionV1, GrammarRevision, LanguageCapabilitySetV1,
-    LanguageDescriptorRevision, LanguageDescriptorV1, LanguageId, LanguageRegistryRevision,
-    MAX_CALL_NAME_BYTES, MAX_CHUNK_TEXT_BYTES, Node, NodeKind, OmittedCodeSourceV1,
-    PROJECTION_PUBLICATION_SEPARATOR, ProjectionBatchReceiptV1, ProjectionBatchRequestV1,
-    ProjectionKeyV1, ProjectionKindV1, ProjectionOperationV1, ProjectionOutcomeV1,
-    ProjectionReplayReasonV1, ProviderEvaluationStateV1, RelationEdgeKindV1,
-    RepositoryDirtyStateV1, SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest,
-    SymbolOccurrenceId, TestAttributionEvidenceClassV1, UnmodeledImportShapeV1, UnresolvedRef,
-    ValidatedCodeFileV1, Visibility, bounded_call_name, code_reused_partition_arc_share_digest,
-    code_reused_partition_digest, code_source_parent_delta_digest, generate_node_id,
-    generate_node_id_at, projection_batch_publication_digest,
-    projection_publication_digest_for_receipts, technical_tokens, validate_code_logical_path,
+    CanonicalRelationEdgeV1, ChunkerRevision, CodeGenerationId, CodeSnapshotFileV1, CodeSnapshotV1,
+    CodeSourceOmissionReasonV1, ContentDigest, ELIDED_CALL_TEXT, Edge, EdgeAuthorityV1, EdgeKind,
+    ExpandoBehaviorV1, ExtractionResult, ExtractorRevision, FileIdentityDigest, FileOccurrenceId,
+    GrammarRevision, LanguageCapabilitySetV1, LanguageDescriptorRevision, LanguageDescriptorV1,
+    LanguageId, LanguageRegistryRevision, MAX_CALL_NAME_BYTES, Node, NodeKind, OmittedCodeSourceV1,
+    RelationEdgeKindV1, SnapshotFileDispositionV1, SourceSpan, SymbolIdentityDigest,
+    SymbolOccurrenceId, UnmodeledImportShapeV1, UnresolvedRef, Visibility, bounded_call_name,
+    generate_node_id, generate_node_id_at, validate_code_logical_path,
 };
 pub use configuration::{
     CodeIndexWorkerLimitingReasonV1, CodeIndexWorkerSelectionV1, CodeIndexWorkerStatusV1,
 };
 pub use research::{
-    CommitId, ComponentVersion, DomainError, ManifestDigest, ProjectId, RefId, RepositoryId,
-    TreeId, UtcMicros, WorktreeId, canonical_json_bytes, canonical_sha256,
+    CommitId, DomainError, ManifestDigest, ProjectId, RefId, RepositoryId, UtcMicros, WorktreeId,
+    canonical_json_bytes, canonical_sha256,
 };
 pub use text::{NativeScanErrorV1, blank_json_comments};

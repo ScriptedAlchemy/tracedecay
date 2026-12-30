@@ -12,7 +12,7 @@ priv struct TSNode {
     tree: u64
 }
 
-@repr(C) @derive(Copy)
+@repr(C) @derive(Copy, Eq)
 priv struct TSPoint {
     row: u32
     column: u32
@@ -67,16 +67,26 @@ priv fn recovery_line_start(source: [u8], at: u64) -> u64 {
 }
 
 // Numbers per row: `kind * 2 + named`, field, start byte, end byte and the row
-// after the subtree. Kinds and fields index the spellings sent to the host.
+// after the subtree. Kinds and fields index the spellings.
 priv const SYNTAX_COLUMNS: u64 = 5
 // Repairing a malformed subtree at full depth can repeat most of the parse.
 // Cut at its enclosing ancestor instead, leaving adjacent items intact.
 priv const SYNTAX_MALFORMED_DEPTH: u64 = 50
 
-@derive(Copy)
-priv struct SpellingEntry {
-    id: u32
-    fresh: bool
+// Kind and field spellings in first-seen order, packed for the host. Entry 0
+// is empty and means "no field".
+priv struct SyntaxTable {
+    ids: Map<str, u32>
+    names: Vec<u8>
+    ends: Vec<u64>
+    words: Vec<u32>
+}
+
+priv fn syntax_table() -> SyntaxTable {
+    let ids = Map.new<str, u32>()
+    let empty: str = ""
+    ids.insert(move empty, 0u32)
+    SyntaxTable { ids, names: [], ends: [0], words: [] }
 }
 
 priv fn syntax_keep(named: bool, field_id: u16, first_kind_byte: u8) -> bool {
@@ -89,35 +99,18 @@ priv fn syntax_kind_spelling(missing: bool, move real_kind: std.ffi.CStr) -> std
     if missing { c"MISSING" } else { real_kind }
 }
 
-priv fn syntax_spellings() -> Map<str, u32> {
-    let spellings = Map.new<str, u32>()
-    let empty: str = ""
-    spellings.insert(move empty, 0u32)
-    spellings
-}
-
-priv fn syntax_intern_spelling(mut spellings: Map<str, u32>,
-                               spelling: std.ffi.CStr) -> Option<SpellingEntry> {
+priv fn syntax_name(mut table: SyntaxTable, spelling: std.ffi.CStr) -> Option<u32> {
     let text = spelling.to_str() catch {
         std.Malformed { .. } => return .None,
     }
-    if spellings.lookup_str(text) is .Some(id) {
-        return .Some(SpellingEntry { id, fresh: false })
-    }
-    let next = spellings.len()
+    if table.ids.lookup_str(text) is .Some(id) { return .Some(id) }
+    let next = table.ids.len()
     if next > std.u32.MAX.to_u64() { return .None }
     let id = next.to_u32()
-    spellings.insert(move text, id)
-    .Some(SpellingEntry { id, fresh: true })
-}
-
-priv fn syntax_name(mut spellings: Map<str, u32>, spelling: std.ffi.CStr,
-                    host: SyntaxCalls) -> Option<u32> needs { std.Unsafe, SyntaxHost } {
-    let .Some(entry) = syntax_intern_spelling(mut spellings, spelling) else { return .None }
-    if entry.fresh && SyntaxHost.name(host.name, host.context, spelling.as_ptr()) != 1 {
-        return .None
-    }
-    .Some(entry.id)
+    for byte in std.bytes.of_str(text) { table.names.push(byte) }
+    table.ends.push(table.names.len())
+    table.ids.insert(move text, id)
+    .Some(id)
 }
 
 // A filtered node has no row to close.
@@ -131,10 +124,9 @@ priv fn syntax_close_row(mut words: [u32], open_row: u64) -> bool {
 
 // Preorder rows of the tree under `cursor`. Any outcome but `.Rows` leaves an
 // unfinished table that must not be published.
-priv fn walk_syntax(cursor: u64, max_rows: u64, host: SyntaxCalls, mut words: Vec<u32>) -> SyntaxOutcome
-needs { std.Unsafe, SyntaxWalkTree, SyntaxHost } {
+priv fn walk_syntax(cursor: u64, max_rows: u64, watch: SyntaxWatch, mut table: SyntaxTable) -> SyntaxOutcome
+needs { std.Unsafe, SyntaxWalkTree, ParseHost } {
     let open = Vec.new<u64>()
-    let spellings = syntax_spellings()
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
         let named_node = node
@@ -145,23 +137,23 @@ needs { std.Unsafe, SyntaxWalkTree, SyntaxHost } {
         let field_id = SyntaxWalkTree.current_field_id(cursor)
 
         let open_row = if syntax_keep(named, field_id, first_kind_byte) {
-            let row = words.len() / SYNTAX_COLUMNS
+            let row = table.words.len() / SYNTAX_COLUMNS
             if row >= max_rows { return .TooLarge }
             if row % 4096 == 0 {
-                let clock = syntax_clock(SyntaxHost.clock(host.clock, host.context))
+                let clock = read_syntax_clock(watch)
                 if clock != .Running { return syntax_stop(clock) }
             }
 
             let missing_node = node
             let missing = SyntaxWalkTree.node_missing(move missing_node)
             let kind_spelling = syntax_kind_spelling(missing, move kind_cstr)
-            let .Some(kind) = syntax_name(mut spellings, kind_spelling, host) else { return .Failed }
+            let .Some(kind) = syntax_name(mut table, kind_spelling) else { return .Failed }
             let field = if field_id == 0 {
                 0u32
             } else {
                 match SyntaxWalkTree.current_field_name(cursor) {
                     .Some(field_spelling) => {
-                        let .Some(id) = syntax_name(mut spellings, field_spelling, host) else {
+                        let .Some(id) = syntax_name(mut table, field_spelling) else {
                             return .Failed
                         }
                         id
@@ -174,11 +166,11 @@ needs { std.Unsafe, SyntaxWalkTree, SyntaxHost } {
             let end_node = node
             let end = SyntaxWalkTree.node_end(move end_node)
             let named_bit = if named { 1u32 } else { 0u32 }
-            words.push(kind * 2 + named_bit)
-            words.push(field)
-            words.push(start)
-            words.push(end)
-            words.push(0u32)
+            table.words.push(kind * 2 + named_bit)
+            table.words.push(field)
+            table.words.push(start)
+            table.words.push(end)
+            table.words.push(0u32)
             row
         } else {
             std.u64.MAX
@@ -191,7 +183,7 @@ needs { std.Unsafe, SyntaxWalkTree, SyntaxHost } {
             let top = open.len() - 1
             let popped_row = open[top]
             open.truncate(top)
-            if !syntax_close_row(mut words, popped_row) { return .Failed }
+            if !syntax_close_row(mut table.words, popped_row) { return .Failed }
             if SyntaxWalkTree.next_sibling(cursor) { break }
             if !SyntaxWalkTree.parent(cursor) { return .Rows }
         }
@@ -220,15 +212,6 @@ priv fn syntax_mask_owner(mut text: [u8], start: u32, end: u32,
         text[start64] = 48u8
     }
     true
-}
-
-@export("td_syntax_depth")
-pub fn td_syntax_depth(cursor: u64, max_depth: u64, pass: u32,
-                       mut text: [u8]) -> u32 {
-    if cursor == 0 || pass > 3 { return 0 }
-    provide { std.Unsafe } {
-        provide { SyntaxWalkTree } { walk_syntax_depth(cursor, max_depth, pass, mut text) }
-    }
 }
 
 // A walk that finds nothing too deep leaves the cursor back at its root.
@@ -292,42 +275,20 @@ test "syntax walk keep policy uses the real kind before missing substitution" {
     assert !syntax_keep(false, 0u16, 43u8)
 }
 
-test "syntax walk interns spelling equality across kinds and fields including MISSING" {
-    let spellings = syntax_spellings()
-    let real_kind = c"identifier"
-    let real = syntax_kind_spelling(false, move real_kind)
-    let .Some(first) = syntax_intern_spelling(mut spellings, real) else {
-        assert false
-        return
-    }
-    assert first.id == 1 && first.fresh
-    let .Some(same) = syntax_intern_spelling(mut spellings, c"identifier") else {
-        assert false
-        return
-    }
-    assert same.id == first.id && !same.fresh
-    let .Some(empty) = syntax_intern_spelling(mut spellings, c"") else {
-        assert false
-        return
-    }
-    assert empty.id == 0 && !empty.fresh
-    let .Some(field) = syntax_intern_spelling(mut spellings, c"name") else {
-        assert false
-        return
-    }
-    assert field.id == 2 && field.fresh
-    let missing_kind = c"identifier"
-    let missing = syntax_kind_spelling(true, move missing_kind)
-    let .Some(missing_entry) = syntax_intern_spelling(mut spellings, missing) else {
-        assert false
-        return
-    }
-    assert missing_entry.id == 3 && missing_entry.fresh
-    let .Some(missing_again) = syntax_intern_spelling(mut spellings, c"MISSING") else {
-        assert false
-        return
-    }
-    assert missing_again.id == missing_entry.id && !missing_again.fresh
+test "syntax walk packs each spelling once across kinds and fields including MISSING" {
+    let table = syntax_table()
+    let kind = c"identifier"
+    assert syntax_name(mut table, syntax_kind_spelling(false, move kind)) == .Some(1)
+    assert syntax_name(mut table, c"identifier") == .Some(1)
+    assert syntax_name(mut table, c"") == .Some(0)
+    assert syntax_name(mut table, c"name") == .Some(2)
+    let inserted = c"identifier"
+    assert syntax_name(mut table, syntax_kind_spelling(true, move inserted)) == .Some(3)
+    assert syntax_name(mut table, c"MISSING") == .Some(3)
+    assert table.names == std.bytes.of_str("identifiernameMISSING")
+    let ends = [0u64, 10, 14, 21]
+    assert table.ends.len() == 4
+    for i in 0..4 { assert table.ends[i] == ends[i] }
 }
 
 test "syntax walk finalizes exclusive subtree ends" {

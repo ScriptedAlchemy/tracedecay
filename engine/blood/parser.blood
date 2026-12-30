@@ -1,12 +1,56 @@
 namespace engine
 
+// Tree-sitter parsers, trees and cursors. Each owner is linear, so every path
+// that creates one also releases it or hands the tree to the caller.
+
 @repr(transparent) @derive(Copy)
 priv struct Grammar { priv raw: u64 }
 @repr(transparent) @derive(Copy)
-priv struct Parser { priv raw: u64 }
+priv struct ParserHandle { priv raw: u64 }
 
-// Tree-sitter passes both records by value. The callback addresses and payload
-// borrow the extraction provider's stack for the duration of this call.
+priv linear struct Parser { handle: ParserHandle }
+priv linear struct SyntaxTree { address: u64 }
+// Tree-sitter moves the cursor in place, so it needs a stable address.
+priv linear struct TreeWalk { cursor: u64 }
+
+@repr(C) @derive(Copy, Eq)
+priv struct TSRange {
+    start_point: TSPoint
+    end_point: TSPoint
+    start_byte: u32
+    end_byte: u32
+}
+
+@repr(C) @derive(Copy)
+priv struct TSTreeCursor {
+    tree: u64
+    id: u64
+    context0: u32
+    context1: u32
+    context2: u32
+}
+
+@repr(C) @derive(Copy)
+pub struct TSParseState {
+    payload: u64
+    offset: u32
+    has_error: bool
+}
+
+// What one document may spend, shared by its parse, repair and depth cuts.
+// Tree-sitter's callbacks read and charge it while a parse runs.
+@repr(C) @derive(Copy)
+pub struct ParseFeed {
+    text: u64
+    length: u64
+    fuel: u64
+    deadline: u64
+    admit: u64
+    context: u64
+    refused: bool
+}
+
+// Tree-sitter passes both records by value.
 @repr(C) @derive(Copy)
 priv struct Input {
     payload: u64
@@ -24,80 +68,175 @@ extern service TreeSitter {
     @indirect priv fn language(entry: u64) -> Grammar;
     priv fn version(language: Grammar) -> u32 = "ts_language_abi_version";
     priv fn parseable(language: Grammar) -> bool = "ts_language_is_parseable";
-    priv fn create() -> Option<Parser> = "ts_parser_new";
-    priv fn destroy(parser: Parser) = "ts_parser_delete";
-    priv fn install(parser: Parser, language: Grammar) -> bool = "ts_parser_set_language";
-    priv fn ranges(parser: Parser, ranges: u64, count: u32) -> bool = "ts_parser_set_included_ranges";
-    priv fn parse(parser: Parser, old: u64, move input: Input, move options: Options) -> u64 = "ts_parser_parse_with_options";
+    priv fn create() -> Option<ParserHandle> = "ts_parser_new";
+    priv fn destroy(parser: ParserHandle) = "ts_parser_delete";
+    priv fn install(parser: ParserHandle, language: Grammar) -> bool = "ts_parser_set_language";
+    priv fn include(parser: ParserHandle, range: TSRange, count: u32) -> bool = "ts_parser_set_included_ranges";
+    priv fn parse(parser: ParserHandle, old: u64, move input: Input, move options: Options) -> u64 = "ts_parser_parse_with_options";
     priv fn discard(tree: u64) = "ts_tree_delete";
-    @indirect priv fn begin(callback: u64, context: u64, resume: bool) -> bool;
-    @indirect priv fn observe(callback: u64, context: u64) -> u32;
+    priv fn root(tree: u64) -> TSNode = "ts_tree_root_node";
+    priv fn walk(move node: TSNode) -> TSTreeCursor = "ts_tree_cursor_new";
+    priv fn finish(cursor: u64) = "ts_tree_cursor_delete";
+    priv fn allocate(bytes: u64) -> u64 = "malloc";
+    priv fn release(address: u64) = "free";
+}
+
+// The addresses of the callbacks below.
+extern service ParseCallbacks {
+    @c_symbol("td_text_address") priv fn address() -> std.ffi.CFn<fn(u64) -> u64>;
+    @c_symbol("td_parse_read") priv fn read() -> std.ffi.CFn<fn(std.ffi.MutPtr<ParseFeed>, u32, move TSPoint, std.ffi.MutPtr<u32>) -> u64>;
+    @c_symbol("td_parse_progress") priv fn progress() -> std.ffi.CFn<fn(std.ffi.Ptr<TSParseState>) -> bool>;
+}
+
+extern service ParseHost {
+    @indirect priv fn admit(callback: u64, context: u64) -> u32;
+    @indirect priv fn address(callback: u64, @ptr text: [u8]) -> u64;
+}
+
+priv const PARSE_CHUNK: u64 = 512
+priv const PARSE_ADMITTED: u32 = 1
+
+// The host decodes these codes in one place. `detail` is the version that
+// the parser refused.
+priv const PARSE_VERSION: u32 = 2
+priv const PARSE_UNUSABLE: u32 = 3
+priv const PARSE_NOT_INSTALLED: u32 = 4
+priv const PARSE_FAILED: u32 = 5
+priv const PARSE_TIMED_OUT: u32 = 6
+priv const PARSE_WORK_LIMIT: u32 = 7
+priv const PARSE_REPAIR_FAILED: u32 = 8
+priv const PARSE_DEPTH_FAILED: u32 = 9
+priv const PARSE_TOO_DEEP: u32 = 10
+
+@derive(Copy, Eq)
+priv struct ParseRefusal {
+    status: u32
+    detail: u64 = 0
 }
 
 @derive(Copy, Eq)
-priv enum ParseDecision { Accept, Exhausted, Resume, Timeout, Failed }
+priv enum ParseDecision { Accept, Exhausted, Refused, Failed }
 
 // A scanner may have seen synthetic EOF and returned a partial tree. Fuel
-// therefore outranks even a non-null result. Only a controlled parse can
-// resume a suspended quantum, and it must obtain fresh admission first.
-priv fn decide_parse(tree: bool, exhausted: bool, interrupted: bool, expired: bool, controlled: bool) -> ParseDecision
-ensures { d => (d == .Accept) == (tree && !exhausted && !interrupted) }
-ensures { d => d != .Resume || (controlled && expired && !tree && !exhausted && !interrupted) }
+// therefore outranks even a non-null result, and so does a refusal.
+priv fn decide_parse(tree: bool, exhausted: bool, refused: bool) -> ParseDecision
+ensures { d => (d == .Accept) == (tree && !exhausted && !refused) }
 {
     if exhausted { return .Exhausted }
-    if interrupted { return .Timeout }
-    if tree { return .Accept }
-    if !expired { return .Failed }
-    if controlled { .Resume } else { .Timeout }
+    if refused { return .Refused }
+    if tree { .Accept } else { .Failed }
 }
 
-// An empty quantum can never finish, even when resumed. A controlled parse
-// restarts its clock at each admission, so only an uncontrolled one can
-// arrive with its deadline already spent.
-priv fn admits_parse(quantum: bool, controlled: bool, expired: bool) -> bool {
-    quantum && (controlled || !expired)
+priv fn spend_fuel(mut feed: ParseFeed) -> bool {
+    feed.fuel = std.u64.saturating_sub(feed.fuel, 1)
+    feed.fuel == 0
 }
 
-@export("td_parse")
-pub fn parse_document(entry: u64, minimum: u32, maximum: u32, old: u64, ranges: u64, count: u32,
-                      context: u64, read: u64, progress: u64, begin: u64, observe: u64,
-                      quantum: bool, controlled: bool, mut result: [u64]) -> u32 {
-    if result.len() != 1 { return 0 }
+// The bytes from `offset` that one read may return.
+priv fn chunk_length(length: u64, offset: u64) -> u64 {
+    if offset >= length { 0 } else { std.num.min(length - offset, PARSE_CHUNK) }
+}
+
+@c_fn("td_text_address")
+pub fn td_text_address(text: u64) -> u64 { text }
+
+// A dry document reads as if it ended here. The finished parse is refused.
+@c_fn("td_parse_read")
+pub fn td_parse_read(payload: std.ffi.MutPtr<ParseFeed>, offset: u32, move _at: TSPoint,
+                     count: std.ffi.MutPtr<u32>) -> u64 {
     provide { std.Unsafe } {
-        provide { TreeSitter } {
-            let expired = TreeSitter.observe(observe, context) & 4 != 0
-            if !admits_parse(quantum, controlled, expired) { return 6 }
-            let language = TreeSitter.language(entry)
-            let version = TreeSitter.version(language)
-            if version < minimum || version > maximum {
-                result[0] = version.to_u64()
-                return 2
-            }
-            if !TreeSitter.parseable(language) { return 3 }
-            let .Some(parser) = TreeSitter.create() else { return 4 }
-            defer TreeSitter.destroy(parser)
-            if !TreeSitter.install(parser, language) { return 4 }
-            if count != 0 && !TreeSitter.ranges(parser, ranges, count) { return 5 }
-            let resume = false
-            loop {
-                if !TreeSitter.begin(begin, context, resume) { return 6 }
-                let input = Input { payload: context, read, encoding: 0, decode: 0 }
-                let options = Options { payload: context, progress }
-                let tree = TreeSitter.parse(parser, old, move input, move options)
-                let flags = TreeSitter.observe(observe, context)
-                let decision = decide_parse(tree != 0, flags & 1 != 0, flags & 2 != 0, flags & 4 != 0, controlled)
-                if decision == .Accept {
-                    result[0] = tree
-                    return 1
-                }
-                if tree != 0 { TreeSitter.discard(tree) }
-                match decision {
-                    .Exhausted => return 7,
-                    .Timeout => return 6,
-                    .Resume => resume = true,
-                    _ => return 5,
-                }
-            }
+        let feed = payload.read()
+        let dry = spend_fuel(mut feed)
+        payload.write(feed)
+        let length = if dry { 0u64 } else { chunk_length(feed.length, offset.to_u64()) }
+        count.write(length.to_u32())
+        if length == 0 { feed.text } else { feed.text + offset.to_u64() }
+    }
+}
+
+// Runs between parse actions. A true answer stops the parser.
+@c_fn("td_parse_progress")
+pub fn td_parse_progress(state: std.ffi.Ptr<TSParseState>) -> bool {
+    provide { std.Unsafe } {
+        provide { ParseHost } {
+            let payload = std.ffi.MutPtr.from_raw<ParseFeed>(state.read().payload)
+            let feed = payload.read()
+            feed.refused = !parse_admitted(feed)
+            let dry = spend_fuel(mut feed)
+            payload.write(feed)
+            dry || feed.refused
         }
+    }
+}
+
+priv fn parse_admitted(feed: ParseFeed) -> bool needs { ParseHost } {
+    std.perf.now_ns() < feed.deadline &&
+        (feed.admit == 0 || ParseHost.admit(feed.admit, feed.context) == PARSE_ADMITTED)
+}
+
+priv fn close_parser(move parser: Parser) needs { TreeSitter } {
+    let Parser { handle } = move parser
+    TreeSitter.destroy(handle)
+}
+
+priv fn close_tree(move tree: SyntaxTree) needs { TreeSitter } {
+    let SyntaxTree { address } = move tree
+    TreeSitter.discard(address)
+}
+
+// The caller owns the tree from here on.
+priv fn give_tree(move tree: SyntaxTree) -> u64 {
+    let SyntaxTree { address } = move tree
+    address
+}
+
+priv fn open_walk(tree: SyntaxTree) -> TreeWalk needs { std.Unsafe, TreeSitter } {
+    let cursor = TreeSitter.allocate(std.mem.size_of<TSTreeCursor>())
+    assert cursor != 0
+    std.ffi.MutPtr.from_raw<TSTreeCursor>(cursor).write(TreeSitter.walk(TreeSitter.root(tree.address)))
+    TreeWalk { cursor }
+}
+
+priv fn close_walk(move walk: TreeWalk) needs { TreeSitter } {
+    let TreeWalk { cursor } = move walk
+    TreeSitter.finish(cursor)
+    TreeSitter.release(cursor)
+}
+
+priv fn install_grammar(parser: Parser, entry: u64) needs { TreeSitter } fails { ParseRefusal } {
+    let language = TreeSitter.language(entry)
+    if TreeSitter.install(parser.handle, language) { return }
+    if !TreeSitter.parseable(language) { fail ParseRefusal { status: PARSE_UNUSABLE } }
+    fail ParseRefusal { status: PARSE_VERSION, detail: TreeSitter.version(language).to_u64() }
+}
+
+// One parse of `text`. A document's attempts share the feed, so a repair
+// cannot spend more than the first parse left.
+priv fn parse_text(payload: std.ffi.MutPtr<ParseFeed>, entry: u64, text: [u8],
+                   range: Option<TSRange>) -> SyntaxTree
+needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost } fails { ParseRefusal } {
+    let feed = payload.read()
+    if !parse_admitted(feed) { fail ParseRefusal { status: PARSE_TIMED_OUT } }
+    let .Some(handle) = TreeSitter.create() else { fail ParseRefusal { status: PARSE_NOT_INSTALLED } }
+    let parser = Parser { handle }
+    defer close_parser(move parser)
+    install_grammar(parser, entry)?
+    if range is .Some(only) && !TreeSitter.include(parser.handle, only, 1) {
+        fail ParseRefusal { status: PARSE_FAILED }
+    }
+    feed.text = ParseHost.address(ParseCallbacks.address().raw(), text)
+    feed.length = text.len()
+    payload.write(feed)
+    let input = Input { payload: payload.raw(), read: ParseCallbacks.read().raw(), encoding: 0, decode: 0 }
+    let options = Options { payload: payload.raw(), progress: ParseCallbacks.progress().raw() }
+    let tree = TreeSitter.parse(parser.handle, 0, move input, move options)
+    feed = payload.read()
+    let decision = decide_parse(tree != 0, feed.fuel == 0, feed.refused)
+    if decision == .Accept { return SyntaxTree { address: tree } }
+    if tree != 0 { TreeSitter.discard(tree) }
+    match decision {
+        .Exhausted => fail ParseRefusal { status: PARSE_WORK_LIMIT },
+        .Refused => fail ParseRefusal { status: PARSE_TIMED_OUT },
+        _ => fail ParseRefusal { status: PARSE_FAILED },
     }
 }

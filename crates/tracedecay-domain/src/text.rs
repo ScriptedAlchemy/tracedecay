@@ -21,11 +21,7 @@ pub enum NativeScanErrorV1 {
     },
 }
 
-pub(crate) fn settle_scan(
-    scan: &'static str,
-    status: u32,
-    trap: i32,
-) -> Result<(), NativeScanErrorV1> {
+fn settle_scan(scan: &'static str, status: u32, trap: i32) -> Result<(), NativeScanErrorV1> {
     if trap != 0 {
         return Err(NativeScanErrorV1::Trapped { scan, code: trap });
     }

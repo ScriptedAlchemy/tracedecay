@@ -106,15 +106,6 @@ fn test_objc_extract_protocol() {
         .collect();
     assert_eq!(protocols.len(), 1);
     assert_eq!(protocols[0].name, "Serializable");
-    assert!(
-        protocols[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("serializable"),
-        "docstring: {:?}",
-        protocols[0].docstring
-    );
 
     let methods: Vec<_> = result
         .nodes
@@ -153,15 +144,6 @@ fn test_objc_extract_class_interface() {
         .collect();
     assert_eq!(classes.len(), 1);
     assert_eq!(classes[0].name, "Base");
-    assert!(
-        classes[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Base class"),
-        "docstring: {:?}",
-        classes[0].docstring
-    );
 
     let props: Vec<_> = result
         .nodes
@@ -299,17 +281,6 @@ fn test_objc_extract_implementation() {
     assert!(methods.iter().any(|n| n.name == "description"));
     assert!(methods.iter().any(|n| n.name == "validate"));
 
-    let validate = methods.iter().find(|m| m.name == "validate").unwrap();
-    assert!(
-        validate
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Private validation"),
-        "validate docstring: {:?}",
-        validate.docstring
-    );
-
     let calls: Vec<_> = result
         .unresolved_refs
         .iter()
@@ -357,15 +328,6 @@ void logMessage(LogLevel level, NSString *message) {
         .collect();
     assert_eq!(fns.len(), 1);
     assert_eq!(fns[0].name, "logMessage");
-    assert!(
-        fns[0]
-            .docstring
-            .as_ref()
-            .unwrap()
-            .contains("Top-level C function"),
-        "docstring: {:?}",
-        fns[0].docstring
-    );
     assert!(fns[0].signature.as_ref().unwrap().contains("logMessage"));
 
     let calls: Vec<_> = result

@@ -2,19 +2,15 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use tracedecay_code_extraction::{ImportModuleKindV1, ImportNamespaceV1};
 use tracedecay_code_index::{
-    chunks::{CodeIndexImportEvidenceV1, content_digest},
-    production::{
-        CodeIndexBuildRequestV1, CodeIndexCapturedFileV1, CodeIndexPublishedGenerationV1,
-    },
+    chunks::CodeIndexImportEvidenceV1, production::CodeIndexPublishedGenerationV1,
 };
 use tracedecay_domain::{
-    CodeSnapshotFileV1, EdgeAuthorityV1, FileOccurrenceId, LanguageId, RelationEdgeKindV1,
-    SnapshotFileDispositionV1, SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1,
+    EdgeAuthorityV1, RelationEdgeKindV1, SourceSpan, SymbolOccurrenceId, UnmodeledImportShapeV1,
 };
 
 use crate::{
-    production_orchestration::{ActiveControl, applying_owner, request_with_source},
-    support::{id, unbound_calls_naming},
+    production_orchestration::{ActiveControl, applying_owner},
+    support::{request, unbound_calls_naming},
 };
 
 const FIRST_SOURCE: &str = concat!(
@@ -26,52 +22,13 @@ const SECOND_SOURCE: &str = concat!(
     "execute();\n",
 );
 
-fn import_request() -> CodeIndexBuildRequestV1 {
-    let mut request = request_with_source(
-        "file.import.a",
-        1_500_000,
-        "commit.imports.1",
-        "tree.imports.1",
-        FIRST_SOURCE,
-    );
-    let first = &mut request.snapshot.files[0];
-    first.logical_path = "src/a.ts".to_owned();
-    first.language = Some(id::<LanguageId>("typescript"));
-
-    let second_bytes = SECOND_SOURCE.as_bytes().to_vec();
-    let second_occurrence = id::<FileOccurrenceId>("file.import.b");
-    request.snapshot.files.push(CodeSnapshotFileV1 {
-        file_occurrence_id: second_occurrence.clone(),
-        logical_path: "src/b.ts".to_owned(),
-        language: Some(id::<LanguageId>("typescript")),
-        content_digest: content_digest(&second_bytes),
-        disposition: SnapshotFileDispositionV1::Present,
-    });
-    request.captured_files.push(CodeIndexCapturedFileV1 {
-        file_occurrence_id: second_occurrence,
-        source_bytes: Arc::from(second_bytes),
-    });
-    request.snapshot.content_identity = content_digest(
-        [FIRST_SOURCE.as_bytes(), SECOND_SOURCE.as_bytes()]
-            .concat()
-            .as_slice(),
-    );
-    request.changed_files.clear();
-    request.changed_files.insert("src/a.ts".to_owned());
-    request.changed_files.insert("src/b.ts".to_owned());
-    request
-        .snapshot
-        .validate()
-        .expect("two-file import snapshot is canonical");
-    request
-}
-
 fn published_import_generation() -> Arc<CodeIndexPublishedGenerationV1> {
-    let owner = applying_owner();
-    Arc::new(
-        owner
-            .build(import_request(), None, &ActiveControl)
-            .expect("parser-backed import generation publishes"),
+    published_workspace(
+        "typescript",
+        &[
+            ("file.import.a", "src/a.ts", FIRST_SOURCE),
+            ("file.import.b", "src/b.ts", SECOND_SOURCE),
+        ],
     )
 }
 
@@ -83,49 +40,13 @@ fn published_workspace(
     language: &str,
     sources: &[(&str, &str, &str)],
 ) -> Arc<CodeIndexPublishedGenerationV1> {
-    let mut request = request_with_source(
-        "file.rust-workspace.seed",
-        1_500_000,
-        "commit.rust-workspace.1",
-        "tree.rust-workspace.1",
-        "",
-    );
-    request.snapshot.files.clear();
-    request.captured_files.clear();
-    request.changed_files.clear();
-    let mut identity = Vec::new();
-    for (occurrence, path, source) in sources.iter().copied() {
-        let file_occurrence_id = id::<FileOccurrenceId>(occurrence);
-        let bytes = source.as_bytes();
-        request.snapshot.files.push(CodeSnapshotFileV1 {
-            file_occurrence_id: file_occurrence_id.clone(),
-            logical_path: path.to_owned(),
-            language: Some(id::<LanguageId>(language)),
-            content_digest: content_digest(bytes),
-            disposition: SnapshotFileDispositionV1::Present,
-        });
-        request.captured_files.push(CodeIndexCapturedFileV1 {
-            file_occurrence_id,
-            source_bytes: Arc::from(bytes),
-        });
-        request.changed_files.insert(path.to_owned());
-        identity.extend_from_slice(path.as_bytes());
-        identity.push(0);
-        identity.extend_from_slice(bytes);
-    }
-    request.snapshot.files.sort_by(|left, right| {
-        (&left.logical_path, &left.file_occurrence_id)
-            .cmp(&(&right.logical_path, &right.file_occurrence_id))
-    });
-    request.snapshot.content_identity = content_digest(&identity);
-    request
-        .snapshot
-        .validate()
-        .expect("workspace snapshot is canonical");
-
+    let rows = sources
+        .iter()
+        .map(|&(occurrence, path, source)| (occurrence, path, language, source))
+        .collect::<Vec<_>>();
     Arc::new(
         applying_owner()
-            .build(request, None, &ActiveControl)
+            .build(request(&rows), None, &ActiveControl)
             .expect("workspace generation publishes"),
     )
 }
@@ -1299,21 +1220,17 @@ fn file_import_artifacts_require_nondefault_canonical_rows() {
             .iter()
             .map(|row| (
                 row.logical_path.as_str(),
-                row.file_occurrence_id.as_str(),
                 row.module_specifier.as_str(),
                 row.imported_name.as_deref(),
                 row.local_name.as_deref(),
                 row.namespace,
                 row.module_kind,
                 row.span,
-                row.start_line,
-                row.start_column,
             ))
             .collect::<Vec<_>>(),
         vec![
             (
                 "src/a.ts",
-                "file.import.a",
                 "../models",
                 Some("Foo"),
                 Some("Foo"),
@@ -1323,12 +1240,9 @@ fn file_import_artifacts_require_nondefault_canonical_rows() {
                     start_byte: 14,
                     end_byte: 17,
                 },
-                0,
-                14,
             ),
             (
                 "src/a.ts",
-                "file.import.a",
                 "../models",
                 Some("Bar"),
                 Some("Baz"),
@@ -1338,31 +1252,14 @@ fn file_import_artifacts_require_nondefault_canonical_rows() {
                     start_byte: 19,
                     end_byte: 29,
                 },
-                0,
-                19,
             ),
         ]
     );
 }
 
 #[test]
-fn file_import_artifacts_bind_file_consistent_path_and_nonempty_span_to_indexed_extent() {
-    let generation = published_import_generation();
-    let imports = file_imports(&generation);
-    let indexed_end = generation
-        .chunks()
-        .chunks()
-        .iter()
-        .filter(|chunk| chunk.anchor.file_occurrence_id.as_str() == "file.import.a")
-        .map(|chunk| chunk.anchor.source_span.end_byte)
-        .max()
-        .expect("complete file has indexed chunks");
-
-    assert!(imports.iter().all(|row| {
-        row.file_occurrence_id.as_str() == "file.import.a"
-            && !row.span.is_empty()
-            && row.span.end_byte <= indexed_end
-    }));
+fn import_spans_cover_each_binding() {
+    let imports = file_imports(&published_import_generation());
     assert_eq!(
         imports
             .iter()

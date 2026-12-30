@@ -53,12 +53,12 @@ priv fn fit_markdown(source: [u8], mut output: [u8]) -> bool {
 test "Markdown distinguishes a rule from a final list marker at the block limit" {
     let source = Vec.filled(200, 62u8)
     let probe = Vec.new<u8>()
-    assert td_fit_grammar(1, source, mut probe) == 1
+    assert !fit_markdown(source, mut probe)
     source.push(45)
-    assert td_fit_grammar(1, source, mut probe) == 2
+    assert fit_markdown(source, mut probe)
     source.push(45)
     source.push(45)
-    assert td_fit_grammar(1, source, mut probe) == 1
+    assert !fit_markdown(source, mut probe)
 }
 
 test "Markdown keeps nesting across blanks and preserves byte positions around excess blocks" {
@@ -71,10 +71,10 @@ test "Markdown keeps nesting across blanks and preserves byte positions around e
     let end = source.len()
     source.push_str("\r\n# After")
     let probe = Vec.new<u8>()
-    assert td_fit_grammar(1, source.view_of(), mut probe) == 2
+    assert fit_markdown(source.view_of(), mut probe)
     let output = Vec.new<u8>()
     for byte in source.view_of() { output.push(byte) }
-    assert td_fit_grammar(1, source.view_of(), mut output) == 2
+    assert fit_markdown(source.view_of(), mut output)
     let input = source.view_of()
     for i in 0..input.len() {
         if i >= start && i < end { assert output[i] == ' ' }

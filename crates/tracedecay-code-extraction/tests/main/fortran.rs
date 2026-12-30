@@ -133,38 +133,6 @@ end program entry
 }
 
 #[test]
-fn test_fortran_docstrings() {
-    let result = extract_fixture();
-    let docs: Vec<(&str, &str)> = result
-        .nodes
-        .iter()
-        .filter_map(|n| Some((n.name.as_str(), n.docstring.as_deref()?)))
-        .collect();
-    assert_eq!(
-        docs,
-        [
-            (
-                "networking",
-                "Sample Fortran file exercising extractor features."
-            ),
-            ("MAX_RETRIES", "Maximum number of retries."),
-            ("DEFAULT_PORT", "Default port for connections."),
-            ("Endpoint", "Represents a network endpoint."),
-            (
-                "PooledEndpoint",
-                "Extends Endpoint with pool functionality."
-            ),
-            ("Connectable", "Interface for connectable types."),
-            ("log_message", "Logs a message with the given level."),
-            ("create_endpoint", "Creates a new endpoint."),
-            ("connect_endpoint", "Connects an endpoint."),
-            ("disconnect_endpoint", "Disconnects an endpoint."),
-            ("is_connected", "Checks if endpoint is connected."),
-        ]
-    );
-}
-
-#[test]
 fn test_fortran_qualified_names() {
     let result = extract_fixture();
     let log_msg = result

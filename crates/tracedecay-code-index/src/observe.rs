@@ -22,8 +22,3 @@ pub(crate) fn record_generation_state(state: &'static str) {
         format_args!("value={state:?}"),
     );
 }
-
-#[inline]
-pub(crate) fn record_rebuild_state(state: &'static str) {
-    telemetry::trace("code_index_rebuild_state", format_args!("value={state:?}"));
-}

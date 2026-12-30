@@ -1,48 +1,30 @@
 //! Exercise the same source, diagnostics and graph that an indexer receives.
 use tracedecay_code_extraction::LanguageRegistry;
 use tracedecay_code_extraction::incremental::{
-    ParseCompleteness, ParseDocumentIdentity, ParseLimits, ParsePartialReason, ParsePoint,
-    ParseReport, RetainedParseDocument,
+    ParsePartialReason, ParsePoint, ParsedFile, parse_and_extract,
 };
 use tracedecay_code_extraction::parsed_extraction::{
     SyntaxRecoverySiteKindV1, SyntaxRecoverySiteV1,
 };
-use tracedecay_domain::test_fixtures::id;
-use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind, RepositoryDirtyStateV1};
+use tracedecay_domain::{EdgeKind, ExtractionResult, NodeKind};
 
 const TS: (&str, &str) = ("example.ts", "typescript");
 const C: (&str, &str) = ("example.c", "c");
 const CPP: (&str, &str) = ("example.cc", "cpp");
 
-fn extract((path, language): (&str, &str), source: &str) -> (ParseReport, ExtractionResult) {
-    let identity = ParseDocumentIdentity::Repository {
-        project_id: id("project.recovery"),
-        repository_id: id("repository.recovery"),
-        worktree_id: None,
-        reference: None,
-        commit: None,
-        tree: None,
-        dirty: RepositoryDirtyStateV1::Clean,
-        logical_path: path.to_owned(),
-    };
-    let (doc, report) =
-        RetainedParseDocument::open(identity, language, source, ParseLimits::default()).unwrap();
+fn extract((path, language): (&str, &str), source: &str) -> ParsedFile {
     let registry = LanguageRegistry::new();
     let extractor = registry.extractor_for_file(path).unwrap();
-    let artifact = doc
-        .extract_canonical_artifact(extractor, &report, None)
-        .unwrap()
-        .artifact;
-    assert_eq!(doc.source(), source);
-    (report, artifact.result)
+    parse_and_extract(extractor, language, path, source, &|| true).unwrap()
 }
 
 #[track_caller]
 fn complete(file: (&str, &str), source: &str) -> ExtractionResult {
-    let (report, result) = extract(file, source);
-    assert_eq!(report.completeness, ParseCompleteness::Complete, "{source}");
+    let parsed = extract(file, source);
+    assert!(parsed.incomplete.is_empty(), "{source}");
+    let result = parsed.artifact.result;
     assert_eq!(
-        report
+        parsed
             .syntax
             .first_unaccounted(&result.nodes)
             .expect("check recovery for a complete parse"),
@@ -54,12 +36,15 @@ fn complete(file: (&str, &str), source: &str) -> ExtractionResult {
 
 #[track_caller]
 fn partial(file: (&str, &str), source: &str) -> (SyntaxRecoverySiteV1, ExtractionResult) {
-    let (report, result) = extract(file, source);
+    let parsed = extract(file, source);
     assert!(
-        matches!(report.completeness, ParseCompleteness::Partial { reasons } if reasons.contains(&ParsePartialReason::SyntaxErrors)),
+        parsed
+            .incomplete
+            .contains(&ParsePartialReason::SyntaxErrors),
         "{source}"
     );
-    let site = report
+    let result = parsed.artifact.result;
+    let site = parsed
         .syntax
         .first_unaccounted(&result.nodes)
         .expect("check recovery for a partial parse")
@@ -360,10 +345,11 @@ const FOREACH_BODY: &str = "int count(jv keys) {\n  int n = 0;\n  jv_array_forea
 
 #[test]
 fn statement_macro_inside_a_callable_does_not_hide_a_later_error() {
-    let (report, result) = extract(C, FOREACH_BODY);
+    let parsed = extract(C, FOREACH_BODY);
+    let result = parsed.artifact.result;
     declaration(&result, "count", 0);
     assert_eq!(
-        report
+        parsed
             .syntax
             .first_unaccounted(&result.nodes)
             .expect("check recovery for the statement macro"),
@@ -381,10 +367,11 @@ fn removing_a_callable_exposes_its_missing_terminator_before_a_later_error() {
         "int g(void) { return 2 }\n",
         "int broken(int a, {\n}\n",
     );
-    let (report, mut result) = extract(C, source);
+    let parsed = extract(C, source);
+    let mut result = parsed.artifact.result;
     declaration(&result, "f", 0);
     declaration(&result, "g", 1);
-    let site = report
+    let site = parsed
         .syntax
         .first_unaccounted(&result.nodes)
         .expect("check recovery with both callables")
@@ -394,7 +381,7 @@ fn removing_a_callable_exposes_its_missing_terminator_before_a_later_error() {
 
     result.nodes.retain(|node| node.name != "g");
     assert_eq!(
-        report
+        parsed
             .syntax
             .first_unaccounted(&result.nodes)
             .expect("check recovery without the second callable"),
@@ -417,18 +404,18 @@ fn mixed_insertions_keep_byte_positions_and_the_first_missing_delimiter() {
         "int h(void) { return 3 }\r\n",
         "int i(void) { return 4;\r\n",
     );
-    let (report, _) = extract(C, source);
+    let syntax = extract(C, source).syntax;
     assert_eq!(
-        report.syntax.inserted_terminators,
+        syntax.inserted_terminators,
         vec![
             (22, ParsePoint { row: 0, column: 22 }),
             (80, ParsePoint { row: 2, column: 22 }),
         ]
     );
     // Both the missing ')' and the final missing '}' count.
-    assert_eq!(report.syntax.unrecovered_sites, 2);
+    assert_eq!(syntax.unrecovered_sites, 2);
     assert_eq!(
-        report.syntax.first_unrecovered,
+        syntax.first_unrecovered,
         Some(SyntaxRecoverySiteV1 {
             kind: SyntaxRecoverySiteKindV1::Missing {
                 token: ")".to_owned(),

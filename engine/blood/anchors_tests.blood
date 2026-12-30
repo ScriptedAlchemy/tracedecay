@@ -1,100 +1,48 @@
 namespace engine
 
-priv fn empty_anchor() -> Anchor {
-    Anchor { file_slot: 0, start: 0, end: 0, site_slot: 0, after_last: 0 }
-}
-
 priv fn sample_symbol() -> SymbolInfo {
     SymbolInfo { start: 0, span: 1, named: true, declaration: true }
 }
 
-@derive(Copy)
-priv struct Piece { start: u64, end: u64 }
-
-priv fn anchor_pieces(source: [u8], pieces: [Piece], symbol: SymbolInfo) -> Option<Anchor> {
-    let anchor = empty_anchor()
-    for piece in pieces {
-        let .Some(wider) = widen_anchor(anchor, 1, piece.start, piece.end, source.len()) else { return .None }
-        anchor = wider
-    }
-    if anchor.file_slot == 0 { return .Some(anchor) }
+priv fn located(source: [u8], start: u64, end: u64, symbol: SymbolInfo) -> Option<Anchor> {
+    let .Some(anchor) = symbol_anchor(1, start, end, source.len()) else { return .None }
     let lines = Vec.new<u32>()
     line_starts(source.len(), mut lines, { at => source[at] })
     .Some(locate(lines, symbol, anchor, { at => source[at] }))
 }
 
-// The model explores every ordering of three distinct chunks. Repeating an
-// already seen chunk must preserve the same envelope and declaration site.
-@derive(Copy)
-priv struct Envelopes {}
-
-impl verify.Model<u64, u64> for Envelopes {
-    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
-    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
-        if state >= 16 { return }
-        for i in 1..4 { out.push(i) }
-    }
-    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 4 + action) }
-    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
-        if !correct_envelope(state) {
-            broken.push(verify.FailureId.invariant("anchor", .Custom("incorrect merged span or site")))
-        }
-    }
-}
-
-priv fn correct_envelope(state: u64) -> bool {
-    let pieces = Vec.new<Piece>()
-    let encoded = state
-    let coverage = 0u64
-    while encoded != 0 {
-        let part = encoded % 4 - 1
-        pieces.push(Piece { start: part * 2, end: part * 2 + 2 })
-        coverage = coverage | (1u64 << part)
-        encoded = encoded / 4
-    }
+test "a site skips blank edges while the anchor keeps the whole span" {
     let source = [32u8, 97, 98, 99, 100, 32, 13, 10, 101]
-    let .Some(row) = anchor_pieces(source, pieces, sample_symbol()) else { return false }
-    if state == 0 { return row.file_slot == 0 }
-    let first = if coverage & 1 != 0 { 0u32 } else if coverage & 2 != 0 { 2 } else { 4 }
-    let last = if coverage & 4 != 0 { 6u32 } else if coverage & 2 != 0 { 4 } else { 2 }
-    row.file_slot == 1 && row.start == first && row.end == last &&
-        row.site_slot == std.num.max(1u32, first) + 1 && row.after_last == 8
+    let .Some(row) = located(source, 0, 6, sample_symbol()) else { assert false; return }
+    assert row.file_slot == 1 && row.start == 0 && row.end == 6 && row.site_slot == 2 && row.after_last == 8
 }
 
-test "chunk order and repetition preserve symbol spans" {
-    let space = verify.spec<Envelopes, u64, u64>(Envelopes {}).explore(.{})
-    assert space.is_exhausted() && space.states_len() == 40
-}
-
-test "anchors refuse foreign files and spans and distinguish the last line from missing sites" {
+test "anchors refuse foreign spans and distinguish the last line from missing sites" {
     let source = [97u8, 98, 99]
-    let whole = [Piece { start: 0, end: 3 }]
-    let .Some(named) = anchor_pieces(source, whole, sample_symbol()) else {
+    let .Some(named) = located(source, 0, 3, sample_symbol()) else {
         assert false
         return
     }
     assert named.site_slot == 1 && named.after_last == 0
     let long = sample_symbol()
     long.named = false
-    let .Some(unnamed) = anchor_pieces(source, whole, long) else {
+    let .Some(unnamed) = located(source, 0, 3, long) else {
         assert false
         return
     }
     assert unnamed.file_slot == 1 && unnamed.end == 3 && unnamed.site_slot == 0
-    assert widen_anchor(named, 2, 0, 3, 3).is_none()
-    assert widen_anchor(empty_anchor(), 1, 0, 4, 3).is_none()
-    assert widen_anchor(empty_anchor(), 1, 2, 1, 3).is_none()
+    assert symbol_anchor(1, 0, 4, 3).is_none() && symbol_anchor(1, 2, 1, 3).is_none()
 }
 
 test "a declaration ending just after a newline retains its exclusive end line" {
     let symbol = sample_symbol()
     symbol.span = 2
     let source = [97u8, 13, 10, 98]
-    let .Some(after) = anchor_pieces(source, [Piece { start: 0, end: 3 }], symbol) else {
+    let .Some(after) = located(source, 0, 3, symbol) else {
         assert false
         return
     }
-    let .Some(before) = anchor_pieces(source, [Piece { start: 0, end: 2 }], symbol) else {
+    let .Some(before) = located(source, 0, 2, symbol) else {
         assert false
         return
     }
@@ -155,4 +103,45 @@ test "file rows stop at an interruption and refuse a short batch" {
         _ => ?,
     }
     assert short.is_empty()
+}
+
+test "each symbol row anchors its own ordinal and a missing row is refused" {
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            let text = c"fg"
+            let first = ReportText { address: text.as_ptr(), length: 1 }
+            let second = ReportText { address: text.as_ptr() + 1, length: 1 }
+            let file = SealedFile { path: first, occurrence: first, language: first, source: ReportText { address: 1, length: 9 },
+                rank: 0, matches: true, present: true, test_file: false }
+            let files = [file, file]
+            files[1].test_file = true
+            let paths = no_occurrences()
+            for name in [first, second] { assert intern_occurrence(mut paths, name).is_some() }
+            let spans = [SealedSpan { file: second, start: 1, end: 4 }, SealedSpan { file: first, start: 0, end: 9 },
+                         SealedSpan { file: second, start: 5, end: 6 }]
+            let address = IndexMemory.zeroed(3, std.mem.size_of<Anchor>())
+            assert address != 0
+            for count in [3u64, 2] {
+                let flags = [0u8; 3]
+                let heads = [0u32; 2]
+                let next = [0u32; 3]
+                let placed = try place_symbols(files, paths, address, mut flags, mut heads, mut next, { mut rows =>
+                    for i in 0..count { rows[i] = spans[i] }
+                    count
+                }, { => 1 })
+                assert placed.is_ok() == (count == 3)
+                if count != 3 { continue }
+                let anchors = std.ffi.Ptr.from_raw<Anchor>(address)
+                assert anchors.read_at(0).file_slot == 2 && anchors.read_at(0).end == 4
+                assert anchors.read_at(1).file_slot == 1 && anchors.read_at(1).end == 9
+                assert flags[0] == 2 && flags[1] == 0 && flags[2] == 2
+                assert heads[1] == 3 && next[2] == 1 && next[0] == 0 && heads[0] == 2
+            }
+            IndexMemory.release(address)
+        }
+    }
+}
+
+priv fn empty_anchor() -> Anchor {
+    Anchor { file_slot: 0, start: 0, end: 0, site_slot: 0, after_last: 0 }
 }

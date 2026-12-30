@@ -317,3 +317,65 @@ test('a single row combines repeated declarations, uses and star exports', async
   assert.deepEqual([...star.files], [0]);
   assert.deepEqual([...star.evidence], [0]);
 });
+
+test('word arguments fail synchronously before a ticket is registered', async () => {
+  const index = new WordIndex();
+  assert.throws(() => index.cancel(), {
+    code: 'NumberExpected', message: 'Failed to convert napi value Undefined into rust type `u32`',
+  });
+  assert.throws(() => index.refresh('test', {}, 1), {
+    code: 'ArrayExpected', message: 'Failed to get Array length',
+  });
+  assert.throws(() => index.refresh('test', [], 1, [{}]), {
+    code: 'InvalidArg', message: 'Missing field `path`',
+  });
+  assert.throws(() => index.refresh('test', [], 1, [{path: 'a', text: 1}]), {
+    code: 'StringExpected', message: 'Failed to convert JavaScript value `Number 1 ` into rust type `String` on Buffer.text',
+  });
+  const view = await index.refresh('test', [], 1);
+  for (const method of ['rank', 'holdingParts', 'holders']) {
+    assert.throws(() => view[method]([1]), {
+      code: 'StringExpected', message: 'Failed to convert JavaScript value `Number 1 ` into rust type `String`',
+    });
+  }
+});
+
+test('hosted refresh withholds disk content and prefers the last editor buffer', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'td-hosted-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  writeFileSync(join(root, 'disk.ts'), 'const leaked = 1;');
+  const view = await new WordIndex().refresh(root, ['disk.ts', 'edit.ts', 'missing.ts', 'wide.ts'], 1,
+    [{path: 'edit.ts', text: 'obsolete'}, {path: 'edit.ts', text: 'visible'}], null, null, [
+      {path: 'missing.ts', size: 0, missing: true},
+      {path: 'wide.ts', size: 10, missing: false, bytes: Uint8Array.of(254, 255, 0, 87, 0, 105, 0, 100, 0, 101)},
+    ]);
+  assert.deepEqual([...view.leftOut()], [0]);
+  assert.deepEqual(view.holders(['leaked', 'obsolete', 'visible', 'Wide']).map(row => [...row.files]), [[], [], [1], [3]]);
+  const sizes = view.sizes();
+  sizes.fill(42);
+  assert.deepEqual([...view.sizes()], [0, 7, 0, 10]);
+});
+
+test('word views are created only by refresh and hosted bytes must be Uint8Array', async () => {
+  const { WordView } = require(resolve(addon));
+  assert.throws(() => new WordView(), { message: 'Class contains no `constructor`, can not new it!' });
+  const index = new WordIndex();
+  assert.throws(() => index.refresh('test', ['a'], 1, null, null, null,
+    [{path: 'a', bytes: new Uint32Array(), size: 0, missing: false}]), {
+    code: 'InvalidArg', message: 'Expected Uint8Array, got Uint32Array on CheckoutSource.bytes',
+  });
+  const view = await index.refresh('test', [], 1);
+  assert.ok(view instanceof WordView);
+  assert.throws(() => Object.getOwnPropertyDescriptor(WordView.prototype, 'bytes').get.call(index));
+});
+
+test('an empty vocabulary remains queryable after the index has been filled and cleared', async () => {
+  const index = new WordIndex();
+  const empty = await index.refresh('empty', [], 1);
+  const full = await index.refresh('empty', ['a.ts'], 2, [{path: 'a.ts', text: 'const visible = 1;'}]);
+  index.clear();
+  assert.deepEqual([...empty.rank(['visible']).files], []);
+  assert.deepEqual([...empty.holdingParts(['visible'])], []);
+  assert.deepEqual([...empty.holders(['visible'])[0].files], []);
+  assert.deepEqual([...full.holders(['visible'])[0].files], [0]);
+});

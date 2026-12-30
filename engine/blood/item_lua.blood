@@ -94,11 +94,9 @@ needs { SyntaxWalkTree, ItemOutput } {
         },
         _ => return true,
     }
-    let doc = item_doc_lines(source, node, "comment", "", "-", false)
     let signature = item_first_line(source, node)
-    if doc.is_some() { flags |= IT_DOC }
     if !signature.is_empty() { flags |= IT_SIGNATURE }
-    item_measured_as(s, source, node, kind, flags, name, signature, doc ?? "", node, 17, suffix) &&
+    item_qualified(s, node, kind, flags, name, signature, "", suffix) &&
         lua_calls(s, source, node, cpp_field(node, "body"))
 }
 
@@ -135,10 +133,8 @@ needs { SyntaxWalkTree, ItemOutput } {
             item_emit(s, node, IT_USE, flags, name, item_trim(cpp_text(source, node)), "")
         },
         "number" | "string" | "true" | "false" | "nil" => {
-            let doc = item_doc_lines(source, node, "comment", "", "-", false)
-            if doc.is_some() { flags |= IT_DOC }
             item_emit(s, node, IT_CONST, flags, cpp_text(source, ident),
-                      item_trim(cpp_text(source, node)), doc ?? "")
+                      item_trim(cpp_text(source, node)), "")
         },
         _ => true,
     }

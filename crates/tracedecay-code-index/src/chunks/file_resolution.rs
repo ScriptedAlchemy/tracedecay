@@ -12,9 +12,8 @@ use tracedecay_domain::{
 use super::{
     ChunkingFailureV1, CodeIndexCallableArityV1, CodeIndexEdgeAbstentionReasonV1,
     CodeIndexEdgeAbstentionV1, CodeIndexGoMethodSetRowV1, CodeIndexTypeScriptTypeRowV1,
-    CodeIndexUnresolvedReferenceV1, ExtractionCancellation, SymbolRow,
-    TYPESCRIPT_COMPUTED_RECEIVER, canonical_edge_key, canonical_relation_kind, edge_abstention,
-    is_module_constant, is_typescript_family,
+    CodeIndexUnresolvedReferenceV1, SymbolRow, TYPESCRIPT_COMPUTED_RECEIVER, canonical_edge_key,
+    canonical_relation_kind, edge_abstention, is_module_constant, is_typescript_family,
 };
 
 #[repr(C)]
@@ -113,7 +112,6 @@ unsafe extern "C" {
 
 #[derive(Default)]
 pub(super) struct FileInputs<'a> {
-    pub(super) cancellation: Option<&'a dyn ExtractionCancellation>,
     pub(super) edges: &'a [Edge],
     pub(super) callable_arities: &'a [ExtractedCallableArityV1],
     pub(super) go_method_sets: &'a [ExtractedGoMethodSetRowV1],
@@ -520,12 +518,6 @@ pub(super) fn resolve_file_references(
             "Blood file resolution failed (status {status}, trap {trap})"
         )));
     };
-    if inputs
-        .cancellation
-        .is_some_and(ExtractionCancellation::is_cancelled)
-    {
-        return Err(ChunkingFailureV1::Cancelled);
-    }
     inputs
         .materialize(symbols, &results, relations)
         .ok_or_else(|| {

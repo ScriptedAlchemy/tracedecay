@@ -1,18 +1,8 @@
 namespace engine
 
-// Blood owns the scope stack, declaration ordinals and relation endpoints of
-// one document. The host constructs the typed rows and mints canonical IDs.
-
 priv const IT_CONTAINS: u32 = 115
 priv const IT_ANNOTATES: u32 = 116
 priv const IT_FILE_ROOT: u32 = 117
-
-priv const RECORD_NODE: u32 = 1
-priv const RECORD_EDGE: u32 = 2
-priv const RECORD_REFERENCE: u32 = 3
-priv const RECORD_ERROR: u32 = 4
-priv const RECORD_EVIDENCE: u32 = 5
-priv const RECORD_DISCARD: u32 = 6
 
 // An absent ordinal, or the ID column of a construct that begins its line.
 priv const ITEM_ABSENT: u32 = 4294967295
@@ -46,13 +36,11 @@ priv const FAULT_ATTRIBUTE_TARGET: u32 = 25
 priv const FAULT_FILE_SCOPE: u32 = 26
 priv const FAULT_REFERENCE_FLAGS: u32 = 27
 priv const FAULT_REFERENCE_OWNER: u32 = 28
-priv const FAULT_COMMENT: u32 = 29
 priv const FAULT_REFERENCE_LINE: u32 = 30
 priv const FAULT_LINE_OVERFLOW: u32 = 31
 priv const FAULT_GLOB: u32 = 32
 priv const FAULT_KIND: u32 = 33
 priv const FAULT_DECLARATION_FLAGS: u32 = 34
-priv const FAULT_COMMENT_WRAPPER: u32 = 35
 priv const FAULT_VISIBILITY: u32 = 36
 priv const FAULT_PARAMETER_OWNER: u32 = 37
 priv const FAULT_FILE_PARENT: u32 = 38
@@ -60,13 +48,7 @@ priv const FAULT_UNCLOSED_SCOPE: u32 = 39
 priv const FAULT_DECLARATION_INDEX: u32 = 40
 priv const FAULT_MACRO_BODY: u32 = 41
 priv const FAULT_TEXT: u32 = 42
-
-// One row per emitted node, in emission order. Row zero is the file.
-priv struct ItemDecl {
-    kind: u32
-    line: u32
-    name: str
-}
+priv const FAULT_CALLEE: u32 = 43
 
 // `outer` is how much of the graph's prefix belongs to the scopes around this
 // one. The rest, after the separator, is this scope's name.
@@ -82,11 +64,13 @@ priv struct ItemModule {
 }
 
 priv struct ItemGraph {
+    facts: FileFacts
+    properties: u64
     dialect: u32
     // The document's tree, then the macro bodies parsed and not yet discarded.
     tree: u64
     embedded: Set<u64>
-    decls: Vec<ItemDecl>
+    path: str
     // The file scope is never closed.
     scopes: Vec<ItemScope>
     // The open scopes' names, joined. A path per scope would make deeply
@@ -100,8 +84,6 @@ priv struct ItemGraph {
 
 @derive(Copy)
 priv struct ItemEvent {
-    callback: u64
-    context: u64
     kind: u32
     flags: u32
     detail: u32
@@ -125,7 +107,6 @@ priv struct ItemNode {
     visibility: u32
     async_fn: bool
     signed: bool
-    documented: bool
     parent: u32
 }
 
@@ -143,19 +124,19 @@ extern service ItemHost {
     @indirect priv fn parse(callback: u64, context: u64, sites: [TSNode], mut result: [TSNode]) -> u32;
     @indirect priv fn properties(callback: u64, codepoint: u32) -> u32;
     @indirect priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
-    @indirect priv fn record(callback: u64, context: u64, record: u32, kind: u32, row: [u32], sites: [TSNode],
-                             name: [u8], qualified: [u8], signature: [u8], doc: [u8]) -> u32;
+    @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
+                              edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
+                              arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
+                              errors: [FactText]) -> u32;
     priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
 }
 
 priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
-    let decls = Vec.new<ItemDecl>()
-    decls.push(ItemDecl { kind: IT_FILE_ROOT, line: 0, name: path.clone() })
     let scopes = Vec.new<ItemScope>()
     scopes.push(ItemScope { owner: 0, outer: 0 })
     let prefix = Vec.new<u8>()
     item_append(mut prefix, path)
-    ItemGraph { dialect, tree, embedded: Set.new<u64>(), decls, scopes, prefix, latest: 0, module: .None, fault: 0 }
+    ItemGraph { facts: file_facts(), properties: 0, dialect, tree, embedded: Set.new<u64>(), path: path.clone(), scopes, prefix, latest: 0, module: .None, fault: 0 }
 }
 
 // Tree-sitter dereferences both pointers of a node, so its tree must be alive.
@@ -165,13 +146,13 @@ priv fn item_owns(g: ItemGraph, node: TSNode) -> bool {
 
 // The first fault is final. A TypeScript declaration returns its ordinal so a
 // deferred reference can name its owner.
-priv fn item_accept(mut g: ItemGraph, e: ItemEvent, source: [u8], text: [u8], signature: str, doc: str,
-                    suffix: str, metrics: [u32]) -> u32 needs { ItemHost, SyntaxWalkTree } {
+priv fn item_accept(mut g: ItemGraph, e: ItemEvent, source: [u8], text: [u8], signature: str, extra: str,
+                    suffix: str, tokens: [u32]) -> u32 needs { ItemHost, SyntaxWalkTree } {
     if g.fault != 0 { return 0 }
     let name = std.text.from_utf8_slice(text) catch {
         std.Malformed { .. } => { g.fault = FAULT_TEXT; return 0 },
     }
-    g.fault = item_event(mut g, e, source, name, signature, doc, suffix, metrics)
+    g.fault = item_event(mut g, e, source, name, signature, extra, suffix, tokens)
     if g.fault != 0 { return 0 }
     if (g.dialect == 47 || g.dialect == 48) && item_declares(e.kind) {
         if g.latest == 0 { g.fault = FAULT_DECLARATION_INDEX }
@@ -274,7 +255,7 @@ priv fn item_node(source: [u8], node: TSNode, kind: u32) -> ItemNode needs { Syn
     ItemNode {
         kind, id_line: start.row, id_column: item_id_column(source, node), by_signature: false,
         line: start.row, attrs: start.row, end: end.row, column: start.column, end_column: end.column,
-        visibility: 0, async_fn: false, signed: false, documented: false, parent: ITEM_ABSENT,
+        visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
 }
 
@@ -282,7 +263,7 @@ priv fn item_flag(value: bool) -> u32 { if value { 1 } else { 0 } }
 
 // Tree-sitter already counted newlines through the end of the root. Only
 // scan uncovered trivia, and exclude a final line terminator like str::lines.
-priv fn item_file(callback: u64, context: u64, root: TSNode, source: [u8], path: str) -> bool
+priv fn item_file(mut g: ItemGraph, root: TSNode, source: [u8], path: str) -> bool
 needs { SyntaxWalkTree, ItemHost } {
     if root.id == 0 || root.tree == 0 { return false }
     let covered = cpp_end(root)
@@ -296,71 +277,20 @@ needs { SyntaxWalkTree, ItemHost } {
     let file = ItemNode {
         kind: IT_FILE_ROOT, id_line: 0, id_column: ITEM_ABSENT, by_signature: false,
         line: 0, attrs: 0, end: last.to_u32(), column: 0, end_column: 0,
-        visibility: 0, async_fn: false, signed: false, documented: false, parent: ITEM_ABSENT,
+        visibility: 0, async_fn: false, signed: false, parent: ITEM_ABSENT,
     }
-    item_record_node(callback, context, file, path, path, "", "", [])
+    item_record_node(mut g.facts, path, file, path, path, "")
+    true
 }
 
-priv fn item_record_node(callback: u64, context: u64, node: ItemNode, name: str, qualified: [u8],
-                         signature: str, doc: str, metrics: [u32]) -> bool needs { ItemHost } {
-    let row = [0u32; 21]
-    row[0] = node.id_line
-    row[1] = node.id_column
-    row[2] = item_flag(node.by_signature)
-    row[3] = node.line
-    row[4] = node.attrs
-    row[5] = node.end
-    row[6] = node.column
-    row[7] = node.end_column
-    row[8] = node.visibility
-    row[9] = item_flag(node.async_fn)
-    row[10] = item_flag(node.signed)
-    row[11] = item_flag(node.documented)
-    row[12] = node.parent
-    row[13 + ANALYSIS_SLOT] = COMPLEXITY_COMPLETE
-    for i in 0..metrics.len() { row[13 + i] = metrics[i] }
-    ItemHost.record(callback, context, RECORD_NODE, node.kind, row, [], name, qualified, signature, doc) == 1
-}
-
-// Returns the new ordinal, or none when the host refuses the row.
-priv fn item_add(mut g: ItemGraph, e: ItemEvent, node: ItemNode, name: str, qualified: Vec<u8>,
-                 signature: str, doc: str, metrics: [u32]) -> Option<u32> needs { ItemHost } {
-    if g.decls.len() >= ITEM_ABSENT.to_u64() { return .None }
-    let ordinal = g.decls.len().to_u32()
-    if !item_record_node(e.callback, e.context, node, name, qualified, signature, doc, metrics) { return .None }
+priv fn item_add(mut g: ItemGraph, node: ItemNode, name: str, qualified: Vec<u8>, signature: str) -> Option<u32> {
+    if g.facts.declarations.len() >= ITEM_ABSENT.to_u64() { return .None }
+    let ordinal = g.facts.declarations.len().to_u32()
+    item_record_node(mut g.facts, g.path, node, name, qualified, signature)
     if node.kind == IT_MODULE {
         g.module = .Some(ItemModule { owner: ordinal, column: node.column, path: qualified.clone() })
     }
-    g.decls.push(ItemDecl { kind: node.kind, line: node.line, name: name.clone() })
     .Some(ordinal)
-}
-
-priv fn item_edge(e: ItemEvent, kind: u32, from: u32, line: u32, to: ItemEndpoint, name: str) -> u32
-needs { ItemHost } {
-    let row = [from, line, to.ordinal, to.kind, to.line, to.column]
-    if ItemHost.record(e.callback, e.context, RECORD_EDGE, kind, row, [], name, "", "", "") == 1 { 0 }
-    else { FAULT_HOST }
-}
-
-// Typed evidence keeps the fields its visitor chose. Import rows also carry
-// their node, whose span the host validates.
-priv fn item_evidence(e: ItemEvent, owner: u32, sites: [TSNode], tokens: [u32],
-                      name: str, signature: str, doc: str, suffix: str) -> u32
-needs { ItemHost, SyntaxWalkTree } {
-    let row = Vec.with_capacity<u32>(5 + tokens.len())
-    row.push(e.flags)
-    row.push(e.detail)
-    row.push(owner)
-    row.push(cpp_start(e.site).to_u32())
-    row.push(cpp_end(e.site).to_u32())
-    for token in tokens { row.push(token) }
-    if ItemHost.record(e.callback, e.context, RECORD_EVIDENCE, e.kind, row, sites,
-                       name, signature, doc, suffix) == 1 { 0 } else { FAULT_HOST }
-}
-
-priv fn item_error(e: ItemEvent, message: str) -> u32 needs { ItemHost } {
-    if ItemHost.record(e.callback, e.context, RECORD_ERROR, e.kind, [], [], message, "", "", "") == 1 { 0 }
-    else { FAULT_HOST }
 }
 
 // A recovered brace can open a module after its parent has closed. The
@@ -368,8 +298,8 @@ priv fn item_error(e: ItemEvent, message: str) -> u32 needs { ItemHost } {
 priv fn item_open_module(mut g: ItemGraph, e: ItemEvent, name: str) -> u32 needs { SyntaxWalkTree } {
     let start = item_start(e.site)
     let .Some(module) = g.module else { return FAULT_MODULE }
-    let decl = g.decls[module.owner.to_u64()]
-    if decl.name != name || decl.line != start.row || module.column != start.column { return FAULT_MODULE }
+    let decl = g.facts.declarations[module.owner.to_u64()]
+    if std.bytes.cmp(fact_bytes(g.facts.text, decl.name), name) != .Equal || decl.line != start.row || module.column != start.column { return FAULT_MODULE }
     let owner = module.owner
     let path = module.path.clone()
     let outer = g.prefix.len()
@@ -449,8 +379,14 @@ test "only declaration events yield an owner ordinal" {
         assert item_declares(kind)
     }
     for kind in [0u32, IT_INCLUDE, IT_CALL, IT_EXTENDS, IT_CLOSE, IT_USES, IT_IMPLEMENTS, IT_ANNOTATION, IT_OPEN,
-                 IT_RECEIVES, IT_ATTRIBUTE, IT_COUNTED_CALL, IT_IMPORT_NAMESPACE, IT_OPEN_MODULE, IT_MESSAGE_FACT,
+                 IT_RECEIVES, IT_ATTRIBUTE, IT_COUNTED_CALL, IT_IMPORT_NAMESPACE, IT_OPEN_MODULE,
                  IT_GO_MANIFEST, IT_GO_FIELD, IT_RS_ANNOTATION, IT_RS_INCOMPLETE, IT_TS_INSTANCE, IT_CONTAINS] {
         assert !item_declares(kind)
     }
+}
+
+priv fn complexity_child_kind(node: TSNode) -> str needs { SyntaxWalkTree } {
+    let current = node
+    let .Some(kind) = SyntaxWalkTree.node_type(move current) else { return "" }
+    kind.to_str() ?? ""
 }

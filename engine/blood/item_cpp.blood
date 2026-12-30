@@ -74,8 +74,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     let name = if tag.id != 0 { cpp_text(source, tag) }
                else if alias is .Some(fallback) { fallback.clone() }
                else { return true }
-    let flags = IT_SIGNATURE | IT_COMMENT
-    if alias.is_some() { flags |= IT_PARENT_COMMENT }
+    let flags = IT_SIGNATURE
     if !item_emit(s, spec, kind, flags, name, cpp_before(source, spec, body), "") { return false }
     if kind == IT_UNION { return true }
     if !cpp_annotations(s, source, spec) { return false }
@@ -95,7 +94,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     if spec.id == 0 { spec = item_find_child(s, node, ["enum_specifier"]) }
     let name = c_typedef_name(s, source, node, spec.id != 0)
     let signature = shader_signature(source, node, .Declaration)
-    if !item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE | IT_COMMENT, name, signature, "") { return false }
+    if !item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, name, signature, "") { return false }
     spec.id == 0 || cpp_aggregate(s, source, spec, .Some(name), mut walk)
 }
 
@@ -116,7 +115,7 @@ needs { SyntaxWalkTree, ItemOutput } {
     if body.id == 0 { body = item_find_child(s, function, ["compound_statement"]) }
     if body.id == 0 { body = item_find_child(s, record, ["field_declaration_list"]) }
     let signature = if body.id == 0 { cpp_signature(s, source, node) } else { cpp_before(source, node, body) }
-    if !item_emit(s, node, IT_TEMPLATE, IT_SIGNATURE | IT_COMMENT, name, signature, "") { return false }
+    if !item_emit(s, node, IT_TEMPLATE, IT_SIGNATURE, name, signature, "") { return false }
     if body.id == 0 { return true }
     if record.id != 0 { return cpp_members(s, node, body, move name, record, mut walk) }
     item_call_sites(s, source, body, "call_expression", 0)
@@ -173,7 +172,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         "namespace_definition" => {
             let name = item_name(source, cpp_field(node, "name"))
             let body = item_find_child(s, node, ["declaration_list"])
-            let flags = IT_SCOPE | IT_COMMENT
+            let flags = IT_SCOPE
             let signature = ""
             if body.id != 0 {
                 flags |= IT_SIGNATURE

@@ -1,37 +1,29 @@
 namespace engine
 
 priv fn empty_symbol() -> PlannedSymbol {
-    PlannedSymbol { original: 0, parent: std.u64.MAX, occurrence: 0, start: 0, end: 0,
-                    first: 0, limit: 0, skip_tests: false }
+    PlannedSymbol { original: 0, parent: std.u64.MAX, occurrence: 0, start: 0, end: 0 }
 }
 
+// Each input adds a one-letter qualified name and the kind `class`.
 priv fn sample_symbol_input(base: u64, start: u32, end: u32) -> SymbolInput {
-    SymbolInput { node: base + 1, qualified: base + 2, kind: base + 7, docs: ReportText { address: 0, length: 0 },
-                  attributes: 0, line: 0, column: start, last: 0, last_column: end }
+    SymbolInput { qualified: base + 1, kind: base + 6, attributes: 0, line: 0, column: start, last: 0, last_column: end }
 }
 
-test "equal spans use lexical order and share the first parent and derive set" {
-    let inputs = [sample_symbol_input(0, 10, 20), sample_symbol_input(7, 10, 20), sample_symbol_input(14, 10, 20)]
-    let derives = [DeriveInput { node: 22, name: 23 }, DeriveInput { node: 24, name: 25 },
-                   DeriveInput { node: 26, name: 27 }]
+test "equal spans use lexical order and share the first parent" {
+    let inputs = [sample_symbol_input(0, 10, 20), sample_symbol_input(6, 10, 20), sample_symbol_input(12, 10, 20)]
     let plan = Vec.filled(3, empty_symbol())
-    let order = [0u64; 3]
-    let text = std.bytes.of_str("xbclassyaclassyaclassyZyAyA")
-    assert td_plan_symbols(20, [0], text, inputs, derives, mut order, mut plan) == 3
+    assert plan_symbols(20, [0], std.bytes.of_str("bclassaclassaclass"), inputs, mut plan) == 3
     assert plan[0].original == 1 && plan[0].parent == std.u64.MAX && plan[0].occurrence == 0
     assert plan[1].original == 2 && plan[1].parent == 0 && plan[1].occurrence == 1
     assert plan[2].original == 0 && plan[2].parent == 0 && plan[2].occurrence == 0
-    assert plan[0].first == 0 && plan[0].limit == 2 && plan[1].limit == 2 && plan[2].limit == 0
-    assert order[0] != 0 && order[1] == 0
 }
 
 test "crossing spans, nested duplicates and separate occurrences" {
-    let inputs = [sample_symbol_input(0, 10, 25), sample_symbol_input(7, 5, 15), sample_symbol_input(14, 5, 30),
-                  sample_symbol_input(21, 15, 35), sample_symbol_input(28, 20, 25), sample_symbol_input(35, 22, 24)]
+    let inputs = [sample_symbol_input(0, 10, 25), sample_symbol_input(6, 5, 15), sample_symbol_input(12, 5, 30),
+                  sample_symbol_input(18, 15, 35), sample_symbol_input(24, 20, 25), sample_symbol_input(30, 22, 24)]
     let plan = Vec.filled(6, empty_symbol())
-    let order = Vec.new<u64>()
-    let text = std.bytes.of_str("xcclassxaclassxcclassxaclassxaclassxbclass")
-    assert td_plan_symbols(35, [0], text, inputs, [], mut order, mut plan) == 6
+    let text = std.bytes.of_str("cclassaclasscclassaclassaclassbclass")
+    assert plan_symbols(35, [0], text, inputs, mut plan) == 6
     assert plan[0].original == 2 && plan[0].parent == std.u64.MAX && plan[0].occurrence == 0
     assert plan[1].original == 1 && plan[1].parent == 0 && plan[1].occurrence == 0
     assert plan[2].original == 0 && plan[2].parent == 0 && plan[2].occurrence == 1
@@ -43,19 +35,13 @@ test "crossing spans, nested duplicates and separate occurrences" {
 test "symbol spans honor attributes, exclude structure, clamp, and reject invalid buffers" {
     let input = sample_symbol_input(0, 2, 32)
     input.line = 1
-    provide { std.Unsafe } {
-        let doc = c"skip-test-coverage"
-        input.docs = ReportText { address: doc.as_ptr(), length: 18 }
-    }
-    let skip = sample_symbol_input(7, 0, 1)
-    skip.kind = 12
-    let inputs = [input, skip]
-    let order = Vec.new<u64>()
+    let skip = sample_symbol_input(6, 0, 1)
+    skip.kind = 10
     let plan = Vec.filled(2, empty_symbol())
-    let text = std.bytes.of_str("xaclassybuse")
-    assert td_plan_symbols(10, [0, 5], text, inputs, [], mut order, mut plan) == 1
-    assert plan[0].start == 0 && plan[0].end == 10 && plan[0].skip_tests
-    assert td_plan_symbols(10, [0, 5], text, [input], [], mut order, mut plan) == std.u64.MAX
-    assert td_plan_symbols(10, [0, 5], text, [input, skip, skip], [], mut order, mut plan) == std.u64.MAX
-    assert td_plan_symbols(10, [0, 5], text[0..11], inputs, [], mut order, mut plan) == std.u64.MAX
+    let text = std.bytes.of_str("aclassbuse")
+    assert plan_symbols(10, [0, 5], text, [input, skip], mut plan) == 1
+    assert plan[0].start == 0 && plan[0].end == 10
+    assert plan_symbols(10, [0, 5], text, [input], mut plan) == std.u64.MAX
+    assert plan_symbols(10, [0, 5], text, [input, skip, skip], mut plan) == std.u64.MAX
+    assert plan_symbols(10, [0, 5], text[0..9], [input, skip], mut plan) == std.u64.MAX
 }

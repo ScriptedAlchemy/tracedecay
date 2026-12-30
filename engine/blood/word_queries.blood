@@ -116,10 +116,10 @@ needs { std.Unsafe, NodeApi } {
 // the vocabulary lock before reading pinned rows or entering JavaScript.
 @export("td_word_query")
 pub fn word_query(api: NodeValues, env: u64, pins: [u64], handle: u64, count: u64,
-                  mode: u32, phrase: [u8], ends: [u64], lower: u64, mut out: u64) -> i32 {
+                  mode: u32, phrase: [u8], ends: [u64], mut out: u64) -> i32 {
     if env == 0 || count > ID_LIMIT || mode > 2 { return -1 }
     provide { std.Unsafe } {
-        provide { NodeApi, WordCase } {
+        provide { NodeApi } {
             if mode == 2 {
                 let ids = Vec.filled(ends.len(), 0u32)
                 if word_ids(handle, count, phrase, ends, mut ids) != 1 { return -1 }
@@ -127,7 +127,7 @@ pub fn word_query(api: NodeValues, env: u64, pins: [u64], handle: u64, count: u6
             }
             let filter = mode == 1
             let marks = Vec.filled(count, WordMark { score: 0, parts: 0 })
-            if mark_vocabulary(handle, phrase, ends, filter, lower, mut marks) != 1 { return -1 }
+            if mark_vocabulary(handle, phrase, ends, filter, mut marks) != 1 { return -1 }
             rank_files(api, env, pins, marks, ends.len(), filter, mut out)
         }
     }

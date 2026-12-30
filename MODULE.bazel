@@ -107,25 +107,6 @@ crate.from_cargo(
     manifests = ["//:Cargo.toml"],
 )
 
-# arborium grammar build scripts read `env!("CARGO_MANIFEST_DIR")`, which bakes
-# the compiling output base's absolute path into the build-script binary. The
-# action key does not include that path, so the disk cache served one output
-# base's binary to another and cc looked for parser.c under a dead output base.
-# The patch reads the directory when the script runs instead.
-crate.annotation(
-    crate = "arborium-kotlin",
-    patch_args = ["-p1"],
-    patches = ["//scripts:bazel/patches/arborium-grammar-runtime-manifest-dir.patch"],
-    version = "2.18.2",
-)
-
-crate.annotation(
-    crate = "arborium-lean",
-    patch_args = ["-p1"],
-    patches = ["//scripts:bazel/patches/arborium-grammar-runtime-manifest-dir.patch"],
-    version = "2.18.2",
-)
-
 use_repo(crate, "c")
 
 node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
@@ -196,4 +177,10 @@ http_archive(
     strip_prefix = "package",
     build_file_content = """load("@rules_cc//cc:cc_library.bzl", "cc_library")
 cc_library(name = "headers", hdrs = glob(["include/*.h"]), includes = ["include"], visibility = ["//visibility:public"])""",
+)
+
+grammar_sources = use_repo_rule("//engine/grammars:sources.bzl", "grammar_sources")
+grammar_sources(
+    name = "grammar_sources",
+    wgsl = "//crates/tracedecay-code-extraction:vendor/tree-sitter-wgsl/LICENSE",
 )

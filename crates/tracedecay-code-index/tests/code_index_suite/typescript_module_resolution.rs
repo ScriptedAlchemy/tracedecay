@@ -603,6 +603,44 @@ fn undeclared_dist_stays_unresolved() {
     );
 }
 
+/// Comments inside `compilerOptions` are part of the pair the resolver decodes.
+/// A `//` inside a string is not a comment.
+#[test]
+fn comments_inside_compiler_options_keep_path_aliases() {
+    let root = tempfile::tempdir().expect("commented tsconfig fixture");
+    std::fs::create_dir_all(root.path().join("src/lib")).expect("source directories");
+    for (path, source) in [
+        (
+            "tsconfig.json",
+            r#"{
+  "compilerOptions": {
+    // The alias below /* is not closed here
+    "baseUrl": ".",
+    /* "paths": { "@lib/*": ["./missing/*"] }, */
+    "sourceRoot": "https://example.test/src",
+    "paths": {
+      "@lib/*": ["./src/lib/*"] // trailing
+    }
+  }
+}
+"#,
+        ),
+        ("src/lib/tool.ts", "export function tool() {}\n"),
+        (
+            "src/main.ts",
+            "import { tool } from '@lib/tool';\nexport function run() { tool(); }\n",
+        ),
+    ] {
+        std::fs::write(root.path().join(path), source).expect("fixture source");
+    }
+    let generation = publish_fixture_tree(root.path(), "commented-compiler-options");
+    let tool = symbol(&generation, "src/lib/tool.ts::tool");
+    assert_eq!(
+        resolved_callers(&generation, &tool),
+        BTreeMap::from([("src/main.ts::run".to_owned(), 1)])
+    );
+}
+
 /// An explicit tsconfig `rootDir`/`outDir` pair is a compiler mapping:
 /// `import from "./dist/foo"` binds `src/foo.ts`.
 #[test]

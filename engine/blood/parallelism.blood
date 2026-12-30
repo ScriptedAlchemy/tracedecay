@@ -17,8 +17,7 @@ pub fn indexing_worker_target(total_cores: u64) -> u64 {
     if total_cores <= 8 { std.num.max(total_cores, 1) } else { total_cores / 2 }
 }
 
-@export("td_memory_safe_worker_count")
-pub fn memory_safe_worker_count(available_bytes: u64) -> u64 {
+priv fn memory_safe_worker_count(available_bytes: u64) -> u64 {
     let headroom = std.num.max(WORKER_HEADROOM_FLOOR, available_bytes / 4)
     if available_bytes <= headroom { return 0 }
     (available_bytes - headroom) / WORKER_SCRATCH_BYTES

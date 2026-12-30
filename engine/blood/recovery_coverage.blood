@@ -15,6 +15,18 @@ pub struct RecoveryTerminator {
     column: u64
 }
 
+@derive(Copy, Eq, Ord)
+priv struct RecoveryPoint {
+    row: u64
+    column: u64
+}
+
+@derive(Copy)
+priv struct RecoverySpan {
+    start: RecoveryPoint
+    end: RecoveryPoint
+}
+
 // 0 means complete, 1 selects the existing site, and i + 2 selects terminator i.
 // Keep checking source order after the first gap so malformed input fails closed.
 @export("td_recovery_coverage")
@@ -23,23 +35,23 @@ pub fn td_recovery_coverage(callables: [RecoveryCallable], terminators: [Recover
     let result = if first_byte == std.u64.MAX { 0u64 } else { 1 }
     if terminators.len() == 0 { return result }
 
-    let spans = Vec.with_capacity<DeltaSpan>(callables.len())
+    let spans = Vec.with_capacity<RecoverySpan>(callables.len())
     for callable in callables {
-        let start = DeltaPoint { row: callable.start_row, column: callable.start_column }
-        let end = DeltaPoint { row: callable.end_row, column: callable.end_column }
+        let start = RecoveryPoint { row: callable.start_row, column: callable.start_column }
+        let end = RecoveryPoint { row: callable.end_row, column: callable.end_column }
         if end < start { return std.u64.MAX }
-        spans.push(DeltaSpan { start, end })
+        spans.push(RecoverySpan { start, end })
     }
     spans.sort_by { left, right => left.start.cmp(right.start) }
 
     // Only earlier starts qualify. The origin, like an empty set of ends,
     // cannot strictly enclose any point.
     let next = 0u64
-    let furthest = DeltaPoint { row: 0, column: 0 }
+    let furthest = RecoveryPoint { row: 0, column: 0 }
     let previous = furthest
     for i in 0..terminators.len() {
         let site = terminators[i]
-        let point = DeltaPoint { row: site.row, column: site.column }
+        let point = RecoveryPoint { row: site.row, column: site.column }
         if point < previous || (i > 0 && site.offset < terminators[i - 1].offset) {
             return std.u64.MAX
         }
