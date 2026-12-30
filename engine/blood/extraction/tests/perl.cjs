@@ -4,16 +4,15 @@ const { extract, fixture, padded } = require('../support.cjs');
 
 test('test_perl_call_sites', async () => {
   const file = await fixture('sample.pl');
-  // `croak` is a plain call, `main::log_message` a qualified one, and `->` calls keep their receiver.
-  for (const name of ['main::log_message', 'Connection->new', '$conn->connect', 'croak']) {
-    assert.ok(file.calls().includes(name), name);
-  }
+  // A qualified call has two rows, and `->` calls keep their receiver.
+  assert.deepEqual(file.calls(), [
+    'log_message', 'main::log_message', 'Connection->new', '$conn->connect', 'croak', 'croak',
+  ]);
 });
 
 test('test_perl_signatures', async () => {
   const file = await fixture('sample.pl');
-  const { signature } = file.node('log_message', 'function');
-  assert.ok(signature.includes('sub') && signature.includes('log_message'), signature);
+  assert.equal(file.node('log_message', 'function').signature, 'sub log_message {');
 });
 
 test('test_fixture_perl', async () => {
@@ -25,9 +24,6 @@ test('test_fixture_perl', async () => {
   assert.deepEqual(file.names('module'), ['Connection', 'Pool']);
   assert.deepEqual(file.names('function'), ['log_message', 'validate_config']);
   assert.deepEqual(file.names('method'), ['new', 'connect', 'disconnect', 'is_connected', 'new', 'acquire', 'release']);
-  assert.deepEqual(file.calls(), [
-    'log_message', 'main::log_message', 'Connection->new', '$conn->connect', 'croak', 'croak',
-  ]);
   const children = owner => file.pairs('contains').filter(([parent]) => parent === owner).map(([, child]) => child);
   assert.deepEqual(children('Connection'), ['new', 'connect', 'disconnect', 'is_connected']);
   assert.deepEqual(children('Pool'), ['new', 'acquire', 'release']);

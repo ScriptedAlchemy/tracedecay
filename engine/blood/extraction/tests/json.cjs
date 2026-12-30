@@ -1,26 +1,20 @@
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const { join } = require('node:path');
 const { test } = require('node:test');
-const { FIXTURES, extract, read } = require('../support.cjs');
-
-const monorepo = path =>
-  readFileSync(join(FIXTURES, 'typescript-monorepo', path), 'utf8');
+const { extract, fixture, read } = require('../support.cjs');
 
 // The TypeScript resolver reads `name`, `exports` and `compilerOptions` from
 // these signatures, so each must be the whole pair with its comments.
 test('manifest_pairs_are_const_symbols_with_whole_pair_signatures', async () => {
-  const path = 'packages/shared/package.json';
-  const file = await extract(path, monorepo(path));
+  const file = await fixture('typescript-monorepo/packages/shared/package.json');
   assert.deepEqual(file.names('const'), ['name', 'version', 'main', 'types', 'exports']);
   assert.equal(file.node('name', 'const').signature, '"name": "@fixture/shared"');
   const exported = file.node('exports', 'const');
   assert.ok(exported.signature.includes('"./math": "./dist/math.js"'), 'exports keeps its nested object');
-  assert.equal(exported.qualifiedName, `${path}::exports`);
+  assert.equal(exported.qualifiedName, `${file.path}::exports`);
 });
 
 test('jsonc_comments_do_not_break_pair_extraction', async () => {
-  const file = await read('apps/web/tsconfig.json', monorepo('apps/web/tsconfig.json'));
+  const file = await fixture('typescript-monorepo/apps/web/tsconfig.json');
   assert.deepEqual(file.names('const'), ['extends', 'compilerOptions']);
 });
 

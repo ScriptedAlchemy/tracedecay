@@ -88,10 +88,8 @@ test('test_kt_annotation', async () => {
 
 test('kotlin_extractor_emits_annotation_usage', async () => {
   const file = await kotlin(DEPRECATED);
-  assert.deepEqual(file.names('annotation_usage'), ['Deprecated']);
   const use = file.node('Deprecated', 'annotation_usage');
   assert.deepEqual([use.signature, use.startLine, use.startColumn, use.attrsLine], ['@Deprecated("use other")', 0, 0, 0]);
-  assert.deepEqual(file.pairs('annotates'), [['Deprecated', 'oldFunc']]);
   const [reference] = file.references.filter(row => row.kind === 'annotates');
   assert.deepEqual([reference.source, reference.name, reference.line, reference.column], [use.id, 'Deprecated', 0, 0]);
 });

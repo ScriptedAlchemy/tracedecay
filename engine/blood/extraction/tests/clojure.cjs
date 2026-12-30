@@ -4,7 +4,7 @@ const { extract, padded } = require('../support.cjs');
 
 test('clojure_sibling_declarations_own_their_calls', async () => {
   const file = await extract('example.clj', '(defn hello [] 1)\n(defn greet "Greeting" [] (hello))\n');
-  assert.deepEqual(file.references.filter(row => row.name === 'hello').map(row => file.owner(row.source).name), ['greet']);
+  assert.deepEqual(file.callsByOwner(), [['function', 'greet', 1, ['hello']]]);
 });
 
 test('closing_a_nested_namespace_restores_the_enclosing_path', async () => {

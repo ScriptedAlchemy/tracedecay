@@ -146,33 +146,28 @@ class Worker extends Base implements Runnable {
   assert.deepEqual(file.refs('implements'), ['Runnable']);
 });
 
-test('test_java_extract_marker_and_regular_annotations', async () => {
-  const file = await extract('Foo.java', `
+const ANNOTATED = `
 public class Foo {
     @Deprecated
     @SuppressWarnings("unchecked")
     public void oldMethod() {}
 }
-`);
-  assert.deepEqual(file.names('annotation_usage').sort(), ['Deprecated', 'SuppressWarnings']);
-  assert.equal(file.pairs('annotates').length, 2);
+`;
+
+test('test_java_extract_marker_and_regular_annotations', async () => {
+  const file = await extract('Foo.java', ANNOTATED);
+  assert.deepEqual(file.names('annotation_usage'), ['Deprecated', 'SuppressWarnings']);
+  assert.deepEqual(file.pairs('annotates'), [['Deprecated', 'oldMethod'], ['SuppressWarnings', 'oldMethod']]);
 });
 
 test('java_extractor_emits_marker_and_regular_annotation_usages', async () => {
-  const file = await extract('Foo.java', `
-public class Foo {
-    @Deprecated
-    @SuppressWarnings("unchecked")
-    public void oldMethod() {}
-}
-`);
+  const file = await extract('Foo.java', ANNOTATED);
   // The grammar has a kind for annotations without arguments and one for the others.
   const uses = file.all('annotation_usage');
   assert.deepEqual(uses.map(use => [use.name, use.signature, use.startLine, use.startColumn, use.attrsLine]), [
     ['Deprecated', '@Deprecated', 2, 4, 2],
     ['SuppressWarnings', '@SuppressWarnings("unchecked")', 3, 4, 3],
   ]);
-  assert.deepEqual(file.pairs('annotates'), [['Deprecated', 'oldMethod'], ['SuppressWarnings', 'oldMethod']]);
   const references = file.references.filter(row => row.kind === 'annotates');
   assert.deepEqual(references.map(row => [file.owner(row.source).name, row.name, row.line, row.column]), [
     ['Deprecated', 'Deprecated', 2, 4],

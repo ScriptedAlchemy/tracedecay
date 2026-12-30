@@ -276,8 +276,7 @@ from utils import helper as h
 if enabled: import plugin as p
 def changed(ns, h, p): return ns.new(), h.get(), p.run(), visible()
 `);
-  const owner = file.node('changed');
-  assert.deepEqual(file.references.filter(row => row.source === owner.id).map(row => row.name), ['visible']);
+  assert.deepEqual(file.callsByOwner(), [['function', 'changed', 3, ['visible']]]);
 });
 
 test('local_python_imports_do_not_hide_calls_in_sibling_functions', async () => {
@@ -286,8 +285,7 @@ class C: import pkg as q
 def f(p, q): return p.run(), q.get()
 `);
   assert.equal(file.imports.length, 2);
-  const owner = file.node('f');
-  assert.deepEqual(file.references.filter(row => row.source === owner.id).map(row => row.name), ['p.run', 'q.get']);
+  assert.deepEqual(file.callsByOwner(), [['function', 'f', 2, ['p.run', 'q.get']]]);
 });
 
 test('test_fixture_python', async () => {
