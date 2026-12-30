@@ -176,6 +176,7 @@ impl<'s, L> ExtractionState<'s, L> {
             kind,
             start.row as u32,
             start.column as u32,
+            None,
         );
     }
 
@@ -186,6 +187,7 @@ impl<'s, L> ExtractionState<'s, L> {
         kind: EdgeKind,
         line: u32,
         column: u32,
+        argument_count: Option<u32>,
     ) {
         self.unresolved_refs.push(UnresolvedRef {
             from_node_id: from_node_id.into(),
@@ -195,7 +197,7 @@ impl<'s, L> ExtractionState<'s, L> {
             column,
             file_path: self.file_path.clone(),
             unmodeled_import: None,
-            argument_count: None,
+            argument_count,
         });
     }
 
@@ -576,7 +578,7 @@ pub(crate) fn docstring_from_preceding_comments(
 
 /// Extract a docstring from the run of `#` comment siblings immediately
 /// preceding `node`.
-#[cfg(any(feature = "lang-bash", feature = "lang-ruby"))]
+#[cfg(feature = "lang-bash")]
 pub(crate) fn docstring_from_hash_comments(source: &[u8], node: TsNode<'_>) -> Option<String> {
     let mut comments: Vec<String> = Vec::new();
     let mut prev = node.prev_named_sibling();
@@ -678,6 +680,7 @@ unsafe extern "C" fn emit_call<L>(
             EdgeKind::Calls,
             line,
             column,
+            None,
         );
     }))
     .is_err()

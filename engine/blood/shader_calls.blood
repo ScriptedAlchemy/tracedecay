@@ -38,6 +38,16 @@ pub fn td_call_expressions(cursor: u64, context: u64, emit: u64) -> u32 {
     }
 }
 
+priv fn item_call_sites(s: ItemSink, source: [u8], body: TSNode, kind: str, flags: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let root = body
+    ItemOutput.reset(s.cursor, move root)
+    walk_call_sites(s.cursor, kind, { site, callee =>
+        let name = source[cpp_start(callee)..cpp_end(callee)]
+        ItemOutput.send(s.emit, s.context, IT_CALL, flags, 0, [site], name, "", "", "", []) == 1
+    })
+}
+
 priv fn shader_function(s: ItemSink, source: [u8], node: TSNode, name: str,
                         signature: str, doc: str, dialect: u32, body: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
@@ -49,11 +59,9 @@ needs { SyntaxWalkTree, ItemOutput } {
     if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, doc, measured, 6) { return false }
     if body.id == 0 { return true }
 
-    let root = body
-    ItemOutput.reset(s.cursor, move root)
-    let kind = if dialect == 3 { "func_call_statement" } else { "call_expression" }
-    let call_flags = if dialect == 3 { IT_RAW } else { 0u32 }
-    walk_call_sites(s.cursor, kind, { site, callee =>
-        item_emit(s, site, IT_CALL, call_flags, cpp_text(source, callee), "", "")
-    })
+    if dialect == 3 {
+        item_call_sites(s, source, body, "func_call_statement", IT_RAW)
+    } else {
+        item_call_sites(s, source, body, "call_expression", 0)
+    }
 }

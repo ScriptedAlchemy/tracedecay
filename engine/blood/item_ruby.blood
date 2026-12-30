@@ -1,0 +1,176 @@
+namespace engine
+
+priv fn ruby_require(source: [u8], site: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    if !recovery_kind(site, "call") || cpp_field(site, "receiver").id != 0 { return .None }
+    let method = cpp_text(source, cpp_field(site, "method"))
+    if method != "require" && method != "require_relative" { return .None }
+    let literal = cpp_named(cpp_field(site, "arguments"), 0)
+    if !recovery_kind(literal, "string") || cpp_named_count(literal) != 1 { return .None }
+    let content = cpp_named(literal, 0)
+    if !recovery_kind(content, "string_content") { return .None }
+    let path = cpp_text(source, content)
+    if method == "require_relative" && !path.starts_with("./") && !path.starts_with("../") {
+        return .Some("./$path")
+    }
+    .Some(path)
+}
+
+priv fn ruby_imports(s: ItemSink, source: [u8], root: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let anchor = root
+    ItemOutput.reset(s.cursor, move anchor)
+    loop {
+        let site = SyntaxWalkTree.current_node(s.cursor)
+        let named = site
+        if site.id == root.id || SyntaxWalkTree.node_named(move named) {
+            if ruby_require(source, site) is .Some(path) {
+                if !item_emit(s, site, IT_IMPORT_SIDE_EFFECT, 0, path, "", "") { return false }
+            } else if SyntaxWalkTree.first_child(s.cursor) { continue }
+        }
+        if site.id == root.id { return true }
+        while !SyntaxWalkTree.next_sibling(s.cursor) {
+            if !SyntaxWalkTree.parent(s.cursor) { return false }
+            if SyntaxWalkTree.current_node(s.cursor).id == root.id { return true }
+        }
+    }
+}
+
+priv fn ruby_call(s: ItemSink, source: [u8], site: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let method = cpp_field(site, "method")
+    if method.id == 0 {
+        let first = cpp_named(site, 0)
+        return first.id == 0 || item_call(s, site, cpp_text(source, first))
+    }
+    let name = cpp_text(source, method)
+    let receiver = cpp_field(site, "receiver")
+    if receiver.id == 0 || recovery_kind(receiver, "self") { return item_call(s, site, name) }
+    item_call(s, site, item_member_name(source, receiver, name))
+}
+
+priv fn ruby_singleton_name(s: ItemSink, source: [u8], node: TSNode) -> str
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = "<anonymous>"
+    for child in item_children(s, node) {
+        match complexity_child_kind(child) {
+            "identifier" => name = cpp_text(source, child),
+            "method_parameters" | "body_statement" => break,
+            _ => (),
+        }
+    }
+    name
+}
+
+priv fn ruby_superclass(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let base = cpp_field(node, "superclass")
+    if base.id != 0 {
+        let end = cpp_end(base)
+        let start = token_trim_start(source, cpp_start(base), end)
+        while start < end && source[start] == '<' { start += 1 }
+        let name = item_trim_bytes(source[start..end])
+        return name.is_empty() || item_emit(s, base, IT_EXTENDS, 0, name, "", "")
+    }
+    for child in item_children(s, node) {
+        if !recovery_kind(child, "superclass") { continue }
+        let target = item_find_child(s, child, ["constant"])
+        if target.id == 0 { target = item_find_child(s, child, ["scope_resolution"]) }
+        if target.id != 0 && !item_emit(s, target, IT_EXTENDS, 0, cpp_text(source, target), "", "") {
+            return false
+        }
+    }
+    true
+}
+
+@derive(Copy)
+priv enum RubyStep {
+    Visit(TSNode, bool),
+    Close(TSNode),
+}
+
+priv fn ruby_children(s: ItemSink, node: TSNode, member: bool, mut pending: Vec<RubyStep>)
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 { return }
+    let first = pending.len()
+    let root = node
+    ItemOutput.reset(s.cursor, move root)
+    if !SyntaxWalkTree.first_child(s.cursor) { return }
+    loop {
+        let child = SyntaxWalkTree.current_node(s.cursor)
+        match complexity_child_kind(child) {
+            "method" | "singleton_method" | "class" | "module" | "assignment" | "do_block" | "block" =>
+                pending.push(.Visit(child, member)),
+            _ => (),
+        }
+        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    }
+    let end = pending.len()
+    while first + 1 < end {
+        end -= 1
+        let saved = pending[first]
+        pending[first] = pending[end]
+        pending[end] = saved
+        first += 1
+    }
+}
+
+priv fn ruby_visit(s: ItemSink, source: [u8], node: TSNode, member: bool, mut pending: Vec<RubyStep>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let tag = complexity_child_kind(node)
+    let kind = match tag {
+        "method" => if member { IT_METHOD } else { IT_FUNCTION },
+        "singleton_method" => IT_METHOD,
+        "class" => IT_CLASS,
+        "module" => IT_MODULE,
+        "assignment" => {
+            let left = cpp_field(node, "left")
+            if !recovery_kind(left, "constant") { return true }
+            return item_emit(s, node, IT_CONST, IT_SIGNATURE, cpp_text(source, left),
+                             item_trim(cpp_text(source, node)), "")
+        },
+        "do_block" | "block" => {
+            ruby_children(s, node, member, mut pending)
+            return true
+        },
+        _ => return true,
+    }
+    let name = match tag {
+        "singleton_method" => ruby_singleton_name(s, source, node),
+        "method" => item_name(source, item_find_child(s, node, ["identifier"])),
+        _ => item_name(source, item_find_child(s, node, ["constant"])),
+    }
+    let signature = item_first_line(source, node)
+    let doc = item_doc_lines(source, node, "comment", "", "#", false)
+    let flags: u32 = 0
+    if !signature.is_empty() { flags |= IT_SIGNATURE }
+    if doc.is_some() { flags |= IT_DOC }
+    if kind == IT_FUNCTION || kind == IT_METHOD {
+        if !item_measured(s, source, node, kind, flags, name, signature, doc ?? "", node, 14) { return false }
+        return item_walk(s, node, ["method", "singleton_method", "class", "module"], { site, child_kind =>
+            (child_kind != "call" && child_kind != "method_call") || ruby_call(s, source, site)
+        })
+    }
+    if !item_emit(s, node, kind, flags | IT_SCOPE, name, signature, doc ?? "") { return false }
+    if kind == IT_CLASS && !ruby_superclass(s, source, node) { return false }
+    pending.push(.Close(node))
+    ruby_children(s, item_find_child(s, node, ["body_statement"]), true, mut pending)
+    true
+}
+
+priv fn item_ruby(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<RubyStep>()
+    if !ruby_visit(s, source, node, false, mut pending) { return false }
+    while !pending.is_empty() {
+        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+        match step {
+            .Visit(site, member) => {
+                if !ruby_visit(s, source, site, member, mut pending) { return false }
+            },
+            .Close(owner) => {
+                if !item_close(s, owner) { return false }
+            },
+        }
+    }
+    ruby_imports(s, source, node)
+}

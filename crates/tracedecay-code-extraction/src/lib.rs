@@ -11,18 +11,14 @@ mod types;
 
 // Lite. Always available (no cfg needed)
 mod astro_extractor;
-mod c_extractor;
 mod cpp_extractor;
-mod csharp_extractor;
 mod go_extractor;
 mod item_extraction;
-mod java_extractor;
 mod python_extractor;
 mod rust_extractor;
 mod svelte_extractor;
 mod typescript_extractor;
 
-pub(crate) mod annotations;
 #[cfg(any(feature = "lang-gwbasic", feature = "lang-msbasic2"))]
 pub(crate) mod basic_common;
 pub(crate) mod common;
@@ -44,14 +40,10 @@ mod bash_extractor;
 // Medium
 #[cfg(feature = "lang-protobuf")]
 mod proto_extractor;
-#[cfg(feature = "lang-ruby")]
-mod ruby_extractor;
 
 // Full
 #[cfg(feature = "lang-batch")]
 mod batch_extractor;
-#[cfg(feature = "lang-cobol")]
-mod cobol_extractor;
 #[cfg(feature = "lang-dockerfile")]
 mod dockerfile_extractor;
 #[cfg(feature = "lang-gwbasic")]
@@ -81,9 +73,7 @@ mod toml_extractor;
 
 // Lite. Always available (no cfg needed)
 pub use astro_extractor::AstroExtractor;
-pub use c_extractor::CExtractor;
 pub use cpp_extractor::CppExtractor;
-pub use csharp_extractor::CSharpExtractor;
 pub use extraction_artifact::{
     CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
     ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1,
@@ -93,8 +83,9 @@ pub use extraction_artifact::{
     SqlSchemaObjectKindV1, TypeScriptReceiverV1, TypeScriptTypeRowV1, import_module_kind,
 };
 pub use go_extractor::GoExtractor;
-pub use item_extraction::{KotlinExtractor, ScalaExtractor, SwiftExtractor};
-pub use java_extractor::JavaExtractor;
+pub use item_extraction::{
+    CExtractor, CSharpExtractor, JavaExtractor, KotlinExtractor, ScalaExtractor, SwiftExtractor,
+};
 pub use python_extractor::PythonExtractor;
 pub use rust_extractor::RustExtractor;
 pub use svelte_extractor::SvelteExtractor;
@@ -115,24 +106,24 @@ pub use item_extraction::PascalExtractor;
 pub use item_extraction::PhpExtractor;
 #[cfg(feature = "lang-powershell")]
 pub use item_extraction::PowerShellExtractor;
+#[cfg(feature = "lang-ruby")]
+pub use item_extraction::RubyExtractor;
 #[cfg(feature = "lang-vbnet")]
 pub use item_extraction::VbNetExtractor;
 #[cfg(feature = "lang-protobuf")]
 pub use proto_extractor::ProtoExtractor;
-#[cfg(feature = "lang-ruby")]
-pub use ruby_extractor::RubyExtractor;
 
 // Full
 #[cfg(feature = "lang-batch")]
 pub use batch_extractor::BatchExtractor;
-#[cfg(feature = "lang-cobol")]
-pub use cobol_extractor::CobolExtractor;
 #[cfg(feature = "lang-dockerfile")]
 pub use dockerfile_extractor::DockerfileExtractor;
 #[cfg(feature = "lang-gwbasic")]
 pub use gwbasic_extractor::GwBasicExtractor;
 #[cfg(feature = "lang-clojure")]
 pub use item_extraction::ClojureExtractor;
+#[cfg(feature = "lang-cobol")]
+pub use item_extraction::CobolExtractor;
 #[cfg(feature = "lang-elixir")]
 pub use item_extraction::ElixirExtractor;
 #[cfg(feature = "lang-erlang")]

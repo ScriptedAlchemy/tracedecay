@@ -10,6 +10,11 @@ priv fn item_trim(text: str) -> str {
     item_trim_bytes(text)
 }
 
+priv fn item_member_name(source: [u8], receiver: TSNode, name: str) -> str needs { SyntaxWalkTree } {
+    let prefix = if cpp_end(receiver) - cpp_start(receiver) > 128 { "…" } else { cpp_text(source, receiver) }
+    "${prefix}.$name"
+}
+
 priv fn item_first_line(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     let start = cpp_start(node)
     let end = std.bytes.find_byte(source, start, cpp_end(node), '\n')

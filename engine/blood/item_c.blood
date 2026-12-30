@@ -1,0 +1,215 @@
+namespace engine
+
+priv fn c_declaration_flags(s: ItemSink, source: [u8], node: TSNode) -> u32
+needs { SyntaxWalkTree, ItemOutput } {
+    let flags = IT_SIGNATURE | IT_COMMENT
+    for child in item_children(s, node) {
+        if recovery_kind(child, "storage_class_specifier") && cpp_text(source, child) == "static" {
+            return flags | IT_PRIVATE
+        }
+    }
+    flags
+}
+
+priv fn c_function(s: ItemSink, source: [u8], node: TSNode, declarator: TSNode, definition: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let ident = item_find_child(s, declarator, ["identifier"])
+    if ident.id == 0 {
+        let paren = item_find_child(s, declarator, ["parenthesized_declarator"])
+        ident = item_descendant(s.cursor, paren, "identifier")
+    }
+    let name = item_name(source, ident)
+    let flags = c_declaration_flags(s, source, node)
+    if !definition {
+        return item_emit(s, node, IT_FUNCTION, flags, name, shader_signature(source, node, .Declaration), "")
+    }
+    let compound = item_find_child(s, node, ["compound_statement"])
+    let body = cpp_field(node, "body")
+    if body.id == 0 { body = compound }
+    let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
+    let signature = shader_signature_text(source[cpp_start(node)..end], .Declaration)
+    if !item_measured(s, source, node, IT_FUNCTION, flags, name, signature, "", node, 6) { return false }
+    if compound.id == 0 { return true }
+
+    item_call_sites(s, source, compound, "call_expression", 0)
+}
+
+priv fn c_global(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let decl = cpp_field(node, "declarator")
+    let end = cpp_end(node)
+    if recovery_kind(decl, "init_declarator") {
+        decl = cpp_field(decl, "declarator")
+        if recovery_kind(decl, "array_declarator") { end = cpp_end(decl) }
+    }
+    while recovery_kind(decl, "init_declarator") || recovery_kind(decl, "pointer_declarator") ||
+          recovery_kind(decl, "array_declarator") {
+        decl = cpp_field(decl, "declarator")
+    }
+    if !recovery_kind(decl, "identifier") || cpp_missing(decl) { return true }
+    let signature = shader_signature_text(source[cpp_start(node)..end], .Declaration)
+    item_emit(s, node, IT_STATIC, c_declaration_flags(s, source, node), cpp_text(source, decl), signature, "")
+}
+
+priv fn c_identifier_leaf(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = item_name(source, item_find_child(s, node, ["identifier"]))
+    item_emit(s, node, kind, IT_SIGNATURE, name, item_trim(cpp_text(source, node)), "")
+}
+
+priv fn c_aggregate(s: ItemSink, source: [u8], spec: TSNode, typedef_name: Option<str>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let kind = match complexity_child_kind(spec) {
+        "struct_specifier" => IT_STRUCT,
+        "union_specifier" => IT_UNION,
+        "enum_specifier" => IT_ENUM,
+        _ => return false,
+    }
+    let body_kind = if kind == IT_ENUM { "enumerator_list" } else { "field_declaration_list" }
+    let body = item_find_child(s, spec, [body_kind])
+    if body.id == 0 { return true }
+    let tag = item_find_child(s, spec, ["type_identifier"])
+    let flags = IT_SCOPE | IT_SIGNATURE | IT_COMMENT
+    if typedef_name.is_some() { flags |= IT_PARENT_COMMENT }
+    let name = if tag.id != 0 { cpp_text(source, tag) }
+               else if typedef_name is .Some(alias) { alias.clone() }
+               else { return true }
+    let signature = item_trim_bytes(source[cpp_start(spec)..cpp_start(body)])
+    if !item_emit(s, spec, kind, flags, name, signature, "") { return false }
+    for child in item_children(s, body) {
+        if kind == IT_ENUM {
+            if recovery_kind(child, "enumerator") && !c_identifier_leaf(s, source, child, IT_VARIANT) {
+                return false
+            }
+        } else if recovery_kind(child, "field_declaration") {
+            let field = item_name(source, item_descendant(s.cursor, child, "field_identifier"))
+            let text = shader_signature(source, child, .Declaration)
+            if !item_emit(s, child, IT_FIELD, IT_SIGNATURE, field, text, "") { return false }
+        }
+    }
+    item_close(s, spec)
+}
+
+priv fn c_typedef_name(s: ItemSink, source: [u8], node: TSNode, aggregate: bool) -> str
+needs { SyntaxWalkTree, ItemOutput } {
+    if !aggregate {
+        let decl = item_descendant(s.cursor, node, "function_declarator")
+        let paren = item_find_child(s, decl, ["parenthesized_declarator"])
+        let ident = item_descendant(s.cursor, paren, "identifier")
+        if ident.id == 0 { ident = item_descendant(s.cursor, paren, "type_identifier") }
+        if ident.id != 0 { return cpp_text(source, ident) }
+    }
+    let name = "<anonymous>"
+    for child in item_children(s, node) {
+        if recovery_kind(child, "type_identifier") { name = cpp_text(source, child) }
+    }
+    name
+}
+
+priv fn c_typedef(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let spec = item_find_child(s, node, ["struct_specifier"])
+    if spec.id == 0 { spec = item_find_child(s, node, ["union_specifier"]) }
+    if spec.id == 0 { spec = item_find_child(s, node, ["enum_specifier"]) }
+    let name = c_typedef_name(s, source, node, spec.id != 0)
+    let signature = shader_signature(source, node, .Declaration)
+    if !item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE | IT_COMMENT, name, signature, "") { return false }
+    spec.id == 0 || c_aggregate(s, source, spec, .Some(name))
+}
+
+priv fn c_complete_definition(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    if !recovery_kind(node, "function_definition") { return false }
+    let decl = cpp_field(node, "declarator")
+    if decl.id == 0 || cpp_damaged(decl) { return false }
+    let body = cpp_field(node, "body")
+    if !recovery_kind(body, "compound_statement") { return false }
+    let count = cpp_count(body)
+    if count < 2 { return false }
+    let open = cpp_child(body, 0)
+    let close = cpp_child(body, count - 1)
+    recovery_kind(open, "{") && !cpp_missing(open) && recovery_kind(close, "}") && !cpp_missing(close)
+}
+
+@derive(Copy)
+priv enum CStep { Expand(TSNode), Visit(TSNode), Global(TSNode) }
+
+priv fn c_expand(s: ItemSink, node: TSNode, damaged: bool, mut steps: Vec<CStep>)
+needs { SyntaxWalkTree, ItemOutput } {
+    if damaged {
+        let first = cpp_child(node, 0)
+        if !recovery_kind(first, "#if") && !recovery_kind(first, "#ifdef") &&
+           !recovery_kind(first, "#ifndef") { return }
+    }
+    let children = item_children(s, node)
+    let index = children.len()
+    while index > 0 {
+        index -= 1
+        let child = children[index]
+        let named = child
+        if !SyntaxWalkTree.node_named(move named) { continue }
+        if damaged {
+            if c_complete_definition(child) { steps.push(.Visit(child)) }
+        } else {
+            steps.push(.Expand(child))
+        }
+    }
+}
+
+priv fn item_c(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let steps = Vec.new<CStep>()
+    steps.push(.Expand(node))
+    while !steps.is_empty() {
+        let step = steps.pop() catch { std.NotFound { .. } => return false, }
+        let site = match step {
+            .Global(declaration) => {
+                if !c_global(s, source, declaration) { return false }
+                continue
+            },
+            .Expand(current) => current,
+            .Visit(current) => current,
+        }
+        let tag = complexity_child_kind(site)
+        if step is .Expand(_) {
+            let conditional = match tag {
+                "preproc_if" | "preproc_ifdef" | "preproc_elif" | "preproc_elifdef" | "preproc_else" => true,
+                _ => false,
+            }
+            if conditional || cpp_error(site) {
+                c_expand(s, site, !conditional, mut steps)
+                continue
+            }
+        }
+        let ok = match tag {
+            "function_definition" | "declaration" => {
+                let decl = item_descendant(s.cursor, site, "function_declarator")
+                if tag == "function_definition" || decl.id != 0 {
+                    c_function(s, source, site, decl, tag == "function_definition")
+                } else if item_find_child(s, site, ["struct_specifier", "union_specifier", "enum_specifier"]).id != 0 {
+                    steps.push(.Global(site))
+                    let children = item_children(s, site)
+                    let index = children.len()
+                    while index > 0 {
+                        index -= 1
+                        steps.push(.Visit(children[index]))
+                    }
+                    true
+                } else {
+                    c_global(s, source, site)
+                }
+            },
+            "type_definition" => c_typedef(s, source, site),
+            "struct_specifier" | "union_specifier" | "enum_specifier" => c_aggregate(s, source, site, .None),
+            "preproc_def" => c_identifier_leaf(s, source, site, IT_PREPROCESSOR_DEF),
+            "preproc_include" => {
+                let path = item_find_child(s, site, ["string_literal"])
+                if path.id == 0 { path = item_find_child(s, site, ["system_lib_string"]) }
+                let name = if path.id == 0 { "<unknown>" } else { objc_include_path(cpp_text(source, path)) }
+                item_emit(s, site, IT_INCLUDE_DECL, IT_SIGNATURE, name, item_trim(cpp_text(source, site)), "")
+            },
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    true
+}

@@ -8,9 +8,9 @@ use tracedecay_code_extraction::parsed_extraction::{
     ParsedExtractionDisposition, ParsedExtractionResetReason, ParsedExtractionScope,
 };
 use tracedecay_code_extraction::{
-    ExtractionArtifactV1, ImportModuleKindV1, ImportNamespaceV1, KotlinExtractor,
-    LanguageExtractor, RustExtractor, SwiftExtractor, TypeScriptExtractor, TypeScriptReceiverV1,
-    TypeScriptTypeRowV1, ts_provider,
+    CExtractor, CSharpExtractor, ExtractionArtifactV1, ImportModuleKindV1, ImportNamespaceV1,
+    KotlinExtractor, LanguageExtractor, RustExtractor, SwiftExtractor, TypeScriptExtractor,
+    TypeScriptReceiverV1, TypeScriptTypeRowV1, ts_provider,
 };
 use tracedecay_domain::{
     CommitId, ContentDigest, ExtractionResult, ManifestDigest, NodeKind, ProjectId, RefId,
@@ -1294,20 +1294,38 @@ fn inserted_terminator_outside_any_callable_stays_unaccounted() {
 }
 
 #[test]
-fn changed_regions_limit_kotlin_and_swift_to_the_edited_declaration() {
-    let cases: [(&dyn LanguageExtractor, &str, &str); 2] = [
+fn changed_regions_limit_item_visitors_to_the_edited_declaration() {
+    let cases: [(&dyn LanguageExtractor, &str, &str, &str, NodeKind); 4] = [
+        (
+            &CExtractor,
+            "sample.c",
+            "int untouched(void) { return 1; }\n\nint changed(void) { return 2; }\n",
+            "function_definition",
+            NodeKind::Function,
+        ),
+        (
+            &CSharpExtractor,
+            "Sample.cs",
+            "class untouched {}\n\nclass changed {}\n",
+            "class_declaration",
+            NodeKind::Class,
+        ),
         (
             &KotlinExtractor,
             "sample.kt",
             "fun untouched() = 1\n\nfun changed() = 2\n",
+            "function_declaration",
+            NodeKind::Function,
         ),
         (
             &SwiftExtractor,
             "sample.swift",
             "func untouched() {}\n\nfunc changed() {}\n",
+            "function_declaration",
+            NodeKind::Function,
         ),
     ];
-    for (extractor, path, source) in cases {
+    for (extractor, path, source, syntax, kind) in cases {
         let tree = ts_provider::parse_extractor_source(
             &extractor.retained_grammar_key(path),
             extractor.language_name(),
@@ -1317,10 +1335,7 @@ fn changed_regions_limit_kotlin_and_swift_to_the_edited_declaration() {
         let root = tree.root_node();
         let changed = root
             .children(&mut root.walk())
-            .find(|node| {
-                node.kind() == "function_declaration"
-                    && source[node.byte_range()].contains("changed")
-            })
+            .find(|node| node.kind() == syntax && source[node.byte_range()].contains("changed"))
             .expect("changed top-level declaration");
         let range = ParseChangedRange {
             start_byte: changed.start_byte() + 1,
@@ -1341,14 +1356,14 @@ fn changed_regions_limit_kotlin_and_swift_to_the_edited_declaration() {
         );
         assert_eq!(extracted.metrics.visited_top_level_nodes, 1);
         assert_eq!(extracted.metrics.visited_bytes, changed.byte_range().len());
-        let functions = extracted
+        let declarations = extracted
             .artifact
             .result
             .nodes
             .iter()
-            .filter(|node| node.kind == NodeKind::Function)
+            .filter(|node| node.kind == kind)
             .map(|node| node.name.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(functions, ["changed"], "{path}");
+        assert_eq!(declarations, ["changed"], "{path}");
     }
 }

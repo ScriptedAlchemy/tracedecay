@@ -1,0 +1,386 @@
+namespace engine
+
+@derive(Copy, Eq)
+priv enum JavaScope { File, Class, Interface }
+
+@derive(Copy)
+priv enum JavaStep { Visit(TSNode, JavaScope), Close(TSNode) }
+
+priv fn java_without_semicolons(text: [u8]) -> str {
+    let end = text.len()
+    while end > 0 && text[end - 1] == ';' { end -= 1 }
+    item_trim_bytes(text[0..end])
+}
+
+priv fn java_signature(text: [u8]) -> str {
+    let brace = std.bytes.find_byte(text, 0, text.len(), '{')
+    if brace < text.len() { item_trim_bytes(text[0..brace]) } else { java_without_semicolons(text) }
+}
+
+priv fn java_import(s: ItemSink, source: [u8], node: TSNode, root: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let signature = item_trim(cpp_text(source, node))
+    let path = if signature.starts_with("import ") { item_trim(signature[7..signature.len()]) }
+               else { signature.clone() }
+    let start: u64 = if path.starts_with("static ") { 7 } else { 0 }
+    let name = java_without_semicolons(path[start..path.len()])
+    if !item_emit(s, node, IT_USE, IT_SIGNATURE | IT_PRIVATE, name, signature, "") ||
+       !item_emit(s, node, IT_USES, 0, name, "", "") { return false }
+    if !root { return true }
+    let ident = item_find_child(s, node, ["scoped_identifier", "identifier"])
+    if ident.id == 0 { return true }
+    let qualified = cpp_text(source, ident)
+    let flags: u32 = if item_find_child(s, node, ["static"]).id != 0 { IT_VALUE } else { 0 }
+    if item_find_child(s, node, ["asterisk"]).id != 0 {
+        return item_emit(s, node, IT_IMPORT_GLOB, flags, qualified, "", "")
+    }
+    let split = qualified.len()
+    while split > 0 && qualified.byte(split - 1) != '.' { split -= 1 }
+    if split == 0 { return true }
+    let module = qualified[0..split - 1].clone()
+    let imported = qualified[split..qualified.len()].clone()
+    item_emit(s, node, IT_IMPORT_NAMED, flags, module, imported, "")
+}
+
+priv fn java_doc(source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    let prev = item_prev_named(node)
+    while prev.id != 0 {
+        match complexity_child_kind(prev) {
+            "block_comment" => {
+                let text = cpp_text(source, prev)
+                if text.starts_with("/**") { return .Some(item_clean_doc(text)) }
+            },
+            "line_comment" => (),
+            _ => break,
+        }
+        prev = item_prev_named(prev)
+    }
+    .None
+}
+
+priv fn java_visibility(modifiers: str) -> u32 {
+    if modifiers.contains("public") { 0 }
+    else if modifiers.contains("protected") { IT_PUB_CRATE }
+    else { IT_PRIVATE }
+}
+
+priv fn java_abstract(modifiers: [u8]) -> bool {
+    let end = modifiers.len()
+    let start = token_trim_start(modifiers, 0, end)
+    while start < end {
+        let stop = start
+        while stop < end && token_space_width(modifiers, stop, end) == 0 { stop += 1 }
+        if stop - start == 8 && token_starts(modifiers, start, stop, "abstract") { return true }
+        start = token_trim_start(modifiers, stop, end)
+    }
+    false
+}
+
+priv fn java_annotations(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..header.len() {
+        if !recovery_kind(header[i], "modifiers") { continue }
+        let modifiers = item_children(s, header[i])
+        for j in 0..modifiers.len() {
+            let site = modifiers[j]
+            if !recovery_kind(site, "marker_annotation") && !recovery_kind(site, "annotation") { continue }
+            let ident = item_find_child(s, site, ["identifier", "scoped_identifier"])
+            let text = cpp_text(source, site)
+            let name = if ident.id != 0 { cpp_text(source, ident) } else {
+                let start: u64 = 0
+                while start < text.len() && text.byte(start) == '@' { start += 1 }
+                text[start..text.len()].clone()
+            }
+            if !item_emit(s, site, IT_ANNOTATION, IT_SIGNATURE, name, item_trim(text), "") { return false }
+        }
+    }
+    true
+}
+
+priv fn java_push_children(mut pending: Vec<TSNode>, children: Vec<TSNode>) {
+    let count = children.len()
+    while count > 0 {
+        count -= 1
+        pending.push(children[count])
+    }
+}
+
+priv fn java_bases(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..header.len() {
+        if !recovery_kind(header[i], "superclass") { continue }
+        let children = item_children(s, header[i])
+        for j in 0..children.len() {
+            let child = children[j]
+            let named = child
+            if !SyntaxWalkTree.node_named(move named) || recovery_kind(child, "extends") ||
+               recovery_kind(child, "superclass") { continue }
+            if !item_emit(s, child, IT_EXTENDS, 0, cpp_text(source, child), "", "") { return false }
+            break
+        }
+    }
+    let pending = Vec.new<TSNode>()
+    for i in 0..header.len() {
+        if !recovery_kind(header[i], "super_interfaces") { continue }
+        java_push_children(mut pending, item_children(s, header[i]))
+        while !pending.is_empty() {
+            let site = pending.pop() catch { std.NotFound { .. } => return false, }
+            match complexity_child_kind(site) {
+                "type_list" => java_push_children(mut pending, item_children(s, site)),
+                "type_identifier" | "generic_type" => {
+                    let named = site
+                    if SyntaxWalkTree.node_named(move named) &&
+                       !item_emit(s, site, IT_IMPLEMENTS, 0, cpp_text(source, site), "", "") { return false }
+                },
+                _ => (),
+            }
+        }
+    }
+    true
+}
+
+priv fn java_generics(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for i in 0..header.len() {
+        if !recovery_kind(header[i], "type_parameters") { continue }
+        let params = item_children(s, header[i])
+        for j in 0..params.len() {
+            let param = params[j]
+            if !recovery_kind(param, "type_parameter") { continue }
+            let text = cpp_text(source, param)
+            let name = item_word(text, 0) ?? text.clone()
+            if !item_emit(s, param, IT_GENERIC_PARAM, IT_AUX | IT_SIGNATURE | IT_PRIVATE,
+                          name, item_trim(text), "") { return false }
+        }
+    }
+    true
+}
+
+priv fn java_type_ref(s: ItemSink, source: [u8], site: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = cpp_text(source, site)
+    match name {
+        "void" | "int" | "long" | "short" | "byte" | "char" | "float" | "double" | "boolean" |
+        "String" | "Object" | "Integer" | "Long" | "Short" | "Byte" | "Character" | "Float" |
+        "Double" | "Boolean" | "Void" => true,
+        _ => item_emit(s, site, IT_USES, 0, name, "", ""),
+    }
+}
+
+priv fn java_type_refs(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.with_capacity<TSNode>(header.len())
+    java_push_children(mut pending, header)
+    while !pending.is_empty() {
+        let child = pending.pop() catch { std.NotFound { .. } => return false, }
+        match complexity_child_kind(child) {
+            "formal_parameters" => java_push_children(mut pending, item_children(s, child)),
+            "type_identifier" => if !java_type_ref(s, source, child) { return false },
+            "formal_parameter" | "spread_parameter" | "generic_type" => {
+                let ok = item_walk(s, child, [], { site, kind =>
+                    kind != "type_identifier" || java_type_ref(s, source, site)
+                })
+                if !ok { return false }
+            },
+            _ => (),
+        }
+    }
+    true
+}
+
+priv fn java_arity(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let params = cpp_field(node, "parameters")
+    if params.id == 0 { return true }
+    let children = item_children(s, params)
+    let count: u32 = 0
+    let variadic = false
+    for i in 0..children.len() {
+        let child = children[i]
+        let kind = complexity_child_kind(child)
+        if kind != "formal_parameter" && kind != "spread_parameter" { continue }
+        if !SyntaxWalkTree.node_named(move child) { continue }
+        count += 1
+        variadic = kind == "spread_parameter"
+    }
+    item_arity(s, node, count, variadic)
+}
+
+priv fn java_invocation(source: [u8], site: TSNode) -> str needs { SyntaxWalkTree } {
+    let ident = cpp_field(site, "name")
+    if ident.id == 0 {
+        let start = cpp_start(site)
+        let stop = std.bytes.find_byte(source, start, cpp_end(site), '(')
+        return item_trim_bytes(source[start..stop])
+    }
+    let name = cpp_text(source, ident)
+    let receiver = cpp_field(site, "object")
+    if receiver.id == 0 { return name }
+    item_member_name(source, receiver, name)
+}
+
+priv fn java_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let calls = Vec.new<TSNode>()
+    let boundaries = ["method_declaration", "constructor_declaration", "class_declaration"]
+    let ok = item_walk(s, node, boundaries, { site, kind =>
+        if kind == "method_invocation" || kind == "object_creation_expression" { calls.push(site) }
+        true
+    })
+    if !ok { return false }
+    for i in 0..calls.len() {
+        let site = calls[i]
+        if recovery_kind(site, "object_creation_expression") {
+            let target = cpp_field(site, "type")
+            if target.id == 0 {
+                target = item_find_child(s, site, ["type_identifier", "generic_type", "scoped_type_identifier"])
+            }
+            let name = if target.id == 0 { "<unknown>" } else { cpp_text(source, target) }
+            if !item_call(s, site, "new $name") { return false }
+            continue
+        }
+        let name = java_invocation(source, site)
+        let args = cpp_field(site, "arguments")
+        if args.id == 0 || cpp_damaged(args) {
+            if !item_call(s, site, name) { return false }
+            continue
+        }
+        let count: u32 = 0
+        ItemOutput.reset(s.cursor, move args)
+        if SyntaxWalkTree.first_child(s.cursor) {
+            loop {
+                let named = SyntaxWalkTree.current_node(s.cursor)
+                let extra = named
+                if SyntaxWalkTree.node_named(move named) && !SyntaxWalkTree.node_extra(move extra) {
+                    count += 1
+                }
+                if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+            }
+        }
+        if !item_counted_call(s, site, name, count) { return false }
+    }
+    true
+}
+
+priv fn java_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32, scope: JavaScope) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let modifiers = cpp_text(source, item_find_child(s, node, ["modifiers"]))
+    let flags = IT_ANNOTATED | IT_SIGNATURE | java_visibility(modifiers)
+    let text = source[cpp_start(node)..cpp_end(node)]
+    let header = item_children(s, node)
+    if kind == IT_FIELD {
+        let signature = item_trim_bytes(text)
+        let start = item_after_annotations(s, node)
+        for i in 0..header.len() {
+            let child = header[i]
+            if !recovery_kind(child, "variable_declarator") { continue }
+            let name = item_name(source, cpp_field(child, "name"))
+            if !item_spanned(s, node, start, IT_FIELD, flags, name, signature, "") { return false }
+        }
+        return true
+    }
+    let name = item_name(source, cpp_field(node, "name"))
+    let signature = java_signature(text)
+    let doc = java_doc(source, node)
+    if doc.is_some() { flags |= IT_DOC }
+    if kind == IT_METHOD || kind == IT_CONSTRUCTOR {
+        let has_body = kind == IT_CONSTRUCTOR || cpp_field(node, "body").id != 0 ||
+            item_find_child(s, node, ["block"]).id != 0
+        let abstract_method = kind == IT_METHOD &&
+            (java_abstract(modifiers) || (scope == .Interface && !has_body))
+        let callable = if abstract_method { IT_ABSTRACT_METHOD } else { kind }
+        return item_measured(s, source, node, callable, flags, name, signature, doc ?? "", node, 2) &&
+            java_arity(s, node) && (kind == IT_CONSTRUCTOR || java_annotations(s, source, header)) &&
+            java_type_refs(s, source, header) && (!has_body || java_calls(s, source, node))
+    }
+    if !item_emit(s, node, kind, flags, name, signature, doc ?? "") { return false }
+    if kind == IT_ANNOTATION_TYPE { return true }
+    if kind == IT_ENUM {
+        if !item_open(s, node) { return false }
+        let entries = item_children(s, cpp_field(node, "body"))
+        for i in 0..entries.len() {
+            let entry = entries[i]
+            if !recovery_kind(entry, "enum_constant") { continue }
+            let variant = item_name(source, cpp_field(entry, "name"))
+            if !item_emit(s, entry, IT_VARIANT, IT_ANNOTATED | IT_SIGNATURE, variant,
+                          item_trim(cpp_text(source, entry)), "") { return false }
+        }
+        return item_close(s, node)
+    }
+    (kind == IT_INTERFACE || java_bases(s, source, header)) && java_generics(s, source, header)
+}
+
+priv fn java_visit(s: ItemSink, source: [u8], node: TSNode, scope: JavaScope, root: bool,
+                   mut pending: Vec<JavaStep>) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let tag = complexity_child_kind(node)
+    let inner = scope
+    let parent = match tag {
+        "package_declaration" => {
+            let text = cpp_text(source, node)
+            let signature = item_trim(text)
+            let name = if signature.starts_with("package ") {
+                java_without_semicolons(signature[8..signature.len()])
+            } else { java_without_semicolons(text) }
+            return item_emit(s, node, IT_PACKAGE, IT_SIGNATURE, name, signature, "")
+        },
+        "import_declaration" => return java_import(s, source, node, root),
+        "class_declaration" | "interface_declaration" => {
+            let kind = if tag == "interface_declaration" { IT_INTERFACE }
+                       else if scope == .File { IT_CLASS } else { IT_INNER_CLASS }
+            if !java_declaration(s, source, node, kind, scope) || !item_open(s, node) { return false }
+            pending.push(.Close(node))
+            inner = if scope == .Interface || kind == IT_INTERFACE { .Interface } else { .Class }
+            cpp_field(node, "body")
+        },
+        "enum_declaration" => return java_declaration(s, source, node, IT_ENUM, scope),
+        "annotation_type_declaration" => return java_declaration(s, source, node, IT_ANNOTATION_TYPE, scope),
+        "method_declaration" => return java_declaration(s, source, node, IT_METHOD, scope),
+        "constructor_declaration" => return java_declaration(s, source, node, IT_CONSTRUCTOR, scope),
+        "field_declaration" => return java_declaration(s, source, node, IT_FIELD, scope),
+        "static_initializer" => {
+            let site = node
+            let line = SyntaxWalkTree.node_start_point(move site).row
+            return item_emit(s, node, IT_INIT_BLOCK, IT_PRIVATE | IT_SIGNATURE, "<static_init>:$line",
+                             "static { ... }", "")
+        },
+        "marker_annotation" | "annotation" => return true,
+        _ => node,
+    }
+    if cpp_count(parent) == 0 { return true }
+    let children = item_children(s, parent)
+    let count = children.len()
+    while count > 0 {
+        count -= 1
+        pending.push(.Visit(children[count], inner))
+    }
+    true
+}
+
+priv fn item_java(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<JavaStep>()
+    if !java_visit(s, source, node, .File, true, mut pending) { return false }
+    while !pending.is_empty() {
+        let step = pending.pop() catch { std.NotFound { .. } => return false, }
+        match step {
+            .Visit(site, scope) => {
+                if !java_visit(s, source, site, scope, false, mut pending) { return false }
+            },
+            .Close(owner) => if !item_close(s, owner) { return false },
+        }
+    }
+    true
+}
+
+test "Java signatures preserve internal whitespace and stop at the first brace" {
+    assert java_signature("  public\n  void f() ;;;") == "public\n  void f()"
+    assert java_signature("@Ann({1, 2}) void f() {}") == "@Ann("
+    assert java_signature(" interface Δ\u{2003}{ }") == "interface Δ"
+}
+
+test "Java visibility checks substrings while abstract requires its own word" {
+    assert java_visibility("@A(\"public\") protected") == 0
+    assert java_visibility("protected") == IT_PUB_CRATE
+    assert java_visibility("static") == IT_PRIVATE
+    assert java_abstract("@A\u{2003}abstract\tpublic")
+    assert !java_abstract("@A(\"abstract\") nonabstract")
+}

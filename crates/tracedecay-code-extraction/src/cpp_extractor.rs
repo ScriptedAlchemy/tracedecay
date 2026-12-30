@@ -4,7 +4,6 @@
 /// Handles `.cpp`, `.cc`, `.cxx`, `.hpp`, `.hxx`, `.hh` files.
 use tree_sitter::{Node as TsNode, Tree};
 
-use crate::c_extractor::{is_conditional, visit_conditional_items};
 use crate::traversal::{find_descendant_by_kind, find_direct_child_by_kind};
 use crate::types::{Node, NodeKind, Visibility};
 
@@ -47,6 +46,66 @@ impl<'s> ExtractionState<'s> {
             .trim()
             .to_string()
     }
+}
+
+/// Expand only conditional containers. A preprocessor expression is not a
+/// runtime call, and bodies are owned by the definitions that contain them.
+fn visit_conditional_items<'tree>(item: TsNode<'tree>, mut visit: impl FnMut(TsNode<'tree>)) {
+    if !is_conditional(item) && !item.is_error() {
+        visit(item);
+        return;
+    }
+    let mut cursor = item.walk();
+    loop {
+        let node = cursor.node();
+        if is_conditional(node) {
+            if cursor.goto_first_child() {
+                continue;
+            }
+        } else if node.is_error() {
+            if node
+                .child(0)
+                .is_some_and(|token| matches!(token.kind(), "#if" | "#ifdef" | "#ifndef"))
+            {
+                // Alternative function headers can share a body after #endif.
+                // Recover direct definitions only, never a detached header.
+                let mut children = node.walk();
+                for definition in node.named_children(&mut children).filter(has_function_body) {
+                    visit(definition);
+                }
+            }
+        } else if node.is_named() {
+            visit(node);
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
+    }
+}
+
+fn has_function_body(node: &TsNode<'_>) -> bool {
+    node.kind() == "function_definition"
+        && node
+            .child_by_field_name("declarator")
+            .is_some_and(|d| !d.has_error())
+        && node.child_by_field_name("body").is_some_and(|body| {
+            body.kind() == "compound_statement"
+                && body
+                    .child(0)
+                    .is_some_and(|t| t.kind() == "{" && !t.is_missing())
+                && body
+                    .child(body.child_count().saturating_sub(1))
+                    .is_some_and(|t| t.kind() == "}" && !t.is_missing())
+        })
+}
+
+fn is_conditional(node: TsNode<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "preproc_if" | "preproc_ifdef" | "preproc_elif" | "preproc_elifdef" | "preproc_else"
+    )
 }
 
 impl CppExtractor {

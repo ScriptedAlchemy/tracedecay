@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Instant;
 
 use thiserror::Error;
 use tracedecay_domain::bounded_call_name;
@@ -9,11 +10,17 @@ use tree_sitter::{Node as TsNode, Tree, TreeCursor};
 
 use crate::LanguageExtractor;
 use crate::common::{
-    ExtractionState, clean_c_comment, docstring_from_preceding_comments, extract_root_children,
+    ExtractionState, clean_c_comment, docstring_from_preceding_comments, local_node_id,
 };
 use crate::complexity::{ComplexityError, ComplexityMetrics, TRAVERSAL_BUDGET, decode_metrics};
-use crate::parsed_extraction::{ParsedExtractionArtifactV1, ParsedExtractionScope};
-use crate::types::{EdgeKind, NodeKind, Visibility};
+use crate::extraction_artifact::{
+    CallableArityV1, ExtractedCallableArityV1, ExtractedImportEvidenceV1, ExtractionArtifactV1,
+    ImportBindingV1, ImportNamespaceV1,
+};
+use crate::parsed_extraction::{
+    ParsedExtractionArtifactV1, ParsedExtractionScope, visit_root_children,
+};
+use crate::types::{Edge, EdgeKind, NodeKind, Visibility};
 
 const IT_FUNCTION: u32 = 1;
 const IT_STRUCT: u32 = 2;
@@ -65,6 +72,26 @@ const IT_SEALED_CLASS: u32 = 47;
 const IT_VAL_FIELD: u32 = 48;
 const IT_VAR_FIELD: u32 = 49;
 const IT_RECEIVES: u32 = 50;
+
+const IT_UNION: u32 = 51;
+const IT_CSHARP_PROPERTY: u32 = 52;
+const IT_NAMESPACE: u32 = 53;
+const IT_RECORD: u32 = 54;
+const IT_DELEGATE: u32 = 55;
+const IT_EVENT: u32 = 56;
+const IT_PACKAGE: u32 = 57;
+const IT_INIT_BLOCK: u32 = 58;
+const IT_ANNOTATION_TYPE: u32 = 59;
+const IT_ATTRIBUTE: u32 = 60;
+const IT_LOOSE_ATTRIBUTE: u32 = 61;
+const IT_IMPORT_NAMED: u32 = 62;
+const IT_IMPORT_GLOB: u32 = 63;
+const IT_IMPORT_SIDE_EFFECT: u32 = 64;
+const IT_ARITY: u32 = 65;
+const IT_COUNTED_CALL: u32 = 66;
+const IT_DOCUMENT_SCOPE: u32 = 8388608;
+const IT_VALUE: u32 = 2097152;
+const IT_VARIADIC: u32 = 4194304;
 
 const IT_PRIVATE: u32 = 1;
 const IT_SCOPE: u32 = 2;
@@ -133,9 +160,73 @@ enum ItemError {
     Complexity(#[from] ComplexityError),
 }
 
+fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
+    Ok(match kind {
+        IT_FUNCTION => NodeKind::Function,
+        IT_STRUCT => NodeKind::Struct,
+        IT_FIELD => NodeKind::Field,
+        IT_CONST => NodeKind::Const,
+        IT_STATIC => NodeKind::Static,
+        IT_ALIAS => NodeKind::TypeAlias,
+        IT_CLASS => NodeKind::Class,
+        IT_MODULE => NodeKind::Module,
+        IT_USE => NodeKind::Use,
+        IT_MACRO => NodeKind::Macro,
+        IT_METHOD => NodeKind::Method,
+        IT_ENUM => NodeKind::Enum,
+        IT_VARIANT => NodeKind::EnumVariant,
+        IT_INTERFACE => NodeKind::Interface,
+        IT_CONSTRUCTOR => NodeKind::Constructor,
+        IT_LIBRARY => NodeKind::Library,
+        IT_EXTENSION => NodeKind::Extension,
+        IT_MIXIN => NodeKind::Mixin,
+        IT_TRAIT => NodeKind::Trait,
+        IT_IMPL => NodeKind::Impl,
+        IT_INCLUDE_DECL => NodeKind::Include,
+        IT_PREPROCESSOR_DEF => NodeKind::PreprocessorDef,
+        IT_PROPERTY => NodeKind::Property,
+        IT_TYPEDEF => NodeKind::Typedef,
+        IT_ABSTRACT_METHOD => NodeKind::AbstractMethod,
+        IT_CASE_CLASS => NodeKind::CaseClass,
+        IT_COMPANION_OBJECT => NodeKind::CompanionObject,
+        IT_DATA_CLASS => NodeKind::DataClass,
+        IT_GENERIC_PARAM => NodeKind::GenericParam,
+        IT_INNER_CLASS => NodeKind::InnerClass,
+        IT_KOTLIN_OBJECT => NodeKind::KotlinObject,
+        IT_KOTLIN_PACKAGE => NodeKind::KotlinPackage,
+        IT_PASCAL_PROGRAM => NodeKind::PascalProgram,
+        IT_PASCAL_RECORD => NodeKind::PascalRecord,
+        IT_PASCAL_UNIT => NodeKind::PascalUnit,
+        IT_PROCEDURE => NodeKind::Procedure,
+        IT_SCALA_OBJECT => NodeKind::ScalaObject,
+        IT_SCALA_PACKAGE => NodeKind::ScalaPackage,
+        IT_SEALED_CLASS => NodeKind::SealedClass,
+        IT_VAL_FIELD => NodeKind::ValField,
+        IT_VAR_FIELD => NodeKind::VarField,
+        IT_UNION => NodeKind::Union,
+        IT_CSHARP_PROPERTY => NodeKind::CSharpProperty,
+        IT_NAMESPACE => NodeKind::Namespace,
+        IT_RECORD => NodeKind::Record,
+        IT_DELEGATE => NodeKind::Delegate,
+        IT_EVENT => NodeKind::Event,
+        IT_PACKAGE => NodeKind::Package,
+        IT_INIT_BLOCK => NodeKind::InitBlock,
+        IT_ANNOTATION_TYPE => NodeKind::Annotation,
+        _ => return Err(ItemError::Invalid("declaration kind")),
+    })
+}
+
+#[derive(Default)]
+struct Evidence {
+    imports: Vec<ExtractedImportEvidenceV1>,
+    arities: Vec<ExtractedCallableArityV1>,
+}
+
 struct Sink<'a, 's> {
+    evidence: &'a mut Evidence,
     state: &'a mut ExtractionState<'s>,
     tree: *const TSTree,
+    document_depth: usize,
     latest: Option<usize>,
     failure: Option<ItemError>,
 }
@@ -145,12 +236,69 @@ impl Sink<'_, '_> {
         &mut self,
         kind: u32,
         flags: u32,
-        (site, span, row_offset): (TsNode<'_>, Option<TsNode<'_>>, u32),
+        (site, span, detail): (TsNode<'_>, Option<TsNode<'_>>, u32),
         [name, signature, doc, suffix]: [&str; 4],
         metrics: Option<ComplexityMetrics>,
     ) -> Result<(), ItemError> {
         let state = &mut *self.state;
         let latest = self.latest.and_then(|index| state.nodes.get(index));
+        if matches!(
+            kind,
+            IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT
+        ) {
+            let (language, binding, namespace) = if kind == IT_IMPORT_SIDE_EFFECT && flags == 0 {
+                (
+                    "ruby",
+                    ImportBindingV1::SideEffect,
+                    ImportNamespaceV1::SideEffect,
+                )
+            } else {
+                let namespace = match flags {
+                    0 => ImportNamespaceV1::Type,
+                    IT_VALUE => ImportNamespaceV1::Value,
+                    _ => return Err(ItemError::Invalid("import namespace")),
+                };
+                let binding = match kind {
+                    IT_IMPORT_NAMED => ImportBindingV1::Named {
+                        imported: signature,
+                        local: signature,
+                    },
+                    IT_IMPORT_GLOB => ImportBindingV1::Glob,
+                    _ => return Err(ItemError::Invalid("import binding")),
+                };
+                ("java", binding, namespace)
+            };
+            match ExtractedImportEvidenceV1::private_binding(
+                &state.file_path,
+                language,
+                name,
+                binding,
+                namespace,
+                site,
+            ) {
+                Ok(row) => self.evidence.imports.push(row),
+                Err(error) => state.errors.push(error),
+            }
+            return Ok(());
+        }
+        if kind == IT_ARITY {
+            let owner = latest.ok_or(ItemError::Invalid("arity without a declaration"))?;
+            if !matches!(
+                owner.kind,
+                NodeKind::Method | NodeKind::AbstractMethod | NodeKind::Constructor
+            ) || !matches!(flags, 0 | IT_VARIADIC)
+            {
+                return Err(ItemError::Invalid("callable arity"));
+            }
+            self.evidence.arities.push(ExtractedCallableArityV1 {
+                node_id: owner.id.clone(),
+                arity: CallableArityV1 {
+                    parameters: detail,
+                    variadic: flags == IT_VARIADIC,
+                },
+            });
+            return Ok(());
+        }
         if kind == IT_OPEN {
             let owner = latest.ok_or(ItemError::Invalid("scope without a declaration"))?;
             state
@@ -164,8 +312,49 @@ impl Sink<'_, '_> {
             state.push_annotation(name.to_owned(), signature.to_owned(), site, &id);
             return Ok(());
         }
+        if matches!(kind, IT_ATTRIBUTE | IT_LOOSE_ATTRIBUTE) {
+            let mut usage = state.declaration(NodeKind::AnnotationUsage, name, site);
+            usage.qualified_name = format!("{}::@{name}", state.qualified_prefix());
+            usage.signature = Some(signature.to_owned());
+            let target = if kind == IT_ATTRIBUTE {
+                Some(
+                    latest
+                        .ok_or(ItemError::Invalid("attribute without a declaration"))?
+                        .id
+                        .clone(),
+                )
+            } else {
+                usage.visibility = Visibility::Private;
+                state.push_reference(&usage.id, name, EdgeKind::Annotates, site);
+                match (span, detail) {
+                    (None, 0) => None,
+                    (Some(target), tag) => Some(local_node_id(
+                        &state.file_path,
+                        state.source,
+                        &declaration_kind(tag)?,
+                        suffix,
+                        target,
+                    )),
+                    _ => return Err(ItemError::Invalid("attribute target")),
+                }
+            };
+            if let Some(target) = target {
+                state.edges.push(Edge {
+                    source: usage.id.clone(),
+                    target,
+                    kind: EdgeKind::Annotates,
+                    line: Some(usage.start_line),
+                });
+            }
+            if kind == IT_ATTRIBUTE {
+                state.push_declaration(usage);
+            } else {
+                state.nodes.push(usage);
+            }
+            return Ok(());
+        }
         if kind == IT_CLOSE {
-            if state.node_stack.len() <= 1 {
+            if state.node_stack.len() <= self.document_depth {
                 return Err(ItemError::Invalid("cannot close the file scope"));
             }
             state.node_stack.pop();
@@ -173,7 +362,13 @@ impl Sink<'_, '_> {
         }
         if matches!(
             kind,
-            IT_CALL | IT_INCLUDE | IT_EXTENDS | IT_USES | IT_IMPLEMENTS | IT_RECEIVES
+            IT_CALL
+                | IT_COUNTED_CALL
+                | IT_INCLUDE
+                | IT_EXTENDS
+                | IT_USES
+                | IT_IMPLEMENTS
+                | IT_RECEIVES
         ) {
             if flags & !(IT_RAW | IT_PARENT | IT_ZERO_COLUMNS | IT_OWNER_LINE) != 0 {
                 return Err(ItemError::Invalid("reference flags"));
@@ -203,6 +398,11 @@ impl Sink<'_, '_> {
             } else {
                 start.column as u32
             };
+            let (row_offset, argument_count) = if kind == IT_COUNTED_CALL {
+                (0, Some(detail))
+            } else {
+                (detail, None)
+            };
             let line = if flags & IT_OWNER_LINE != 0 {
                 latest
                     .ok_or(ItemError::Invalid("missing reference line"))?
@@ -212,59 +412,17 @@ impl Sink<'_, '_> {
                     .checked_add(row_offset)
                     .ok_or(ItemError::Invalid("reference line overflow"))?
             };
-            state.push_reference_at(owner, name, edge, line, column);
+            state.push_reference_at(owner, name, edge, line, column, argument_count);
             return Ok(());
         }
-        let kind = match kind {
-            IT_FUNCTION => NodeKind::Function,
-            IT_STRUCT => NodeKind::Struct,
-            IT_FIELD => NodeKind::Field,
-            IT_CONST => NodeKind::Const,
-            IT_STATIC => NodeKind::Static,
-            IT_ALIAS => NodeKind::TypeAlias,
-            IT_CLASS => NodeKind::Class,
-            IT_MODULE => NodeKind::Module,
-            IT_USE => NodeKind::Use,
-            IT_MACRO => NodeKind::Macro,
-            IT_METHOD => NodeKind::Method,
-            IT_ENUM => NodeKind::Enum,
-            IT_VARIANT => NodeKind::EnumVariant,
-            IT_INTERFACE => NodeKind::Interface,
-            IT_CONSTRUCTOR => NodeKind::Constructor,
-            IT_LIBRARY => NodeKind::Library,
-            IT_EXTENSION => NodeKind::Extension,
-            IT_MIXIN => NodeKind::Mixin,
-            IT_TRAIT => NodeKind::Trait,
-            IT_IMPL => NodeKind::Impl,
-            IT_INCLUDE_DECL => NodeKind::Include,
-            IT_PREPROCESSOR_DEF => NodeKind::PreprocessorDef,
-            IT_PROPERTY => NodeKind::Property,
-            IT_TYPEDEF => NodeKind::Typedef,
-            IT_ABSTRACT_METHOD => NodeKind::AbstractMethod,
-            IT_CASE_CLASS => NodeKind::CaseClass,
-            IT_COMPANION_OBJECT => NodeKind::CompanionObject,
-            IT_DATA_CLASS => NodeKind::DataClass,
-            IT_GENERIC_PARAM => NodeKind::GenericParam,
-            IT_INNER_CLASS => NodeKind::InnerClass,
-            IT_KOTLIN_OBJECT => NodeKind::KotlinObject,
-            IT_KOTLIN_PACKAGE => NodeKind::KotlinPackage,
-            IT_PASCAL_PROGRAM => NodeKind::PascalProgram,
-            IT_PASCAL_RECORD => NodeKind::PascalRecord,
-            IT_PASCAL_UNIT => NodeKind::PascalUnit,
-            IT_PROCEDURE => NodeKind::Procedure,
-            IT_SCALA_OBJECT => NodeKind::ScalaObject,
-            IT_SCALA_PACKAGE => NodeKind::ScalaPackage,
-            IT_SEALED_CLASS => NodeKind::SealedClass,
-            IT_VAL_FIELD => NodeKind::ValField,
-            IT_VAR_FIELD => NodeKind::VarField,
-            _ => return Err(ItemError::Invalid("declaration kind")),
-        };
+        let kind = declaration_kind(kind)?;
         if flags
             & !(IT_PRIVATE
                 | IT_PUB_CRATE
                 | IT_PUB_SUPER
                 | IT_AUX
                 | IT_ANNOTATED
+                | IT_DOCUMENT_SCOPE
                 | IT_SCOPE
                 | IT_SIGNATURE
                 | IT_COMMENT
@@ -378,9 +536,16 @@ impl Sink<'_, '_> {
             state.push_declaration(node);
             state.node_stack.pop();
         } else {
-            let scope = (flags & IT_SCOPE != 0).then(|| (node.name.clone(), node.id.clone()));
+            let scope = (flags & (IT_SCOPE | IT_DOCUMENT_SCOPE) != 0)
+                .then(|| (node.name.clone(), node.id.clone()));
             state.push_declaration(node);
             if let Some(frame) = scope {
+                if flags & IT_DOCUMENT_SCOPE != 0 {
+                    if state.node_stack.len() != self.document_depth {
+                        return Err(ItemError::Invalid("document scope inside local scope"));
+                    }
+                    self.document_depth += 1;
+                }
                 state.node_stack.push(frame);
             }
         }
@@ -404,7 +569,7 @@ unsafe extern "C" fn emit(
     context: *mut c_void,
     kind: u32,
     flags: u32,
-    row_offset: u32,
+    detail: u32,
     sites: *const TSNode,
     site_count: usize,
     name: *const u8,
@@ -436,10 +601,11 @@ unsafe extern "C" fn emit(
             return Err(ItemError::Invalid("foreign or missing site"));
         }
         let site = TsNode::from_raw(sites[0]);
-        if row_offset != 0
+        if detail != 0
+            && !matches!(kind, IT_ARITY | IT_COUNTED_CALL | IT_LOOSE_ATTRIBUTE)
             && (!matches!(kind, IT_EXTENDS | IT_IMPLEMENTS)
                 || flags != IT_ZERO_COLUMNS
-                || row_offset as usize > site.end_position().row - site.start_position().row)
+                || detail as usize > site.end_position().row - site.start_position().row)
         {
             return Err(ItemError::Invalid("reference line outside declaration"));
         }
@@ -463,7 +629,7 @@ unsafe extern "C" fn emit(
         sink.record(
             kind,
             flags,
-            (site, span, row_offset),
+            (site, span, detail),
             [
                 text(name, name_len)?,
                 text(signature, signature_len)?,
@@ -486,13 +652,15 @@ extern "C" fn unicode_uppercase(codepoint: u32) -> u32 {
     u32::from(char::from_u32(codepoint).is_some_and(char::is_uppercase))
 }
 
-fn visit(state: &mut ExtractionState<'_>, item: TsNode<'_>, dialect: u32) {
+fn visit(state: &mut ExtractionState<'_>, evidence: &mut Evidence, item: TsNode<'_>, dialect: u32) {
     if !state.errors.is_empty() {
         return;
     }
     let source = state.source;
     let mut cursor = item.walk().into_raw();
     let mut sink = Sink {
+        evidence,
+        document_depth: state.node_stack.len(),
         state,
         tree: item.into_raw().tree,
         latest: None,
@@ -518,15 +686,37 @@ fn visit(state: &mut ExtractionState<'_>, item: TsNode<'_>, dialect: u32) {
         (status, trap)
     };
     let error = match (status, trap, sink.failure.take()) {
-        (1, 0, None) if sink.state.node_stack.len() == 1 => return,
+        (1, 0, None) if sink.state.node_stack.len() == sink.document_depth => return,
         (1, 0, None) => ItemError::Invalid("unclosed scope"),
         (_, 0, Some(error)) => error,
         _ => ItemError::Walk { status, trap },
     };
+    evidence.imports.clear();
+    evidence.arities.clear();
     state.nodes.clear();
     state.edges.clear();
     state.unresolved_refs.clear();
     state.errors.push(error.to_string());
+}
+
+fn extract_items(
+    file_path: &str,
+    source: &str,
+    tree: &Tree,
+    scope: ParsedExtractionScope<'_>,
+    dialect: u32,
+) -> ParsedExtractionArtifactV1 {
+    let start = Instant::now();
+    let mut state = ExtractionState::new(file_path, source);
+    let mut evidence = Evidence::default();
+    state.open_file(source, tree);
+    let metrics = visit_root_children(tree, scope, |child| {
+        visit(&mut state, &mut evidence, child, dialect);
+    });
+    let mut artifact =
+        ExtractionArtifactV1::with_imports(state.into_result(start), evidence.imports);
+    artifact.callable_arities = evidence.arities;
+    ParsedExtractionArtifactV1::complete(artifact, scope, metrics)
 }
 
 macro_rules! item_extractor {
@@ -550,13 +740,7 @@ macro_rules! item_extractor {
                 tree: &Tree,
                 scope: ParsedExtractionScope<'_>,
             ) -> ParsedExtractionArtifactV1 {
-                ParsedExtractionArtifactV1::from_parsed(extract_root_children(
-                    file_path,
-                    source,
-                    tree,
-                    scope,
-                    |state, item| visit(state, item, $dialect),
-                ))
+                extract_items(file_path, source, tree, scope, $dialect)
             }
         }
     };
@@ -638,3 +822,13 @@ item_extractor!(VbNetExtractor, 23, "VB.NET", &["vb"]);
 
 #[cfg(feature = "lang-pascal")]
 item_extractor!(PascalExtractor, 24, "Pascal", &["pas", "pp", "dpr", "lpr"]);
+
+item_extractor!(CExtractor, 25, "C", &["c", "h"]);
+item_extractor!(CSharpExtractor, 26, "C#", &["cs"]);
+item_extractor!(JavaExtractor, 27, "Java", &["java"]);
+
+#[cfg(feature = "lang-ruby")]
+item_extractor!(RubyExtractor, 28, "Ruby", &["rb"]);
+
+#[cfg(feature = "lang-cobol")]
+item_extractor!(CobolExtractor, 29, "COBOL", &["cob", "cbl", "cpy"]);

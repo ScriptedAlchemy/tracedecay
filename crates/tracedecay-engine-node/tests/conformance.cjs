@@ -1232,6 +1232,40 @@ test('retained nested symbol spans follow Unicode whitespace edits', async t => 
   }
 });
 
+test('retained Java calls select imported overloads by argument count', async t => {
+  const engine = new CodeEngine('fixture.java', 'checkout');
+  const cold = new CodeEngine('fixture.java', 'checkout');
+  t.after(() => { engine.close(); cold.close(); });
+  const helper = {
+    path: 'app/Helper.java',
+    source: [
+      'package app;',
+      'public class Helper {',
+      '  public static void greet(String name) {}',
+      '  public static void greet(String name, int times) {}',
+      '}',
+      '',
+    ].join('\n'),
+  };
+  const caller = {
+    path: 'other/Main.java',
+    source: 'package other;\nimport static app.Helper.greet;\nclass Main { void invoke() { greet("Alice"); } }\n',
+  };
+  const targets = facts => facts.relations.filter(edge => edge.kind === 'calls').map(edge => {
+    const target = facts.symbols.find(symbol => symbol.id === edge.target);
+    return [target.path, target.name, target.startLine];
+  });
+  await engine.index([helper, caller]);
+  assert.deepEqual(targets(await engine.facts(true)), [[helper.path, 'greet', 3]]);
+
+  const edit = { ...caller, source: caller.source.replace('"Alice"', '"Alice", /* count */ 2') };
+  await engine.indexRetained([edit], [{ path: helper.path, digest: digest(helper.source) }]);
+  const after = await engine.facts(true);
+  assert.deepEqual(targets(after), [[helper.path, 'greet', 4]]);
+  await cold.index([helper, edit]);
+  assert.deepEqual(after, await cold.facts(true));
+});
+
 test('retained Kotlin member edits expose file calls from nested local functions', async t => {
   const engine = new CodeEngine('fixture.kotlin', 'checkout');
   const cold = new CodeEngine('fixture.kotlin', 'checkout');

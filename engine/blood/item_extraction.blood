@@ -51,6 +51,26 @@ priv const IT_VAL_FIELD: u32 = 48
 priv const IT_VAR_FIELD: u32 = 49
 priv const IT_RECEIVES: u32 = 50
 
+priv const IT_UNION: u32 = 51
+priv const IT_CSHARP_PROPERTY: u32 = 52
+priv const IT_NAMESPACE: u32 = 53
+priv const IT_RECORD: u32 = 54
+priv const IT_DELEGATE: u32 = 55
+priv const IT_EVENT: u32 = 56
+priv const IT_PACKAGE: u32 = 57
+priv const IT_INIT_BLOCK: u32 = 58
+priv const IT_ANNOTATION_TYPE: u32 = 59
+priv const IT_ATTRIBUTE: u32 = 60
+priv const IT_LOOSE_ATTRIBUTE: u32 = 61
+priv const IT_IMPORT_NAMED: u32 = 62
+priv const IT_IMPORT_GLOB: u32 = 63
+priv const IT_IMPORT_SIDE_EFFECT: u32 = 64
+priv const IT_ARITY: u32 = 65
+priv const IT_COUNTED_CALL: u32 = 66
+priv const IT_DOCUMENT_SCOPE: u32 = 8388608
+priv const IT_VALUE: u32 = 2097152
+priv const IT_VARIADIC: u32 = 4194304
+
 priv const IT_PRIVATE: u32 = 1
 priv const IT_SCOPE: u32 = 2
 priv const IT_SIGNATURE: u32 = 4
@@ -79,12 +99,13 @@ priv struct ItemSink {
     context: u64
     emit: u64
     budget: u64
+    dialect: u32
     flake: bool
 }
 
 extern service ItemOutput {
     @indirect priv fn uppercase(callback: u64, codepoint: u32) -> u32;
-    @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, row_offset: u32, sites: [TSNode],
+    @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, detail: u32, sites: [TSNode],
                            name: [u8], signature: [u8], doc: [u8], suffix: [u8], metrics: [u32]) -> u32;
     @indirect priv fn call(callback: u64, context: u64, line: u32, column: u32,
                            start: u32, end: u32) -> u32;
@@ -100,7 +121,7 @@ pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], path: [u8], budg
             let node = SyntaxWalkTree.current_node(cursor)
             if node.id == 0 || node.tree == 0 || cpp_end(node) > source.len() { return 0 }
             let flake = dialect == 19 && std.bytes.ends_with(path, "flake.nix")
-            let s = ItemSink { cursor, context, emit, budget, flake }
+            let s = ItemSink { cursor, context, emit, budget, dialect, flake }
             let ok = match dialect {
                 1 => shader_glsl(s, source, node),
                 2 => shader_hlsl(s, source, node),
@@ -126,6 +147,11 @@ pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], path: [u8], budg
                 22 => item_swift(s, source, node),
                 23 => item_vbnet(s, source, node),
                 24 => item_pascal(s, source, node),
+                25 => item_c(s, source, node),
+                26 => item_csharp(s, source, node),
+                27 => item_java(s, source, node),
+                28 => item_ruby(s, source, node),
+                29 => item_cobol(s, source, node),
                 _ => false,
             }
             if ok { 1 } else { 0 }
@@ -201,9 +227,14 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
 }
 
-priv fn item_annotation_prefix(node: TSNode) -> bool needs { SyntaxWalkTree } {
+priv fn item_annotation_prefix(dialect: u32, node: TSNode) -> bool needs { SyntaxWalkTree } {
     let child = node
-    recovery_kind(node, "annotation") || SyntaxWalkTree.node_extra(move child)
+    if SyntaxWalkTree.node_extra(move child) { return true }
+    match dialect {
+        26 => recovery_kind(node, "attribute_list") || recovery_kind(node, "preproc_if_in_attribute_list"),
+        27 => recovery_kind(node, "marker_annotation") || recovery_kind(node, "annotation"),
+        _ => recovery_kind(node, "annotation"),
+    }
 }
 
 priv fn item_after_annotations(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
@@ -212,12 +243,12 @@ priv fn item_after_annotations(s: ItemSink, node: TSNode) -> TSNode needs { Synt
     if !SyntaxWalkTree.first_child(s.cursor) { return node }
     loop {
         let child = SyntaxWalkTree.current_node(s.cursor)
-        if !item_annotation_prefix(child) {
+        if !item_annotation_prefix(s.dialect, child) {
             if !recovery_kind(child, "modifiers") { return child }
             if SyntaxWalkTree.first_child(s.cursor) {
                 loop {
                     let modifier = SyntaxWalkTree.current_node(s.cursor)
-                    if !item_annotation_prefix(modifier) { return modifier }
+                    if !item_annotation_prefix(s.dialect, modifier) { return modifier }
                     if !SyntaxWalkTree.next_sibling(s.cursor) { break }
                 }
                 if !SyntaxWalkTree.parent(s.cursor) { return node }
@@ -236,6 +267,28 @@ needs { SyntaxWalkTree, ItemOutput } {
                                name, signature, doc, suffix, []) == 1
     }
     ItemOutput.send(s.emit, s.context, kind, flags, 0, [node], name, signature, doc, suffix, []) == 1
+}
+
+priv fn item_arity(s: ItemSink, node: TSNode, count: u32, variadic: bool) -> bool
+needs { ItemOutput } {
+    let flags = if variadic { IT_VARIADIC } else { 0u32 }
+    ItemOutput.send(s.emit, s.context, IT_ARITY, flags, count, [node], "", "", "", "", []) == 1
+}
+
+priv fn item_counted_call(s: ItemSink, site: TSNode, name: str, count: u32) -> bool
+needs { ItemOutput } {
+    ItemOutput.send(s.emit, s.context, IT_COUNTED_CALL, IT_RAW, count, [site], name, "", "", "", []) == 1
+}
+
+priv fn item_loose_attribute(s: ItemSink, child: TSNode, name: str, signature: str,
+                             target: TSNode, target_kind: u32, target_name: str) -> bool
+needs { ItemOutput } {
+    if target.id == 0 {
+        return ItemOutput.send(s.emit, s.context, IT_LOOSE_ATTRIBUTE, 0, 0, [child],
+                               name, signature, "", "", []) == 1
+    }
+    ItemOutput.send(s.emit, s.context, IT_LOOSE_ATTRIBUTE, 0, target_kind, [child, target],
+                    name, signature, "", target_name, []) == 1
 }
 
 priv fn item_reference_line(s: ItemSink, node: TSNode, kind: u32, name: str, offset: u32) -> bool
