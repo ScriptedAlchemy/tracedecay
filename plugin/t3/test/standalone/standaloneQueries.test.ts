@@ -595,3 +595,19 @@ test('a warm session follows HEAD but refuses a replacement Git directory before
   git('init', '-q', root);
   await assert.rejects(server.run(() => { assert.fail('dispatched to a different project'); }), unavailable);
 });
+
+test('schema and numbered BASIC files reach the native symbol reader', async t => {
+  const { root, read } = await fixture(t);
+  for (const [filePath, source, expected] of [
+    ['types.proto', 'syntax = "proto3"; message Payload { string token = 1; }\n', 'Payload'],
+    ['migration.sql', 'CREATE TABLE app.people (id INT);\n', 'people'],
+    ['hello.gw', '100 REM Make greeting\n110 PRINT "hello"\n120 RETURN\n', 'Make_greeting'],
+    ['hello.bas', '100 REM Make greeting\n110 PRINT "hello"\n120 RETURN\n', 'Make_greeting'],
+  ] as const) {
+    await writeFile(join(root, filePath), source);
+    const result = decodeCode(read(root, '--project-code', { operation: 'symbols', filePath }));
+    const node = result.nodes.find(node => node.name === expected);
+    assert.ok(node, filePath);
+    if (expected === 'Make_greeting') assert.deepEqual([node.endLine, node.endColumn], [4, 0]);
+  }
+});

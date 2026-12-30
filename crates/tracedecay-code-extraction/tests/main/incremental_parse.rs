@@ -86,6 +86,7 @@ fn assert_artifact_rows_match_fresh_parse(
     assert_eq!(incremental_result.errors, fresh_result.errors);
     assert_eq!(incremental.imports, fresh.imports);
     assert_eq!(incremental.typescript_types, fresh.typescript_types);
+    assert_eq!(incremental.schema_evidence, fresh.schema_evidence);
 }
 
 #[test]
@@ -1564,6 +1565,99 @@ fn qbasic_edit_keeps_the_preceding_comment() {
         "example.qb",
         "' Maximum\nCONST MAX = 1\n",
         "' Maximum\nCONST MAX = 2\n",
+        ParsedExtractionResetReason::ChangedRootIdentity,
+    );
+}
+
+#[test]
+fn local_python_imports_do_not_hide_calls_in_sibling_functions() {
+    let source = "def helper(): import dep as p\nclass C: import pkg as q\ndef f(p, q): return p.run(), q.get()\n";
+    let full = PythonExtractor.extract_artifact("example.py", source);
+    assert_eq!(full.imports.len(), 2);
+    let tree = ts_provider::parse_extractor_source("python", "Python", source).unwrap();
+    let function = tree.root_node().named_child(2).unwrap();
+    let range = ParseChangedRange {
+        start_byte: function.start_byte(),
+        end_byte: function.end_byte(),
+        start_position: function.start_position().into(),
+        end_position: function.end_position().into(),
+    };
+    let delta = PythonExtractor.extract_parsed_artifact_prepared(
+        "example.py",
+        source,
+        source,
+        &tree,
+        ParsedExtractionScope::ChangedRegions(&[range]),
+    );
+    assert!(delta.artifact.imports.is_empty());
+    for result in [&full.result, &delta.artifact.result] {
+        assert!(result.errors.is_empty());
+        let owner = result.nodes.iter().find(|n| n.name == "f").unwrap();
+        let calls = result
+            .unresolved_refs
+            .iter()
+            .filter(|r| r.from_node_id == owner.id)
+            .map(|r| r.reference_name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(calls, ["p.run", "q.get"]);
+    }
+}
+
+#[cfg(feature = "lang-gwbasic")]
+#[test]
+fn basic_return_controls_call_ownership_across_lines() {
+    let before = "10 LET N=1\n20 REM Test\n30 GOSUB 110\n40 RETURN\n";
+    let after = "10 LET N=1\n20 REM Test\n30 GOSUB 110\n40 PRINT N\n";
+    for (a, b) in [(before, after), (after, before)] {
+        check_sibling_edit(
+            &tracedecay_code_extraction::GwBasicExtractor,
+            "main.gw",
+            a,
+            b,
+            ParsedExtractionResetReason::ChangedRootIdentity,
+        );
+    }
+}
+
+#[cfg(feature = "lang-protobuf")]
+#[test]
+fn protobuf_package_edits_requalify_all_schema_facts() {
+    check_sibling_edit(
+        &tracedecay_code_extraction::ProtoExtractor,
+        "api.proto",
+        "syntax = \"proto3\";\npackage old;\nmessage Outer { message Inner { string name = 1; } }\n",
+        "syntax = \"proto3\";\npackage new;\nmessage Outer { message Inner { string name = 1; } }\n",
+        ParsedExtractionResetReason::ChangedRootIdentity,
+    );
+}
+
+#[cfg(feature = "lang-protobuf")]
+#[test]
+fn stale_protobuf_identifier_cannot_publish_complete_schema_evidence() {
+    let before = "syntax = \"proto3\"; message A {}/*12345é*/";
+    let after = "syntax = \"proto3\"; /*12345é*/message B {}";
+    let tree = ts_provider::parse_extractor_source("protobuf", "Protobuf", before).unwrap();
+    assert_eq!(before.len(), after.len());
+    let parsed = tracedecay_code_extraction::ProtoExtractor.extract_parsed_artifact_prepared(
+        "api.proto",
+        after,
+        after,
+        &tree,
+        ParsedExtractionScope::FullDocument,
+    );
+    assert!(parsed.artifact.schema_evidence.is_none());
+    assert!(parsed.artifact.result.nodes.is_empty());
+    assert_eq!(parsed.artifact.result.errors.len(), 1);
+}
+
+#[cfg(feature = "lang-sql")]
+#[test]
+fn sql_edit_keeps_statement_order_across_siblings() {
+    check_sibling_edit(
+        &tracedecay_code_extraction::SqlExtractor,
+        "migration.sql",
+        "SELECT 1;\nCREATE TABLE people (id INT);\nDROP TABLE people;\n",
+        "CREATE TABLE pets (id INT);\nCREATE TABLE people (id INT);\nDROP TABLE people;\n",
         ParsedExtractionResetReason::ChangedRootIdentity,
     );
 }

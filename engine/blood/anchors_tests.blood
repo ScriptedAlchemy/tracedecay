@@ -71,3 +71,15 @@ test "source indexing refuses foreign spans and distinguishes the last line from
     assert index_source(mut files, mut anchors, 0, 0, false, source, chunks, symbols) == 0
     assert index_source(mut files, mut anchors, 0, 0, true, source, [Chunk { id: 0, start: 0, end: 4 }], symbols) == 0
 }
+
+test "a declaration ending just after a newline retains its exclusive end line" {
+    let files = [FileEntry { rank: 0, admitted: 0 }]
+    let anchors = [empty_anchor(); 2]
+    let symbols = [sample_symbol(); 2]
+    symbols[0].span = 2
+    symbols[1].span = 2
+    let source = [97u8, 13, 10, 98]
+    let chunks = [Chunk { id: 0, start: 0, end: 3 }, Chunk { id: 1, start: 0, end: 2 }]
+    assert index_source(mut files, mut anchors, 0, 0, true, source, chunks, symbols) == 1
+    assert anchors[0].site_slot == 1 && anchors[1].site_slot == 0
+}

@@ -29,7 +29,7 @@ export const sample = Object.freeze({
   concurrency: 4,
   discoveryFiles: 4096,
 });
-export const extensions = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c cc cpp cxx h hh hpp hxx rb cs swift scala php sh vue svelte'.split(' '));
+export const extensions = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c cc cpp cxx h hh hpp hxx rb cs swift scala php sh vue svelte proto sql gw bas'.split(' '));
 export const source = name => extensions.has(extname(name).slice(1).toLowerCase());
 export const testPath = path => /(?:^|[/._-])(?:__tests__|tests?|specs?)(?:[/._-]|$)/i.test(path);
 

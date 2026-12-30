@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use thiserror::Error;
-use tracedecay_domain::{bounded_call_name, generate_node_id};
+use tracedecay_domain::{SourceSpan, bounded_call_name, generate_node_id};
 use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
 use tree_sitter::{Node as TsNode, Tree, TreeCursor};
 
@@ -15,8 +15,10 @@ use crate::common::{
 };
 use crate::complexity::{ComplexityError, ComplexityMetrics, TRAVERSAL_BUDGET, decode_metrics};
 use crate::extraction_artifact::{
-    CallableArityV1, ExtractedCallableArityV1, ExtractedImportEvidenceV1, ExtractionArtifactV1,
-    ImportBindingV1, ImportNamespaceV1,
+    CallableArityV1, ExtractedCallableArityV1, ExtractedImportEvidenceV1,
+    ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1, ExtractionArtifactV1, ImportBindingV1,
+    ImportNamespaceV1, SchemaEvidenceIssueV1, SchemaEvidenceLanguageV1, SchemaEvidenceStatusV1,
+    SqlSchemaActionV1, SqlSchemaObjectKindV1,
 };
 use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionResetReason, ParsedExtractionScope,
@@ -100,6 +102,18 @@ const IT_FILE_USE: u32 = 72;
 const IT_STAGE_USE: u32 = 73;
 const IT_EXTERNAL_USE: u32 = 74;
 const IT_OPEN_MODULE: u32 = 75;
+const IT_PROTO_MESSAGE: u32 = 76;
+const IT_PROTO_SERVICE: u32 = 77;
+const IT_PROTO_RPC: u32 = 78;
+const IT_MESSAGE_FACT: u32 = 79;
+const IT_SERVICE_FACT: u32 = 80;
+const IT_FIELD_FACT: u32 = 81;
+const IT_RPC_FACT: u32 = 82;
+const IT_SQL_CHANGE: u32 = 83;
+const IT_SCHEMA_ISSUE: u32 = 84;
+const SC_PARSE: u32 = 1;
+const SC_DYNAMIC: u32 = 2;
+const SC_UNSUPPORTED: u32 = 3;
 const IT_PARENT_ID: u32 = 8388608;
 const IT_END_LINE: u32 = 16777216;
 const IT_VALUE: u32 = 2097152;
@@ -138,7 +152,7 @@ unsafe extern "C" {
         path_len: usize,
         budget: u64,
         context: *mut c_void,
-        uppercase: extern "C" fn(u32) -> u32,
+        properties: extern "C" fn(u32) -> u32,
         emit: unsafe extern "C" fn(
             *mut c_void,
             u32,
@@ -180,6 +194,9 @@ enum ItemError {
 
 fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
     Ok(match kind {
+        IT_PROTO_MESSAGE => NodeKind::ProtoMessage,
+        IT_PROTO_SERVICE => NodeKind::ProtoService,
+        IT_PROTO_RPC => NodeKind::ProtoRpc,
         IT_FUNCTION => NodeKind::Function,
         IT_STRUCT => NodeKind::Struct,
         IT_FIELD => NodeKind::Field,
@@ -239,6 +256,108 @@ fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
 struct Evidence {
     imports: Vec<ExtractedImportEvidenceV1>,
     arities: Vec<ExtractedCallableArityV1>,
+    schema: Option<ExtractedSchemaEvidenceV1>,
+}
+
+impl Evidence {
+    fn for_document(dialect: u32, file_path: &str) -> Self {
+        let language = match dialect {
+            43 => SchemaEvidenceLanguageV1::Protobuf,
+            44 => SchemaEvidenceLanguageV1::Sql,
+            _ => return Self::default(),
+        };
+        Self {
+            schema: Some(ExtractedSchemaEvidenceV1 {
+                logical_path: file_path.to_owned(),
+                language,
+                status: SchemaEvidenceStatusV1::Complete,
+                issues: Vec::new(),
+                facts: Vec::new(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    fn schema_event(
+        &mut self,
+        kind: u32,
+        flags: u32,
+        detail: u32,
+        site: TsNode<'_>,
+        [qualified, name, value, response]: [&str; 4],
+    ) -> Result<(), ItemError> {
+        let schema = self
+            .schema
+            .as_mut()
+            .ok_or(ItemError::Invalid("unexpected schema evidence"))?;
+        if kind == IT_SCHEMA_ISSUE {
+            schema.issues.push(match flags {
+                SC_PARSE => SchemaEvidenceIssueV1::ParseError,
+                SC_DYNAMIC => SchemaEvidenceIssueV1::DynamicIdentity,
+                SC_UNSUPPORTED => SchemaEvidenceIssueV1::UnsupportedSyntax,
+                _ => return Err(ItemError::Invalid("schema issue")),
+            });
+            return Ok(());
+        }
+        let span = SourceSpan {
+            start_byte: site.start_byte() as u64,
+            end_byte: site.end_byte() as u64,
+        };
+        schema.facts.push(match (schema.language, kind, flags) {
+            (SchemaEvidenceLanguageV1::Protobuf, IT_MESSAGE_FACT, 0) => {
+                ExtractedSchemaFactV1::ProtobufMessage {
+                    qualified_name: qualified.to_owned(),
+                    span,
+                }
+            }
+            (SchemaEvidenceLanguageV1::Protobuf, IT_SERVICE_FACT, 0) => {
+                ExtractedSchemaFactV1::ProtobufService {
+                    qualified_name: qualified.to_owned(),
+                    span,
+                }
+            }
+            (SchemaEvidenceLanguageV1::Protobuf, IT_FIELD_FACT, 0) => {
+                ExtractedSchemaFactV1::ProtobufField {
+                    message_qualified_name: qualified.to_owned(),
+                    name: name.to_owned(),
+                    type_name: value.to_owned(),
+                    tag: detail,
+                    span,
+                }
+            }
+            (SchemaEvidenceLanguageV1::Protobuf, IT_RPC_FACT, 0) => {
+                ExtractedSchemaFactV1::ProtobufRpc {
+                    service_qualified_name: qualified.to_owned(),
+                    name: name.to_owned(),
+                    request_type: value.to_owned(),
+                    response_type: response.to_owned(),
+                    span,
+                }
+            }
+            (SchemaEvidenceLanguageV1::Sql, IT_SQL_CHANGE, _) => {
+                ExtractedSchemaFactV1::SqlObjectChange {
+                    statement_order: detail,
+                    action: match flags & 15 {
+                        1 => SqlSchemaActionV1::Alter,
+                        2 => SqlSchemaActionV1::Create,
+                        3 => SqlSchemaActionV1::Drop,
+                        _ => return Err(ItemError::Invalid("SQL action")),
+                    },
+                    object_kind: match flags >> 4 {
+                        1 => SqlSchemaObjectKindV1::Function,
+                        2 => SqlSchemaObjectKindV1::Procedure,
+                        3 => SqlSchemaObjectKindV1::Table,
+                        4 => SqlSchemaObjectKindV1::View,
+                        _ => return Err(ItemError::Invalid("SQL object")),
+                    },
+                    qualified_name: qualified.to_owned(),
+                    span,
+                }
+            }
+            _ => return Err(ItemError::Invalid("schema fact")),
+        });
+        Ok(())
+    }
 }
 
 struct Sink<'a, 's> {
@@ -259,6 +378,15 @@ impl Sink<'_, '_> {
         [name, signature, doc, suffix]: [&str; 4],
         metrics: Option<ComplexityMetrics>,
     ) -> Result<(), ItemError> {
+        if (IT_MESSAGE_FACT..=IT_SCHEMA_ISSUE).contains(&kind) {
+            return self.evidence.schema_event(
+                kind,
+                flags,
+                detail,
+                site,
+                [name, signature, doc, suffix],
+            );
+        }
         let state = &mut *self.state;
         let latest = self.latest.and_then(|index| state.nodes.get(index));
         if matches!(
@@ -716,7 +844,10 @@ unsafe extern "C" fn emit(
         }
         if detail != 0
             && flags & IT_END_LINE == 0
-            && !matches!(kind, IT_ARITY | IT_COUNTED_CALL | IT_LOOSE_ATTRIBUTE)
+            && !matches!(
+                kind,
+                IT_ARITY | IT_COUNTED_CALL | IT_LOOSE_ATTRIBUTE | IT_FIELD_FACT | IT_SQL_CHANGE
+            )
             && (!matches!(kind, IT_EXTENDS | IT_IMPLEMENTS)
                 || flags != IT_ZERO_COLUMNS
                 || detail as usize > site.end_position().row - site.start_position().row)
@@ -761,9 +892,11 @@ unsafe extern "C" fn emit(
     0
 }
 
-// Blood 0.0.25 exposes case conversion but only an ASCII uppercase predicate.
-extern "C" fn unicode_uppercase(codepoint: u32) -> u32 {
-    u32::from(char::from_u32(codepoint).is_some_and(char::is_uppercase))
+// Blood 0.0.25 only has ASCII predicates for these character classes.
+extern "C" fn unicode_properties(codepoint: u32) -> u32 {
+    char::from_u32(codepoint).map_or(0, |ch| {
+        u32::from(ch.is_uppercase()) | (u32::from(ch.is_alphanumeric()) << 1)
+    })
 }
 
 fn extract_items(
@@ -776,7 +909,7 @@ fn extract_items(
     let start = Instant::now();
     let mut state = ExtractionState::new(file_path, source);
     state.open_file(source, tree);
-    let mut evidence = Evidence::default();
+    let mut evidence = Evidence::for_document(dialect, file_path);
     let mut sink = Sink {
         evidence: &mut evidence,
         state: &mut state,
@@ -809,7 +942,7 @@ fn extract_items(
                 file_path.len(),
                 TRAVERSAL_BUDGET as u64,
                 std::ptr::from_mut(&mut sink).cast(),
-                unicode_uppercase,
+                unicode_properties,
                 emit,
                 u32::from(matches!(scope, ParsedExtractionScope::FullDocument)),
                 ranges.as_ptr(),
@@ -839,6 +972,21 @@ fn extract_items(
     let mut artifact =
         ExtractionArtifactV1::with_imports(state.into_result(start), evidence.imports);
     artifact.callable_arities = evidence.arities;
+    artifact.schema_evidence = evidence.schema.map(|mut schema| {
+        if !schema.issues.is_empty() {
+            schema.status = if schema.language == SchemaEvidenceLanguageV1::Sql
+                && schema.facts.is_empty()
+                && schema
+                    .issues
+                    .contains(&SchemaEvidenceIssueV1::UnsupportedSyntax)
+            {
+                SchemaEvidenceStatusV1::Unsupported
+            } else {
+                SchemaEvidenceStatusV1::Partial
+            };
+        }
+        schema
+    });
     if matches!(status, 2 | 3) && trap == 0 {
         return ParsedExtractionArtifactV1::reset(
             artifact,
@@ -1005,3 +1153,12 @@ item_extractor!(
 item_extractor!(QBasicExtractor, 40, "QBasic", &["qb"]);
 #[cfg(feature = "lang-qbasic")]
 item_extractor!(QuickBasicExtractor, 40, "QuickBASIC", &["bi", "bm"]);
+
+#[cfg(feature = "lang-gwbasic")]
+item_extractor!(GwBasicExtractor, 41, "GW-BASIC", &["gw"]);
+#[cfg(feature = "lang-msbasic2")]
+item_extractor!(MsBasic2Extractor, 42, "MS BASIC 2.0", &["bas"]);
+#[cfg(feature = "lang-protobuf")]
+item_extractor!(ProtoExtractor, 43, "Protobuf", &["proto"]);
+#[cfg(feature = "lang-sql")]
+item_extractor!(SqlExtractor, 44, "SQL", &["sql"]);

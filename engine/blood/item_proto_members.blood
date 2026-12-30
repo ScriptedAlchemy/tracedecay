@@ -1,0 +1,46 @@
+namespace engine
+
+priv fn proto_field(s: ItemSink, source: [u8], node: TSNode, prefix: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let is_map = recovery_kind(node, "mapField")
+    let name_kind = if is_map { "mapName" } else { "fieldName" }
+    let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, [name_kind]), "ident")) else { return false }
+    let value = item_find_child(s, node, ["type"])
+    let type_name = if value.id == 0 { "unknown" } else { cpp_text(source, value) }
+    if is_map {
+        let key = item_find_child(s, node, ["keyType"])
+        let key_type = if key.id == 0 { "unknown" } else { cpp_text(source, key) }
+        type_name = "map<$key_type,$type_name>"
+    }
+    let literal = item_child(item_find_child(s, node, ["fieldNumber"]), "intLit")
+    let number = if literal.id == 0 { "?" } else { cpp_text(source, literal) }
+    let tag = (try std.num.parse_u64(number)).ok()
+    if tag is .Some(parsed) && parsed <= std.u32.MAX.to_u64() &&
+       !name.starts_with("<") && type_name != "unknown" {
+        if ItemOutput.send(s.emit, s.context, IT_FIELD_FACT, 0, parsed.to_u32(), [node],
+                           prefix, name, type_name, "", []) != 1 { return false }
+    } else if !item_emit(s, node, IT_SCHEMA_ISSUE, SC_PARSE, "", "", "") { return false }
+
+    is_map || item_emit(s, node, IT_FIELD, IT_SIGNATURE, name, "$type_name $name = $number", "")
+}
+
+priv fn proto_rpc(s: ItemSink, source: [u8], node: TSNode, prefix: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let .Some(name) = proto_ident(source, item_child(item_find_child(s, node, ["rpcName"]), "ident")) else { return false }
+    let types = Vec.new<str>()
+    for child in item_children(s, node) {
+        if !recovery_kind(child, "enumMessageType") { continue }
+        let current = child
+        if !SyntaxWalkTree.node_named(move current) { continue }
+        types.push(item_trim(cpp_text(source, child)))
+        if types.len() == 2 { break }
+    }
+    if types.len() == 2 && !name.starts_with("<") {
+        if ItemOutput.send(s.emit, s.context, IT_RPC_FACT, 0, 0, [node],
+                           prefix, name, types[0], types[1], []) != 1 { return false }
+    } else if !item_emit(s, node, IT_SCHEMA_ISSUE, SC_PARSE, "", "", "") { return false }
+
+    let signature = dart_strip_semicolons(item_first_line(source, node))
+    let flags = if signature.is_empty() { IT_COMMENT } else { IT_COMMENT | IT_SIGNATURE }
+    item_emit(s, node, IT_PROTO_RPC, flags, name, signature, "")
+}

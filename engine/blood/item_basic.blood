@@ -1,0 +1,75 @@
+namespace engine
+
+priv struct BasicLine {
+    node: TSNode
+    number: u32
+    kind: str
+    comment: str
+}
+
+priv fn basic_statement(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
+    let list = item_find_child(s, node, ["statement_list"])
+    item_find_child(s, list, ["statement"])
+}
+
+priv fn basic_declaration(s: ItemSink, source: [u8], node: TSNode, ident: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if ident.id == 0 { return true }
+    let signature = item_trim_bytes(source[cpp_start(node)..cpp_end(node)])
+    item_emit(s, node, kind, IT_SIGNATURE, qbasic_name(source, ident), signature, "")
+}
+
+priv fn basic_line(s: ItemSink, source: [u8], node: TSNode, mut lines: Vec<BasicLine>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if !recovery_kind(node, "line") { return true }
+    let label = item_find_child(s, node, ["line_number"])
+    if label.id == 0 { return true }
+    let statement = basic_statement(s, node)
+    if statement.id == 0 { return true }
+    let text = item_trim_bytes(source[cpp_start(label)..cpp_end(label)])
+    let parsed = std.num.parse_u64(text) ?? 0
+    let number = if parsed <= std.u32.MAX.to_u64() { parsed.to_u32() } else { 0u32 }
+    let first = cpp_child(statement, 0)
+    let kind = if first.id == 0 { "" } else { complexity_child_kind(first) }
+    let comment = ""
+    if kind == "comment" {
+        let start = cpp_start(first)
+        let end = cpp_end(first)
+        if end >= start + 3 && (source[start] | 32) == 'r' &&
+           (source[start + 1] | 32) == 'e' && (source[start + 2] | 32) == 'm' {
+            start += 3
+        }
+        comment = item_trim_bytes(source[start..end])
+    } else if s.dialect == 41 && kind == "def_fn_statement" {
+        let ident = item_find_child(s, first, ["user_function"])
+        if !basic_declaration(s, source, node, ident, IT_FUNCTION) { return false }
+    }
+    lines.push(BasicLine { node, number, kind: move kind, comment: move comment })
+    true
+}
+
+priv fn basic_top(s: ItemSink, source: [u8], node: TSNode, kind: str) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if kind != "let_statement" { return true }
+    let assignment = cpp_child(basic_statement(s, node), 0)
+    let variable = item_find_child(s, assignment, ["variable"])
+    let ident = item_find_child(s, variable, ["identifier"])
+    basic_declaration(s, source, node, ident, IT_CONST)
+}
+
+priv fn basic_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    item_walk(s, node, [], { site, kind =>
+        match kind {
+            "gosub_statement" | "goto_statement" => {
+                let label = item_child(site, "line_number")
+                if label.id == 0 { true } else {
+                    let bytes = source[cpp_start(label)..cpp_end(label)]
+                    let target = std.text.from_utf8_slice(bytes) ?? "<invalid utf8>"
+                    item_emit(s, site, IT_CALL, IT_RAW | IT_PARENT, target, "", "")
+                }
+            },
+            _ => true,
+        }
+    })
+}

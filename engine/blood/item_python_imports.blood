@@ -44,7 +44,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn python_bindings(s: ItemSink, source: [u8], node: TSNode, from: bool, publish: bool,
-                        mut imports: Set<str>) -> bool
+                        module_scope: bool, mut imports: Set<str>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let module = ""
     if from {
@@ -86,7 +86,7 @@ needs { SyntaxWalkTree, ItemOutput } {
                 if !item_emit(s, site, IT_IMPORT_NAMED, IT_VALUE, module, name, local) { return false }
             } else if !item_emit(s, site, IT_IMPORT_NAMESPACE, IT_VALUE, name, "", local) { return false }
         }
-        let _ = imports.insert(move local)
+        if module_scope { let _ = imports.insert(move local) }
     }
     true
 }
@@ -94,6 +94,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, publish: bool, mut imports: Set<str>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if node.id == 0 { return true }
+    let local_end: u64 = 0
     let root = node
     ItemOutput.reset(s.cursor, move root)
     loop {
@@ -101,9 +102,16 @@ needs { SyntaxWalkTree, ItemOutput } {
         let named = site
         if site.id == node.id || SyntaxWalkTree.node_named(move named) {
             let kind = complexity_child_kind(site)
+            // Retain import evidence from nested scopes without exporting local aliases.
+            if kind == "function_definition" || kind == "class_definition" {
+                local_end = std.num.max(local_end, cpp_end(site))
+            }
             let from = kind == "import_from_statement"
             if from || kind == "import_statement" {
-                if !python_bindings(s, source, site, from, publish, mut imports) { return false }
+                let module = cpp_start(site) >= local_end
+                if (publish || module) && !python_bindings(s, source, site, from, publish, module, mut imports) {
+                    return false
+                }
             } else if SyntaxWalkTree.first_child(s.cursor) { continue }
         }
         if site.id == node.id { return true }

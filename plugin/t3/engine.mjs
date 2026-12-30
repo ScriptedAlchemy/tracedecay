@@ -2246,7 +2246,10 @@ function coordinates(file, language) {
     let endByte = Math.min(row.endByte, lines[row.endLine] ?? bytes.length);
     const space = byte => byte === 32 || (byte >= 9 && byte <= 13);
     while (startByte < endByte && space(bytes[startByte])) startByte++;
-    while (endByte > startByte && space(bytes[endByte - 1])) endByte--;
+    // Keep an exclusive end at column zero on its parser-reported line.
+    if (endByte !== lines[row.endLine - 1]) {
+      while (endByte > startByte && space(bytes[endByte - 1])) endByte--;
+    }
     const start = position(startByte), end = position(endByte);
     if (!(startByte < endByte) || start.line !== row.startLine || end.line !== row.endLine) return null;
     return { startColumn: start.column, endColumn: end.column };

@@ -534,27 +534,6 @@ pub(crate) fn docstring_from_preceding_comments(
     }
 }
 
-/// The full identifier lexeme around `identifier`.
-///
-/// The BASIC grammars lex `_` inside a name as an error token, splitting
-/// `MAX_RETRIES` into sibling fragments and sometimes dropping text, so the
-/// name is recovered from source by extending the node over adjacent
-/// identifier characters. Type suffixes (`$`, `%`) and member access (`.`)
-/// stay outside the lexeme.
-#[cfg(any(feature = "lang-gwbasic", feature = "lang-msbasic2",))]
-pub(crate) fn basic_identifier_text<'s>(source: &'s [u8], identifier: TsNode<'_>) -> &'s str {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
-    let mut start = identifier.start_byte().min(source.len());
-    let mut end = identifier.end_byte().min(source.len());
-    while start > 0 && is_ident(source[start - 1]) {
-        start -= 1;
-    }
-    while end < source.len() && is_ident(source[end]) {
-        end += 1;
-    }
-    std::str::from_utf8(&source[start..end]).unwrap_or("<invalid utf8>")
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;

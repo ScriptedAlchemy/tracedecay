@@ -297,10 +297,11 @@ impl StaticLanguageRegistry {
                 "typescript" => 22,
                 "svelte" | "astro" => 18,
                 "go" => 12,
-                "java" | "python" => 10,
+                "python" => 11,
+                "java" => 10,
                 "cpp" | "metal" | "ruby" | "protobuf" | "kotlin" | "lua" | "scala" | "sql"
                 | "swift" => 9,
-                "json" | "dart" | "csharp" | "php" => 8,
+                "json" | "dart" | "csharp" | "php" | "gwbasic" | "msbasic2" => 8,
                 "c" | "objc" | "glsl" | "pascal" | "qbasic" | "quickbasic" => 8,
                 _ => 7,
             };

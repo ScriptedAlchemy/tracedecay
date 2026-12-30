@@ -65,7 +65,10 @@ requires anchor.start <= anchor.end && anchor.end.to_u64() <= source.len()
     let end = anchor.end
     if after < lines.len() { end = std.num.min(end, lines[after]) }
     while start < end && whitespace(source[start.to_u64()]) { start += 1 }
-    while end > start && whitespace(source[end.to_u64() - 1]) { end -= 1 }
+    // A line-oriented parser can place its exclusive end at column zero.
+    if end != lines[after - 1] {
+        while end > start && whitespace(source[end.to_u64() - 1]) { end -= 1 }
+    }
     if start >= end || end < lines[after - 1] { return }
     if first + 1 < lines.len() && start >= lines[first + 1] { return }
     if after < lines.len() {
