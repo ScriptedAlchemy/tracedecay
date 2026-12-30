@@ -15,35 +15,13 @@ priv fn elixir_form(head: str) -> ElixirForm {
     }
 }
 
-priv fn elixir_head(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
-    let target = cpp_field(node, "target")
-    if target.id != 0 { return target }
-    item_child(node, "identifier")
+priv fn elixir_head(source: [u8], call: TSNode) -> str needs { SyntaxWalkTree } {
+    cpp_text(source, cpp_field(call, "target"))
 }
 
-priv fn elixir_argument(s: ItemSink, source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
-    for child in item_children(s, node) {
-        match complexity_child_kind(child) {
-            "arguments" => {
-                let argument = cpp_named(child, 0)
-                if argument.id != 0 { return cpp_text(source, argument) }
-            },
-            "call" => {
-                let head = elixir_head(child)
-                if head.id != 0 { return cpp_text(source, head) }
-            },
-            "alias" | "identifier" => {
-                let name = cpp_text(source, child)
-                if elixir_form(name) == .Other { return name }
-            },
-            _ => (),
-        }
-    }
-    "?"
-}
-
-priv fn elixir_body(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
-    item_find_child(s, node, ["do_block", "body"])
+priv fn elixir_argument(source: [u8], call: TSNode) -> str needs { SyntaxWalkTree } {
+    let argument = cpp_named(item_child(call, "arguments"), 0)
+    if argument.id == 0 { "?" } else { cpp_text(source, argument) }
 }
 
 priv fn elixir_call_reference(name: str) -> bool {
@@ -55,14 +33,12 @@ priv fn elixir_call_reference(name: str) -> bool {
 
 priv fn elixir_function(s: ItemSink, source: [u8], node: TSNode, flags: u32) -> bool
 needs { SyntaxWalkTree } {
-    if !item_emit(s, node, IT_FUNCTION, flags, elixir_argument(s, source, node),
+    if !item_emit(s, node, IT_FUNCTION, flags, elixir_argument(source, node),
                   item_first_line(source, node), "") { return false }
-    item_walk(s, elixir_body(s, node), [], { site, kind =>
-        if kind == "call" {
-            let head = elixir_head(site)
-            let name = cpp_text(source, head)
-            head.id == 0 || !elixir_call_reference(name) || item_call(s, site, name)
-        } else { true }
+    item_walk(s, item_child(node, "do_block"), [], { site, kind =>
+        if kind != "call" { return true }
+        let name = elixir_head(source, site)
+        !elixir_call_reference(name) || item_call(s, site, name)
     })
 }
 
@@ -74,18 +50,18 @@ needs { SyntaxWalkTree } {
 priv fn item_elixir(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     if !recovery_kind(node, "call") { return elixir_children(s, source, node) }
-    let form = elixir_form(cpp_text(source, elixir_head(node)))
+    let form = elixir_form(elixir_head(source, node))
     match form {
-        .Module => item_emit(s, node, IT_MODULE, IT_SCOPE, elixir_argument(s, source, node), "", "") &&
-            elixir_children(s, source, elixir_body(s, node)) && item_close(s, node),
+        .Module => item_emit(s, node, IT_MODULE, IT_SCOPE, elixir_argument(source, node), "", "") &&
+            elixir_children(s, source, item_child(node, "do_block")) && item_close(s, node),
         .Function => elixir_function(s, source, node, IT_SIGNATURE),
         .PrivateFunction => elixir_function(s, source, node, IT_SIGNATURE | IT_PRIVATE),
-        .Macro => item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, elixir_argument(s, source, node),
+        .Macro => item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, elixir_argument(source, node),
                             item_first_line(source, node), ""),
         .Struct => item_emit(s, node, IT_CLASS, IT_SIGNATURE | IT_OWNER_NAME, "?",
                              item_first_line(source, node), ""),
         .Use => item_qualified(s, node, IT_USE, IT_PRIVATE | IT_FILE | IT_SIGNATURE,
-                               elixir_argument(s, source, node), item_text(source, node), "", "use"),
+                               elixir_argument(source, node), item_text(source, node), "", "use"),
         .Other => elixir_children(s, source, node),
     }
 }
