@@ -50,8 +50,7 @@ reflect machine load or allocator behavior.
 
 [Engine admission](lifecycle.blood) allocates a lifecycle handle and a
 separate engine block. The [Node bridge](../../crates/tracedecay-engine-node/src/blood.rs)
-initializes the aligned provider payload with the project scope and worker
-runtime. Only the owning JavaScript thread admits work, samples, signals,
+initializes the aligned provider payload with the project scope. Only the owning JavaScript thread admits work, samples, signals,
 finalizes or retires a job. The [Node-API queue](../node/node_api.c) lends the
 worker exclusive access to the engine and a separate atomic cancellation
 cell. Rust supplies the typed operation and converts its result on the
@@ -71,8 +70,7 @@ native engine or serve as snapshot identities.
 A sample holds navigation aside. Cancellation and failed builds leave both
 live generations unchanged. Ending a sample restores navigation before
 releasing the sample. Rust owns the canonical extraction records inside
-each generation and supplies the destructors for those records and the
-worker runtime.
+each generation and supplies the destructors for those records.
 
 Explicit close blocks admission and signals an active worker. Garbage
 collection also closes admission but lets a pending promise finish even
@@ -188,13 +186,18 @@ and span.
 or overlapping UTF-8 windows. Blood [folds blank gaps](symbol_fold.blood) into
 adjacent pieces that fit the byte limit. Only the resulting span survives.
 
-[Index tasks](index_tasks.blood) start a joined root thread with the
-extractor's stack allowance. Blood's shared task pool claims file ordinals
-and joins all lanes before returning borrowed rows. Each active unit holds
-a [CPU permit](cpu_permits.blood) from its owner's semaphore. Nested work
-yields its unit while joining. A settled generation keeps its admission
-budget and no dedicated indexing thread. File results are consumed in input
-order, including contained parser failures.
+[Index tasks](index_tasks.blood) run a whole job on one joined thread with the
+stack that extraction needs. Its units, one per file, run on at most the
+[admitted width](parallelism.blood) of lanes on Blood's task pool, and their
+rows come back in input order. An engine runs one job at a time, so the pool
+is the only CPU budget of the process. It has one runnable token per CPU and
+hands a joining thread's token on. A job at width 1 never starts the pool.
+
+A trap in a plain Blood closure ends the job that started it. Each unit
+therefore calls one exported function through `contain`, which logs the trap
+and returns its code as that unit's failure. The other units still finish.
+A trapped call runs no cleanup. It loses the buffers of its own file but
+nothing that its caller owns.
 
 [Resident memory](resident_memory.blood) sets the pressure thresholds.
 The [ledger](memory_ledger.blood) tracks reservations and keyed generation charges.
