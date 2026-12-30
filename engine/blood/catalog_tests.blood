@@ -1,0 +1,31 @@
+namespace engine
+
+priv fn tape_word(tape: Tape, cell: u64) -> str {
+    assert cell & 7 == CELL_TEXT
+    let at = cell >> (TEXT_BITS + 3)
+    let length = (cell >> 3) & ((1u64 << TEXT_BITS) - 1)
+    std.text.from_utf8_slice(tape.text[at..at + length]) ?? ""
+}
+
+priv fn tape_words(tape: Tape, cell: u64) -> Vec<str> {
+    assert cell & 7 == CELL_LIST
+    let words = Vec.new<str>()
+    for row in tape.lists[cell >> 3].cells { words.push(tape_word(tape, row)) }
+    words
+}
+
+test "the catalog lists its revision and every language with its extensions" {
+    let .Some(catalog) = language_catalog([1u32, 7]) else { assert false; return }
+    let tape = catalog_tape(catalog)
+    assert tape_sound(tape) && tape.root[0] == CELL_RECORD | (SHAPE_CATALOG << 3)
+    assert tape_word(tape, tape.root[1]) == catalog.revision
+    let rows = tape.lists[tape.root[2] >> 3]
+    assert rows.count == 2 && rows.cells.len() == 6
+    assert tape_word(tape, rows.cells[1]) == "c" && tape_words(tape, rows.cells[2]) == ["c", "h"]
+    assert tape_word(tape, rows.cells[4]) == "rust" && tape_words(tape, rows.cells[5]) == ["rs"]
+}
+
+test "the addon ships every language of the registry" {
+    let .Some(catalog) = shipped_catalog() else { assert false; return }
+    assert catalog.languages.len() == 52 && catalog.revision == "registry.v1.3c6943c306c35227"
+}

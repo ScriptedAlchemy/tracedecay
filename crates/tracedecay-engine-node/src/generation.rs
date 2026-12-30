@@ -355,7 +355,7 @@ impl Generation {
             .sealed
             .as_index()
             .and_then(|index| index.file(path).filter(|&file| index.admitted_file(file)));
-        facts::syntax(&self.prepared, indexed, control)
+        self.prepared.syntax(indexed, control)
     }
 
     pub(crate) fn select(&self, query: &Query, control: &Control) -> Result<Answer> {

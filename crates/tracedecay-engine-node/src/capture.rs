@@ -6,13 +6,13 @@ use std::{ptr, slice, str};
 
 use napi::bindgen_prelude::Array;
 use napi::{Error, JsString, JsValue, Status, sys};
-use tracedecay_code_index::languages::ENABLED_LANGUAGES;
 use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, LanguageId,
     RepositoryId, SnapshotFileDispositionV1, SourceSpan, WorktreeId, validate_code_logical_path,
 };
 
 use crate::generation::NotRead;
+use crate::tape::Answer;
 use crate::{Control, Result, blood, invalid_input, native_error};
 
 mod discovery;
@@ -103,8 +103,6 @@ unsafe extern "C" {
         previous: u64,
         repository: *const u8,
         repository_len: usize,
-        enabled: *const u32,
-        enabled_len: usize,
         calls: &CaptureCalls,
     ) -> u64;
     fn td_view_roster(roster: u64, address: usize, view: &mut RosterView<'_>);
@@ -116,6 +114,14 @@ unsafe extern "C" {
         start: u64,
         end: u64,
         statement: &mut [u64; 2],
+    ) -> bool;
+    fn td_answer_syntax(
+        roster: u64,
+        file: usize,
+        job: usize,
+        context: usize,
+        refuse: usize,
+        answer: &mut u64,
     ) -> bool;
     fn td_release_roster(roster: u64);
 }
@@ -231,6 +237,32 @@ impl Roster {
             .collect()
     }
 
+    /// The syntax of one file, or of a path that the index does not hold.
+    pub(crate) fn syntax(&self, file: Option<usize>, control: &Control) -> Result<Answer> {
+        let mut refusal = String::new();
+        let mut answer = 0;
+        // SAFETY: the roster and the job's cell outlive this call, and Blood
+        // calls back only until it returns.
+        let read = blood::checked(unsafe {
+            td_answer_syntax(
+                self.0,
+                file.map_or(0, |file| file + 1),
+                control.cell.address(),
+                ptr::from_mut(&mut refusal) as usize,
+                refuse as *const () as usize,
+                &mut answer,
+            )
+        })?;
+        if read {
+            return Answer::adopt(answer);
+        }
+        if refusal.is_empty() {
+            control.checkpoint()?;
+            refusal = "syntax read stopped without a refusal".to_owned();
+        }
+        Err(native_error(refusal))
+    }
+
     /// The import statement of one file that holds the whole binding.
     pub(crate) fn import_statement(
         &self,
@@ -298,14 +330,14 @@ pub(crate) fn validate_path(path: &str) -> Result<()> {
 }
 
 unsafe extern "C" fn refuse(context: usize, reason: *const u8, len: usize) {
-    // SAFETY: Blood passes on the context of `capture` and a text of its own.
+    // SAFETY: Blood passes on the text that its caller lent and one of its own.
     let (refusal, reason) = unsafe {
         (
-            &mut *(context as *mut Option<String>),
+            &mut *(context as *mut String),
             slice::from_raw_parts(reason, len),
         )
     };
-    *refusal = Some(String::from_utf8_lossy(reason).into_owned());
+    *refusal = String::from_utf8_lossy(reason).into_owned();
 }
 
 /// Capture the supplied files against the previous generation. A refusal
@@ -325,7 +357,7 @@ pub(crate) fn capture(
             .as_micros(),
     )
     .map_err(native_error)?;
-    let mut refusal = None::<String>;
+    let mut refusal = String::new();
     let calls = CaptureCalls {
         context: ptr::from_mut(&mut refusal) as usize,
         refuse: refuse as *const () as usize,
@@ -340,16 +372,15 @@ pub(crate) fn capture(
             previous.map_or(0, Roster::handle),
             repository.as_str().as_ptr(),
             repository.as_str().len(),
-            ENABLED_LANGUAGES.as_ptr(),
-            ENABLED_LANGUAGES.len(),
             &calls,
         )
     })?;
     if roster == 0 {
         control.checkpoint()?;
-        return Err(match refusal {
-            Some(reason) if !reason.is_empty() => invalid_input(reason),
-            _ => native_error("invalid source capture"),
+        return Err(if refusal.is_empty() {
+            native_error("invalid source capture")
+        } else {
+            invalid_input(refusal)
         });
     }
     let prepared = Roster(roster);

@@ -1355,6 +1355,18 @@ test('source capture orders UTF-8 paths and retains only the digest at the same 
   assert.equal((await engine.impact(first.path, 'changed')).sourceDigest, digest(edit.source));
 });
 
+test('a lone surrogate reads as the replacement character in paths, sources and digests', async t => {
+  const engine = new CodeEngine('fixture.surrogates', 'checkout');
+  t.after(() => engine.close());
+  const source = 'pub fn kept() {} // \ud800';
+  await engine.index([{ path: 'a\ud800.rs', source }]);
+  const { files } = await engine.facts();
+  assert.deepEqual(files.map(row => [row.path, row.digest]), [['a\ufffd.rs', digest(source.toWellFormed())]]);
+  await engine.indexRetained([], [{ path: 'a\udfff.rs', digest: files[0].digest }]);
+  assert.equal((await engine.impact('a\ufffd.rs', 'kept')).selection, 'symbol');
+  assert.throws(() => engine.index([{ path: 'a\ud800.rs', source }, { path: 'a\ufffd.rs', source }]), /duplicate path/);
+});
+
 test('retained indexing matches a full rebuild and rejects an invalid or cancelled replacement', async t => {
   const engine = new CodeEngine('fixture.project', 'fixture.worktree');
   const other = new CodeEngine('fixture.project', 'other.worktree');

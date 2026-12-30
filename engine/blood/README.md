@@ -495,10 +495,12 @@ bitmap. Exceeding the limit leaves coverage unknown.
 - [Syntax queries](syntax_query.blood) decide whether a file can be read,
   choose its grammar key, limit the read to 400,000 rows and five seconds
   and name the resulting state. Blood looks up the grammar, parses under the
-  document's [plan](parse_policy.blood) with its one repair and lends the
-  completed table to the host. The nesting cut does not apply because the walk
-  is not recursive. A cancelled or expired job outranks a finished walk but
+  document's [plan](parse_policy.blood) with its one repair and keeps the
+  completed table. The nesting cut does not apply because the walk is not
+  recursive. A cancelled or expired job outranks a finished walk but
   does not replace a parse failure. Only a completed walk returns rows.
+  [The answer](syntax_tape.blood) names the digest of the source it describes.
+  [The catalog](catalog.blood) lists every language that the addon ships.
 - [Item extraction](item_extraction.blood) walks a borrowed Tree-sitter cursor.
   The [item graph](item_graph.blood) tracks declaration ordinals and scope.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.

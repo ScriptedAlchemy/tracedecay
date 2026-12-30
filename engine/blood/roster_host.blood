@@ -55,9 +55,9 @@ needs { std.Unsafe, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, Grammar
 // The handle of a new roster, or zero. A refusal without a text means that the
 // job stopped.
 @export("td_capture_sources")
-pub fn td_capture_sources(inputs: u64, previous: u64, repository: [u8], enabled: [u32], calls: CaptureCalls) -> u64 {
+pub fn td_capture_sources(inputs: u64, previous: u64, repository: [u8], calls: CaptureCalls) -> u64 {
     let supplied = std.hot.box_into_inner<SourceInputs>(inputs)
-    let .Some(catalog) = language_catalog(enabled) else { return 0 }
+    let .Some(catalog) = shipped_catalog() else { return 0 }
     provide { std.Unsafe } {
         provide { TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, GrammarTable, Graph, InputHost } {
             let captured = if previous == 0 {
@@ -161,6 +161,29 @@ pub fn td_enclosing_import(roster: u64, file: u64, start: u64, end: u64, mut sta
         return true
     }
     false
+}
+
+// `file` is one more than the position of an indexed file, or zero for a path
+// that the index does not hold.
+@export("td_answer_syntax")
+pub fn td_answer_syntax(roster: u64, file: u64, job: u64, context: u64, refuse: u64, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { GrammarTable, TreeSitter, ParseCallbacks, JobCell, SyntaxWalkTree, InputHost } {
+            let read: Result<Tape, str> = if file == 0 { .Ok(syntax_tape(syntax_unread("not-indexed"), [])) } else {
+                std.hot.with_box<SourceRoster, Result<Tape, str>>(roster, { held =>
+                    Shared.with(held.files.view_linear()[file - 1], { source => source_syntax(source, job) })
+                })
+            }
+            match move read {
+                .Ok(tape) => answer = publish_tape(move tape),
+                .Err(reason) => {
+                    InputHost.refuse(refuse, context, reason)
+                    return false
+                },
+            }
+            answer != 0
+        }
+    }
 }
 
 priv fn drop_roster(roster: u64) {
