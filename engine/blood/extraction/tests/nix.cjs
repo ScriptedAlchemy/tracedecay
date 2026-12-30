@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { extract, fixture, padded } = require('../support.cjs');
+const { FIXTURES, extract, fixture, padded } = require('../support.cjs');
 
 /** Names of the nodes that the node `name` directly contains, in order. */
 const children = (file, name) => file.pairs('contains').filter(([owner]) => owner === name).map(([, child]) => child);
@@ -39,7 +39,7 @@ test('test_nix_import_path_resolution', async () => {
 
 /** The sample flake under the name that makes it one. */
 const flake = () =>
-  extract('flake.nix', readFileSync(join(__dirname, '../../../../tests/fixtures/sample-flake.nix'), 'utf8'));
+  extract('flake.nix', readFileSync(join(FIXTURES, 'sample-flake.nix'), 'utf8'));
 
 test('test_nix_derivation_fields', async () => {
   const file = await flake();

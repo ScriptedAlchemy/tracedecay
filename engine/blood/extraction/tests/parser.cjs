@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const { readdirSync, readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { extract, languages, read, syntax } = require('../support.cjs');
+const { FIXTURES, extract, languages, read, syntax } = require('../support.cjs');
 
 // The program reads on a quarter of the stack that indexing gives a worker, so
 // a visitor that recurses too far ends it, and with it every test.
@@ -308,13 +308,12 @@ test('file_end_line_matches_the_lines_convention_for_every_line_ending_shape', a
 });
 
 test('file_end_line_matches_the_lines_convention_for_every_checked_in_fixture', async () => {
-  const fixtures = join(__dirname, '../../../../tests/fixtures');
   const extensions = new Set((await languages()).flatMap(language => language.extensions));
-  const names = readdirSync(fixtures, { withFileTypes: true })
+  const names = readdirSync(FIXTURES, { withFileTypes: true })
     .filter(entry => !entry.isDirectory() && extensions.has(entry.name.split('.').at(-1))).map(entry => entry.name);
   assert.ok(names.length > 0, 'the fixtures must be read');
   for (const name of names) {
-    const source = readFileSync(join(fixtures, name), 'utf8');
+    const source = readFileSync(join(FIXTURES, name), 'utf8');
     const [root] = (await read(name, source)).nodes;
     assert.deepEqual([root.kind, root.endLine], ['file', lastLine(source)], name);
   }

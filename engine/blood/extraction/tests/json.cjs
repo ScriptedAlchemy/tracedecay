@@ -2,10 +2,10 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { extract, read } = require('../support.cjs');
+const { FIXTURES, extract, read } = require('../support.cjs');
 
 const monorepo = path =>
-  readFileSync(join(__dirname, '../../../../tests/fixtures/typescript-monorepo', path), 'utf8');
+  readFileSync(join(FIXTURES, 'typescript-monorepo', path), 'utf8');
 
 // The TypeScript resolver reads `name`, `exports` and `compilerOptions` from
 // these signatures, so each must be the whole pair with its comments.

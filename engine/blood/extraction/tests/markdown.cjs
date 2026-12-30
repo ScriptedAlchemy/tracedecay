@@ -3,7 +3,7 @@ const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { extract, padded, read } = require('../support.cjs');
+const { FIXTURES, extract, padded, read } = require('../support.cjs');
 
 /** The ID of the file node of `path`, which is what a link to that file points at. */
 const fileId = path => `file:${createHash('sha256').update(`${path}:file:${path}:0`).digest('hex').slice(0, 32)}`;
@@ -69,7 +69,7 @@ test('test_markdown_link_in_heading_does_not_double_count_body_links', async () 
 
 // The front matter of this file is never closed, so the whole file is metadata. An earlier grammar never finished it.
 test('yaml_frontmatter_hang_reproducer', { timeout: 5_000 }, async () => {
-  const source = readFileSync(join(__dirname, '../../../../tests/fixtures/markdown_yaml_frontmatter_hang.md'), 'utf8');
+  const source = readFileSync(join(FIXTURES, 'markdown_yaml_frontmatter_hang.md'), 'utf8');
   const started = performance.now();
   const file = await read('t.md', source);
   const seconds = (performance.now() - started) / 1000;
