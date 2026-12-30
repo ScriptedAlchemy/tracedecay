@@ -114,15 +114,22 @@ and releases only initialized values if a producer stops early. An unchanged
 file shares its records with its parent. Changed files are parsed from their
 new bytes. No parse tree is stored in a published generation.
 
-[Extraction budgets](extraction_budget.blood) admit up to four MiB of
-facts per file. Only oversized files need a selection table. Blood computes
-[admission costs and source order](extraction_admission.blood) from borrowed
-declarations and calls. Blood reserves a
-containment edge for each admitted declaration, then fits other edges,
-imports and calls in order. Missing endpoints cost nothing. The host reserves
-the selection workspace before allocating it, and Blood checks for
-cancellation while scanning and sorting. Rust applies the selections to the
-typed records and marks incomplete evidence partial.
+[Fact admission](extraction_admission.blood) parses at most the first MiB of a
+source and admits up to four MiB of facts per file. Only an oversized file
+needs a selection. Declarations come first in source order, each with the edge
+that contains it, then other edges, imports and calls. The first row that does
+not fit ends the budget, and rows without a kept declaration cost nothing. The
+selection holds only the kept IDs. It reserves that workspace before allocating
+it and checks for cancellation every 1,024 rows. Blood states the outcome and
+its reason from the errors, the cut and the extent of the parse. Rust still
+lends the rows of its artifact and applies the decisions.
+
+The [language registry](language_registry.blood) derives a descriptor for each
+compiled parser and hashes the whole set into the revision that generations
+record. Tests check every row of the table for canonical and unambiguous names,
+so a registry is only refused for an unknown or repeated ordinal.
+[Snapshot intake](snapshot_intake.blood) refuses repeated, unordered and
+noncanonical files, then present files without a registered language.
 
 [File facts](file_facts.blood) collects declarations, calls, edges, imports,
 arities, Go method sets and TypeScript evidence in one record. Blood

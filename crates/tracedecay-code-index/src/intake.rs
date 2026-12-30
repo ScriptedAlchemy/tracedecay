@@ -3,13 +3,11 @@
 //! Filesystem watching, repository reads, and snapshot coalescing belong to
 //! capture, not this boundary.
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use tracedecay_domain::{
-    CodeSnapshotV1, ContentDigest, DomainError, ManifestDigest, SnapshotFileDispositionV1,
-    canonical_sha256,
+    CodeSnapshotV1, ContentDigest, ManifestDigest, SnapshotFileDispositionV1, canonical_sha256,
 };
 
+use super::blood::Text;
 use super::languages::{LanguageRegistry, StaticLanguageRegistry};
 
 /// Why intake rejected a snapshot. Reject before parsing.
@@ -41,15 +39,27 @@ impl AdmittedSnapshotV1 {
         registry: &StaticLanguageRegistry,
     ) -> Result<Self, IntakeRejectionV1> {
         let _span = tracedecay_domain::telemetry::span("code_index.intake.admission");
-        let input = (&snapshot, registry);
-        // SAFETY: Blood borrows the snapshot and registry synchronously and
-        // calls snapshot_fact with them. No pointer escapes.
+        // No capture omits a source from the rows, so nothing states a rule for one.
+        if !snapshot.omitted_sources.is_empty() {
+            return Err(IntakeRejectionV1::InvalidSnapshot);
+        }
+        let rows = snapshot
+            .files
+            .iter()
+            .map(|file| SnapshotRow {
+                path: file.logical_path.as_str().into(),
+                occurrence: file.file_occurrence_id.as_str().into(),
+                language: match &file.language {
+                    _ if file.disposition != SnapshotFileDispositionV1::Present => 0,
+                    None => 1,
+                    Some(language) if registry.descriptor(language).is_none() => 2,
+                    Some(_) => 3,
+                },
+            })
+            .collect::<Vec<_>>();
+        // SAFETY: the rows and the texts they name outlive this synchronous call.
         let (status, trap) = unsafe {
-            let status = td_snapshot_intake(
-                snapshot.files.len(),
-                std::ptr::from_ref(&input) as usize,
-                snapshot_fact as *const () as usize,
-            );
+            let status = td_snapshot_intake(rows.as_ptr(), rows.len());
             (status, blood_last_trap_code())
         };
         match (status, trap) {
@@ -75,38 +85,16 @@ impl AdmittedSnapshotV1 {
     }
 }
 
-unsafe extern "C" {
-    fn td_snapshot_intake(files: usize, context: usize, read: usize) -> u32;
-    fn blood_last_trap_code() -> i32;
+/// One file as Blood's intake reads it. `language` is 0 for a file that is only
+/// listed, then 1 undeclared, 2 unknown and 3 registered.
+#[repr(C)]
+struct SnapshotRow {
+    path: Text,
+    occurrence: Text,
+    language: u32,
 }
 
-unsafe extern "C" fn snapshot_fact(context: usize, field: u32, index: usize) -> u32 {
-    // SAFETY: validate_snapshot lends this pair for the duration of the walk.
-    let (snapshot, registry) =
-        unsafe { &*(context as *const (&CodeSnapshotV1, &StaticLanguageRegistry)) };
-    catch_unwind(AssertUnwindSafe(|| match field {
-        1 => match snapshot.validate() {
-            Ok(()) => 1,
-            Err(DomainError::DuplicateId { .. }) => 2,
-            Err(DomainError::NonCanonical {
-                field: "snapshot file order",
-            }) => 2,
-            Err(_) => 0,
-        },
-        2 => match snapshot.files.get(index) {
-            Some(file) if file.disposition == SnapshotFileDispositionV1::Present => 1,
-            Some(_) => 2,
-            None => 0,
-        },
-        3 => u32::from(
-            snapshot
-                .files
-                .get(index)
-                .and_then(|file| file.language.as_ref())
-                .and_then(|language| registry.descriptor(language))
-                .is_some(),
-        ),
-        _ => 0,
-    }))
-    .unwrap_or(0)
+unsafe extern "C" {
+    fn td_snapshot_intake(files: *const SnapshotRow, count: usize) -> u32;
+    fn blood_last_trap_code() -> i32;
 }
