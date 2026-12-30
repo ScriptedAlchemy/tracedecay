@@ -85,6 +85,7 @@ verify() {
   local pin web
   pin=$(shasum -a 256 "$scratch/seed/federation-artifacts.json" | cut -d' ' -f1)
   node plugin/t3/distribution.mjs install "$T3_ROOT" "$scratch/installed" "$pin" "$scratch/seed"
+  export TD_QUALIFY_SHA256="$pin"
   export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$scratch/installed/plugin-artifacts"
   export TRACEDECAY_INSTALLED_SELECTION="$T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE/selection.json"
   web=$(node -e 'const [{release}]=JSON.parse(require(process.argv[1]).environment.T3CODE_FEATURE_PLUGINS).plugins
