@@ -95,10 +95,14 @@ test "relations bind declarations, sort and record abstentions" {
     relate_id(mut f, alpha, "node.missing", IT_CALL)
     relate(mut f, alpha, beta, IT_RECEIVES)
     relate(mut f, alpha, beta, IT_DERIVES)
+    // The file itself is no symbol.
+    let root = declare(mut f, source, "file.root", "src/lib.rs", IT_FILE_ROOT, 0, 30)
+    relate(mut f, root, gamma, IT_CONTAINS)
     let file = stored(f, "src/lib.rs", "rust", source)?
     assert edge_rows(file) == ["crate::alpha calls crate::beta 20..30", "crate::alpha receives crate::beta 20..30",
                                    "crate::beta uses crate::gamma 4..9"]
-    assert abstention_rows(file) == ["node.alpha calls node.missing", "node.alpha derives_macro? node.beta"]
+    assert abstention_rows(file) == ["file.root contains node.gamma", "node.alpha calls node.missing",
+                                     "node.alpha derives_macro? node.beta"]
     assert_ordered(file)
 }
 
