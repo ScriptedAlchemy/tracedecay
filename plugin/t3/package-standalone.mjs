@@ -18,7 +18,7 @@ const bin = 'plugin/t3/standalone.mjs';
 // standalone.mjs starts hook.mjs alone for a hook and application.mjs for any other command.
 const entries = ['standalone', 'hook', 'hookCapture', 'application'];
 const worker = 'plugin/t3/engine.mjs';
-const addonPath = 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node';
+const addonPath = 'bazel-bin/engine/node/tracedecay_engine_node.node';
 const run = promisify(execFile);
 
 // Bundles the named entries and returns the path of every module they hold.

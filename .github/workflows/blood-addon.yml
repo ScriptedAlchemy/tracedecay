@@ -61,4 +61,4 @@ jobs:
         shell: bash
         env:
           TRACEDECAY_ENGINE_ADDON: ${{ steps.engine.outputs.path }}
-        run: node --test crates/tracedecay-engine-node/tests/*.cjs
+        run: node --test engine/node/tests/*.cjs

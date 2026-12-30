@@ -24,7 +24,6 @@ bazel run //scripts:gen_builds
 
 generated_paths=(
   Cargo.lock
-  crates/tracedecay-engine-node/BUILD.bazel
 )
 unexpected_paths=$(git diff --name-only -- . "${generated_paths[@]/#/:(exclude)}")
 if [[ -n "$unexpected_paths" ]]; then

@@ -51,8 +51,8 @@ class EngineLoadError extends Schema.TaggedError()('EngineLoadError', { reason: 
 const unloadable = () => new EngineLoadError({ reason: 'unavailable' });
 const failed = error => error instanceof EngineLoadError ? 'engine' : undefined;
 const engineAdvice = 'The code engine could not be loaded, so the request was not checked. If you installed TraceDecay, reinstall it on ' +
-  'this machine. In a source checkout, run `bazel build //crates/tracedecay-engine-node:addon`, which writes ' +
-  'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node.';
+  'this machine. In a source checkout, run `bazel build //engine/node:addon`, which writes ' +
+  'bazel-bin/engine/node/tracedecay_engine_node.node.';
 
 const invalidInput = () => new StandaloneError({ reason: 'invalid-input' });
 const invalidRecord = () => new StandaloneError({ reason: 'invalid-record' });
@@ -63,7 +63,7 @@ const parseDecision = Schema.decodeUnknownSync(Decision);
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision));
 
 const identity = root => createHash('sha256').update(root).digest('hex');
-const addon = resolve(import.meta.dirname, '../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node');
+const addon = resolve(import.meta.dirname, '../../bazel-bin/engine/node/tracedecay_engine_node.node');
 const openReader = (project, cache) => Effect.tryPromise({
   try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unloadable,
 }).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, undefined, cache),

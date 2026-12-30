@@ -180,21 +180,7 @@ class ManualReleasePrRefreshTests(unittest.TestCase):
         ):
             shutil.copy2(ROOT / "scripts" / name, main / "scripts" / name)
         generator = main / "scripts" / "generate-fixture-builds.py"
-        generator.write_text(
-            bazel_generator
-            or """from pathlib import Path
-for path in (
-    "crates/tracedecay-engine-node/BUILD.bazel",
-):
-    Path(path).write_text('version = "1.0.0-beta.58"\\n')
-"""
-        )
-        for path in (
-            "crates/tracedecay-engine-node/BUILD.bazel",
-        ):
-            build = main / path
-            build.parent.mkdir(parents=True, exist_ok=True)
-            build.write_text('version = "1.0.0-beta.57"\n')
+        generator.write_text(bazel_generator)
         (main / "package.json").write_text('{"private":true}\n')
         subprocess.run(
             ["pnpm", "install", "--lockfile-only"],
@@ -267,15 +253,7 @@ for path in (
 
     def test_build_refresh_neutralizes_the_release_pr_body(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
-            result, _, edited_path, _, _ = self.run_refresh(
-                Path(scratch),
-                """from pathlib import Path
-for path in (
-    "crates/tracedecay-engine-node/BUILD.bazel",
-):
-    Path(path).write_text('version = "1.0.0-beta.58"\\n')
-""",
-            )
+            result, _, edited_path, _, _ = self.run_refresh(Path(scratch))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(edited_path.exists(), "the release PR body was never rewritten")
             self.assertEqual(edited_path.read_text(), RELEASE_PLEASE_BODY_NEUTRALIZED)
@@ -285,15 +263,7 @@ for path in (
             scratch_path = Path(scratch)
             shared_config = scratch_path / "main" / ".git" / "config"
             global_config = scratch_path / "global.gitconfig"
-            result, git_env, _, remote, shared_config_before = self.run_refresh(
-                scratch_path,
-                """from pathlib import Path
-for path in (
-    "crates/tracedecay-engine-node/BUILD.bazel",
-):
-    Path(path).write_text('version = "1.0.0-beta.58"\\n')
-""",
-            )
+            result, git_env, _, remote, shared_config_before = self.run_refresh(scratch_path)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(shared_config.read_bytes(), shared_config_before)
             self.assertEqual(global_config.read_text(), "[user]\n\tname = Global Operator\n")

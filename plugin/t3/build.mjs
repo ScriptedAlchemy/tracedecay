@@ -99,7 +99,7 @@ async function stageEngine() {
   if (values.target !== undefined && values.target !== targetKey(host))
     throw new Error(`Requested ${values.target}, but the build process runs on ${targetKey(host)}.`);
   const addon = values.addon === undefined
-    ? path.resolve(packageRoot, "../../bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node")
+    ? path.resolve(packageRoot, "../../bazel-bin/engine/node/tracedecay_engine_node.node")
     : path.resolve(values.addon);
   const binary = await readAddon(addon);
   const binarySha256 = sha256(binary);

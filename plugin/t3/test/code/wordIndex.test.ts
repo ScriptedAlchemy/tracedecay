@@ -231,7 +231,7 @@ test('the index scores a word as the search scores a declaration', async t => {
 test('the index marks what the parser lists in this plugin and in the engine', async t => {
   const root = join(import.meta.dirname, '../../../..'), engine = new api.CodeEngine('words', 'words');
   t.onTestFinished(() => engine.close());
-  const listed = execFileSync('git', ['ls-files', '-z', 'plugin/t3/src', 'plugin/t3/test', 'crates/tracedecay-engine-node', 'crates/tracedecay-code-extraction'],
+  const listed = execFileSync('git', ['ls-files', '-z', 'plugin/t3/src', 'plugin/t3/test', 'engine/node', 'crates/tracedecay-code-extraction'],
     { cwd: root, maxBuffer: 1 << 26 }).toString().split('\0').filter(source);
   const paths = [];
   let names = 0, missed = 0, marked = 0, real = 0;
