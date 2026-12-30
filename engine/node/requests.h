@@ -13,11 +13,11 @@ typedef struct {
   engine_ReportText commit;
   engine_RequestSelector source, target;
   uint64_t ranges, range_count;
-  engine_ReportText exact, suffix, root;
+  engine_ReportText root;
   uint64_t others, other_count, hosted, hosted_count, marks, mark_count, paths, path_count, streets, street_count;
   engine_ReportText fingerprint;
-  uint32_t operation, limit, depth, frame, host, notes;
-  bool has_target, resolve, identity, incoming, omitted;
+  uint32_t operation, limit, depth, frame, host, notes, spare;
+  bool has_target, resolve, identity, incoming, omitted, member;
 } engine_EngineRequest;
 typedef struct {
   uint64_t scope, source, destination, control, telemetry;
@@ -38,7 +38,7 @@ typedef struct {
   uint32_t mark;
 } PathMark;
 _Static_assert(sizeof(engine_RequestSelector) == 40, "selector layout");
-_Static_assert(sizeof(engine_EngineRequest) == 296, "request layout");
+_Static_assert(sizeof(engine_EngineRequest) == 272, "request layout");
 _Static_assert(sizeof(engine_JobGrant) == 48, "grant layout");
 
 extern bool td_open_engine(const uint8_t *, size_t, const uint8_t *, size_t, uint64_t *);

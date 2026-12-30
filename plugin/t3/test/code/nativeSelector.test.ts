@@ -23,7 +23,8 @@ type Facts = {
   relations: { kind: string; target: string }[];
   unresolved: (Span & { source: string; name: string })[];
 };
-type Transfer = { files: Facts['files']; symbols: Facts['symbols']; relations: Facts['relations']; unresolved: Facts['unresolved'] };
+type Transfer = { rows?: { files: unknown[]; nodes: unknown[]; edges: unknown[]; unresolvedReferences: { name: string }[] } };
+const sizes = ({ rows }: Transfer) => rows ? [rows.files, rows.nodes, rows.edges, rows.unresolvedReferences].map(list => list.length) : [];
 type Engine = {
   index(files: Row[]): Promise<Receipt>;
   indexRetained(changed: Row[], retained: Row[], head?: string): Promise<unknown>;
@@ -71,8 +72,7 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   const transfers: number[][] = [];
   const select = rs.spyOn(CodeEngine.prototype, 'selectProjectCodeV1').mockImplementation(async function (this: Engine, ...args) {
     const value = await selectProjectCodeV1.apply(this, args);
-    const { files, symbols, relations, unresolved } = value;
-    transfers.push([files.length, symbols.length, relations.length, unresolved.length]);
+    transfers.push(sizes(value));
     return value;
   });
   const index = rs.spyOn(CodeEngine.prototype, 'index');
@@ -153,7 +153,7 @@ test('cold and edited status reads transfer only the native census and still ver
   let editDuringRead = false;
   rs.spyOn(CodeEngine.prototype, 'selectProjectCodeV1').mockImplementation(async function (this: Engine, ...args) {
     const value = await selectProjectCodeV1.apply(this, args);
-    transfers.push([args[0], value.files.length, value.symbols.length, value.relations.length, value.unresolved.length]);
+    transfers.push([args[0], ...sizes(value)]);
     if (editDuringRead) {
       editDuringRead = false;
       await write('defs.ts', definition.replace('return 1', 'return 2'));
@@ -169,19 +169,19 @@ test('cold and edited status reads transfer only the native census and still ver
   assert.equal(initial.stats?.edges, 1);
   assert.equal(initial.stats?.files, 2);
   assert.deepEqual(await run(query), initial);
-  assert.deepEqual(transfers, [['status', 0, 0, 0, 0]]);
+  assert.deepEqual(transfers, [['status']]);
   await write('use.ts', caller.replace('greet();', '    42 ;'));
   const edited = await run(query);
   assert.equal(edited.index.generation, initial.index.generation + 1);
   assert.equal(edited.stats?.edges, 0);
-  assert.deepEqual(transfers.at(-1), ['status', 0, 0, 0, 0]);
+  assert.deepEqual(transfers.at(-1), ['status']);
   await write('use.ts', caller);
   editDuringRead = true;
   assert.deepEqual(await run(query), { state: 'unavailable', cause: 'stale', retryable: true });
   const verified = await run(query);
   assert.equal(verified.stats?.edges, 1);
   assert.equal(verified.index.generation, edited.index.generation + 2);
-  assert.ok(transfers.every(([, ...sizes]) => sizes.every(size => size === 0)));
+  assert.ok(transfers.every(row => row.length === 1));
   assert.equal(facts.mock.calls.length, 0);
 });
 
@@ -555,8 +555,9 @@ test('readers of the same files cut the same unresolved calls, whatever their pr
   for (const project of ['one', 'two', 'three']) {
     const engine = new CodeEngine(project, 'worktree');
     await engine.index(sources);
-    const { unresolved } = await engine.selectProjectCodeV1('callers', 20, 1, 'a.ts', 'target');
-    shown.push(unresolved.map(row => row.name));
+    const { rows } = await engine.selectProjectCodeV1('callers', 20, 1, 'a.ts', 'target');
+    assert.ok(rows);
+    shown.push(rows.unresolvedReferences.map(row => row.name));
     engine.close();
   }
   assert.equal(shown[0]?.length, 20);

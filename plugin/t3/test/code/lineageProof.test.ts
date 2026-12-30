@@ -241,9 +241,9 @@ test('large matched hunks share bounded native selection and keep changed symbol
   assert.ok(lookups.length <= 64);
   const pages = await Promise.all(lookups.map(result => {
     assert.equal(result.type, 'return');
-    return result.value as Promise<{ symbols: readonly unknown[] }>;
+    return result.value as Promise<{ rows: { nodes: readonly unknown[] } }>;
   }));
-  assert.ok(pages.reduce((sum, page) => sum + page.symbols.length, 0) <= 64);
+  assert.ok(pages.reduce((sum, page) => sum + page.rows.nodes.length, 0) <= 64);
 });
 
 test('lineage keeps full-window proof separate from line selection and does not expand partial extractions', async t => {

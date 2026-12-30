@@ -14,7 +14,7 @@ export interface NativeEngine {
   facts(resolveImports?: boolean): Promise<unknown>;
   selectProjectCodeV1(operation: string, limit: number, depth: number, path?: string, name?: string, filter?: {
     line?: number;
-    member?: { exact: string; suffix: string };
+    member?: boolean;
     ranges?: { start: number; end: number }[];
     to?: { path?: string; name: string; line?: number };
   }): Promise<unknown>;

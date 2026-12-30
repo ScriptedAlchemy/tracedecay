@@ -179,8 +179,7 @@ test('a value of the wrong type is described the way it was before', async t => 
     [{ to() {} }, mismatch('to', 'Option<Object>', 'Function')],
     [{ to: { path: 7, name: 7 } }, mismatch('path', 'Option<String>', 'Number')],
     [{ to: { path: '../x', name: 7 } }, mismatch('name', 'Option<String>', 'Number')],
-    [{ member: 7n }, mismatch('member', 'Option<Object>', 'BigInt')],
-    [{ member: {} }, mismatch('exact', 'String', 'Undefined')],
+    [{ member: 7n }, mismatch('member', 'Option<Boolean>', 'BigInt')],
     [{ ranges: [{}] }, 'Missing field `start`'],
     [{ ranges: [{ start: 1 }] }, 'Missing field `end`'],
   ]) refuses(select(filter), 'InvalidArg', message);
@@ -227,8 +226,8 @@ test('properties are read once, in order, and never after a refusal', async t =>
     return reads.join(' ');
   };
   const big = { path: 'b.rs', source: 'x'.repeat(1024 * 1024 + 1), pathRank: 'x' };
-  const filter = trace => trace('filter', { member: trace('member', { exact: 'b', suffix: '.b' }) });
-  const filtered = 'filter.line filter.ranges filter.to filter.member member.exact member.suffix';
+  const filter = trace => trace('filter', { member: true });
+  const filtered = 'filter.line filter.ranges filter.to filter.member';
   const checkout = 'hosted.path hosted.bytes hosted.version hosted.size hosted.missing';
   const account = (operation, source) => trace => engine.account(operation, 1, [trace('row', source)], '/nonexistent', [],
     'a.rs', 'b', filter(trace), [trace('hosted', hosted)]);
@@ -261,7 +260,7 @@ test('a getter that throws reaches the caller unchanged and leaves the engine id
     () => engine.index(element),
     () => engine.indexRetained([], [row('digest', { path: 'a.rs' })]),
     reached(row('line')), reached(row('ranges')), reached(row('to')), reached(row('member')),
-    reached({ to: row('name') }), reached({ member: row('suffix', { exact: 'b' }) }), reached({ ranges: [row('end', { start: 1 })] }),
+    reached({ to: row('name') }), () => engine.search(['b'], 1, [], { frame: row('host', { bytes: 1 }) }), reached({ ranges: [row('end', { start: 1 })] }),
     () => engine.account('callers', 1, [], 'r', element, 'a.rs', 'b'),
     () => engine.account('callers', 1, [], 'r', [], 'a.rs', 'b', undefined, [row('size', hosted)]),
   ]) assert.throws(call, error => error === thrown);

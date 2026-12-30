@@ -462,9 +462,13 @@ bitmap then names potential tests, which select no route.
   calls in the order of admission. New edges require both endpoints. A visible
   source can still be returned if the target does not fit. The bounded model
   compares all three-edge streams from five example edges at limits one through
-  three with independent sets. The finished selection is
-  [written](result_selection.blood) from the records, with each path and
-  identifier stored once.
+  three with independent sets.
+- The [answer of a selection](selection_answer.blood) places every edge and open
+  reference for an editor. Calls through a receiver named after a Rust type can
+  join it as guesses. In a small frame it first gives up what a reader misses
+  least, and then selects fewer rows. Each path and identifier is stored once.
+  The models check receiver names, guesses at every limit, short identifiers and
+  the form that every frame shows.
 - [Reference selection](reference_budget.blood) emits member sites first, sorts
   the other open references by source order and budgets related and supplemental
   evidence independently. Equal keys keep their extraction order. Blood checks
@@ -759,8 +763,8 @@ has to fail for a wrong variant of itself. Its file says what the space is.
   after every two edits, for TypeScript, Rust, Go, Python, Java and Ruby.
 - **Resolution:** exports, imports, method sets, visibility and walks over all
   small projects of a given shape.
-- **Answers:** pages of declarations, their order, their places and the cut to a
-  frame, and every history of outlines, indexes and samples.
+- **Answers:** pages, maps and selections, their order, their places and the cut to
+  a frame, and every history of outlines, indexes and samples.
 - **Text:** byte positions, repairs, queries, budgets and the transfer of an
   answer to JavaScript.
 

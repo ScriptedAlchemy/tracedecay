@@ -60,7 +60,8 @@ priv struct MapGraph {
 
 priv fn key_file(view: SealedView, key: u64) -> u64 { if key & 1 != 0 { key >> 1 } else { view.anchors[key >> 1].file.to_u64() } }
 
-priv fn put_key(view: SealedView, key: u64, mut c: Canonical) {
+// What an answer calls a node.
+priv fn key_text(view: SealedView, key: u64) -> Vec<u8> {
     let text = Vec.new<u8>()
     if key & 1 != 0 {
         text.push_str("file:")
@@ -69,7 +70,7 @@ priv fn put_key(view: SealedView, key: u64, mut c: Canonical) {
         let at = view.symbols[key >> 1]
         Shared.with(view.records[at.file.to_u64()], { file => text.push_bytes(fact_bytes(file.text, file.symbols[at.row.to_u64()].occurrence)) })
     }
-    canonical_text(mut c, text)
+    text
 }
 
 // The SHA-256 of the JSON array of the sample, both ends, the kind and the
@@ -77,8 +78,8 @@ priv fn put_key(view: SealedView, key: u64, mut c: Canonical) {
 priv fn edge_digest(view: SealedView, fingerprint: [u8], edge: MapEdge, mut c: Canonical) -> [u8; 32] {
     canonical_array(mut c)
     canonical_text(mut c, fingerprint)
-    put_key(view, edge.source, mut c)
-    put_key(view, edge.target, mut c)
+    canonical_text(mut c, key_text(view, edge.source))
+    canonical_text(mut c, key_text(view, edge.target))
     canonical_text(mut c, map_kind(edge.kind))
     canonical_text(mut c, map_authority(edge.authority))
     canonical_array_end(mut c)

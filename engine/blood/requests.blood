@@ -22,8 +22,6 @@ pub struct EngineRequest {
     // Rows of `Lines`.
     ranges: u64
     range_count: u64
-    exact: ReportText
-    suffix: ReportText
     root: ReportText
     // Rows of `ReportText`.
     others: u64
@@ -48,8 +46,11 @@ pub struct EngineRequest {
     // The bytes of one frame, or 0, and those that the host adds to it.
     frame: u32 = 0
     host: u32 = 0
-    // What the host adds only beside a review.
+    // What the host adds only beside a review, or how many notes of a selection
+    // it keeps.
     notes: u32 = 0
+    // Notes of its own that the host drops at last, in bytes.
+    spare: u32 = 0
     has_target: bool
     resolve: bool
     // Whether declarations show their logical identity.
@@ -58,6 +59,8 @@ pub struct EngineRequest {
     incoming: bool = false
     // Whether the sample left files out before the engine saw it.
     omitted: bool = false
+    // Whether a selection takes calls through a likely receiver.
+    member: bool = false
 }
 
 // What the host says about one file.

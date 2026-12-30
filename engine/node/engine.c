@@ -147,14 +147,10 @@ static bool target_property(Job *job, napi_value filter) {
                  selector(job, path, name, target) && (job->request.has_target = true));
 }
 
-static bool member_property(Job *job, napi_value filter) {
-  TdCall *call = &job->call;
-  napi_value member, exact, suffix;
-  if (!td_property(call, filter, "member", napi_object, true, &member)) return false;
-  return !member || (td_property(call, member, "exact", napi_string, false, &exact) &&
-                     td_bounded_text(call, exact, MAX_NAME_BYTES, &job->request.exact) &&
-                     td_property(call, member, "suffix", napi_string, false, &suffix) &&
-                     td_bounded_text(call, suffix, MAX_NAME_BYTES, &job->request.suffix));
+static bool flag_property(Job *job, napi_value object, const char *name, bool *out) {
+  napi_value flag;
+  return td_property(&job->call, object, name, napi_boolean, true, &flag) &&
+         (!flag || td_flag(&job->call, flag, NULL, out));
 }
 
 static bool operation(Job *job, napi_value value) {
@@ -179,7 +175,7 @@ static bool query(Job *job, napi_value name_of_operation, napi_value path, napi_
   filter = td_given(call, filter);
   if (!operation(job, name_of_operation) || !selector(job, path, name, &job->request.source) ||
       (filter && !(line_property(job, filter, &job->request.source) && ranges_property(job, filter) &&
-                   target_property(job, filter) && member_property(job, filter)))) return false;
+                   target_property(job, filter) && flag_property(job, filter, "member", &job->request.member)))) return false;
   bool valid = td_admit_query(&job->request);
   return td_blood_ok(&call->failure) &&
          (valid || td_fail(&call->failure, TD_INVALID, "invalid bounded project-code selector"));
@@ -246,12 +242,6 @@ static bool read_facts(Job *job) {
   return (!resolve || td_flag(&job->call, resolve, NULL, &job->request.resolve)) && begin(job);
 }
 
-static bool flag_property(Job *job, napi_value object, const char *name, bool *out) {
-  napi_value flag;
-  return td_property(&job->call, object, name, napi_boolean, true, &flag) &&
-         (!flag || td_flag(&job->call, flag, NULL, out));
-}
-
 static bool number_property(Job *job, napi_value object, const char *name, bool optional, uint32_t *out) {
   napi_value number;
   return td_property(&job->call, object, name, napi_number, optional, &number) &&
@@ -269,7 +259,8 @@ static bool shown(Job *job, napi_value options) {
          td_property(&job->call, options, "frame", napi_object, true, &frame) &&
          (!frame || (number_property(job, frame, "bytes", false, &request->frame) &&
                      number_property(job, frame, "host", false, &request->host) &&
-                     number_property(job, frame, "notes", true, &request->notes)));
+                     number_property(job, frame, "notes", true, &request->notes) &&
+                     number_property(job, frame, "spare", true, &request->spare)));
 }
 
 static bool path_marks(Job *job, napi_value array, const char *name) {
@@ -344,7 +335,7 @@ static bool read_query(Job *job) {
   napi_value *arguments = job->arguments;
   return td_number(&job->call, arguments[1], NULL, &job->request.limit) &&
          td_number(&job->call, arguments[2], NULL, &job->request.depth) &&
-         query(job, arguments[0], arguments[3], arguments[4], arguments[5]) && begin(job);
+         query(job, arguments[0], arguments[3], arguments[4], arguments[5]) && shown(job, arguments[6]) && begin(job);
 }
 
 static bool read_account(Job *job) {

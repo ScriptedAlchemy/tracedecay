@@ -23,14 +23,10 @@ priv fn lent_rows<T: Copy>(address: u64, count: u64) -> Vec<T> needs { std.Unsaf
 
 // An unknown operation is no query.
 priv fn lent_query(request: EngineRequest) -> Option<CodeQuery> needs { std.Unsafe } {
-    let member: Option<MemberPattern> = .None
-    if request.exact.address != 0 {
-        member = .Some(MemberPattern { exact: copy_report_span(request.exact), suffix: copy_report_span(request.suffix) })
-    }
     let target: Option<CodeSelector> = .None
     if request.has_target { target = .Some(lent_selector(request.target)) }
     .Some(CodeQuery { operation: operation(request.operation)?, source: lent_selector(request.source), target: move target,
-        restricted: request.ranges != 0, ranges: lent_rows<Lines>(request.ranges, request.range_count), member: move member,
+        restricted: request.ranges != 0, ranges: lent_rows<Lines>(request.ranges, request.range_count), member: request.member,
         limit: request.limit, depth: request.depth })
 }
 
@@ -50,20 +46,20 @@ priv const QUERY_FAULT: str = "Blood graph query failed"
 
 priv enum ReadAsk {
     Facts { resolve: bool }
-    Selection(CodeQuery)
+    Selection { query: CodeQuery, identity: bool, frame: Option<SelectionFrame> }
     Reached(CodeQuery)
     Search(SearchAsk)
     Dependencies(DependencyAsk)
 }
 
-// Only a page reads the sources.
+// Pages and selections read the sources.
 priv fn read_view(ask: ReadAsk, view: SealedView, sources: [Shared<SourceFile>], check: () -> bool) -> Option<Tape> {
     match ask {
         .Facts { resolve } => {
             let targets = if resolve { view_targets(view, check)? } else { [] }
             answer_facts(view, targets, FACT_BUDGET, check)
         },
-        .Selection(query) => (try answer_selection(query, view, check)).ok(),
+        .Selection { query, identity, frame } => (try answer_selection(query, view, sources, identity, frame, check)).ok(),
         .Reached(query) => (try answer_reached(query, view, check)).ok(),
         .Search(search) => answer_search(view, sources, search, check),
         .Dependencies(files) => answer_dependencies(view, sources, files, check),
@@ -102,7 +98,7 @@ pub fn job_select(grant: JobGrant, request: EngineRequest, mut answer: u64) -> b
     provide { std.Unsafe } {
         provide { JobCell } {
             let .Some(query) = lent_query(request) else { return leave_answer(.None, QUERY_FAULT, grant.control, mut answer) }
-            read_job(.Selection(move query), grant, mut answer)
+            read_job(.Selection { query: move query, identity: request.identity, frame: selection_frame(request) }, grant, mut answer)
         }
     }
 }
@@ -115,6 +111,11 @@ pub fn job_reached(grant: JobGrant, request: EngineRequest, mut answer: u64) -> 
             read_job(.Reached(move query), grant, mut answer)
         }
     }
+}
+
+priv fn selection_frame(request: EngineRequest) -> Option<SelectionFrame> {
+    if request.frame == 0 { return .None }
+    .Some(SelectionFrame { bytes: request.frame.to_u64(), host: request.host.to_u64(), notes: request.notes.to_u64(), spare: request.spare.to_u64() })
 }
 
 priv fn answer_frame(request: EngineRequest) -> Option<AnswerFrame> {

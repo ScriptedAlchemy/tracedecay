@@ -12,8 +12,8 @@ priv const SHAPE_REFERENCE: u64 = 6
 priv const SHAPE_SELECTION: u64 = 7
 priv const SHAPE_SUMMARY: u64 = 8
 priv const SHAPE_GROUP: u64 = 9
-priv const SHAPE_PATH: u64 = 10
-priv const SHAPE_MEMBERS: u64 = 11
+priv const SHAPE_ROUTE: u64 = 10
+priv const SHAPE_CHOICE: u64 = 11
 priv const SHAPE_REACHED: u64 = 12
 priv const SHAPE_INDEXED: u64 = 13
 priv const SHAPE_COVERAGE: u64 = 14
@@ -42,7 +42,10 @@ priv const SHAPE_MAP_EDGE: u64 = 36
 priv const SHAPE_UNUSED: u64 = 37
 priv const SHAPE_REVIEWED: u64 = 38
 priv const SHAPE_STRUCTURE: u64 = 39
-priv const SHAPE_COUNT: u64 = 40
+priv const SHAPE_SHOWN: u64 = 40
+priv const SHAPE_EDGE: u64 = 41
+priv const SHAPE_OPEN: u64 = 42
+priv const SHAPE_COUNT: u64 = 43
 
 // Property names in the order JavaScript lists them. `cell_value` and the host
 // hold up to 16 of them.
@@ -57,12 +60,11 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         SHAPE_IMPORT => ["path", "specifier", "moduleChecked", "startByte", "targetPath", "targetSymbol",
             "importedName", "statementStart", "statementEnd"],
         SHAPE_REFERENCE => ["source", "name", "kind", "startByte", "endByte"],
-        SHAPE_SELECTION => ["summary", "state", "symbols", "candidates", "nodes", "files", "relations", "unresolved",
-            "unresolvedImports", "truncated", "unresolvedTruncated", "memberCalls", "symbolGroups", "pathSearch"],
+        SHAPE_SELECTION => ["summary", "state", "unresolvedImports", "notes", "guessed", "method", "rows"],
         SHAPE_SUMMARY => ["nodes", "edges", "files", "pending", "indexedLanguages"],
         SHAPE_GROUP => ["symbol", "callers", "tests"],
-        SHAPE_PATH => ["found", "visitedSymbols", "walkTruncated", "unresolvedEndpoint"],
-        SHAPE_MEMBERS => ["sources", "sameNameCount", "incompleteSources", "truncated"],
+        SHAPE_ROUTE => ["found", "visitedSymbols", "walkTruncated", "maxDepth", "unresolvedEndpoint"],
+        SHAPE_CHOICE => ["state", "candidates"],
         SHAPE_REACHED => ["path", "name", "qualifiedName", "kind", "visibility", "hop"],
         SHAPE_INDEXED => ["generation", "partialPaths", "coverage", "headCommit"],
         SHAPE_COVERAGE => ["notRead", "state", "scope", "relationSemantics", "filesListed", "filesIndexed", "filesPartial",
@@ -96,6 +98,11 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         SHAPE_REVIEWED => ["id", "path", "name", "startLine"],
         SHAPE_STRUCTURE => ["path", "basis", "declarations", "functions", "classes", "methods", "types", "fields", "imports",
             "calls", "branches", "loops", "awaits", "writes", "exports", "shape"],
+        SHAPE_SHOWN => ["nodes", "edges", "files", "unresolvedReferences", "selection", "sourceDigests", "resultLimitReached",
+            "symbolGroups", "pathSearch"],
+        SHAPE_EDGE => ["source", "target", "kind", "confidence", "resolvedBy", "provenance", "evidenceGrade", "line", "column",
+            "referenceName", "candidateTargets"],
+        SHAPE_OPEN => ["from", "name", "kind", "filePath", "language", "line", "column", "candidates"],
         SHAPE_ROWS => ["nodes", "files", "sourceDigests", "resultLimitReached", "matches"],
         _ => [],
     }

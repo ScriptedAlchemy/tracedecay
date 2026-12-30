@@ -95,9 +95,9 @@ export const openMentions = Effect.fn('TraceDecay.openMentions')(function* ({ ro
     const text = (yield* uses.read(row.path)) ?? '', marks = marksOn(row, text);
     if (marks.length) reasons.push(`\`${row.name.slice(0, 64)}\` has ${marks.slice(0, 3).join(', ').slice(0, 120)}, so a framework or other code can call it without naming it`);
   }
-  const loaders = [...new Set((yield* Effect.forEach(selected.filter(row => row.visibility === 'public').slice(0, 5), row => loadersOf(row, uses, words))).flat())];
+  const loaders = [...new Set((yield* Effect.forEach(selected.filter(row => row.isExported).slice(0, 5), row => loadersOf(row, uses, words))).flat())];
   if (loaders.length) reasons.push(`these files load the whole module and can use it without naming it: ${list(loaders)}`);
-  if (!used && selected.some(row => row.visibility === 'public')) reasons.push('it is public or exported, so code outside this repository or a framework can use it');
+  if (!used && selected.some(row => row.isExported)) reasons.push('it is public or exported, so code outside this repository or a framework can use it');
   if (!used || !reasons.length) reasons.push('code can be loaded and called without its name');
   const what = operation === 'tests' ? ['test', 'untested'] : ['use', 'unused'];
   return [(used ? `There can be more uses of ${subject} than shown: ` : operation === 'path' ? `No route to ${subject} was found. That does not show that there is none: ` :

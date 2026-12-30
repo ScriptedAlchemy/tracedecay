@@ -50,8 +50,8 @@ test "every shape fits one record and names its properties once" {
 
 test "every vacant answer is one whole value" {
     provide { std.Unsafe } {
-        for ask in [ReadAsk.Facts { resolve: false }, .Selection(code_query(.Status, "", "")),
-                    .Selection(code_query(.Symbols, "", "")), .Reached(code_query(.Callers, "", ""))] {
+        for ask in [ReadAsk.Facts { resolve: false }, .Selection { query: code_query(.Status, "", ""), identity: false, frame: .None },
+                    .Selection { query: code_query(.Symbols, "", ""), identity: false, frame: .None }, .Reached(code_query(.Callers, "", ""))] {
             let tape = vacant_tape(ask)
             assert tape_sound(tape)
             let record = tape.root[0] & 7 == CELL_RECORD
