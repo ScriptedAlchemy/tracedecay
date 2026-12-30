@@ -16,16 +16,12 @@ typedef struct {
   engine_ReportText exact, suffix, root;
   uint64_t others, other_count, hosted, hosted_count;
   uint32_t operation, limit, depth;
-  bool has_target, has_ranges, has_member, has_hosted, resolve;
+  bool has_target, resolve;
 } engine_EngineRequest;
-typedef struct {
-  engine_ReportText project, repository, worktree;
-} engine_EngineScope;
 typedef struct {
   uint64_t scope, source, destination, control, telemetry;
   uint32_t workers;
 } engine_JobGrant;
-typedef struct engine_AnswerValues engine_AnswerValues;
 #endif
 // Rows that a request names only by address, so the header has no copy.
 // Lines is in declarations.blood, HostedSource in account_files.blood.
@@ -36,12 +32,10 @@ typedef struct {
   engine_ReportText path, bytes;
 } HostedSource;
 _Static_assert(sizeof(engine_RequestSelector) == 40, "selector layout");
-_Static_assert(sizeof(engine_EngineRequest) == 224, "request layout");
-_Static_assert(sizeof(engine_EngineScope) == 48, "scope layout");
+_Static_assert(sizeof(engine_EngineRequest) == 216, "request layout");
 _Static_assert(sizeof(engine_JobGrant) == 48, "grant layout");
 
-extern bool td_scope_repository(const uint8_t *, size_t, uint8_t *, size_t);
-extern bool td_open_engine(const engine_EngineScope *, uint64_t *);
+extern bool td_open_engine(const uint8_t *, size_t, const uint8_t *, size_t, uint64_t *);
 extern uint32_t td_admit_job(uint64_t, bool, uint64_t *, uint64_t *);
 extern uint32_t td_signal_job(uint64_t, uint32_t);
 extern void td_retire_job(uint64_t);

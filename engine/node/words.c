@@ -346,7 +346,7 @@ static napi_value query(napi_env env, napi_callback_info info) {
         memcpy(phrase + at, CHARS(parts.items[i]), parts.items[i].length);
         ends[i] = at += parts.items[i].length;
       }
-      status = td_word_query(td_node_values(), (uint64_t)env, v->pins, v->count, v->vocab->handle, v->words,
+      status = td_word_query(td_answer_values(), (uint64_t)env, v->pins, v->count, v->vocab->handle, v->words,
                              (uint32_t)(uintptr_t)mode, phrase, length, ends, parts.count, &result);
       if (blood_last_trap_code()) status = -1;
     }

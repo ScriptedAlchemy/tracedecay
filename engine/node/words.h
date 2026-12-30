@@ -28,7 +28,6 @@ typedef struct {
 typedef struct {
   uint64_t context, cancelled, expired, read, vocabulary, list, create, live, retain, release;
 } engine_RefreshHost;
-typedef struct engine_NodeValues engine_NodeValues;
 typedef struct {
   uint64_t editor, hosted, blob, length, changed, modified, inode, size;
 } engine_WordSource;
@@ -60,7 +59,7 @@ extern uint32_t td_word_refresh(const uint64_t *, size_t, uint64_t, uint64_t, ui
                                 const engine_RefreshHost *);
 extern uint32_t td_word_read(uint64_t, const engine_WordRow *, const uint8_t *, size_t, bool, const uint8_t *,
                              size_t, const uint8_t *, size_t, bool);
-extern int32_t td_word_query(const engine_NodeValues *, uint64_t, const uint64_t *, size_t, uint64_t,
+extern int32_t td_word_query(const engine_AnswerValues *, uint64_t, const uint64_t *, size_t, uint64_t,
                              uint64_t, uint32_t, const uint8_t *, size_t, const uint64_t *, size_t,
                              uint64_t *);
 
@@ -71,15 +70,10 @@ typedef struct {
   Text *items;
   uint32_t count;
 } Strings;
-typedef struct {
-  Text content, version;
-  uint32_t size;
-  bool missing;
-} Source;
-// One source for each path.
+// One source for each path. Those of an editor have only their bytes.
 typedef struct {
   Strings paths;
-  Source *items;
+  TdSource *items;
 } Sources;
 // The first argument is the program. Both lists end with a null pointer.
 typedef struct {

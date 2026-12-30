@@ -3,58 +3,27 @@
 #include "words.h"
 #include <stdio.h>
 
-// Unlike CodeEngine, this never shows what an object or a function holds.
-static bool text(TdCall *call, napi_value value, const char *field, Text *out) {
-  napi_valuetype kind = napi_undefined;
-  api.napi_typeof(call->env, value, &kind);
-  if (kind != napi_object && kind != napi_function && kind != napi_bigint) return td_text(call, value, field, out);
-  return td_fail(&call->failure, "StringExpected",
-                 "Failed to convert JavaScript value `%s%s` into rust type `String`%s%s", td_type_name(call->env, value),
-                 kind == napi_object ? " {}" : "", field ? " on " : "", field ? field : "");
-}
-
-static bool bytes(TdCall *call, napi_value value, Text *out) {
-  napi_typedarray_type kind;
-  if (api.napi_get_typedarray_info(call->env, value, &kind, NULL, NULL, NULL, NULL) != napi_ok)
-    return td_fail(&call->failure, TD_INVALID, "Failed to create reference from TypedArray on CheckoutSource.bytes");
-  if (kind > napi_biguint64_array)
-    return td_fail(&call->failure, TD_INVALID, "Expected Uint8Array, got TypedArray on CheckoutSource.bytes");
-  return td_source_bytes(call, value, out);
-}
-
 bool words_strings(TdCall *call, napi_value value, const char *field, Strings *out) {
-  if (!(out->items = td_rows(call, value, field, sizeof *out->items, &out->count))) return false;
-  for (uint32_t i = 0; i < out->count; i++) {
-    napi_value item;
-    if (!td_element(call, value, i, &item) || !text(call, item, field, &out->items[i])) return false;
-  }
-  return true;
+  return (out->items = td_texts(call, value, field, &out->count)) != NULL;
 }
 
-// Null and undefined both omit the bytes and the version of a hosted source.
-static bool source(TdCall *call, napi_value row, bool hosted, Text *path, Source *out) {
+static bool buffer(TdCall *call, napi_value row, TdSource *out) {
   napi_value value;
-  if (!td_field(call, row, "path", false, &value) ||
-      !text(call, value, hosted ? "CheckoutSource.path" : "Buffer.path", path)) return false;
-  if (!hosted) return td_field(call, row, "text", false, &value) && text(call, value, "Buffer.text", &out->content);
-  return td_field(call, row, "bytes", true, &value) &&
-         (!(value = td_given(call, value)) || bytes(call, value, &out->content)) &&
-         td_field(call, row, "version", true, &value) &&
-         (!(value = td_given(call, value)) || text(call, value, "CheckoutSource.version", &out->version)) &&
-         td_field(call, row, "size", false, &value) && td_number(call, value, "CheckoutSource.size", &out->size) &&
-         td_field(call, row, "missing", false, &value) && td_flag(call, value, "CheckoutSource.missing", &out->missing);
+  return td_field(call, row, "path", false, &value) && td_text(call, value, "Buffer.path", &out->path) &&
+         td_field(call, row, "text", false, &value) && td_text(call, value, "Buffer.text", &out->bytes);
 }
 
-static bool sources(TdCall *call, napi_value value, bool hosted, Sources *out) {
+static bool sources(TdCall *call, napi_value value, bool (*read)(TdCall *, napi_value, TdSource *), Sources *out) {
   if (!(out->items = td_rows(call, value, NULL, sizeof *out->items, &out->paths.count)) ||
       !(out->paths.items = td_keep(call, out->paths.count, sizeof *out->paths.items))) return false;
   for (uint32_t i = 0; i < out->paths.count; i++) {
     napi_handle_scope scope;
     napi_value row;
     if (api.napi_open_handle_scope(call->env, &scope) != napi_ok) return false;
-    bool read = td_element(call, value, i, &row) && source(call, row, hosted, &out->paths.items[i], &out->items[i]);
+    bool accepted = td_element(call, value, i, &row) && read(call, row, &out->items[i]);
     api.napi_close_handle_scope(call->env, scope);
-    if (!read) return false;
+    if (!accepted) return false;
+    out->paths.items[i] = out->items[i].path;
   }
   return true;
 }
@@ -73,9 +42,9 @@ static bool environment(TdCall *call, napi_value object, Git *git, bool *usable)
     return false;
   for (uint32_t i = 0; i < count; i++) {
     Text name, held;
-    if (!td_element(call, keys, i, &key) || !text(call, key, field, &name) ||
+    if (!td_element(call, keys, i, &key) || !td_text(call, key, field, &name) ||
         !td_node_ok(api.napi_get_property(env, object, key, &value), &call->failure, "") ||
-        !text(call, value, field, &held)) return false;
+        !td_text(call, value, field, &held)) return false;
     size_t size = name.length + held.length + 2;
     if (!(git->env[i] = td_keep(call, size, 1))) return false;
     snprintf(git->env[i], size, "%s=%s", CHARS(name), CHARS(held));
@@ -88,7 +57,7 @@ static bool git_input(TdCall *call, napi_value row, Git *git) {
   napi_value value;
   Text program;
   Strings args;
-  if (!td_field(call, row, "program", false, &value) || !text(call, value, "GitIndex.program", &program) ||
+  if (!td_field(call, row, "program", false, &value) || !td_text(call, value, "GitIndex.program", &program) ||
       !td_field(call, row, "args", false, &value) || !words_strings(call, value, "GitIndex.args", &args) ||
       !(git->args = td_keep(call, (size_t)args.count + 2, sizeof *git->args))) return false;
   bool usable = program.length && plain(program);
@@ -98,7 +67,7 @@ static bool git_input(TdCall *call, napi_value row, Git *git) {
     usable = usable && plain(args.items[i]);
   }
   if (!td_field(call, row, "env", false, &value) || !environment(call, value, git, &usable) ||
-      !td_field(call, row, "entries", false, &value) || !text(call, value, "GitIndex.entries", &git->entries) ||
+      !td_field(call, row, "entries", false, &value) || !td_text(call, value, "GitIndex.entries", &git->entries) ||
       !td_field(call, row, "before", false, &value)) return false;
   if (api.napi_get_value_double(call->env, value, &git->before) != napi_ok)
     return td_fail(&call->failure, "NumberExpected", "Failed to convert napi value %s into rust type `f64` on GitIndex.before",
@@ -111,10 +80,10 @@ static bool git_input(TdCall *call, napi_value row, Git *git) {
 
 bool words_inputs(TdCall *call, napi_value *arguments, Inputs *in) {
   napi_value buffers, budget, git, hosted;
-  return text(call, arguments[0], NULL, &in->root) && words_strings(call, arguments[1], NULL, &in->paths) &&
+  return td_text(call, arguments[0], NULL, &in->root) && words_strings(call, arguments[1], NULL, &in->paths) &&
          td_number(call, arguments[2], NULL, &in->ticket) &&
-         (!(buffers = td_given(call, arguments[3])) || sources(call, buffers, false, &in->buffers)) &&
+         (!(buffers = td_given(call, arguments[3])) || sources(call, buffers, buffer, &in->buffers)) &&
          (!(budget = td_given(call, arguments[4])) || (in->has_budget = td_number(call, budget, NULL, &in->budget))) &&
          (!(git = td_given(call, arguments[5])) || git_input(call, git, &in->git)) &&
-         (!(hosted = td_given(call, arguments[6])) || (in->supplied = sources(call, hosted, true, &in->hosted)));
+         (!(hosted = td_given(call, arguments[6])) || (in->supplied = sources(call, hosted, td_checkout_source, &in->hosted)));
 }

@@ -173,7 +173,8 @@ bool td_bounded_text(TdCall *call, napi_value value, size_t limit, engine_Report
   return copy_text(call, value, length, out);
 }
 
-bool td_source_bytes(TdCall *call, napi_value value, engine_ReportText *out) {
+// A copy, because the caller may change or detach the array later.
+static bool source_bytes(TdCall *call, napi_value value, engine_ReportText *out) {
   static const char *const names[] = {"Int8",   "Uint8",   "Uint8Clamped", "Int16",    "Uint16",   "Int32",
                                       "Uint32", "Float32", "Float64",      "BigInt64", "BigUint64"};
   napi_valuetype type;
@@ -211,6 +212,15 @@ void *td_rows(TdCall *call, napi_value array, const char *field, size_t size, ui
   return td_array_length(call, array, field, count) ? td_keep(call, *count, size) : NULL;
 }
 
+engine_ReportText *td_texts(TdCall *call, napi_value array, const char *field, uint32_t *count) {
+  engine_ReportText *texts = td_rows(call, array, field, sizeof *texts, count);
+  for (uint32_t i = 0; texts && i < *count; i++) {
+    napi_value text;
+    if (!td_element(call, array, i, &text) || !td_text(call, text, field, &texts[i])) return NULL;
+  }
+  return texts;
+}
+
 napi_value td_given(TdCall *call, napi_value value) {
   napi_valuetype type;
   return td_node_api.napi_typeof(call->env, value, &type) == napi_ok && type > napi_null ? value : NULL;
@@ -228,6 +238,16 @@ bool td_field(TdCall *call, napi_value record, const char *name, bool optional, 
   if (type != napi_undefined) return true;
   *out = NULL;
   return optional || td_fail(&call->failure, TD_INVALID, "Missing field `%s`", name);
+}
+
+bool td_checkout_source(TdCall *call, napi_value row, TdSource *out) {
+  napi_value value;
+  return td_field(call, row, "path", false, &value) && td_text(call, value, "CheckoutSource.path", &out->path) &&
+         td_field(call, row, "bytes", true, &value) && (!value || source_bytes(call, value, &out->bytes)) &&
+         td_field(call, row, "version", true, &value) &&
+         (!value || td_text(call, value, "CheckoutSource.version", &out->version)) &&
+         td_field(call, row, "size", false, &value) && td_number(call, value, "CheckoutSource.size", &out->size) &&
+         td_field(call, row, "missing", false, &value) && td_flag(call, value, "CheckoutSource.missing", &out->missing);
 }
 
 bool td_mismatch(TdCall *call, const char *name, napi_valuetype expected, bool optional, napi_value value) {

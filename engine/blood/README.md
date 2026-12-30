@@ -310,7 +310,7 @@ processes, the clock and asynchronous work.
 [View queries](word_queries.blood) read the pinned rows once per call for
 ranking, part coverage and exact holders. Blood locks the shared vocabulary
 only while looking up identifiers or scoring the prefix visible to the view.
-It releases the lock before calling [Node-API](node_values.blood) on the JS
+It releases the lock before calling [Node-API](result_values.blood) on the JS
 thread. The host resolves the functions at addon load and supplies the C
 property descriptor and typed-array layouts. Each result owns its buffers,
 including repeated names in a single request.

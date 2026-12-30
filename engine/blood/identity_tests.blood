@@ -162,9 +162,6 @@ test "repository identities match the host" {
     let expected = ["sha256:c4899561aa94f9684241f7cb45c9b6ca5daae6c753bab2c7c67e5402a6367969", "sha256:caabebc414cc74caa446bad4655512186cb038b36d7ed48aa1b77333698709ef",
         "sha256:764fdb293e781442e13dafea9408b47f38d9ba09d642d65b9a3130a0a069d4a0", "sha256:05b0f0ab9be2aa5e46fea67c5de95784d6be477ac379efc083abb6d70973fd18"]
     for i in 0..4 { assert is_text(repository_identity(mut c, projects[i]), expected[i]) }
-    let digest = [0u8; 71]
-    assert td_scope_repository(projects[0], mut digest) && is_text(digest, expected[0])
-    assert !td_scope_repository(projects[0], mut digest[0..70])
 }
 
 test "snapshot digests match the host with and without optional fields" {

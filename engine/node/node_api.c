@@ -31,20 +31,6 @@ static void *resolve(const char *name) {
 #endif
 }
 
-// Blood calls Node on the owning JS thread. Keep the platform ABI for
-// property descriptors here, including default JS property attributes.
-static napi_status define_value(napi_env env, napi_value target, const char *key,
-                                size_t length, napi_value value) {
-  napi_value name;
-  napi_status status = td_node_api.napi_create_string_utf8(env, key, length, &name);
-  if (status != napi_ok) return status;
-  napi_property_descriptor property = {0};
-  property.name = name;
-  property.value = value;
-  property.attributes = napi_default_jsproperty;
-  return td_node_api.napi_define_properties(env, target, 1, &property);
-}
-
 // Node owns the backing store, even for an empty result or a host that
 // refuses external ArrayBuffers. Copy before any subsequent Node call.
 napi_status td_node_typed_array(napi_env env, const void *data, size_t count,
@@ -93,15 +79,8 @@ static napi_status answer_failure(napi_env env, const char *code, size_t code_le
   return status == napi_ok ? td_node_api.napi_create_error(env, name, reason, out) : status;
 }
 
-// These match NodeValues and AnswerValues in the engine, which calls them on
-// the owning JS thread. Filled once, by the first registration.
-static struct {
-  __typeof__(napi_create_object) *object;
-  __typeof__(napi_create_array_with_length) *array;
-  __typeof__(define_value) *define;
-  __typeof__(td_node_typed_array) *typed;
-} values;
-
+// This matches AnswerValues in the engine, which calls the functions on the
+// owning JS thread. Filled once, by the first registration.
 static struct {
   __typeof__(answer_text) *text;
   __typeof__(napi_create_uint32) *number;
@@ -115,7 +94,6 @@ static struct {
   __typeof__(answer_failure) *failure;
 } answers;
 
-const void *td_node_values(void) { return &values; }
 const void *td_answer_values(void) { return &answers; }
 
 static bool load_functions(void) {
@@ -123,10 +101,6 @@ static bool load_functions(void) {
   if (!(td_node_api.name = (__typeof__(name) *)resolve(#name))) return false;
   TD_NODE_API_FUNCTIONS(RESOLVE)
 #undef RESOLVE
-  values.object = td_node_api.napi_create_object;
-  values.array = td_node_api.napi_create_array_with_length;
-  values.define = define_value;
-  values.typed = td_node_typed_array;
   answers.text = answer_text;
   answers.number = td_node_api.napi_create_uint32;
   answers.flag = td_node_api.napi_get_boolean;

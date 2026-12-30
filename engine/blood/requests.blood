@@ -2,7 +2,7 @@ namespace engine
 
 // What one CodeEngine method asks for. The Node host fills it on the
 // JavaScript thread and owns every text and row until the job retires. A text
-// without an address is an absent argument. An empty string has an address.
+// or a list without an address is an absent argument. An empty one has an address.
 @repr(C) @derive(Copy)
 pub struct RequestSelector {
     path: ReportText
@@ -35,9 +35,6 @@ pub struct EngineRequest {
     limit: u32
     depth: u32
     has_target: bool
-    has_ranges: bool
-    has_member: bool
-    has_hosted: bool
     resolve: bool
 }
 

@@ -412,13 +412,13 @@ uint32_t words_read(uint64_t ctx, uint64_t lane, uint64_t i, uint64_t buffers) {
   uint64_t checkout = r->index->storage.checkout;
   bool readable = true, owned = false;
   if (plan->editor) {
-    content = in->buffers.items[plan->editor - 1].content;
+    content = in->buffers.items[plan->editor - 1].bytes;
     row.size = content.length;
   } else if (in->supplied) {
-    Source *s = plan->hosted ? &in->hosted.items[plan->hosted - 1] : NULL;
-    readable = s && (s->content.address || s->missing);
+    TdSource *s = plan->hosted ? &in->hosted.items[plan->hosted - 1] : NULL;
+    readable = s && (s->bytes.address || s->missing);
     if (s) {
-      content = s->content;
+      content = s->bytes;
       version = s->version;
       row.size = s->size;
       if (version.address) {

@@ -15,6 +15,7 @@
 typedef struct {
   uint64_t address, length;
 } engine_ReportText;
+typedef struct engine_AnswerValues engine_AnswerValues;
 #endif
 extern int32_t blood_last_trap_code(void);
 extern uint64_t td_control_open(void);
@@ -94,7 +95,6 @@ void td_open_telemetry(void);
 bool engine_host_register(napi_env env, napi_value exports);
 bool words_host_register(napi_env env, napi_value exports);
 bool rank_host_register(napi_env env, napi_value exports);
-const void *td_node_values(void);
 const void *td_answer_values(void);
 napi_status td_node_typed_array(napi_env, const void *, size_t, bool, napi_value *);
 napi_value td_node_error(napi_env env, const char *code, const char *message);
@@ -139,16 +139,24 @@ bool td_number(TdCall *call, napi_value value, const char *field, uint32_t *out)
 bool td_flag(TdCall *call, napi_value value, const char *field, bool *out);
 bool td_text(TdCall *call, napi_value value, const char *field, engine_ReportText *out);
 bool td_bounded_text(TdCall *call, napi_value value, size_t limit, engine_ReportText *out);
-// A copy, because the caller may change or detach the array later.
-bool td_source_bytes(TdCall *call, napi_value value, engine_ReportText *out);
 bool td_array_length(TdCall *call, napi_value array, const char *field, uint32_t *length);
 bool td_element(TdCall *call, napi_value array, uint32_t index, napi_value *value);
 // Memory for one row of `size` bytes per element of an array.
 void *td_rows(TdCall *call, napi_value array, const char *field, size_t size, uint32_t *count);
+// The texts of an array of strings, or null.
+engine_ReportText *td_texts(TdCall *call, napi_value array, const char *field, uint32_t *count);
 // An argument that is undefined or null is absent, which is a null handle.
 napi_value td_given(TdCall *call, napi_value value);
 // A field of a record. Only undefined is absent, so null meets the conversion.
 bool td_field(TdCall *call, napi_value record, const char *name, bool optional, napi_value *out);
+// A file as the host of a checkout read it. Absent bytes and an absent version
+// have no address.
+typedef struct {
+  engine_ReportText path, bytes, version;
+  uint32_t size;
+  bool missing;
+} TdSource;
+bool td_checkout_source(TdCall *call, napi_value row, TdSource *out);
 // An optional property that is undefined or null leaves a null handle.
 bool td_property(TdCall *call, napi_value object, const char *name, napi_valuetype expected, bool optional,
                  napi_value *out);

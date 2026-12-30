@@ -407,8 +407,7 @@ static void trap_account(size_t *indexed, size_t *disk) {
 }
 
 int main(void) {
-    engine_EngineScope scope = {text("fixture.trap"), text("repository.fixture"), text("checkout")};
-    check(td_open_engine(&scope, &owner), "the engine opens", NULL);
+    check(td_open_engine((const uint8_t *)"fixture.trap", 12, (const uint8_t *)"checkout", 8, &owner), "the engine opens", NULL);
     size_t index = trap_index(), read = trap_syntax(), refused = refuse_slots(), indexed = 0, disk = 0;
     trap_account(&indexed, &disk);
     printf("contained traps: %zu in an index, %zu in a syntax read, %zu in an indexed file of an account and %zu in one on disk\n",

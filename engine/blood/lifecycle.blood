@@ -23,32 +23,32 @@ priv fn valid_lifecycle(slot: Lifecycle) -> bool {
 }
 
 // Copies one text of a scope behind the engine block.
-priv fn place_text(engine: u64, text: ReportText, mut at: u64) -> ReportText needs { std.Unsafe } {
-    let placed = ReportText { address: engine + at, length: text.length }
-    let source = std.ffi.Ptr.from_raw<u8>(text.address)
-    let bytes = std.ffi.MutPtr.from_raw<u8>(placed.address)
-    for i in 0..text.length { bytes.write_at(i, source.read_at(i)) }
-    at += text.length
+priv fn place_text(engine: u64, text: [u8], mut at: u64) -> ReportText needs { std.Unsafe } {
+    let placed = ReportText { address: engine + at, length: text.len() }
+    write_items(placed.address, text)
+    at += text.len()
     placed
 }
 
-// The engine keeps its own copy of the texts in `scope`.
+// The engine keeps its own copy of the texts that name what it indexes.
 @export("td_open_engine")
-pub fn open_engine(scope: EngineScope, mut handle: u64) -> bool {
+pub fn open_engine(project: [u8], worktree: [u8], mut handle: u64) -> bool {
+    let c = canonical()
+    let repository = repository_identity(mut c, project)
     let at = scope_address(0) + std.mem.size_of<EngineScope>()
     provide { std.Unsafe, IndexMemory } {
         let lifecycle = IndexMemory.zeroed(1, std.mem.size_of<Lifecycle>())
         if lifecycle == 0 { return false }
-        let texts = scope.project.length + scope.repository.length + scope.worktree.length
+        let texts = project.len() + repository.len() + worktree.len()
         let engine = IndexMemory.zeroed(1, at + texts)
         if engine == 0 {
             IndexMemory.release(lifecycle)
             return false
         }
         std.ffi.MutPtr.from_raw<EngineScope>(scope_address(engine)).write(EngineScope {
-            project: place_text(engine, scope.project, mut at),
-            repository: place_text(engine, scope.repository, mut at),
-            worktree: place_text(engine, scope.worktree, mut at),
+            project: place_text(engine, project, mut at),
+            repository: place_text(engine, repository, mut at),
+            worktree: place_text(engine, worktree, mut at),
         })
         std.ffi.MutPtr.from_raw<Lifecycle>(lifecycle).write(Lifecycle { current: 0, closed: LIFECYCLE_OPEN, engine })
         handle = lifecycle

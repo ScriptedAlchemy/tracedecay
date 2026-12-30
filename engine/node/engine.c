@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { MAX_PATH_BYTES = 4096, MAX_NAME_BYTES = 1536, DIGEST_BYTES = 71 };
+enum { MAX_PATH_BYTES = 4096, MAX_NAME_BYTES = 1536 };
 // Numbered by requests.blood, engine.blood and lifecycle.blood.
 enum Rule { PROJECT_ID = 1, WORKTREE_ID, COMMIT_ID, LOGICAL_PATH };
 enum { READ = 1, INDEX, DISCOVER };
@@ -81,18 +81,13 @@ static bool line_ranges(Job *job, napi_value array) {
   }
   request->ranges = (uint64_t)ranges;
   request->range_count = count;
-  return request->has_ranges = true;
+  return true;
 }
 
 static bool other_paths(Job *job, napi_value array) {
-  TdCall *call = &job->call;
   uint32_t count;
-  engine_ReportText *paths = td_rows(call, array, NULL, sizeof *paths, &count);
+  engine_ReportText *paths = td_texts(&job->call, array, NULL, &count);
   if (!paths) return false;
-  for (uint32_t i = 0; i < count; i++) {
-    napi_value path;
-    if (!td_element(call, array, i, &path) || !td_text(call, path, NULL, &paths[i])) return false;
-  }
   job->request.others = (uint64_t)paths;
   job->request.other_count = count;
   return true;
@@ -104,23 +99,14 @@ static bool hosted_sources(Job *job, napi_value array) {
   HostedSource *sources = td_rows(call, array, NULL, sizeof *sources, &count);
   if (!sources) return false;
   for (uint32_t i = 0; i < count; i++) {
-    napi_value row, value;
-    // The answer needs none of these, but a malformed one is still refused.
-    engine_ReportText version;
-    uint32_t size;
-    bool missing;
-    if (!td_element(call, array, i, &row) || !td_field(call, row, "path", false, &value) ||
-        !td_text(call, value, "CheckoutSource.path", &sources[i].path) ||
-        !td_field(call, row, "bytes", true, &value) || (value && !td_source_bytes(call, value, &sources[i].bytes)) ||
-        !td_field(call, row, "version", true, &value) ||
-        (value && !td_text(call, value, "CheckoutSource.version", &version)) ||
-        !td_field(call, row, "size", false, &value) || !td_number(call, value, "CheckoutSource.size", &size) ||
-        !td_field(call, row, "missing", false, &value) || !td_flag(call, value, "CheckoutSource.missing", &missing))
-      return false;
+    napi_value row;
+    TdSource source = {0};
+    if (!td_element(call, array, i, &row) || !td_checkout_source(call, row, &source)) return false;
+    sources[i] = (HostedSource){source.path, source.bytes};
   }
   job->request.hosted = (uint64_t)sources;
   job->request.hosted_count = count;
-  return job->request.has_hosted = true;
+  return true;
 }
 
 // A null handle is an absent part.
@@ -163,8 +149,7 @@ static bool member_property(Job *job, napi_value filter) {
   return !member || (td_property(call, member, "exact", napi_string, false, &exact) &&
                      td_bounded_text(call, exact, MAX_NAME_BYTES, &job->request.exact) &&
                      td_property(call, member, "suffix", napi_string, false, &suffix) &&
-                     td_bounded_text(call, suffix, MAX_NAME_BYTES, &job->request.suffix) &&
-                     (job->request.has_member = true));
+                     td_bounded_text(call, suffix, MAX_NAME_BYTES, &job->request.suffix));
 }
 
 static bool operation(Job *job, napi_value value) {
@@ -362,17 +347,14 @@ static bool open_engine(TdCall *call, napi_callback_info info, napi_value *self)
   TdFailure *failure = &call->failure;
   napi_value arguments[2];
   size_t count = 2;
-  uint8_t repository[DIGEST_BYTES];
-  engine_EngineScope scope = {.repository = {(uint64_t)repository, sizeof repository}};
+  engine_ReportText project, worktree;
   uint64_t owner = 0;
   if (!td_node_ok(td_node_api.napi_get_cb_info(env, info, &count, arguments, self, NULL), failure,
                   "Failed to initialize napi function call.") ||
-      !ruled_text(call, arguments[0], PROJECT_ID, &scope.project) ||
-      !ruled_text(call, arguments[1], WORKTREE_ID, &scope.worktree)) return false;
-  bool scoped = td_scope_repository((const uint8_t *)scope.project.address, scope.project.length, repository, sizeof repository);
-  if (!td_blood_ok(failure)) return false;
-  if (!scoped) return td_fail(failure, TD_GENERIC, "cannot identify the repository of this engine");
-  bool opened = td_open_engine(&scope, &owner);
+      !ruled_text(call, arguments[0], PROJECT_ID, &project) ||
+      !ruled_text(call, arguments[1], WORKTREE_ID, &worktree)) return false;
+  bool opened = td_open_engine((const uint8_t *)project.address, project.length, (const uint8_t *)worktree.address,
+                               worktree.length, &owner);
   if (!td_blood_ok(failure)) return false;
   if (!opened) return td_fail(failure, TD_GENERIC, "cannot allocate Blood engine");
   napi_status status = td_node_api.napi_wrap(env, *self, (void *)owner, finalize, NULL, NULL);

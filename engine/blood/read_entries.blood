@@ -24,13 +24,13 @@ priv fn lent_rows<T: Copy>(address: u64, count: u64) -> Vec<T> needs { std.Unsaf
 // The host admitted the query, so only a fault leaves it without an operation.
 priv fn lent_query(request: EngineRequest) -> Option<CodeQuery> needs { std.Unsafe } {
     let member: Option<MemberPattern> = .None
-    if request.has_member {
+    if request.exact.address != 0 {
         member = .Some(MemberPattern { exact: copy_report_span(request.exact), suffix: copy_report_span(request.suffix) })
     }
     let target: Option<CodeSelector> = .None
     if request.has_target { target = .Some(lent_selector(request.target)) }
     .Some(CodeQuery { operation: operation(request.operation)?, source: lent_selector(request.source), target: move target,
-        restricted: request.has_ranges, ranges: lent_rows<Lines>(request.ranges, request.range_count), member: move member,
+        restricted: request.ranges != 0, ranges: lent_rows<Lines>(request.ranges, request.range_count), member: move member,
         limit: request.limit, depth: request.depth })
 }
 
@@ -125,7 +125,7 @@ needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapC
     let others = lent_rows<ReportText>(request.others, request.other_count)
     let hosted = lent_rows<HostedSource>(request.hosted, request.hosted_count)
     let .Some(files) = std.hot.try_with_box<SourceRoster, Vec<AccountFile>>(source.roster, { roster =>
-        account_files(inputs.files, roster.files.view_linear(), others, hosted, request.has_hosted)
+        account_files(inputs.files, roster.files.view_linear(), others, hosted, request.hosted != 0)
     }) else { return no_account(QUERY_FAULT) }
     let root = copy_report_span(request.root)
     let given = AccountInputs { files, sources: inputs.files, root, available: std.num.max(grant.workers.to_u64(), 1),

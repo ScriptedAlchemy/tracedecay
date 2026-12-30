@@ -16,17 +16,31 @@ needs { std.Unsafe }
     rank_words(block.count, { i => words.read_at(i) }, marks, count, filter_only)
 }
 
+// One object of a result. Its first value lists files and each other one holds a byte for each of them.
+priv fn word_record(api: AnswerValues, env: u64, keys: [u64], files: [u32], columns: [Vec<u8>]) -> u64
+needs { AnswerApi } fails { NodeRefusal } {
+    let values = Vec.new<u64>()
+    let value = 0u64
+    accept(AnswerApi.words(api.words, env, files, true, mut value))?
+    values.push(value)
+    for column in columns {
+        accept(AnswerApi.bytes(api.words, env, column, false, mut value))?
+        values.push(value)
+    }
+    accept(AnswerApi.record(api.record, env, keys, values, mut value))?
+    value
+}
+
 // Collect only matching rows. A parts query needs just their file numbers.
-priv fn rank_files(api: NodeValues, env: u64, pins: [u64], marks: [WordMark], count: u64,
-                  filter: bool, mut out: u64) -> i32
-needs { std.Unsafe, NodeApi } {
+priv fn rank_files(api: AnswerValues, env: u64, pins: [u64], marks: [WordMark], count: u64, filter: bool) -> u64
+needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
     let files = Vec.new<u32>()
     let scores = Vec.new<u8>()
     let declared = Vec.new<u8>()
     let every = Vec.new<u8>()
     for i in 0..pins.len() {
         if pins[i] == 0 { continue }
-        let .Some(hit) = rank_pin(pins[i], marks, count, filter) else { return -1 }
+        let .Some(hit) = rank_pin(pins[i], marks, count, filter) else { fail NodeRefusal { status: -1 } }
         if filter {
             if hit.every != 0 { files.push(i.to_u32()) }
         } else if hit.best != 0 {
@@ -36,13 +50,13 @@ needs { std.Unsafe, NodeApi } {
             every.push(hit.every)
         }
     }
-    if filter { return NodeApi.indices(api.typed, env, files, true, mut out) }
-    let status = NodeApi.object(api.object, env, mut out)
-    if status == 0 { status = file_field(api, env, out, files) }
-    if status == 0 { status = byte_field(api, env, out, "scores", scores) }
-    if status == 0 { status = byte_field(api, env, out, "declared", declared) }
-    if status == 0 { status = byte_field(api, env, out, "every", every) }
-    status
+    if filter {
+        let list = 0u64
+        accept(AnswerApi.words(api.words, env, files, true, mut list))?
+        return list
+    }
+    let keys = key_handles(api, env, ["files", "scores", "declared", "every"])?
+    word_record(api, env, keys, files, [move scores, move declared, move every])?
 }
 
 priv struct WordHolders {
@@ -87,42 +101,52 @@ priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (
 }
 
 // Each repeated name gets its own mutable JavaScript arrays.
-priv fn word_holders(api: NodeValues, env: u64, pins: [u64], ids: [u32], mut out: u64) -> i32
-needs { std.Unsafe, NodeApi } {
-    let status = NodeApi.array(api.array, env, ids.len(), mut out)
-    if status != 0 { return status }
+priv fn word_holders(api: AnswerValues, env: u64, pins: [u64], ids: [u32]) -> u64
+needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
+    let keys = key_handles(api, env, ["files", "evidence"])?
+    let list = 0u64
+    accept(AnswerApi.list(api.list, env, ids.len(), mut list))?
     let index = 0u64
-    hold_words(pins.len(), ids, { file, id =>
+    let status = hold_words(pins.len(), ids, { file, id =>
         if pins[file] == 0 { 8 } else {
             let block = std.ffi.Ptr.from_raw<WordBlock>(pins[file]).read()
             let words = std.ffi.Ptr.from_raw<u32>(block.address)
             word_evidence(block.count, { i => words.read_at(i) }, id)
         }
     }, { row =>
-        let value = 0u64
-        let status = NodeApi.object(api.object, env, mut value)
-        if status == 0 { status = file_field(api, env, value, row.files) }
-        if status == 0 { status = byte_field(api, env, value, "evidence", row.evidence) }
-        if status == 0 { status = NodeApi.define(api.define, env, out, "$index", value) }
+        let place = index
         index += 1
-        status
+        match try word_record(api, env, keys, row.files, [row.evidence.clone()]) {
+            .Ok(value) => AnswerApi.element(api.element, env, list, place, value),
+            .Err(refusal) => refusal.status,
+        }
     })
+    accept(status)?
+    list
 }
 
 // Resolve spellings against the immutable prefix of this view, releasing
 // the vocabulary lock before reading pinned rows or entering JavaScript.
+priv fn query_value(api: AnswerValues, env: u64, pins: [u64], handle: u64, count: u64, mode: u32, phrase: [u8],
+                    ends: [u64]) -> u64 needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
+    if mode == 2 {
+        let .Some(ids) = word_ids(handle, count, phrase, ends) else { fail NodeRefusal { status: -1 } }
+        return word_holders(api, env, pins, ids)?
+    }
+    let filter = mode == 1
+    let .Some(marks) = mark_vocabulary(handle, count, phrase, ends, filter) else { fail NodeRefusal { status: -1 } }
+    rank_files(api, env, pins, marks, ends.len(), filter)?
+}
+
 @export("td_word_query")
-pub fn word_query(api: NodeValues, env: u64, pins: [u64], handle: u64, count: u64,
+pub fn word_query(api: AnswerValues, env: u64, pins: [u64], handle: u64, count: u64,
                   mode: u32, phrase: [u8], ends: [u64], mut out: u64) -> i32 {
     provide { std.Unsafe } {
-        provide { NodeApi } {
-            if mode == 2 {
-                let .Some(ids) = word_ids(handle, count, phrase, ends) else { return -1 }
-                return word_holders(api, env, pins, ids, mut out)
+        provide { AnswerApi } {
+            out = query_value(api, env, pins, handle, count, mode, phrase, ends) catch {
+                NodeRefusal { status } => return status,
             }
-            let filter = mode == 1
-            let .Some(marks) = mark_vocabulary(handle, count, phrase, ends, filter) else { return -1 }
-            rank_files(api, env, pins, marks, ends.len(), filter, mut out)
+            0
         }
     }
 }

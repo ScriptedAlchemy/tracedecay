@@ -27,6 +27,7 @@ extern service AnswerApi {
     @indirect priv fn open(call: u64, env: u64, mut scope: u64) -> i32;
     @indirect priv fn close(call: u64, env: u64, scope: u64) -> i32;
     @indirect priv fn words(call: u64, env: u64, data: [u32], wide: bool, mut out: u64) -> i32;
+    @indirect priv fn bytes(call: u64, env: u64, data: [u8], wide: bool, mut out: u64) -> i32;
     @indirect priv fn failure(call: u64, env: u64, code: [u8], message: [u8], mut out: u64) -> i32;
 }
 
@@ -42,18 +43,20 @@ priv fn accept(status: i32) fails { NodeRefusal } {
     if status != 0 { fail NodeRefusal { status } }
 }
 
+priv fn key_handles(api: AnswerValues, env: u64, names: [str]) -> Vec<u64> needs { AnswerApi } fails { NodeRefusal } {
+    let handles = Vec.new<u64>()
+    for name in names {
+        let handle = 0u64
+        accept(AnswerApi.text(api.text, env, name, mut handle))?
+        handles.push(handle)
+    }
+    handles
+}
+
 // Property names by shape. The handles belong to the scope of the whole conversion.
 priv fn load_keys(api: AnswerValues, env: u64) -> Vec<Vec<u64>> needs { AnswerApi } fails { NodeRefusal } {
     let keys = Vec.new<Vec<u64>>()
-    for shape in 0..SHAPE_COUNT {
-        let handles = Vec.new<u64>()
-        for name in shape_keys(shape) {
-            let handle = 0u64
-            accept(AnswerApi.text(api.text, env, name, mut handle))?
-            handles.push(handle)
-        }
-        keys.push(move handles)
-    }
+    for shape in 0..SHAPE_COUNT { keys.push(key_handles(api, env, shape_keys(shape))?) }
     keys
 }
 

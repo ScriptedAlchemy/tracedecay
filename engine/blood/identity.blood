@@ -191,15 +191,6 @@ priv fn repository_identity(mut c: Canonical, project: [u8]) -> [u8; 71] {
     canonical_digest(mut c)
 }
 
-@export("td_scope_repository")
-pub fn td_scope_repository(project: [u8], mut digest: [u8]) -> bool {
-    if digest.len() != 71 { return false }
-    let c = canonical()
-    let repository = repository_identity(mut c, project)
-    for i in 0..71 { digest[i] = repository[i] }
-    true
-}
-
 // A generation ID commits to one digest of its snapshot. Open it, add every
 // file in path order, then close it with the checkout.
 priv fn snapshot_open(mut c: Canonical, captured_at: u64, content: [u8]) {
