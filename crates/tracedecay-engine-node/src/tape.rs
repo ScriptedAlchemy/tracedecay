@@ -40,9 +40,7 @@ pub(crate) enum Shape {
     Outline,
     Impact,
     Entry,
-    Account,
-    Place,
-    Syntax,
+    Syntax = 20,
     Discovery,
     Catalog,
     Language,
@@ -56,6 +54,7 @@ pub(crate) enum Vacant {
     Census,
     Selection,
     Reached,
+    Account,
 }
 
 const RECORD: u64 = 1;
