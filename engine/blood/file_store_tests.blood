@@ -1,0 +1,24 @@
+namespace engine
+
+priv fn named_file(path: str) -> StoredFile {
+    let file = empty_file()
+    file.path = fact_text(mut file.text, path)
+    file
+}
+
+test "generations share an unchanged file and the last one releases it" {
+    let first = empty_generation("g1")
+    first.files.push_linear(Shared.new(named_file("a.rs")))
+    first.files.push_linear(Shared.new(named_file("b.rs")))
+    let second = empty_generation("g2")
+    second.files.push_linear(first.files.view_linear()[1].share())
+    let kept = second.files.view_linear()[0].share()
+    assert kept.strong_count() == 3
+    release_generation(move first)
+    assert kept.strong_count() == 2
+    let same = Shared.with(second.files.view_linear()[0], { file => std.bytes.eq(fact_bytes(file.text, file.path), "b.rs") })
+    assert same
+    release_generation(move second)
+    assert kept.strong_count() == 1
+    kept.release()
+}
