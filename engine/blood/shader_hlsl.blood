@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn shader_hlsl(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
         "function_definition" => {
@@ -27,7 +27,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn hlsl_struct(s: ItemSink, source: [u8], node: TSNode, cbuffer: bool) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, cpp_field(node, "name"))
     let flags: u32 = if cbuffer { IT_SIGNATURE } else { 0 }
     let signature = if cbuffer { "cbuffer" } else { "" }
@@ -50,7 +50,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn hlsl_declaration(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if item_descendant(s.cursor, node, "function_declarator").id != 0 { return true }
     if item_child(node, "struct_specifier").id != 0 ||
        item_child(node, "cbuffer_specifier").id != 0 {

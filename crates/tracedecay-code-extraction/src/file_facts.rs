@@ -305,34 +305,6 @@ pub(super) struct TypeFact {
     start: u32,
     end: u32,
 }
-#[repr(C)]
-pub(super) struct ErrorFact {
-    fragment: bool,
-    message: FactText,
-}
-
-fn publish_errors<'a>(
-    output: &mut Vec<String>,
-    fragments: Vec<String>,
-    errors: &[ErrorFact],
-    get: impl Fn(FactText) -> Result<&'a str, ItemError>,
-) -> Result<(), ItemError> {
-    let mut fragments = fragments.into_iter();
-    for row in errors {
-        output.push(if row.fragment {
-            fragments
-                .next()
-                .ok_or(ItemError::Invalid("missing fragment error"))?
-        } else {
-            get(row.message)?.to_owned()
-        });
-    }
-    if fragments.len() != 0 {
-        return Err(ItemError::Invalid("unreported fragment error"));
-    }
-    Ok(())
-}
-
 pub(super) type Publish = unsafe extern "C" fn(
     *mut c_void,
     *const u8,
@@ -355,8 +327,9 @@ pub(super) type Publish = unsafe extern "C" fn(
     usize,
     *const TypeFact,
     usize,
-    *const ErrorFact,
+    *const FactText,
     usize,
+    u64,
 ) -> u32;
 pub(super) unsafe extern "C" fn publish(
     context: *mut c_void,
@@ -380,9 +353,15 @@ pub(super) unsafe extern "C" fn publish(
     tokens_len: usize,
     types: *const TypeFact,
     types_len: usize,
-    errors: *const ErrorFact,
+    errors: *const FactText,
     errors_len: usize,
+    visits: u64,
 ) -> u32 {
+    #[cfg(test)]
+    crate::typescript_extractor::SCOPE_LOOKUP_NODE_VISITS
+        .with(|lookups| lookups.set(visits as usize));
+    #[cfg(not(test))]
+    let _ = visits;
     // SAFETY: The walk exclusively lends its sink and all initialized tables until return.
     let Some(sink) = (unsafe { context.cast::<Sink<'_>>().as_mut() }) else {
         return 0;
@@ -420,14 +399,9 @@ pub(super) unsafe extern "C" fn publish(
                 owner(n)
             }
         };
-        // Only Rust interleaves fragment errors with visitor warnings.
-        // Markdown inline errors already precede every published diagnostic.
-        let fragments = if sink.dialect == super::MARKDOWN {
-            Vec::new()
-        } else {
-            std::mem::take(&mut a.result.errors)
-        };
-        publish_errors(&mut a.result.errors, fragments, errors, get)?;
+        for &error in errors {
+            a.result.errors.push(get(error)?.to_owned());
+        }
         a.result.nodes.reserve(order.len());
         for &ordinal in order {
             let n = nodes
@@ -586,48 +560,4 @@ pub(super) unsafe extern "C" fn publish(
         Err(_) => Some(ItemError::Panicked),
     };
     0
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ErrorFact, FactText, publish_errors};
-
-    #[test]
-    fn fragment_errors_keep_their_walk_positions_and_must_all_be_accounted_for() {
-        let fragment = || ErrorFact {
-            fragment: true,
-            message: FactText { at: 0, len: 0 },
-        };
-        let warning = ErrorFact {
-            fragment: false,
-            message: FactText { at: 0, len: 7 },
-        };
-        let mut output = Vec::new();
-        publish_errors(
-            &mut output,
-            vec!["first macro".into(), "second macro".into()],
-            &[warning, fragment(), fragment()],
-            |_| Ok("warning"),
-        )
-        .unwrap();
-        assert_eq!(output, ["warning", "first macro", "second macro"]);
-        assert!(
-            publish_errors(
-                &mut Vec::new(),
-                Vec::new(),
-                &[fragment()],
-                |_| unreachable!()
-            )
-            .is_err()
-        );
-        assert!(
-            publish_errors(
-                &mut Vec::new(),
-                vec!["lost".into()],
-                &[],
-                |_| unreachable!()
-            )
-            .is_err()
-        );
-    }
 }

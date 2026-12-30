@@ -21,6 +21,7 @@ priv struct TSPoint {
 shareable extern service SyntaxWalkTree {
     priv fn node_start_point(move node: TSNode) -> TSPoint = "ts_node_start_point";
     priv fn node_end_point(move node: TSNode) -> TSPoint = "ts_node_end_point";
+    priv fn reset(cursor: u64, move node: TSNode) = "ts_tree_cursor_reset";
     priv fn current_node(cursor: u64) -> TSNode = "ts_tree_cursor_current_node";
     priv fn current_field_id(cursor: u64) -> u16 = "ts_tree_cursor_current_field_id";
     priv fn current_field_name(cursor: u64) -> Option<std.ffi.CStr> = "ts_tree_cursor_current_field_name";

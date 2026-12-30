@@ -62,7 +62,7 @@ priv fn elixir_call_reference(name: str) -> bool {
 }
 
 priv fn elixir_function(s: ItemSink, source: [u8], node: TSNode, flags: u32) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !item_emit(s, node, IT_FUNCTION, flags, elixir_argument(source, node),
                   item_first_line(source, node), "") { return false }
     let .Some(body) = elixir_body(node) else { return true }
@@ -76,7 +76,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn elixir_children(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     for i in 0..cpp_count(node).to_u64() {
         if !item_elixir(s, source, cpp_child(node, i.to_u32())) { return false }
     }
@@ -84,7 +84,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn item_elixir(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     if !recovery_kind(node, "call") { return elixir_children(s, source, node) }
     let form = elixir_form(cpp_text(source, elixir_head(node)))
     match form {

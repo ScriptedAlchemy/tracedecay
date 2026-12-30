@@ -10,7 +10,7 @@ priv fn ts_test_signature(signature: [u8]) -> u32 {
     if token_test_call(token_word(signature, TokenSpan { start: 0, end })) { 1 } else { 0 }
 }
 
-priv fn ts_test_root(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_test_root(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     let callee = cpp_named(node, 0)
     while callee.id != 0 {
         match complexity_child_kind(callee) {
@@ -23,11 +23,11 @@ priv fn ts_test_root(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree, 
 }
 
 priv fn ts_test_call(_s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     token_test_call(ts_test_root(source, node))
 }
 
-priv fn ts_test_truncate(text: [u8]) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_test_truncate(text: [u8]) -> str needs { SyntaxWalkTree } {
     let start = token_trim_start(text, 0, text.len())
     let stop = token_trim_end(text, start, text.len())
     let end = start
@@ -39,7 +39,7 @@ priv fn ts_test_truncate(text: [u8]) -> str needs { SyntaxWalkTree, ItemOutput }
     std.text.from_utf8_slice(text[start..end]) ?? "<invalid utf8>"
 }
 
-priv fn ts_test_title(text: [u8], template: bool) -> str needs { SyntaxWalkTree, ItemOutput } {
+priv fn ts_test_title(text: [u8], template: bool) -> str needs { SyntaxWalkTree } {
     let start = token_trim_start(text, 0, text.len())
     let end = token_trim_end(text, start, text.len())
     for quote in ["'", "\"", "`"] {
@@ -58,7 +58,7 @@ priv enum TsTestStep {
 }
 
 priv fn ts_test_enter(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState, mut pending: Vec<TsTestStep>) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let args = item_find_child(s, node, ["arguments"])
     if args.id == 0 { return true }
     let title: Option<str> = .None
@@ -99,7 +99,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn ts_test(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let pending = Vec.new<TsTestStep>()
     pending.push(.Call(node))
     while !pending.is_empty() {
@@ -142,7 +142,7 @@ priv struct TsLiteralError {
 }
 
 priv fn ts_escape_hex(digits: str, message: str) -> u32
-needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
+needs { SyntaxWalkTree } fails { TsLiteralError } {
     let .Some(value) = (try std.num.parse_u64_radix(digits, 16)).ok() else {
         fail TsLiteralError { message: message.clone() }
     }
@@ -151,7 +151,7 @@ needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
 }
 
 priv fn ts_escape(text: str, following_digit: bool, mut units: Vec<u16>)
-needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
+needs { SyntaxWalkTree } fails { TsLiteralError } {
     if !text.starts_with("\\") { fail TsLiteralError { message: "escape token has no backslash" } }
     let escape = text[1..text.len()]
     if escape.is_empty() { fail TsLiteralError { message: "empty string escape" } }
@@ -189,7 +189,7 @@ needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
 }
 
 priv fn ts_literal_value(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
+needs { SyntaxWalkTree } fails { TsLiteralError } {
     let template = recovery_kind(node, "template_string")
     if !template && !recovery_kind(node, "string") { return .None }
     if cpp_damaged(node) || cpp_missing(node) {
@@ -231,7 +231,7 @@ needs { SyntaxWalkTree, ItemOutput } fails { TsLiteralError } {
 }
 
 priv fn ts_literal(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     ts_literal_value(s, source, node) catch {
         TsLiteralError { message } => {
             let _ = ts_literal_error(s, node, message)

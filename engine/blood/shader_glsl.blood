@@ -34,7 +34,7 @@ priv fn glsl_public_kind(node: TSNode) -> Option<u32> needs { SyntaxWalkTree } {
 }
 
 priv fn glsl_global(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let ident = glsl_declarator(item_child(node, "init_declarator"), false)
     if ident.id == 0 { ident = glsl_declarator(node, false) }
     if ident.id == 0 { return true }
@@ -51,7 +51,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn glsl_struct(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let fields = item_child(node, "field_declaration_list")
     if fields.id == 0 { return true }
     let name = item_name(source, item_child(node, "type_identifier"))
@@ -70,7 +70,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn shader_glsl(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
         "function_definition" | "declaration" => {

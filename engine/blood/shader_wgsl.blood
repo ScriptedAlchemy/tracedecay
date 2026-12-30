@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn wgsl_struct(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let name = item_name(source, item_child(node, "ident"))
     if !item_emit(s, node, IT_STRUCT, IT_SCOPE, name, "", "") { return false }
 
@@ -24,7 +24,7 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 priv fn shader_wgsl(s: ItemSink, source: [u8], node: TSNode) -> bool
-needs { SyntaxWalkTree, ItemOutput } {
+needs { SyntaxWalkTree } {
     let kind = match complexity_child_kind(node) {
         "function_decl" => {
             let header = item_child(node, "function_header")

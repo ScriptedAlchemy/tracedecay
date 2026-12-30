@@ -1,8 +1,11 @@
 use tree_sitter::Tree;
 
-use crate::item_extraction::{MARKDOWN, TRAVERSAL_BUDGET, walk_items};
+use crate::item_extraction::extract_items;
 use crate::types::ExtractionResult;
 use crate::{ExtractionArtifactV1, LanguageExtractor};
+
+/// The Markdown dialect, which Blood walks without a language visitor.
+const DIALECT: u32 = 49;
 
 pub struct MarkdownExtractor;
 
@@ -11,9 +14,7 @@ impl MarkdownExtractor {
         match crate::ts_provider::parse_extractor_source_with_labeled_lookup(
             "markdown", "markdown", source,
         ) {
-            Ok(tree) => {
-                walk_items(file_path, source, &tree, MARKDOWN, TRAVERSAL_BUDGET, false).result
-            }
+            Ok(tree) => extract_items(file_path, source, &tree, DIALECT).result,
             Err(error) => ExtractionArtifactV1::unread(error).result,
         }
     }
@@ -39,7 +40,7 @@ impl LanguageExtractor for MarkdownExtractor {
         _parsed_source: &str,
         tree: &Tree,
     ) -> ExtractionArtifactV1 {
-        walk_items(file_path, source, tree, MARKDOWN, TRAVERSAL_BUDGET, true)
+        extract_items(file_path, source, tree, DIALECT)
     }
 }
 

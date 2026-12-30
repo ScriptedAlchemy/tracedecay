@@ -1,21 +1,15 @@
-use std::collections::HashMap;
 use std::ffi::c_void;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use thiserror::Error;
-use tree_sitter::ffi::{TSNode, TSTree, TSTreeCursor};
-use tree_sitter::{Node as TsNode, Range, Tree, TreeCursor};
+use tree_sitter::Tree;
+use tree_sitter::ffi::TSTree;
 
 use crate::extraction_artifact::ExtractionArtifactV1;
-use crate::incremental::{ParseGrammar, native};
 
 #[path = "file_facts.rs"]
 mod file_facts;
 use file_facts::{Publish, publish};
-
-/// Visit limit for Go type expansion.
-pub(crate) const TRAVERSAL_BUDGET: u64 = 500_000;
 
 const IT_GO_FIELD: u32 = 90;
 const IT_GO_NAMED: u32 = 91;
@@ -31,37 +25,17 @@ const IT_TS_RETURN: u32 = 110;
 const IT_TS_NAMED: u32 = 111;
 const IT_TS_FACTORY: u32 = 112;
 const IT_TS_MODULE: u32 = 113;
-/// The Markdown dialect, which Blood walks through `td_markdown`.
-pub(crate) const MARKDOWN: u32 = 49;
 
-type Parse = unsafe extern "C" fn(*mut c_void, *const TSNode, usize, *mut TSNode, usize) -> u32;
 unsafe extern "C" {
-    fn td_markdown(
-        document: *mut TSTreeCursor,
-        scratch: *mut TSTreeCursor,
-        source: *const u8,
-        source_len: usize,
-        path: *const u8,
-        path_len: usize,
-        context: *mut c_void,
-        parse: Parse,
-        publish: Publish,
-        canonical_edges: bool,
-    ) -> u32;
     fn td_extract_document(
-        document: *mut TSTreeCursor,
-        cursor: *mut TSTreeCursor,
+        tree: *const TSTree,
         dialect: u32,
-        source: *const u8,
-        source_len: usize,
         path: *const u8,
         path_len: usize,
-        budget: u64,
+        text: *const u8,
+        text_len: usize,
         context: *mut c_void,
-        parse: Parse,
         publish: Publish,
-        metrics: *mut u64,
-        metric_words: usize,
     ) -> u32;
     fn blood_last_trap_code() -> i32;
 }
@@ -70,75 +44,16 @@ unsafe extern "C" {
 enum ItemError {
     #[error("Blood item extraction failed (status {status}, trap {trap})")]
     Walk { status: u32, trap: i32 },
-    #[error("Go type expansion exceeds the traversal budget")]
-    GoTypeLimit,
     #[error("Invalid Blood item event: {0}")]
     Invalid(&'static str),
     #[error("Blood item callback panicked")]
     Panicked,
 }
 
-/// Names a fault that Blood reported for the document's graph.
-fn graph_fault(code: u64) -> Option<ItemError> {
-    Some(ItemError::Invalid(match code {
-        2 => "foreign or missing site",
-        3 => "foreign TypeScript event",
-        4 => "foreign Rust event",
-        5 => "foreign Go event",
-        6 => return Some(ItemError::GoTypeLimit),
-        7 => "missing Go type owner",
-        8 => "Go signature event",
-        9 => "Go method owner",
-        10 => "Go manifest event",
-        11 => "TypeScript owner index",
-        12 => "end line without module",
-        13 => "reference line outside declaration",
-        14 => "missing declaration span",
-        15 => "metrics slice",
-        16 => "missing TypeScript call owner",
-        17 => "missing module declaration",
-        18 => "module outside its enclosing scope",
-        19 => "use target",
-        20 => "arity without a declaration",
-        21 => "callable arity",
-        22 => "scope without a declaration",
-        23 => "annotation without a declaration",
-        24 => "attribute without a declaration",
-        25 => "attribute target",
-        26 => "cannot close the file scope",
-        27 => "reference flags",
-        28 => "reference without an owner",
-        30 => "missing reference line",
-        31 => "reference line overflow",
-        32 => "conflicting glob scopes",
-        33 => "declaration kind",
-        34 => "declaration flags",
-        36 => "conflicting visibility flags",
-        37 => "parameter without a declaration",
-        38 => "missing file parent",
-        39 => "unclosed scope",
-        40 => "TypeScript declaration index",
-        41 => "foreign macro body",
-        42 => "non-UTF-8 text",
-        43 => "callee span",
-        _ => return None,
-    }))
-}
-
 struct Sink<'a> {
-    source: &'a str,
     file_path: &'a str,
     artifact: ExtractionArtifactV1,
-    tree: *const TSTree,
-    embedded: HashMap<*const TSTree, Tree>,
-    dialect: u32,
     failure: Option<ItemError>,
-}
-
-impl Sink<'_> {
-    fn owns(&self, site: &TSNode) -> bool {
-        !site.id.is_null() && (site.tree == self.tree || self.embedded.contains_key(&site.tree))
-    }
 }
 
 /// Borrows a slice that Blood lends for the duration of one callback.
@@ -159,188 +74,42 @@ unsafe fn text<'a>(ptr: *const u8, len: usize) -> Result<&'a str, ItemError> {
         .map_err(|_| ItemError::Invalid("non-UTF-8 text"))
 }
 
-/// Parses a Rust macro body or the inline text of one Markdown block.
-unsafe extern "C" fn parse_fragment(
-    context: *mut c_void,
-    sites: *const TSNode,
-    count: usize,
-    out: *mut TSNode,
-    capacity: usize,
-) -> u32 {
-    // SAFETY: Only the synchronous document walk holds this sink and the two slices.
-    let Some(sink) = (unsafe { context.cast::<Sink<'_>>().as_mut() }) else {
-        return 0;
-    };
-    if sink.failure.is_some() {
-        return 0;
-    }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        if sink.dialect == 46 && count == 1 {
-            // SAFETY: The scratch cursor has left this rejected macro body.
-            let body = unsafe { lent(sites, count)? }[0];
-            sink.embedded
-                .remove(&body.tree)
-                .ok_or(ItemError::Invalid("foreign macro body"))?;
-            return Ok(1);
-        }
-        if capacity != 1 || out.is_null() || !out.is_aligned() {
-            return Err(ItemError::Invalid("fragment parse slices"));
-        }
-        // SAFETY: The visitor lends live nodes in original file coordinates.
-        let sites = unsafe { lent(sites, count) }?;
-        if !sites.iter().all(|node| sink.owns(node)) {
-            return Err(ItemError::Invalid("foreign fragment site"));
-        }
-        let (grammar, range) = match (sink.dialect, sites) {
-            (46, &[open, close]) if open.tree == close.tree => {
-                // SAFETY: Both nodes belong to trees held for this document.
-                let (open, close) = unsafe { (TsNode::from_raw(open), TsNode::from_raw(close)) };
-                let range = Range {
-                    start_byte: open.end_byte(),
-                    end_byte: close.start_byte(),
-                    start_point: open.end_position(),
-                    end_point: close.start_position(),
-                };
-                if range.start_byte >= range.end_byte {
-                    return Err(ItemError::Invalid("macro parse range"));
-                }
-                let language = crate::ts_provider::rust_grammar::LANGUAGE;
-                (ParseGrammar::new("rust", language), range)
-            }
-            #[cfg(feature = "lang-markdown")]
-            (MARKDOWN, &[block]) if block.tree == sink.tree => {
-                // Nothing reads an inline tree once Blood asks for the next one.
-                sink.embedded.clear();
-                let language = crate::ts_provider::markdown_grammar::INLINE_LANGUAGE;
-                // SAFETY: The block tree outlives the walk.
-                let range = unsafe { TsNode::from_raw(block) }.range();
-                (ParseGrammar::new("markdown inline", language), range)
-            }
-            _ => return Err(ItemError::Invalid("fragment parse sites")),
-        };
-        if range.end_byte > sink.source.len() {
-            return Err(ItemError::Invalid("fragment parse range"));
-        }
-        match native::parse_embedded(grammar, sink.source.as_bytes(), range) {
-            Ok(Some(tree)) => {
-                let root = tree.root_node().into_raw();
-                sink.embedded.insert(root.tree, tree);
-                // SAFETY: The output slot is exclusive and the tree outlives both cursors.
-                unsafe { out.write(root) };
-                Ok(1)
-            }
-            Ok(None) => Ok(2),
-            Err(error) => {
-                sink.artifact.result.errors.push(error.to_string());
-                // Rust interleaves macro parsing and call diagnostics. Blood
-                // reserves a position for this message before walking on.
-                Ok(if sink.dialect == MARKDOWN { 2 } else { 3 })
-            }
-        }
-    }));
-    sink.failure = Some(match result {
-        Ok(Ok(status)) => return status,
-        Ok(Err(error)) => error,
-        Err(_) => ItemError::Panicked,
-    });
-    0
-}
-
+/// The rows Blood finds in a document that was parsed from `source`.
 pub(crate) fn extract_items(
     file_path: &str,
     source: &str,
     tree: &Tree,
     dialect: u32,
 ) -> ExtractionArtifactV1 {
-    walk_items(file_path, source, tree, dialect, TRAVERSAL_BUDGET, true)
-}
-
-/// Receives the canonical tables once for the entire document.
-pub(crate) fn walk_items(
-    file_path: &str,
-    source: &str,
-    tree: &Tree,
-    dialect: u32,
-    budget: u64,
-    canonical_edges: bool,
-) -> ExtractionArtifactV1 {
     let start = Instant::now();
     let mut sink = Sink {
-        source,
         file_path,
         artifact: ExtractionArtifactV1::empty(),
-        tree: tree.root_node().into_raw().tree,
-        embedded: HashMap::new(),
-        dialect,
         failure: None,
     };
-    let mut counts = [0u64; 2];
     let (status, trap) = {
         let _span = tracedecay_domain::telemetry::span("code_extraction.query");
-        let mut document = tree.walk().into_raw();
-        let mut scratch = tree.walk().into_raw();
-        // SAFETY: Both cursors borrow this live tree exclusively for the synchronous
-        // walk. Rust reclaims them even when a visitor traps.
+        // SAFETY: Blood borrows the live tree, both texts and the sink for this
+        // synchronous call. It owns every cursor and embedded tree it opens.
         unsafe {
-            let context = std::ptr::from_mut(&mut sink).cast();
-            let status = if dialect == MARKDOWN {
-                td_markdown(
-                    &mut document,
-                    &mut scratch,
-                    source.as_ptr(),
-                    source.len(),
-                    file_path.as_ptr(),
-                    file_path.len(),
-                    context,
-                    parse_fragment,
-                    publish,
-                    canonical_edges,
-                )
-            } else {
-                td_extract_document(
-                    &mut document,
-                    &mut scratch,
-                    dialect,
-                    source.as_ptr(),
-                    source.len(),
-                    file_path.as_ptr(),
-                    file_path.len(),
-                    budget,
-                    context,
-                    parse_fragment,
-                    publish,
-                    counts.as_mut_ptr(),
-                    counts.len(),
-                )
-            };
-            let trap = blood_last_trap_code();
-            drop(TreeCursor::from_raw(scratch));
-            drop(TreeCursor::from_raw(document));
-            (status, trap)
+            let status = td_extract_document(
+                tree.root_node().into_raw().tree,
+                dialect,
+                file_path.as_ptr(),
+                file_path.len(),
+                source.as_ptr(),
+                source.len(),
+                std::ptr::from_mut(&mut sink).cast(),
+                publish,
+            );
+            (status, blood_last_trap_code())
         }
     };
-    #[cfg(test)]
-    if matches!(dialect, 47 | 48) {
-        crate::typescript_extractor::SCOPE_LOOKUP_NODE_VISITS
-            .with(|visits| visits.set(counts[0] as usize));
-    }
-    let mut artifact = sink.artifact;
-    let failure = match (status, trap, sink.failure) {
-        (_, 0, Some(error)) => Some(error),
-        (1, 0, None) if counts[1] == 0 => artifact
-            .result
-            .nodes
-            .is_empty()
-            .then_some(ItemError::Invalid("missing file root")),
-        (_, 0, None) => graph_fault(counts[1]).or(Some(ItemError::Walk { status, trap })),
-        _ => Some(ItemError::Walk { status, trap }),
+    let mut artifact = match (status, trap, sink.failure) {
+        (1, 0, None) => sink.artifact,
+        (_, 0, Some(error)) => ExtractionArtifactV1::unread(error.to_string()),
+        _ => ExtractionArtifactV1::unread(ItemError::Walk { status, trap }.to_string()),
     };
-    if let Some(error) = failure {
-        let mut errors = artifact.result.errors;
-        errors.push(error.to_string());
-        artifact = ExtractionArtifactV1::empty();
-        artifact.result.errors = errors;
-    }
     artifact.result.duration_ms = start.elapsed().as_millis() as u64;
     artifact
 }
