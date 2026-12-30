@@ -1,25 +1,23 @@
 namespace engine
 
-priv fn span_reference(name: str, path: u32, column: u64) -> FileRef {
-    FileRef { node: "caller", name: name.clone(), kind: REFERENCE_CALL, line: 0, column,
-              arguments: 0, path }
+priv fn span_reference(name: view str, column: u32) -> FileRef {
+    FileRef { caller: 0, name, kind: RELATION_CALLS, line: 0, column, arguments: .Some(0), unmodeled: 0 }
 }
 
 test "Swift member spans skip Unicode whitespace and preserve a dot even when the name differs" {
-    let spans = file_spans("é. \n go()", [0u64], [span_reference("go", 2, 2), span_reference("no", 2, 2)])
+    let spans = file_spans("é.\u{00a0}\n go()", [0], PATH_SWIFT, [span_reference("go", 2), span_reference("no", 2)])
     let .Some(go) = spans[0].exact else { assert false; return }
     assert spans[0].leading_dot && go.start == 7 && go.end == 9
     assert spans[1].leading_dot && spans[1].exact.is_none()
 }
 
 test "an invalid offset cannot prove even an empty token but EOF can" {
-    let overflow = span_reference("", 0, 1)
+    let overflow = span_reference("", 1)
     overflow.line = 1
-    let missing = span_reference("", 0, 0)
+    let missing = span_reference("", 0)
     missing.line = 2
-    let spans = file_spans("é", [0u64, std.u64.MAX],
-                           [span_reference("", 0, 1), span_reference("", 0, 3), overflow, missing,
-                            span_reference("", 0, 2)])
+    let spans = file_spans("é", [0, std.u32.MAX], 0,
+                           [span_reference("", 1), span_reference("", 3), overflow, missing, span_reference("", 2)])
     assert spans.len() == 5
     for i in 0..4 { assert spans[i].exact.is_none() && !spans[i].leading_dot }
     let .Some(eof) = spans[4].exact else { assert false; return }
@@ -27,14 +25,13 @@ test "an invalid offset cannot prove even an empty token but EOF can" {
 }
 
 test "only siblings of the same caller and kind can prove the shortest qualified suffix" {
-    let other = span_reference("a::go", 0, 0)
-    other.node = "other"
-    let other_kind = span_reference("a::go", 0, 0)
-    other_kind.kind = 1
-    let spans = file_spans("a::go.go.go()", [0u64],
-                           [span_reference("go", 0, 0), other, other_kind, span_reference("a::go.go", 0, 0),
-                            span_reference("a::go.go.go", 0, 0), span_reference("o", 0, 0),
-                            span_reference("go.go.go", 0, 0)])
+    let other = span_reference("a::go", 0)
+    other.caller = 1
+    let other_kind = span_reference("a::go", 0)
+    other_kind.kind = RELATION_USES
+    let spans = file_spans("a::go.go.go()", [0], 0,
+                           [span_reference("go", 0), other, other_kind, span_reference("a::go.go", 0),
+                            span_reference("a::go.go.go", 0), span_reference("o", 0), span_reference("go.go.go", 0)])
     let .Some(shortest) = spans[0].exact else { assert false; return }
     assert shortest.start == 6 && shortest.end == 8
     assert spans[5].exact.is_none()
@@ -42,18 +39,24 @@ test "only siblings of the same caller and kind can prove the shortest qualified
     assert qualified.start == 3 && qualified.end == 11
 }
 
+test "a longer spelling at another place proves nothing" {
+    let spans = file_spans("a::go a::go", [0], 0, [span_reference("go", 0), span_reference("a::go", 6)])
+    assert spans[0].exact.is_none() && spans[0].first == 0 && spans[0].end == 1
+    assert spans[1].exact.is_some() && spans[1].first == 1 && spans[1].end == 2
+}
+
 test "Rust Self and typed Rust and Python members use the written token" {
-    let typed = span_reference("Rows", 1, 0)
-    typed.kind = 2
-    let spans = file_spans("Self::go Selfish go()", [0u64],
-                           [typed, span_reference("Self::go", 1, 0), span_reference("Rows", 1, 9),
-                            span_reference("Rows::go", 1, 17), span_reference("pkg::Rows::go", 3, 17)])
-    let .Some(owner) = spans[0].exact else { assert false; return }
-    let .Some(full) = spans[1].exact else { assert false; return }
+    let typed = span_reference("Rows", 0)
+    typed.kind = RELATION_TYPE_OF
+    let rust = file_spans("Self::go Selfish go()", [0], PATH_RUST,
+                          [typed, span_reference("Self::go", 0), span_reference("Rows", 9), span_reference("Rows::go", 17)])
+    let .Some(owner) = rust[0].exact else { assert false; return }
+    let .Some(full) = rust[1].exact else { assert false; return }
     assert owner.start == 0 && owner.end == 4 && full.start == 0 && full.end == 8
-    assert spans[2].exact.is_none()
-    for i in 3..5 {
-        let .Some(member) = spans[i].exact else { assert false; return }
+    assert rust[2].exact.is_none()
+    let python = file_spans("Self::go Selfish go()", [0], PATH_PYTHON, [span_reference("pkg::Rows::go", 17)])
+    for exact in [rust[3].exact, python[0].exact] {
+        let .Some(member) = exact else { assert false; return }
         assert member.start == 17 && member.end == 19
     }
 }
