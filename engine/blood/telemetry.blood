@@ -123,15 +123,55 @@ priv fn record_span(handle: u64, name: str, nanos: u64) -> Option<SpanTotals> {
 }
 
 // Take the end timestamp before contention and never hold the lock across I/O.
+priv fn log_close(handle: u64, name: str, started: u64, sampled: bool) -> bool needs { std.sys.Stdio } {
+    let nanos = std.u64.saturating_sub(std.perf.now_ns(), started)
+    let .Some(totals) = record_span(handle, name, nanos) else { return false }
+    std.sys.Stdio.eprintln(close_text(name, nanos, totals, sampled))
+    true
+}
+
 @export("td_telemetry_close")
 pub fn telemetry_close(handle: u64, name: [u8], started: u64, sampled: bool) -> u32 {
-    let nanos = std.u64.saturating_sub(telemetry_now(), started)
     let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
-    let .Some(totals) = record_span(handle, label, nanos) else { return 0 }
     provide { std.sys.SystemStdio } {
-        std.sys.Stdio.eprintln(close_text(label, nanos, totals, sampled))
+        if log_close(handle, label, started, sampled) { 1 } else { 0 }
     }
-    1
+}
+
+// Nothing is locked while `work` runs, so a trap in it costs one close line
+// and leaves the totals usable.
+priv fn span_step<T: ?Discard>(handle: u64, name: str, sampled: bool, work: () -> T from { work } fails E) -> T
+needs { std.sys.Stdio } fails E {
+    let started = std.perf.now_ns()
+    defer close_step(handle, name, started, sampled)
+    work()?
+}
+
+priv fn close_step(handle: u64, name: str, started: u64, sampled: bool) needs { std.sys.Stdio } {
+    if !log_close(handle, name, started, sampled) { log_error(name, "span close not logged") }
+}
+
+// Run one step and log its close, also when it fails. Timings that are off
+// have no handle, and then this takes no lock and reads no clock.
+priv fn timed<T: ?Discard>(handle: u64, name: str, work: () -> T from { work } fails E) -> T
+needs { std.sys.Stdio } fails E {
+    if handle == 0 { work()? } else { span_step(handle, name, false, { => work()? })? }
+}
+
+// One pass of a hot loop. One in 32 is measured, across every hot loop.
+priv fn timed_sample<T: ?Discard>(handle: u64, name: str, work: () -> T from { work } fails E) -> T
+needs { std.sys.Stdio } fails E {
+    if handle == 0 || sample_telemetry(handle) != 1 { work()? } else { span_step(handle, name, true, { => work()? })? }
+}
+
+// A state worth knowing next to the spans, such as why a build started over.
+priv fn log_state(handle: u64, name: str, message: str) needs { std.sys.Stdio } {
+    if handle != 0 { std.sys.Stdio.eprintln(event_text(false, name, message)) }
+}
+
+// Errors are logged with timings on or off.
+priv fn log_error(name: str, message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(event_text(true, name, message))
 }
 
 // Events need no handle, so an error reaches the log with timings off.
@@ -140,8 +180,6 @@ pub fn telemetry_event(failed: bool, name: [u8], message: [u8]) -> u32 {
     let label = std.text.from_utf8_slice(name) catch { std.Malformed { .. } => return 0 }
     let text = std.text.from_utf8_slice(message) catch { std.Malformed { .. } => return 0 }
     if label.is_empty() { return 0 }
-    provide { std.sys.SystemStdio } {
-        std.sys.Stdio.eprintln(event_text(failed, label, text))
-    }
+    provide { std.sys.SystemStdio } { std.sys.Stdio.eprintln(event_text(failed, label, text)) }
     1
 }

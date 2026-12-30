@@ -212,7 +212,10 @@ and writes each line whole. The sampling count is shared by every hot loop.
 Rust reads the setting once. Blood locks its shared mutex only to update
 totals or the sampling count. Lines from concurrent spans can therefore appear
 out of order. Names must be source literals. Blood refuses new names after 128
-and Rust reports the refusal.
+and logs the refusal as an error. Steps written in Blood run inside `timed`, or
+`timed_sample` in a hot loop, with the same process handle. It is zero when
+timings are off, and it may cross an export into parallel work. No lock is held
+while a step runs, so a trap in it only loses its own close line.
 
 [Generation planning](generation_planning.blood) identifies the languages
 present in a snapshot, checks the repository prefix and sequence number of
