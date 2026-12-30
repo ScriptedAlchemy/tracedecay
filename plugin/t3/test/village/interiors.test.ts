@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import { test } from '@rstest/core';
+import { rs, test } from '@rstest/core';
 import { syntaxInteriors } from '../../../../dashboard/scripts/bramblewick-index/syntaxFlow.mjs';
 import { directoryFor, type Definition, type SourceFile } from '../../../../dashboard/src/workspaces/agents/squad/village/program.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -277,6 +277,8 @@ test('a body that repeats too much source is emptied alone, with its reason', as
 });
 
 test('a body with too many steps is emptied with its reason', async () => {
+  // The file deadline can skip this body before it reaches the operation limit.
+  rs.spyOn(performance, 'now').mockReturnValue(0);
   const drawn = await interiors('many.py', 'def many():\n' + '    a = 1\n'.repeat(10_001) + '\n\ndef after():\n    return 2\n');
   assert.equal(room(drawn, 'many').blocks.length, 0);
   assert.match(room(drawn, 'many').limitations.join(), /exceeds 20000/);
