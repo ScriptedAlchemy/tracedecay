@@ -1,0 +1,95 @@
+namespace engine
+
+@derive(Copy)
+priv struct MdSink {
+    context: u64
+    inline_parse: u64
+    emit: u64
+    lower: u64
+}
+
+priv struct MdHeading {
+    site: TSNode
+    parent: u64
+    level: u32
+    title: str
+    qualified: str
+    signature: str
+    last: u32
+    column: u32
+}
+
+priv struct MdLink {
+    owner: u64
+    line: u32
+    text: str
+}
+
+priv enum MdEvent { Heading(u64), Direct(MdLink) }
+
+priv struct MdDocument {
+    headings: Vec<MdHeading>
+    stack: Vec<u64>
+    events: Vec<MdEvent>
+    definitions: Map<str, str>
+    pending_refs: Vec<MdLink>
+}
+
+extern service MarkdownOutput {
+    @indirect priv fn parse(callback: u64, context: u64, site: [TSNode]) -> u64;
+    @indirect priv fn lower(callback: u64, context: u64, label: [u8], mut out: [u8]) -> u64;
+    @indirect priv fn send(callback: u64, context: u64, site: [TSNode], parent: u64, line: u32, column: u32,
+                           name: [u8], qualified: [u8], signature: [u8]) -> u32;
+}
+
+priv fn md_owner(doc: MdDocument) -> u64 {
+    if doc.stack.is_empty() { 0 } else { doc.stack[doc.stack.len() - 1] }
+}
+
+priv fn md_emit_link(s: MdSink, link: MdLink, raw: str) -> bool needs { MarkdownOutput } {
+    let path = md_target(raw)
+    path.is_empty() || MarkdownOutput.send(s.emit, s.context, [], link.owner, link.line, 0, path, "", "") == 1
+}
+
+priv fn md_publish(s: MdSink, doc: MdDocument) -> bool needs { MarkdownOutput } {
+    for i in 0..doc.events.len() {
+        match doc.events[i] {
+            .Heading(index) => {
+                if index == 0 || index > doc.headings.len() { return false }
+                let h = doc.headings[index - 1]
+                if MarkdownOutput.send(s.emit, s.context, [h.site], h.parent, h.last, h.column,
+                                       h.title, h.qualified, h.signature) != 1 { return false }
+            },
+            .Direct(link) => {
+                if !md_emit_link(s, link, link.text) { return false }
+            },
+        }
+    }
+    for i in 0..doc.pending_refs.len() {
+        let link = doc.pending_refs[i]
+        if doc.definitions.lookup_str(link.text) is .Some(raw) {
+            if !md_emit_link(s, link, raw) { return false }
+        }
+    }
+    true
+}
+
+@export("td_markdown")
+pub fn markdown(cursor: u64, source: [u8], path: [u8], context: u64,
+                inline_parse: u64, emit: u64, lower: u64) -> u32 {
+    if cursor == 0 || context == 0 || inline_parse == 0 || emit == 0 || lower == 0 { return 0 }
+    let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
+    let s = MdSink { context, inline_parse, emit, lower }
+    let doc = MdDocument { headings: Vec.new<MdHeading>(), stack: Vec.new<u64>(),
+                           events: Vec.new<MdEvent>(), definitions: Map.new<str, str>(),
+                           pending_refs: Vec.new<MdLink>() }
+    provide { std.Unsafe } {
+        provide { SyntaxWalkTree, MarkdownOutput } {
+            let root = SyntaxWalkTree.current_node(cursor)
+            if root.id == 0 || root.tree == 0 || cpp_end(root) > source.len() { return 0 }
+            if !md_walk(s, cursor, source, file, mut doc) || !md_spans(source, mut doc) ||
+                !md_publish(s, doc) { return 0 }
+            1
+        }
+    }
+}

@@ -1,0 +1,36 @@
+namespace engine
+
+priv fn md_walk(s: MdSink, cursor: u64, source: [u8], path: str, mut doc: MdDocument) -> bool
+needs { SyntaxWalkTree, MarkdownOutput } {
+    let depth: u64 = 0
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        if node.id == 0 { return false }
+        let descend = match complexity_child_kind(node) {
+            "" => return false,
+            "minus_metadata" | "plus_metadata" => false,
+            "atx_heading" | "setext_heading" => {
+                if !md_heading(source, path, node, mut doc) { return false }
+                true
+            },
+            "link_reference_definition" => {
+                if !md_definition(s, source, node, mut doc) { return false }
+                false
+            },
+            "inline" => {
+                if !md_inline(s, source, node, mut doc) { return false }
+                false
+            },
+            _ => true,
+        }
+        if descend && SyntaxWalkTree.first_child(cursor) {
+            depth += 1
+            continue
+        }
+        while depth > 0 && !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return false }
+            depth -= 1
+        }
+        if depth == 0 { return true }
+    }
+}

@@ -1696,3 +1696,53 @@ fn go_edits_rebind_packages_and_restore_direct_receivers() {
         );
     }
 }
+
+#[cfg(feature = "lang-markdown")]
+#[test]
+fn markdown_retains_reference_order_and_rebinds_an_edited_definition() {
+    let extractor = tracedecay_code_extraction::MarkdownExtractor;
+    let source = "[ref][r]\n\n[direct](b.rs)\n\n[r]: a.rs\n";
+    let mut id = identity("commit-a", "tree-a", RepositoryDirtyStateV1::Clean);
+    if let ParseDocumentIdentity::Repository { logical_path, .. } = &mut id {
+        *logical_path = "doc.md".to_owned();
+    }
+    let (mut document, open) =
+        RetainedParseDocument::open(id.clone(), "markdown", source, ParseLimits::default())
+            .unwrap();
+    let initial = document
+        .extract_canonical_artifact(&extractor, &open, None)
+        .unwrap();
+    assert!(initial.artifact.result.errors.is_empty());
+    assert_eq!(
+        initial
+            .artifact
+            .result
+            .edges
+            .iter()
+            .map(|e| e.line)
+            .collect::<Vec<_>>(),
+        [Some(0), Some(2)]
+    );
+    let noop = document.reparse(id.clone(), source).unwrap();
+    assert_eq!(noop.reuse, ParseReuse::Noop);
+    let same = document
+        .extract_canonical_artifact(&extractor, &noop, Some(&initial.artifact))
+        .unwrap();
+    assert_eq!(initial.artifact.result.edges, same.artifact.result.edges);
+    let edit = document
+        .reparse(id, source.replace("a.rs", "c.rs"))
+        .unwrap();
+    assert_eq!(edit.reuse, ParseReuse::Incremental);
+    let updated = document
+        .extract_canonical_artifact(&extractor, &edit, Some(&same.artifact))
+        .unwrap();
+    assert!(updated.artifact.result.errors.is_empty());
+    assert_eq!(
+        updated.artifact.result.edges[0].target,
+        tracedecay_domain::generate_node_id("c.rs", &NodeKind::File, "c.rs", 0)
+    );
+    assert_eq!(
+        updated.artifact.result.edges[1],
+        initial.artifact.result.edges[1]
+    );
+}

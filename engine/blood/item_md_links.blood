@@ -1,0 +1,64 @@
+namespace engine
+
+priv fn md_definition(s: MdSink, source: [u8], node: TSNode, mut doc: MdDocument) -> bool
+needs { SyntaxWalkTree, MarkdownOutput } {
+    let label = item_child(node, "link_label")
+    if label.id == 0 { return true }
+    let destination = item_child(node, "link_destination")
+    if destination.id == 0 { return true }
+    let .Some(key) = md_title_label(s, cpp_text(source, label), true) else { return false }
+    if !key.is_empty() {
+        doc.definitions.insert(move key, md_destination(cpp_text(source, destination)))
+    }
+    true
+}
+
+priv fn md_collect_link(s: MdSink, source: [u8], node: TSNode, kind: str, mut doc: MdDocument) -> bool
+needs { SyntaxWalkTree, MarkdownOutput } {
+    let owner = md_owner(doc)
+    let site = node
+    let line = SyntaxWalkTree.node_start_point(move site).row
+    if kind == "inline_link" || kind == "image" {
+        let destination = item_child(node, "link_destination")
+        if destination.id != 0 {
+            doc.events.push(.Direct(MdLink { owner, line, text: cpp_text(source, destination) }))
+            return true
+        }
+        if kind == "inline_link" { return true }
+    }
+
+    let bracketed = kind == "full_reference_link" || kind == "image"
+    let label = item_child(node, if bracketed { "link_label" } else { "link_text" })
+    if bracketed && label.id == 0 {
+        bracketed = false
+        label = item_child(node, "link_text")
+    }
+    if label.id == 0 { return true }
+    let .Some(key) = md_title_label(s, cpp_text(source, label), bracketed) else { return false }
+    if !key.is_empty() {
+        doc.pending_refs.push(MdLink { owner, line, text: move key })
+    }
+    true
+}
+
+priv fn md_inline(s: MdSink, source: [u8], node: TSNode, mut doc: MdDocument) -> bool
+needs { SyntaxWalkTree, MarkdownOutput } {
+    let cursor = MarkdownOutput.parse(s.inline_parse, s.context, [node])
+    if cursor == 0 { return false }
+    if cursor == 1 { return true }
+    loop {
+        let part = SyntaxWalkTree.current_node(cursor)
+        if part.id == 0 { return false }
+        let kind = complexity_child_kind(part)
+        match kind {
+            "inline_link" | "image" | "full_reference_link" | "collapsed_reference_link" | "shortcut_link" => {
+                if !md_collect_link(s, source, part, kind, mut doc) { return false }
+            },
+            _ => {},
+        }
+        if SyntaxWalkTree.first_child(cursor) { continue }
+        while !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return true }
+        }
+    }
+}

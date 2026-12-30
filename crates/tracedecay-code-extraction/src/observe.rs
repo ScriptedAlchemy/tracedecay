@@ -17,14 +17,6 @@ pub(crate) fn measure_extract_file<T>(f: impl FnOnce() -> T) -> T {
     f()
 }
 
-/// Time the Markdown composite-grammar fallback without recursively recording
-/// another full-file traversal.
-#[inline]
-pub(crate) fn measure_markdown_composite_fallback<T>(f: impl FnOnce() -> T) -> T {
-    let _span = tracing::trace_span!("code_extraction.markdown_composite_fallback").entered();
-    f()
-}
-
 /// Time grammar acquisition and language-specific source prep (masking).
 #[inline]
 pub(crate) fn measure_language<T>(f: impl FnOnce() -> T) -> T {

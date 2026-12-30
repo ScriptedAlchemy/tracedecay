@@ -338,9 +338,7 @@ pub(crate) fn file_end_line(source: &str, tree: &Tree) -> u32 {
     newlines.saturating_sub(usize::from(source.ends_with('\n'))) as u32
 }
 
-/// [`file_end_line`] for a source Tree-sitter produced no tree for; the only
-/// path left is the scan.
-#[cfg(any(feature = "lang-markdown", test))]
+#[cfg(test)]
 pub(crate) fn unparsed_file_end_line(source: &str) -> u32 {
     source.lines().count().saturating_sub(1) as u32
 }

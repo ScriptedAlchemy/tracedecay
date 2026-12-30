@@ -1,7 +1,7 @@
 //! Canonical extraction over a parser-owned Tree-sitter tree.
 //!
 //! Language adapters receive an already parsed tree plus an explicit traversal
-//! scope. They never acquire a second parser on this path. Changed traversal is
+//! scope. Only embedded grammars parse additional ranges. Changed traversal is
 //! rooted at complete top-level syntax nodes so language state and qualified
 //! names remain stable; the shared retained-document owner merges the returned
 //! delta with its prior canonical rows.
@@ -95,14 +95,6 @@ impl ParsedExtractionArtifactV1 {
                 visited_top_level_nodes: 0,
                 visited_bytes: source_bytes,
             },
-        }
-    }
-
-    pub(crate) fn from_parsed(parsed: ParsedExtraction) -> Self {
-        Self {
-            artifact: ExtractionArtifactV1::from_result(parsed.result),
-            disposition: parsed.disposition,
-            metrics: parsed.metrics,
         }
     }
 }

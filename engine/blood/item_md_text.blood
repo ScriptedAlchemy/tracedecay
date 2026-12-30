@@ -1,0 +1,54 @@
+namespace engine
+
+priv fn md_title_label(s: MdSink, raw: str, bracketed: bool) -> Option<str> needs { MarkdownOutput } {
+    let start = token_trim_start(raw, 0, raw.len())
+    let end = token_trim_end(raw, start, raw.len())
+    if bracketed && end - start >= 2 && raw.byte(start) == '[' && raw.byte(end - 1) == ']' {
+        end -= 1
+        start = token_trim_start(raw, start + 1, end)
+    }
+
+    let collapsed = ""
+    let ascii = true
+    while start < end {
+        let at = start
+        while at < end && token_space_width(raw, at, end) == 0 {
+            if raw.byte(at) >= 128 { ascii = false }
+            at += 1
+        }
+        if !collapsed.is_empty() { collapsed.push(" ") }
+        collapsed.push(raw[start..at])
+        start = token_trim_start(raw, at, end)
+    }
+    if ascii { return .Some(std.text.ascii_lower_str(collapsed)) }
+
+    let bytes = Vec.filled<u8>(3 * collapsed.len(), 0)
+    let count = MarkdownOutput.lower(s.lower, s.context, collapsed, mut bytes)
+    if count > bytes.len() { return .None }
+    (try std.text.from_utf8_slice(bytes[0..count])).ok()
+}
+
+priv fn md_destination(raw: str) -> str {
+    let text = item_trim(raw)
+    if text.starts_with("<") && text.ends_with(">") {
+        return text[1..text.len() - 1].clone()
+    }
+    text
+}
+
+priv fn md_target(raw: str) -> str {
+    let url = md_destination(raw)
+    if url.starts_with("http://") || url.starts_with("https://") { return "" }
+    let start: u64 = 0
+    while token_starts(url, start, url.len(), "file:") { start += 5 }
+    let ext = url.len()
+    while ext > start && url.byte(ext - 1) != '.' { ext -= 1 }
+    match url[ext..url.len()] {
+        "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "go" | "java" | "c" | "cpp" | "h" | "hpp" |
+        "cs" | "rb" | "php" | "swift" | "kt" | "scala" | "R" | "sh" | "bash" | "zsh" | "fish" |
+        "ps1" | "ex" | "exs" | "erl" | "hrl" | "fs" | "fsx" | "ml" | "mli" | "hs" | "lhs" |
+        "lua" | "pl" | "pm" | "t" | "nix" | "sql" | "proto" | "v" | "vhd" | "vhdl" | "sage" |
+        "sagews" => if start == 0 { url } else { url[start..url.len()].clone() },
+        _ => "",
+    }
+}

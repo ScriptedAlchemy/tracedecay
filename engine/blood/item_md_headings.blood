@@ -1,0 +1,107 @@
+namespace engine
+
+priv fn md_level(node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    for i in 0..cpp_count(node).to_u64() {
+        let child = cpp_child(node, i.to_u32())
+        if child.id == 0 { continue }
+        match complexity_child_kind(child) {
+            "atx_h1_marker" | "setext_h1_underline" => return 1,
+            "atx_h2_marker" | "setext_h2_underline" => return 2,
+            "atx_h3_marker" => return 3,
+            "atx_h4_marker" => return 4,
+            "atx_h5_marker" => return 5,
+            "atx_h6_marker" => return 6,
+            _ => {},
+        }
+    }
+    1
+}
+
+priv fn md_heading(source: [u8], path: str, node: TSNode, mut doc: MdDocument) -> bool
+needs { SyntaxWalkTree } {
+    let content = cpp_field(node, "heading_content")
+    if content.id == 0 { return true }
+    let start = cpp_start(content)
+    let end = cpp_end(content)
+    if start > end || end > source.len() { return false }
+    let title = item_trim_bytes(source[start..end])
+    if title.is_empty() { return true }
+
+    let level = md_level(node)
+    let parent = md_owner(doc)
+    while parent != 0 && doc.headings[parent - 1].level >= level {
+        let _ = doc.stack.pop() catch { std.NotFound { .. } => return false, }
+        parent = md_owner(doc)
+    }
+    let qualified = if parent == 0 { path.clone() } else { doc.headings[parent - 1].qualified.clone() }
+    qualified.push(" > ")
+    qualified.push(title)
+    let marks = "######"
+    let signature = marks[0..level.to_u64()].clone()
+    signature.push(" ")
+    signature.push(title)
+
+    let site = node
+    let point = SyntaxWalkTree.node_start_point(move site)
+    doc.headings.push(MdHeading {
+        site: node, parent, level, title: move title, qualified: move qualified,
+        signature: move signature, last: point.row, column: point.column,
+    })
+    let ordinal = doc.headings.len()
+    doc.stack.push(ordinal)
+    doc.events.push(.Heading(ordinal))
+    true
+}
+
+priv fn md_spans(source: [u8], mut doc: MdDocument) -> bool needs { SyntaxWalkTree } {
+    let count = doc.headings.len()
+    if count == 0 { return true }
+    let start = cpp_start(doc.headings[0].site)
+    let indent = doc.headings[0].column.to_u64()
+    if start < indent || start > source.len() { return false }
+    let offset = start - indent
+    let row = doc.headings[0].last.to_u64()
+    let previous: u64 = 0
+    let width: u64 = 0
+    let shared_end: u64 = 0
+    for i in 0..count {
+        let next = i + 1
+        let limit = if next < count { doc.headings[next].last.to_u64() } else { std.u64.MAX }
+        if row > limit || offset >= source.len() { return false }
+        // A bare CR can split Markdown headings without advancing the Tree-sitter row.
+        if row == limit && shared_end <= offset {
+            shared_end = std.bytes.find_byte(source, offset, source.len(), '\n')
+            if shared_end < source.len() && shared_end > offset && source[shared_end - 1] == '\r' {
+                shared_end -= 1
+            }
+        }
+        while row < limit && offset < source.len() {
+            let newline = std.bytes.find_byte(source, offset, source.len(), '\n')
+            let end = newline
+            if newline < source.len() && end > offset && source[end - 1] == '\r' { end -= 1 }
+            let pos = offset
+            while pos < end && token_ascii_space(source[pos]) { pos += 1 }
+            if pos < end || row == doc.headings[i].last.to_u64() {
+                previous = row
+                width = end - offset
+            }
+            offset = newline + 1
+            row += 1
+        }
+
+        let parent = if next < count { doc.headings[next].parent } else { 0 }
+        let ordinal = next
+        while ordinal != parent {
+            if ordinal == 0 { return false }
+            let index = ordinal - 1
+            if doc.headings[index].last.to_u64() == limit {
+                doc.headings[index].column = (shared_end - offset).to_u32()
+            } else {
+                doc.headings[index].last = previous.to_u32()
+                doc.headings[index].column = width.to_u32()
+            }
+            ordinal = doc.headings[index].parent
+        }
+    }
+    true
+}

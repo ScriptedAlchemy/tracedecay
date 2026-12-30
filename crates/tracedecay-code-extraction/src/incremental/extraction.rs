@@ -105,7 +105,7 @@ impl RetainedParseDocument {
             ParsedExtractionScope::ChangedRegions(&report.extraction_ranges),
         );
         if matches!(delta.disposition, ParsedExtractionDisposition::Reset { .. }) {
-            return Ok(self.complete_composite_reset(extractor, delta));
+            return Ok(delta);
         }
         // Import edits can change shadowing in untouched definitions. A
         // removed binding has no row in the new traversal.
@@ -177,38 +177,11 @@ impl RetainedParseDocument {
             &self.tree,
             ParsedExtractionScope::FullDocument,
         );
-        let extracted = self.complete_composite_reset(extractor, extracted);
         match reason {
             Some(reason) => {
                 ParsedExtractionArtifactV1::reset(extracted.artifact, reason, self.source.len())
             }
             None => extracted,
-        }
-    }
-
-    fn complete_composite_reset(
-        &self,
-        extractor: &dyn LanguageExtractor,
-        extracted: ParsedExtractionArtifactV1,
-    ) -> ParsedExtractionArtifactV1 {
-        match extracted.disposition {
-            ParsedExtractionDisposition::Reset {
-                reason: ParsedExtractionResetReason::CompositeGrammar,
-            } => ParsedExtractionArtifactV1::reset(
-                // Markdown is the sole composite-grammar producer and uses
-                // the default artifact shape. Build it directly so this
-                // fallback does not re-enter the full traversal span.
-                crate::observe::measure_markdown_composite_fallback(|| {
-                    ExtractionArtifactV1::from_result(
-                        extractor
-                            .extract_artifact(self.identity.logical_path(), &self.source)
-                            .result,
-                    )
-                }),
-                ParsedExtractionResetReason::CompositeGrammar,
-                self.source.len(),
-            ),
-            _ => extracted,
         }
     }
 }

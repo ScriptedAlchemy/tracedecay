@@ -133,7 +133,7 @@ pub use item_extraction::WgslExtractor;
 #[cfg(feature = "lang-zig")]
 pub use item_extraction::ZigExtractor;
 #[cfg(feature = "lang-markdown")]
-pub use markdown_extractor::{HEADING_PATH_SEPARATOR, MarkdownExtractor};
+pub use markdown_extractor::MarkdownExtractor;
 
 use crate::types::ExtractionResult;
 use parsed_extraction::{ParsedExtractionArtifactV1, ParsedExtractionScope};
@@ -190,7 +190,7 @@ pub trait LanguageExtractor: Send + Sync {
     /// position-preserving grammar repair (the [`LanguageExtractor::prepare_parse_source`] output the
     /// retained document already holds). This is the one required entry
     /// point: implementations traverse only the requested complete top-level
-    /// regions and never acquire a parser.
+    /// regions or report a reset. Embedded grammars may parse subranges.
     ///
     /// `parsed_source` is byte-identical to `source` for plain grammars;
     /// composite adapters receive their own mask back and must not re-mask.
