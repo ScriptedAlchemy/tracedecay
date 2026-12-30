@@ -19,6 +19,9 @@ fn extract(path: &str, source: &str) -> ExtractionArtifactV1 {
     extractor_for(path).extract_artifact(path, source)
 }
 
+#[path = "support/syntax_read.rs"]
+mod syntax_read;
+
 mod annotation_helpers;
 mod astro;
 #[cfg(feature = "lang-bash")]

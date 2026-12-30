@@ -8,10 +8,10 @@ are pinned to a revision and SHA-256. Bazel compiles the generated C unchanged,
 with a separate include path for each parser. The Rust tree-sitter library
 supplies the sole runtime.
 
-The extraction BUILD generator passes the same resolved features to each
-Rust library and its native grammar library. The latter emits a sorted table
-of enabled entry points. Blood searches that table by exact key. The full
-provider has 50 keys plus the Markdown inline parser used for fragments.
+`//engine/grammars` links every parser behind a sorted table of entry points,
+and the Blood engine depends on it. Blood searches that table by exact key. It
+has 50 keys. The Markdown inline parser, used for fragments, is linked without
+one.
 PHP-only, OCaml interface/type and F# signature grammars are excluded.
 The language registry maps Metal to C++, Astro and Svelte to TypeScript, and
 selects JavaScript, TypeScript or TSX by extension.

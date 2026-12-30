@@ -45,8 +45,8 @@ pub struct ParseFeed {
     length: u64 = 0
     fuel: u64 = 0
     deadline: u64 = std.u64.MAX
-    admit: u64 = 0
-    context: u64 = 0
+    // The control cell of the job behind the parse, or zero.
+    job: u64 = 0
     refused: bool = false
 }
 
@@ -64,7 +64,7 @@ priv struct Options {
     progress: u64
 }
 
-extern service TreeSitter {
+shareable extern service TreeSitter {
     @indirect priv fn language(entry: u64) -> Grammar;
     priv fn version(language: Grammar) -> u32 = "ts_language_abi_version";
     priv fn parseable(language: Grammar) -> bool = "ts_language_is_parseable";
@@ -81,20 +81,15 @@ extern service TreeSitter {
     priv fn release(address: u64) = "free";
 }
 
-// The addresses of the callbacks below.
-extern service ParseCallbacks {
+// The addresses of the callbacks below, and the call that takes a text's own.
+shareable extern service ParseCallbacks {
+    @indirect priv fn text(callback: u64, @ptr text: [u8]) -> u64;
     @c_symbol("td_text_address") priv fn address() -> std.ffi.CFn<fn(u64) -> u64>;
     @c_symbol("td_parse_read") priv fn read() -> std.ffi.CFn<fn(std.ffi.MutPtr<ParseFeed>, u32, move TSPoint, std.ffi.MutPtr<u32>) -> u64>;
     @c_symbol("td_parse_progress") priv fn progress() -> std.ffi.CFn<fn(std.ffi.Ptr<TSParseState>) -> bool>;
 }
 
-extern service ParseHost {
-    @indirect priv fn admit(callback: u64, context: u64) -> u32;
-    @indirect priv fn address(callback: u64, @ptr text: [u8]) -> u64;
-}
-
 priv const PARSE_CHUNK: u64 = 512
-priv const PARSE_ADMITTED: u32 = 1
 
 // The host decodes these codes in one place. `detail` is the version that
 // the parser refused.
@@ -106,6 +101,7 @@ priv const PARSE_TIMED_OUT: u32 = 6
 priv const PARSE_WORK_LIMIT: u32 = 7
 priv const PARSE_DEPTH_FAILED: u32 = 9
 priv const PARSE_UNSUPPORTED: u32 = 11
+priv const PARSE_READ_FAILED: u32 = 12
 
 @derive(Copy, Eq)
 priv struct ParseRefusal {
@@ -126,6 +122,7 @@ priv fn refusal_text(label: str, refusal: ParseRefusal) -> str {
         PARSE_WORK_LIMIT => return "parser work limit exceeded",
         PARSE_DEPTH_FAILED => return "Blood syntax depth walk failed (status $status, trap 0)",
         PARSE_UNSUPPORTED => return "no bundled Tree-sitter grammar is available for language $label",
+        PARSE_READ_FAILED => return "Blood syntax read failed (status 0, trap 0)",
         _ => "invalid Blood parser status ($status)",
     }
     "Tree-sitter rejected the bundled grammar for $label: $detail"
@@ -173,7 +170,7 @@ pub fn td_parse_read(payload: std.ffi.MutPtr<ParseFeed>, offset: u32, move _at: 
 @c_fn("td_parse_progress")
 pub fn td_parse_progress(state: std.ffi.Ptr<TSParseState>) -> bool {
     provide { std.Unsafe } {
-        provide { ParseHost } {
+        provide { JobCell } {
             let payload = std.ffi.MutPtr.from_raw<ParseFeed>(state.read().payload)
             let feed = payload.read()
             feed.refused = !parse_admitted(feed)
@@ -184,9 +181,8 @@ pub fn td_parse_progress(state: std.ffi.Ptr<TSParseState>) -> bool {
     }
 }
 
-priv fn parse_admitted(feed: ParseFeed) -> bool needs { ParseHost } {
-    std.perf.now_ns() < feed.deadline &&
-        (feed.admit == 0 || ParseHost.admit(feed.admit, feed.context) == PARSE_ADMITTED)
+priv fn parse_admitted(feed: ParseFeed) -> bool needs { JobCell, std.Unsafe } {
+    std.perf.now_ns() < feed.deadline && (feed.job == 0 || job_running(feed.job))
 }
 
 priv fn close_parser(move parser: Parser) needs { TreeSitter } {
@@ -229,7 +225,7 @@ priv fn install_grammar(parser: Parser, entry: u64) needs { TreeSitter } fails {
 // cannot spend more than the first parse left.
 priv fn parse_text(payload: std.ffi.MutPtr<ParseFeed>, entry: u64, text: [u8],
                    range: Option<TSRange>) -> SyntaxTree
-needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost } fails { ParseRefusal } {
+needs { std.Unsafe, TreeSitter, ParseCallbacks, JobCell } fails { ParseRefusal } {
     let feed = payload.read()
     if !parse_admitted(feed) { fail ParseRefusal { status: PARSE_TIMED_OUT } }
     let .Some(handle) = TreeSitter.create() else { fail ParseRefusal { status: PARSE_NOT_INSTALLED } }
@@ -239,7 +235,7 @@ needs { std.Unsafe, TreeSitter, ParseCallbacks, ParseHost } fails { ParseRefusal
     if range is .Some(only) && !TreeSitter.include(parser.handle, only, 1) {
         fail ParseRefusal { status: PARSE_FAILED }
     }
-    feed.text = ParseHost.address(ParseCallbacks.address().raw(), text)
+    feed.text = ParseCallbacks.text(ParseCallbacks.address().raw(), text)
     feed.length = text.len()
     payload.write(feed)
     let input = Input { payload: payload.raw(), read: ParseCallbacks.read().raw(), encoding: 0, decode: 0 }

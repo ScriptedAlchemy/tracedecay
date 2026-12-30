@@ -8,51 +8,89 @@ priv fn recovery_stop(offset: u64, row: u64, column: u64) -> RecoveryTerminator 
     RecoveryTerminator { offset, point: RecoveryPoint { row, column } }
 }
 
+priv fn recovery_region(start: u64, row: u64, column: u64) -> Option<RecoverySite> {
+    .Some(RecoverySite { start, point: RecoveryPoint { row, column }, token: .None })
+}
+
+// The offset of the first gap. An error region at `error` competes with it.
+priv fn first_gap(move spans: Vec<RecoveryCallable>, move terminators: Vec<RecoveryTerminator>, error: Option<u64>) -> Option<u64> {
+    let first: Option<RecoverySite> = if error is .Some(start) { recovery_region(start, 9, 9) } else { .None }
+    let .Some(site) = first_unaccounted(RecoverySites { first: move first, terminators: move terminators }, move spans)
+        else { return .None }
+    assert if site.point.row == 9 { site.token.is_none() } else { site.token == .Some(";") }
+    .Some(site.start)
+}
+
 test "recovery requires a terminator strictly inside a callable" {
     let span = recovery_span(1, 2, 1, 4)
-    let start = recovery_stop(12, 1, 2)
-    let inside = recovery_stop(13, 1, 3)
-    let end = recovery_stop(14, 1, 4)
-    assert td_recovery_coverage([span], [start], std.u64.MAX) == 2
-    assert td_recovery_coverage([span], [inside], std.u64.MAX) == 0
-    assert td_recovery_coverage([span], [end], std.u64.MAX) == 2
+    assert first_gap([span], [recovery_stop(12, 1, 2)], .None) == .Some(12)
+    assert first_gap([span], [recovery_stop(13, 1, 3)], .None) == .None
+    assert first_gap([span], [recovery_stop(14, 1, 4)], .None) == .Some(14)
+    // A span that ends before it starts owns nothing.
+    assert first_gap([recovery_span(1, 0, 0, 4)], [recovery_stop(13, 1, 3)], .None) == .Some(13)
 }
 
 test "recovery sorts callable starts and retains the furthest overlapping end" {
-    let spans = [
-        recovery_span(2, 1, 2, 3),
-        recovery_span(0, 5, 3, 0),
-        recovery_span(2, 6, 4, 2),
-    ]
-    let sites = [
-        recovery_stop(10, 1, 0),
-        recovery_stop(24, 2, 4),
-        recovery_stop(30, 3, 0),
-    ]
-    assert td_recovery_coverage(spans, sites, std.u64.MAX) == 0
+    let spans: Vec<RecoveryCallable> = [recovery_span(2, 1, 2, 3), recovery_span(0, 5, 3, 0), recovery_span(2, 6, 4, 2)]
+    let sites: Vec<RecoveryTerminator> = [recovery_stop(10, 1, 0), recovery_stop(24, 2, 4), recovery_stop(30, 3, 0)]
+    assert first_gap(move spans, move sites, .None) == .None
 }
 
 test "the earliest unowned terminator wins only before the existing site" {
     let span = recovery_span(0, 0, 0, 3)
-    let sites = [
-        recovery_stop(1, 0, 1),
-        recovery_stop(4, 0, 4),
-        recovery_stop(5, 0, 5),
-    ]
-    assert td_recovery_coverage([], [], std.u64.MAX) == 0
-    assert td_recovery_coverage([], [], 0) == 1
-    assert td_recovery_coverage([], sites, std.u64.MAX) == 2
-    assert td_recovery_coverage([span], sites, 3) == 1
-    assert td_recovery_coverage([span], sites, 4) == 1
-    assert td_recovery_coverage([span], sites, 5) == 3
+    let sites: Vec<RecoveryTerminator> = [recovery_stop(1, 0, 1), recovery_stop(4, 0, 4), recovery_stop(5, 0, 5)]
+    assert first_gap([], [], .None) == .None
+    assert first_gap([], [], .Some(0)) == .Some(0)
+    assert first_gap([], sites.clone(), .None) == .Some(1)
+    assert first_gap([span], sites.clone(), .Some(3)) == .Some(3)
+    assert first_gap([span], sites.clone(), .Some(4)) == .Some(4)
+    assert first_gap([span], sites.clone(), .Some(5)) == .Some(4)
 }
 
-test "recovery rejects reversed spans and out of order terminators" {
-    let reversed = recovery_span(1, 0, 0, 4)
-    let site = recovery_stop(3, 0, 3)
-    let earlier = recovery_stop(2, 0, 4)
-    let behind = recovery_stop(4, 0, 2)
-    assert td_recovery_coverage([reversed], [site], std.u64.MAX) == std.u64.MAX
-    assert td_recovery_coverage([], [site, earlier], std.u64.MAX) == std.u64.MAX
-    assert td_recovery_coverage([], [site, behind], std.u64.MAX) == std.u64.MAX
+// int f(void) { return 1 }
+// int g(void) { return 2 }
+// int broken(int a, {
+test "removing a callable exposes its missing terminator before a later error" {
+    let sites = RecoverySites {
+        first: recovery_region(50, 2, 0), terminators: [recovery_stop(22, 0, 22), recovery_stop(47, 1, 22)],
+    }
+    let f = recovery_span(0, 0, 0, 24)
+    let g = recovery_span(1, 0, 1, 24)
+    assert incomplete_text("c", true, .None, sites, [f, g]) ==
+        .Some("retained parse incomplete: [SyntaxErrors]; first Error at 3:1")
+    assert incomplete_text("c", true, .None, sites, [f]) ==
+        .Some("retained parse incomplete: [SyntaxErrors]; first Missing { token: \";\" } at 2:23")
+}
+
+test "only the C family accepts terminators that a callable owns" {
+    let sites = RecoverySites { first: .None, terminators: [recovery_stop(25, 1, 13)] }
+    let span = recovery_span(0, 0, 3, 1)
+    assert incomplete_text("c", true, .None, sites, [span]) == .None
+    assert incomplete_text("cpp", true, .None, sites, [span]) == .None
+    assert incomplete_text("rust", true, .None, sites, [span]) == .Some("retained parse incomplete: [SyntaxErrors]")
+    assert incomplete_text("c", true, .Nested, sites, [span]) ==
+        .Some("retained parse incomplete: [SyntaxErrors, NestedTooDeeply]")
+}
+
+test "a partial parse names each reason in order and a whole one has none" {
+    let none = RecoverySites { first: .None, terminators: [] }
+    assert incomplete_text("c", false, .None, none, []) == .None
+    assert incomplete_text("rust", false, .Nested, none, []) == .Some("retained parse incomplete: [NestedTooDeeply]")
+    assert incomplete_text("fortran", false, .Hidden, none, []) == .Some("retained parse incomplete: [SyntaxErrors]")
+    assert incomplete_text("fortran", true, .Hidden, none, []) ==
+        .Some("retained parse incomplete: [SyntaxErrors, SyntaxErrors]")
+}
+
+test "a missing token without a spelling is still a site" {
+    let site = RecoverySite { start: 8, point: RecoveryPoint { row: 1, column: 2 }, token: .Some("") }
+    assert incomplete_text("go", true, .None, RecoverySites { first: .Some(move site), terminators: [] }, []) ==
+        .Some("retained parse incomplete: [SyntaxErrors]; first Missing { token: \"\" } at 2:3")
+}
+
+test "a missing token is quoted as Rust debug text" {
+    assert quoted_token(";") == "\";\""
+    assert quoted_token("\"") == "\"\\\"\""
+    assert quoted_token("\\") == "\"\\\\\""
+    assert quoted_token("\r\n\t") == "\"\\r\\n\\t\""
+    assert quoted_token("'→") == "\"'→\""
 }

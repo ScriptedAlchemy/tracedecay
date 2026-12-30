@@ -1,3 +1,10 @@
+load(":grammars.bzl", "grammar_table")
+
+grammar_table(
+    name = "grammars",
+    visibility = ["//engine/blood:__pkg__"],
+)
+
 filegroup(
     name = "licenses",
     srcs = glob(["licenses/*.txt"]) + ["@grammar_sources//:licenses"],

@@ -131,7 +131,8 @@ mod receiver_tests {
 
     /// The document's rows and the nodes that its scope lookups read.
     fn counted(path: &str, source: &str) -> (ExtractionArtifactV1, u64) {
-        facts::read(TypeScriptExtractor.0, false, path, source)
+        let document = facts::read(TypeScriptExtractor.0, false, path, source, 0).unwrap();
+        (document.artifact, document.visits)
     }
 
     fn repeated_receiver_walk(calls: usize, written: bool) -> u64 {

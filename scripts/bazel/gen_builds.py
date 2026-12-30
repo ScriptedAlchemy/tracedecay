@@ -1051,8 +1051,6 @@ def main():
             'load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")\n'
             'load("//scripts:bazel/rust_test.bzl", "perf_rustc_flags", "rust_test")\n'
         )
-        if name == "tracedecay-code-extraction":
-            out.append('load("//engine/grammars:grammars.bzl", "grammar_library")\n')
         if shared_library:
             out.append('load("@rules_rust//rust:defs.bzl", "rust_shared_library")\n')
             out.append(
@@ -1099,15 +1097,6 @@ def main():
                 format_sources(srcs_expr_lib, lib_t["edition"])
                 features = q(sorted(next(fs for m, fs, _ in closure if m == name)))
                 native_lib = NATIVE_LIBRARIES.get(name)
-                if name == "tracedecay-code-extraction":
-                    grammar_target = unique_name(tgt + "_grammars")
-                    native_lib = ":" + grammar_target
-                    out += [
-                        "grammar_library(",
-                        f'    name = "{grammar_target}",',
-                        f"    crate_features = [{features}],",
-                        ")\n",
-                    ]
                 out += [
                     "rust_shared_library(" if shared_library else "rust_library(",
                     f'    name = "{tgt}",',

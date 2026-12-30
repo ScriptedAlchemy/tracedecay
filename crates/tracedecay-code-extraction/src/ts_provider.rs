@@ -1,5 +1,4 @@
-//! Blood resolves extractor keys against the immutable C parser table that
-//! Bazel links for this crate's enabled feature set.
+//! Blood resolves extractor keys against the C parser table that it links.
 
 use tree_sitter::{Language, Tree};
 use tree_sitter_language::LanguageFn;
@@ -98,7 +97,10 @@ pub fn parse_extractor_source(
     grammar_label: &str,
     source: &str,
 ) -> Result<Tree, String> {
-    let language = crate::observe::measure_language(|| try_grammar(language_key))?;
+    let language = {
+        let _span = tracedecay_domain::telemetry::span("code_extraction.language");
+        try_grammar(language_key)?
+    };
     let grammar = ParseGrammar::new(grammar_label, language);
     crate::incremental::parse_fresh(grammar, language_key, source).map_err(|error| match error {
         ParseError::GrammarRejected { detail, .. } => {
@@ -168,17 +170,6 @@ mod tests {
         );
     }
 
-    /// A shared tier never enables a language without its own feature.
-    #[test]
-    #[cfg(all(feature = "large-grammars", not(feature = "lang-cobol")))]
-    fn cobol_is_not_registered_without_its_lang_feature() -> Result<(), String> {
-        let Err(err) = super::try_language("cobol") else {
-            return Err("cobol should not be registered without lang-cobol".into());
-        };
-        assert!(err.contains("unknown language key"));
-        Ok(())
-    }
-
     /// Shipping `full` keeps niche languages such as COBOL registered.
     #[test]
     #[cfg(feature = "lang-cobol")]
@@ -195,41 +186,5 @@ mod tests {
         super::try_language("kotlin")
             .map(|_| ())
             .map_err(|err| format!("kotlin must stay registered: {err}"))
-    }
-
-    /// A build without large grammars cannot resolve any of their keys.
-    #[test]
-    #[cfg(not(feature = "large-grammars"))]
-    fn large_bundle_keys_are_not_registered_without_the_bundle() -> Result<(), String> {
-        for key in ["powershell", "cobol", "protobuf", "zig"] {
-            let Err(err) = super::try_language(key) else {
-                return Err(format!(
-                    "grammar key '{key}' should not be registered when its bundle is disabled"
-                ));
-            };
-            assert!(err.contains("unknown language key"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    #[cfg(not(feature = "lang-markdown"))]
-    fn markdown_is_not_registered_without_its_feature() -> Result<(), String> {
-        let Err(err) = super::try_language("markdown") else {
-            return Err("markdown should not be registered when lang-markdown is disabled".into());
-        };
-        assert!(err.contains("unknown language key"));
-        Ok(())
-    }
-
-    /// Optional medium grammars stay out of lite builds.
-    #[test]
-    #[cfg(all(feature = "medium-grammars", not(feature = "lang-lua")))]
-    fn lua_is_not_registered_without_its_lang_feature() -> Result<(), String> {
-        let Err(err) = super::try_language("lua") else {
-            return Err("lua should not be registered without lang-lua".into());
-        };
-        assert!(err.contains("unknown language key"));
-        Ok(())
     }
 }

@@ -31,6 +31,7 @@ unsafe extern "C" {
         path_len: usize,
         source: *const u8,
         source_len: usize,
+        job: usize,
         context: *mut c_void,
         publish: *const c_void,
     ) -> u32;
@@ -69,72 +70,87 @@ enum ItemError {
     Panicked,
 }
 
+/// One document's rows, and what else Blood said about it.
+pub(crate) struct Document {
+    pub(crate) artifact: ExtractionArtifactV1,
+    /// What the parse lost, or why it was refused.
+    pub(crate) line: String,
+    /// Nodes that TypeScript scope lookups read.
+    pub(crate) visits: u64,
+}
+
 struct Sink<'a> {
     file_path: &'a str,
-    artifact: ExtractionArtifactV1,
-    visits: u64,
+    document: Document,
     failure: Option<ItemError>,
 }
 
-/// Mask, parse and read a whole document. The second value counts the nodes
-/// that TypeScript scope lookups read.
+/// Mask, parse and read a whole file. A refused parse is the error text.
+/// `job` is the address of the control cell that can stop the parse, or zero.
 pub(crate) fn read(
     language: u32,
     declarations: bool,
     path: &str,
     source: &str,
-) -> (ExtractionArtifactV1, u64) {
-    crate::observe::measure_extract_file(|| {
-        receive(path, |context, publish| {
-            // SAFETY: Blood borrows both texts and the sink for this call.
-            unsafe {
-                td_read_document(
-                    language,
-                    declarations,
-                    path.as_ptr(),
-                    path.len(),
-                    source.as_ptr(),
-                    source.len(),
-                    context,
-                    publish,
-                )
-            }
-        })
-    })
+    job: usize,
+) -> Result<Document, String> {
+    let _span = tracedecay_domain::telemetry::span("code_extraction.traverse_file");
+    let (status, document) = receive(path, |context, publish| {
+        // SAFETY: Blood borrows both texts, the cell and the sink for this call.
+        unsafe {
+            td_read_document(
+                language,
+                declarations,
+                path.as_ptr(),
+                path.len(),
+                source.as_ptr(),
+                source.len(),
+                job,
+                context,
+                publish,
+            )
+        }
+    });
+    if status == 2 {
+        return Err(document.line);
+    }
+    Ok(document)
 }
 
 /// Read a document that was parsed from `text`.
 pub(crate) fn walk(language: u32, path: &str, text: &str, tree: &Tree) -> ExtractionArtifactV1 {
-    let walked = crate::observe::measure_query(|| {
-        receive(path, |context, publish| {
-            // SAFETY: Blood borrows the live tree, both texts and the sink for
-            // this call. It owns every cursor and embedded tree it opens.
-            unsafe {
-                td_extract_document(
-                    tree.root_node().into_raw().tree,
-                    language,
-                    path.as_ptr(),
-                    path.len(),
-                    text.as_ptr(),
-                    text.len(),
-                    context,
-                    publish,
-                )
-            }
-        })
+    let _span = tracedecay_domain::telemetry::span("code_extraction.query");
+    let (_, document) = receive(path, |context, publish| {
+        // SAFETY: Blood borrows the live tree, both texts and the sink for
+        // this call. It owns every cursor and embedded tree it opens.
+        unsafe {
+            td_extract_document(
+                tree.root_node().into_raw().tree,
+                language,
+                path.as_ptr(),
+                path.len(),
+                text.as_ptr(),
+                text.len(),
+                context,
+                publish,
+            )
+        }
     });
-    walked.0
+    document.artifact
 }
 
 fn receive(
     file_path: &str,
     run: impl FnOnce(*mut c_void, *const c_void) -> u32,
-) -> (ExtractionArtifactV1, u64) {
+) -> (u32, Document) {
     let start = Instant::now();
     let mut sink = Sink {
         file_path,
-        artifact: ExtractionArtifactV1::empty(),
-        visits: 0,
+        document: Document {
+            artifact: ExtractionArtifactV1::empty(),
+            line: String::new(),
+            visits: 0,
+        },
         failure: None,
     };
     let status = run(
@@ -143,13 +159,17 @@ fn receive(
     );
     // SAFETY: reads this thread's result of the call above.
     let trap = unsafe { blood_last_trap_code() };
-    let mut artifact = match (status, trap, sink.failure) {
-        (1, 0, None) => sink.artifact,
-        (_, 0, Some(error)) => ExtractionArtifactV1::unread(error.to_string()),
-        _ => ExtractionArtifactV1::unread(ItemError::Walk { status, trap }.to_string()),
+    let failure = match (status, trap, sink.failure) {
+        (1 | 2, 0, None) => None,
+        (_, 0, Some(error)) => Some(error),
+        _ => Some(ItemError::Walk { status, trap }),
     };
-    artifact.result.duration_ms = start.elapsed().as_millis() as u64;
-    (artifact, sink.visits)
+    let mut document = sink.document;
+    if let Some(error) = failure {
+        document.artifact = ExtractionArtifactV1::unread(error.to_string());
+    }
+    document.artifact.result.duration_ms = start.elapsed().as_millis() as u64;
+    (status, document)
 }
 
 /// Borrows a slice that Blood lends for the duration of one callback.
@@ -407,6 +427,8 @@ unsafe extern "C" fn publish(
     errors: *const FactText,
     errors_len: usize,
     visits: u64,
+    line: *const u8,
+    line_len: usize,
 ) -> u32 {
     // SAFETY: The walk exclusively lends its sink and all initialized tables until return.
     let Some(sink) = (unsafe { context.cast::<Sink<'_>>().as_mut() }) else {
@@ -414,15 +436,17 @@ unsafe extern "C" fn publish(
     };
     let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), ItemError> {
         // SAFETY: No slice or borrowed text escapes this callback.
-        let text = std::str::from_utf8(unsafe { lent(bytes, bytes_len)? })
-            .map_err(|_| ItemError::Invalid("non-UTF-8 text"))?;
+        let utf8 =
+            |bytes| std::str::from_utf8(bytes).map_err(|_| ItemError::Invalid("non-UTF-8 text"));
+        let text = utf8(unsafe { lent(bytes, bytes_len)? })?;
         let get = |t: FactText| {
             text.get(t.at as usize..t.at.saturating_add(t.len) as usize)
                 .ok_or(ItemError::Invalid("fact text"))
         };
         let path = sink.file_path;
-        sink.visits = visits;
-        let a = &mut sink.artifact;
+        sink.document.visits = visits;
+        sink.document.line = utf8(unsafe { lent(line, line_len)? })?.to_owned();
+        let a = &mut sink.document.artifact;
         let nodes = unsafe { lent(nodes, nodes_len)? };
         let order = unsafe { lent(order, order_len)? };
         let edges = unsafe { lent(edges, edges_len)? };

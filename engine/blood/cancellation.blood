@@ -16,6 +16,11 @@ extern service ControlAtomics {
     @indirect priv fn cas(callback: u64, address: u64, expected: u32, desired: u32) -> u32;
 }
 
+// The same read without a callback, for code that knows only the cell.
+shareable extern service JobCell {
+    priv fn state(address: u64) -> u32 = "td_load_byte";
+}
+
 // Only a running job accepts a final state. 1 won it, 2 found or lost to
 // another one and 0 is a corrupt cell.
 priv fn finish_with(state: u32, load: () -> u32, cas: (u32, u32) -> u32) -> u32 {

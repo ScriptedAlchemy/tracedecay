@@ -6,14 +6,10 @@
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-pub mod depth;
 mod extraction_artifact;
 mod facts;
 mod grammar_limits;
 pub mod incremental;
-pub(crate) mod observe;
-pub mod parsed_extraction;
-pub mod syntax;
 #[cfg(test)]
 mod tests;
 pub mod ts_provider;
@@ -174,15 +170,31 @@ impl Language {
             .find(|row| row.language == self)
     }
 
-    /// Mask, parse and read a whole document. Source that cannot be parsed
-    /// yields an artifact carrying only that error.
+    /// Mask, parse and read a whole file. The second value says what the parse
+    /// lost. A refused parse is the error text. `job` is the address of a
+    /// control cell that can stop the parse, or zero.
+    pub fn read(
+        self,
+        path: &str,
+        source: &str,
+        job: usize,
+    ) -> Result<(ExtractionArtifactV1, Option<String>), String> {
+        let document = facts::read(self.0, false, path, source, job)?;
+        let lost = Some(document.line).filter(|line| !line.is_empty());
+        Ok((document.artifact, lost))
+    }
+
+    /// Read a file that nothing stops. One that cannot be parsed yields an
+    /// artifact carrying only that error.
     pub fn extract_artifact(self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        facts::read(self.0, false, file_path, source).0
+        self.read(file_path, source, 0)
+            .map_or_else(ExtractionArtifactV1::unread, |(artifact, _)| artifact)
     }
 
     /// Read a document for its declarations. Calls may be left out.
     pub fn extract_declarations(self, file_path: &str, source: &str) -> ExtractionArtifactV1 {
-        facts::read(self.0, true, file_path, source).0
+        facts::read(self.0, true, file_path, source, 0)
+            .map_or_else(ExtractionArtifactV1::unread, |document| document.artifact)
     }
 }
 
@@ -198,7 +210,8 @@ impl LanguageExtractor for Language {
             "Astro" => Component::Astro,
             _ => return Ok(Cow::Borrowed(source)),
         };
-        observe::measure_language(|| component_script(component, source))
+        let _span = tracedecay_domain::telemetry::span("code_extraction.language");
+        component_script(component, source)
     }
 
     fn extract_parsed_artifact_prepared(

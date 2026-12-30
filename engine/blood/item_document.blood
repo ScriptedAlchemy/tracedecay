@@ -3,31 +3,19 @@ namespace engine
 // The TypeScript walk without calls, for a reader that only wants declarations.
 priv const DIALECT_TS_DECLARATIONS: u32 = 48
 
-// Parses and reads a whole file that no job can stop. A source that cannot be
-// parsed has no rows, only that error.
-priv fn read_facts(language: ParserLanguage, dialect: u32, path: str, source: [u8]) -> FileFacts
-needs { std.Unsafe, HostTree } {
-    let script = component_text(language.name, source) ?? Vec.new<u8>()
-    let text = if script.is_empty() { source } else { script.view_of() }
-    let key = parser_grammar(language.name, path)
-    let entry = grammar_entry(key)
-    if entry == 0 { return unread_document(language, ParseRefusal { status: PARSE_UNSUPPORTED }) }
-    let payload = open_feed(ParseFeed {
-        text: 0, length: 0, fuel: 0, deadline: std.u64.MAX, admit: 0, context: 0, refused: false,
-    })
-    defer TreeSitter.release(payload.raw())
-    let parsed = parse_source(payload, entry, grammar_kind(key), text, false) catch {
-        refusal => return unread_document(language, refusal),
-    }
-    let ParsedSource { tree, .. } = move parsed
-    defer close_tree(move tree)
-    extract_facts(tree, dialect, path, text)
-}
+// A file's facts, and the line that says what its parse lost.
+priv struct ReadDocument { facts: FileFacts, lost: Option<str> }
 
-priv fn unread_document(language: ParserLanguage, refusal: ParseRefusal) -> FileFacts {
-    let refused = file_facts()
-    item_error(mut refused, refusal_text(language.id, refusal))
-    refused
+// Parses and reads a whole file. `job` is the control cell that can stop the
+// parse, or zero.
+priv fn read_document(language: ParserLanguage, dialect: u32, path: str, source: [u8], job: u64) -> ReadDocument
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let parsed = parse_file(language.name, path, source, job)?
+    defer close_file(move parsed)
+    let text = if parsed.script.is_empty() { source } else { parsed.script.view_of() }
+    let facts = extract_facts(parsed.tree, dialect, path, text)
+    let lost = incomplete_reason(language.id, parsed, facts)
+    ReadDocument { facts, lost }
 }
 
 priv fn declaration_dialect(language: ParserLanguage) -> u32 {
@@ -38,11 +26,15 @@ priv fn declaration_dialect(language: ParserLanguage) -> u32 {
 // carry no positions and no relations.
 priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool }
 
-// `.None` when no parser takes the path.
+// `.None` when no parser takes the path. A file that cannot be parsed has no
+// names and is partial.
 priv fn declared_names(path: str, source: [u8]) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
     let .Some(language) = language_for_path(path) else { return .None }
-    let facts = read_facts(language, declaration_dialect(language), path, source)
-    .Some(DeclaredNames { language: language.id.clone(), names: fact_names(facts), partial: !facts.errors.is_empty() })
+    let id = language.id.clone()
+    let read = read_document(language, declaration_dialect(language), path, source, 0) catch {
+        ParseRefusal { .. } => return .Some(DeclaredNames { language: id, names: [], partial: true }),
+    }
+    .Some(DeclaredNames { language: id, names: fact_names(read.facts), partial: !read.facts.errors.is_empty() })
 }
 
 priv fn fact_names(f: FileFacts) -> Vec<str> {
@@ -63,13 +55,14 @@ extern service FactHost {
     @indirect priv fn publish(callback: u64, context: u64, text: [u8], declarations: [DeclarationFact], order: [u32],
                               edges: [EdgeFact], references: [ReferenceFact], imports: [ItemImportFact],
                               arities: [ArityFact], methods: [FileMethod], tokens: [u32], types: [TypeFact],
-                              errors: [FactText], visits: u64) -> u32;
+                              errors: [FactText], visits: u64, line: [u8]) -> u32;
 }
 
-// Lends every table to the host inside one callback.
-priv fn lend_facts(f: FileFacts, context: u64, emit: u64) -> u32 needs { FactHost } {
+// Lends every table to the host inside one callback. `line` is what the parse
+// lost, or why there are no facts.
+priv fn lend_facts(f: FileFacts, line: str, context: u64, emit: u64) -> u32 needs { FactHost } {
     FactHost.publish(emit, context, f.text, f.declarations, f.order, f.edges, f.references, f.imports,
-                     f.arities, f.methods, f.tokens, f.types, f.errors, f.visits)
+                     f.arities, f.methods, f.tokens, f.types, f.errors, f.visits, line)
 }
 
 // `text` is what the host's `tree` was parsed from.
@@ -83,18 +76,25 @@ pub fn td_extract_document(tree: u64, ordinal: u32, path: [u8], text: [u8], cont
             let lent = SyntaxTree { address: tree }
             let facts = extract_facts(lent, language.dialect, file, text)
             let _ = give_tree(move lent)
-            lend_facts(facts, context, emit)
+            lend_facts(facts, "", context, emit)
         }
     }
 }
 
+// Returns 1 for a file that was read and 2 for a refused parse.
 @export("td_read_document")
-pub fn td_read_document(ordinal: u32, declarations: bool, path: [u8], source: [u8], context: u64, emit: u64) -> u32 {
+pub fn td_read_document(ordinal: u32, declarations: bool, path: [u8], source: [u8], job: u64,
+                        context: u64, emit: u64) -> u32 {
     if context == 0 || emit == 0 { return 0 }
     let file = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return 0, }
     let .Some(language) = parser_language(ordinal) else { return 0 }
     let dialect = if declarations { declaration_dialect(language) } else { language.dialect }
     provide { std.Unsafe } {
-        provide { HostTree, FactHost } { lend_facts(read_facts(language, dialect, file, source), context, emit) }
+        provide { HostTree, FactHost } {
+            let read = read_document(language, dialect, file, source, job) catch {
+                refusal => return 2 * lend_facts(file_facts(), refusal_text(language.id, refusal), context, emit),
+            }
+            lend_facts(read.facts, read.lost ?? "", context, emit)
+        }
     }
 }

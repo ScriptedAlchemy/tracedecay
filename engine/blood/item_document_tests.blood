@@ -21,13 +21,6 @@ test "declared names are sorted, distinct and leave out files, uses and annotati
     assert names[0] == "Worker" && names[1] == "run" && names[2] == "é"
 }
 
-test "a refused parse leaves only its reason" {
-    let .Some(rust) = language_for_path("src/a.rs") else { assert false; return }
-    let refused = unread_document(rust, ParseRefusal { status: PARSE_WORK_LIMIT })
-    assert refused.declarations.is_empty() && refused.errors.len() == 1
-    assert std.bytes.cmp(fact_bytes(refused.text, refused.errors[0]), "parser work limit exceeded") == .Equal
-}
-
 test "a path names its parser by the case and bytes after its last dot" {
     for (path, id) in [("src/App.svelte", "svelte"), ("go.mod", "go"), ("Dockerfile", "dockerfile"),
                        ("a.R", "r"), ("a.b.TS.ts", "typescript")] {
