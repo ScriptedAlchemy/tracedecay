@@ -42,9 +42,11 @@ priv fn discovery_tape(files: [SourceInput], found: [Option<DeclaredNames>]) -> 
     tape
 }
 
-// A trap ends only the export it happens in, so each file is read behind one.
+// A trap ends only the export it happens in, so each file is read behind one,
+// and so is the whole job, which runs on a thread of its own.
 shareable extern service NameUnits {
     priv fn declare(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool = "td_declare_names";
+    priv fn answer(inputs: u64, workers: u64, job: u64, mut answer: u64) -> bool = "td_answer_names";
 }
 
 // A stopped job reads nothing more.
@@ -85,6 +87,46 @@ pub fn td_answer_names(inputs: u64, workers: u64, job: u64, mut answer: u64) -> 
                 if job_running(job) { answer = publish_tape(discovery_tape(held.files, found)) }
             })
         }
+    }
+    answer != 0
+}
+
+@derive(Copy)
+priv struct NamesJob { inputs: u64, workers: u64, job: u64 }
+
+@derive(Copy)
+priv struct NamesDone { answer: u64, trap: i32 }
+
+priv fn run_names(work: NamesJob) -> NamesDone needs { NameUnits, TrapCode } {
+    let answer = 0u64
+    let read = NameUnits.answer(work.inputs, work.workers, work.job, mut answer)
+    NamesDone { answer, trap: if read { 0 } else { TrapCode.last() } }
+}
+
+// The answer, zero for a stopped job, or why the names could not be read.
+priv fn start_names(inputs: u64, cpus: u64, job: u64) -> Result<u64, str>
+needs { NameUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Threads } {
+    let workers = match index_width(.None, cpus, ledger_limit(process_ledger())) {
+        .Ok(width) => width,
+        .Err(refusal) => return .Err(refusal.clone()),
+    }
+    match move on_index_thread<NamesJob, NamesDone>(NamesJob { inputs, workers, job }, { move work => run_names(work) }) {
+        .Ok(done) => if done.trap == 0 { .Ok(done.answer) } else { .Err("Blood engine trapped (${done.trap})") },
+        .Err(_) => .Err("code-index worker pool is unavailable: the indexing thread could not start"),
+    }
+}
+
+@export("td_job_names")
+pub fn job_names(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    let started = provide { std.sys.Host, MemoryHost, NameUnits, TrapCode, std.sys.Threads.Live } {
+        start_names(request.files, grant.workers.to_u64(), grant.control)
+    }
+    match started {
+        .Ok(tape) => answer = tape,
+        .Err(reason) => {
+            answer = publish_failure(GENERIC_FAILURE, reason)
+            return false
+        },
     }
     answer != 0
 }

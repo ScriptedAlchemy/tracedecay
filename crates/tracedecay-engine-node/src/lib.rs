@@ -350,14 +350,8 @@ fn outline_files(job: &Job<'_>) -> Result<Answer> {
     .map_err(native_error)?
 }
 
-fn declaration_names(job: &Job<'_>) -> Result<Answer> {
-    let (files, control) = (job.request.files(), &job.control);
-    install(job.width(None)?, || files.names(control)).map_err(native_error)?
-}
-
 entry!(td_job_index, |job| index(&job));
 entry!(td_job_outline, |job| outline_files(&job));
-entry!(td_job_names, |job| declaration_names(&job));
 entry!(td_job_syntax, |job| job
     .generation()?
     .syntax(job.request.path.required()?, &job.control));

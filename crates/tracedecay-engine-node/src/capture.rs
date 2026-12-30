@@ -4,7 +4,6 @@ use std::marker::PhantomData;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{ptr, slice, str};
 
-use tracedecay_code_index::parallelism::indexing_workers;
 use tracedecay_domain::{
     CodeSnapshotFileV1, CodeSnapshotV1, CommitId, ContentDigest, FileOccurrenceId, LanguageId,
     RepositoryId, SnapshotFileDispositionV1, WorktreeId,
@@ -63,7 +62,6 @@ struct CaptureCalls {
 }
 
 unsafe extern "C" {
-    fn td_answer_names(inputs: u64, workers: usize, job: usize, answer: &mut u64) -> bool;
     fn td_capture_sources(
         inputs: u64,
         previous: u64,
@@ -92,26 +90,6 @@ unsafe extern "C" fn address(bytes: *const u8) -> u64 {
 /// The files that one call supplied, in the byte order of their paths. The
 /// host releases them when the job retires, unless a capture has taken them.
 pub(crate) struct Inputs(pub(crate) u64);
-
-impl Inputs {
-    /// The declaration names of every file.
-    pub(crate) fn names(&self, control: &Control) -> Result<Answer> {
-        let mut answer = 0;
-        // SAFETY: the box and the job's cell outlive this call.
-        let read = blood::checked(unsafe {
-            td_answer_names(
-                self.0,
-                indexing_workers(),
-                control.cell.address(),
-                &mut answer,
-            )
-        })?;
-        if !read {
-            control.checkpoint()?;
-        }
-        Answer::adopt(answer)
-    }
-}
 
 /// One file of a roster.
 pub(crate) struct CapturedFile<'a> {
