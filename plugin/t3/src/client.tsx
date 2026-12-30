@@ -502,7 +502,10 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           returnGate: (checkoutId: string) => currentChoice() ? projectGates.get(gateKey(checkoutId)) : undefined,
         }),
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
-        ...(__TRACEDECAY_HAS_ENGINE__ && { ...(!(arriving && workspace) && worldReaders), startOnFoot: !!projectTravel || !!visit }),
+        ...(__TRACEDECAY_HAS_ENGINE__ && {
+          ...(!(arriving && workspace) && worldReaders),
+          startOnFoot: !!visit || (!!projectTravel && (!!workspace || !!bridge.stance || !!resumed?.onFoot)),
+        }),
         ...(repository !== undefined && { selectedRepository: repository }),
         ...(__TRACEDECAY_HAS_ENGINE__ && !refused && {
           readWorktrees: repositories.readWorktrees, findWorktree: repositories.findWorktree,

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from '@rstest/core';
-import { OrchestrationV2TurnItemJson, ThreadId } from '@t3tools/contracts';
+import { OrchestrationV2TurnItemJson, PluginOperationJson, ThreadId } from '@t3tools/contracts';
+import type { FeatureOperation, PluginScreenItem, PluginScreenParameters } from '@t3tools/plugin-api/feature';
 import {
   FeatureEvidence, FeatureEvidenceError, FeatureEvidenceWorkspace, FeatureProjectEvidence,
 } from '@t3tools/plugin-api/feature-evidence';
@@ -25,6 +26,7 @@ import { squadForProject, threadKey, unreadGap } from '../../src/projection.ts';
 import { stackGaps } from '../../src/stackGaps.ts';
 import { worker } from '../../src/release.ts';
 import { readSquad, ThreadSummary } from '../../src/schema.ts';
+import { readSquadScreen, squadView } from '../../src/squadScreen.ts';
 import { heldRoster, readPages } from '../../src/readPages.ts';
 import { askRoster, awaitRoster, demandFor, projectKey } from '../../src/rosterDemand.ts';
 import { featurePlugin, synchronize } from '../../src/server.ts';
@@ -1101,10 +1103,13 @@ test('an archived thread is removed on catch-up and on rebuild, and restored whe
   assert.deepEqual(threadKeys(store), ['thread/one', 'thread/two']);
 });
 
-async function readSquadPage(store: Store, input: typeof readSquad.input.Type = {}, readRevision: (key: string) => number = () => store.commits.length,
-  beforeRead?: (key: string) => Promise<void>) {
-  const [handler] = await Effect.runPromise(featurePlugin.activate);
-  return Effect.runPromise((handler!.handle(input) as Effect.Effect<SquadPage, never, FeatureProjectStorage | FeatureServiceInvocation>).pipe(
+const rosterProject = { type: 'project', environmentId: 'environment', projectId: 'project' };
+async function invokeRoster<Input, Output, Failure>(store: Store, operation: FeatureOperation<Input, Output, Failure>, input: Input,
+  scope: object, readRevision: (key: string) => number = () => store.commits.length, beforeRead?: (key: string) => Promise<void>,
+  clock?: ReturnType<typeof manualClock>) {
+  const handler = (await Effect.runPromise(featurePlugin.activate)).find(row => row.definition.localId === operation.localId);
+  assert.ok(handler);
+  return Effect.runPromise((handler.handle(input) as Effect.Effect<Output, Failure, FeatureProjectStorage | FeatureServiceInvocation>).pipe(
     Effect.provideService(FeatureProjectStorage, {
       read: (_: string, key: string) => Effect.promise(async () => {
         await beforeRead?.(key);
@@ -1115,11 +1120,287 @@ async function readSquadPage(store: Store, input: typeof readSquad.input.Type = 
         ? Effect.fail(new FeatureProjectStorageError({ reason: 'conflict' })) : Effect.sync(() => listRecords(store, query)),
     } as unknown as FeatureProjectStorage['Service']),
     Effect.provideService(FeatureServiceInvocation, {
-      scope: { type: 'project', environmentId: 'environment', projectId: 'project' },
+      scope,
       principal: { sessionId: 'session' }, pluginId: 'tracedecay/workspace', consumerPluginId: 'tracedecay/workspace',
     } as unknown as FeatureServiceInvocation['Service']),
+    effect => clock ? Effect.provideService(effect, Clock.Clock, clock.service) : effect,
   ));
 }
+
+function readSquadPage(store: Store, input: typeof readSquad.input.Type = {}, readRevision?: (key: string) => number,
+  beforeRead?: (key: string) => Promise<void>) {
+  return invokeRoster(store, readSquad, input, rosterProject, readRevision, beforeRead);
+}
+
+async function openSquad(store: Store, parameters: PluginScreenParameters = {}, scope: object = rosterProject, screenId = 'squad') {
+  const clock = manualClock();
+  const result = await invokeRoster(store, readSquadScreen, { screenId, parameters }, scope, undefined, undefined, clock);
+  const encoded = Schema.decodeUnknownSync(PluginOperationJson)(result);
+  assert.ok(Buffer.byteLength(JSON.stringify(encoded)) < 64 * 1024);
+  const view = Schema.decodeUnknownSync(readSquadScreen.output)(encoded);
+  assert.deepEqual(view, result, 'the host keeps every item and all of its presentation');
+  const items = view.sections.flatMap(section => section.items);
+  assert.ok(items.every(item => item.kind === 'text' || item.kind === 'link' || item.kind === 'submit'));
+  const links = items.filter(item => item.kind === 'link');
+  const submit = (label: string) => items.find(item => item.kind === 'submit' && item.label === label);
+  return {
+    view, links, waitedMs: clock.now(),
+    text: items.flatMap(item => item.kind === 'text' ? [item.text] : item.kind === 'link' ? [`${item.label} · ${item.detail}`] : []).join('\n'),
+    metrics: Object.fromEntries(items.flatMap(item => item.kind === 'text' ? item.presentation?.metrics ?? [] : [])
+      .map(({ label, value }) => [label, value])),
+    follow: (label: RegExp) => links.find(link => label.test(link.label))?.parameters,
+    next: submit('Next page'), refresh: submit('Refresh squad') ?? submit('Refresh agent'),
+  };
+}
+const squadScreenRecords = (ids: string[]) => ({
+  thread: ids.map(id => appThread(id)),
+  node: [executionNode('root', 'root_turn', null)],
+  subagent: [subagentRecord(0, 'running', null)],
+  'runtime-request': [{ id: 'approval', nodeId: 'child-0', providerTurnId: null, nativeRequestRef: null,
+    kind: 'command', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' },
+    createdAt: timestamp, resolvedAt: null }],
+});
+
+test('the portable Squad screen pages the project roster and refuses foreign or stale continuations', async () => {
+  const store = workerStore();
+  const open = (...input: [PluginScreenParameters?, object?, string?]) => openSquad(store, ...input);
+  const refused = Schema.is(readSquadScreen.error);
+  await assert.rejects(open({}, { type: 'environment', environmentId: 'environment' }), refused);
+  await assert.rejects(open({}, rosterProject, 'summaries'), refused);
+  await assert.rejects(open({ cursor: 'not a cursor' }), refused);
+  await assert.rejects(open({ projectId: 'other' }), refused);
+  await assert.rejects(open({ agent: threadKey('lead'), projectId: 'other' }), refused);
+  await assert.rejects(open({ after: 'lead' }), refused);
+  for (const parameters of [
+    { list: 'requests' }, { offset: '1' }, { list: 'delegates', offset: '1' }, { list: 'constructor', offset: '1' },
+    { agent: threadKey('lead'), list: 'working', offset: '1' }, { list: 'requests', offset: true },
+    ...['', '-1', '1.5', '01', '1e3', '9'.repeat(400)].map(offset => ({ list: 'requests', offset })),
+  ] as PluginScreenParameters[]) await assert.rejects(open(parameters), refused);
+  const ids = ['lead', ...Array.from({ length: 31 }, (_, i) => 'other-' + i), 'reviewer', 'archived'];
+  const records = squadScreenRecords(ids);
+  let next: PluginScreenParameters | undefined, reviewer: PluginScreenParameters | undefined;
+  await store.run(ids, undefined, { records, archived: ['archived'], onReady: async () => {
+    const first = await open();
+    assert.equal(first.waitedMs, 0, 'a current roster answers at once');
+    assert.match(first.text, /2 of 33 agents working/);
+    // The fixture gives each of the 32 threads the same request.
+    assert.deepEqual(first.metrics, {});
+    assert.match(first.text, /lead · Command/);
+    assert.match(first.text, /Review 0 .*Running · codex/);
+    assert.match(first.text, /other-9 ·/);
+    assert.doesNotMatch(first.text, /archived|reviewer|providerSessionId|session/);
+    const tail = await open({ list: 'requests', offset: '30' });
+    assert.equal(tail.links.length, 2);
+    assert.deepEqual((await open(tail.refresh?.kind === 'submit' ? tail.refresh.parameters : {})).view, tail.view);
+    // An offset past the end shows the list again instead of an empty page.
+    assert.equal((await open({ list: 'requests', offset: '999' })).links.length, 32);
+    assert.ok(first.next?.kind === 'submit' && first.next.parameters);
+    next = first.next.parameters;
+    const last = await open(next);
+    assert.match(last.text, /reviewer/);
+    assert.doesNotMatch(last.text, /lead|archived/);
+    assert.equal(last.next, undefined);
+    reviewer = last.follow(/reviewer/);
+    await assert.rejects(open(next, { ...rosterProject, environmentId: 'another' }), refused);
+    await assert.rejects(open(next, { ...rosterProject, projectId: 'another' }), refused);
+  } });
+  assert.ok(next && reviewer);
+  await store.run(ids, undefined, { records, archived: ['archived'], changes: [changed('reviewer')], onReady: async () => {
+    assert.equal((await open(reviewer)).view.title, 'reviewer', 'a link still opens after the roster changed');
+    assert.match((await open(next)).text, /roster changed/);
+  } });
+  await store.run(ids, undefined, { records, archived: ['archived', 'reviewer'], changes: [changed('reviewer')], onReady: async () => {
+    const stale = await open(next);
+    assert.match(stale.text, /roster changed/);
+    assert.doesNotMatch(stale.text, /reviewer/);
+    assert.ok(stale.refresh?.kind === 'submit');
+    assert.match((await open(stale.refresh.parameters)).text, /lead/);
+    const gone = await open(reviewer);
+    assert.match(gone.text, /no longer on this page/);
+    assert.equal(gone.view.title, undefined);
+  } });
+});
+
+test('an agent opens from the portable Squad screen with its requests, team and activity', async () => {
+  const store = workerStore();
+  // The screen's clock starts at the epoch.
+  const records = { ...squadScreenRecords(['lead']),
+    subagent: [{ ...subagentRecord(0, 'running', null), startedAt: '1969-12-31T23:55:00.000Z' }],
+    'turn-item': [fileItem('edit', 'child-0', { fileName: 'src/a.ts' })] };
+  await store.run(['lead'], undefined, { records, onReady: async () => {
+    const all = await openSquad(store);
+    const child = await openSquad(store, all.follow(/^Review 0/));
+    assert.match(child.view.title!, /^Review 0/);
+    assert.match(child.text, /Running · codex · started 5 min ago/);
+    assert.equal(child.metrics.Requests, '1');
+    assert.match(JSON.stringify(child.view), /Answer it in the thread “lead”/);
+    assert.ok(child.refresh?.kind === 'submit');
+    assert.deepEqual((await openSquad(store, child.refresh.parameters)).view, child.view);
+    const lead = await openSquad(store, child.follow(/^lead$/));
+    assert.equal(lead.view.title, 'lead');
+    assert.equal(lead.metrics.Delegates, '1');
+    assert.match(lead.text, /Working · codex/);
+    assert.ok(lead.follow(/^Review 0/));
+  } });
+});
+
+test('a cold Squad screen waits once for the roster and then says that it is still being read', async () => {
+  const store = workerStore();
+  const cold = await openSquad(store);
+  assert.match(cold.text, /still reading/);
+  assert.doesNotMatch(cold.text, /only part/);
+  assert.ok(cold.refresh);
+  assert.equal(cold.waitedMs, 6000);
+
+  let opened: ReturnType<typeof openSquad> | undefined;
+  await store.run(['lead'], undefined, { onWindow: async () => { opened ??= openSquad(store); await opened.catch(() => {}); } });
+  assert.match((await opened!).text, /still reading/);
+
+  const none = workerStore();
+  await none.run([], undefined, { onReady: async () => {
+    const empty = await openSquad(none);
+    assert.match(empty.text, /No agents in this project yet/);
+    assert.equal(empty.waitedMs, 0);
+  } });
+});
+
+test('a large Squad page stays inside one answer and says what it left out', () => {
+  const actors = Array.from({ length: 600 }, (_, i) => ({
+    id: JSON.stringify(['thread', 'agent-' + i]), name: `Agent ${i} ` + '漢'.repeat(100), provider: 'codex', parentId: null,
+    link: 'root' as const, status: i % 2 ? 'running' : 'completed', startedAt: timestamp, endedAt: null,
+  }));
+  const requests = actors.map((_, i) => ({ kind: 'command', reason: '漢'.repeat(500), implicated: null, response: { type: 'live' as const },
+    owner: { environmentId: 'environment', projectId: 'project', threadId: 'agent-' + i, requestId: 'request-' + i } }));
+  const next = { pluginId: 'tracedecay/workspace', collectionId: 'execution', environmentId: 'environment', projectId: 'project',
+    revision: 1, prefix: 'thread/', afterKey: 'thread/agent-599' };
+  const view = squadView('scope', { revision: 1, state: 'ready', next,
+    threads: [{ type: 'thread', threadId: 'agent-0', revision: '1', watermark: 1, actors, operations: [], requests, gaps: [] }],
+  } as unknown as Parameters<typeof squadView>[1], { now: 0 });
+  Schema.decodeUnknownSync(readSquadScreen.output)(view);
+  assert.ok(Buffer.byteLength(JSON.stringify(view)) < 64 * 1024);
+  const footers = view.sections.flatMap(({ title, footer }) => footer ? [[title, footer] as const] : []);
+  assert.deepEqual(footers.map(([title]) => title), ['Pending requests', 'Working', 'Other agents']);
+  for (const [, footer] of footers) assert.match(footer, /^Showing (0|1–\d+) of \d+ on this page\.$/);
+  assert.ok(view.sections.at(-1)!.items.some(item => item.kind === 'submit' && item.label === 'Next page'));
+});
+
+test('every request and agent that one Squad answer cannot hold is reachable from it', () => {
+  const name = '漢'.repeat(200);
+  const actors = ['lead', ...Array.from({ length: 299 }, (_, i) => 'agent-' + i)].map(id => ({
+    id: threadKey(id), name, provider: 'codex', parentId: id === 'lead' ? null : threadKey('lead'),
+    link: 'root' as const, status: 'completed', startedAt: timestamp, endedAt: null,
+  }));
+  const requests = Array.from({ length: 14 }, (_, i) => ({ kind: 'command', reason: `Request ${i}. ` + '漢'.repeat(700), implicated: null,
+    response: { type: 'live' as const },
+    owner: { environmentId: 'environment', projectId: 'project', threadId: 'lead', requestId: 'request-' + i } }));
+  const page = { revision: 1, state: 'ready', next: null,
+    threads: [{ type: 'thread', threadId: 'lead', revision: '1', watermark: 1, actors, operations: [], requests, gaps: [] }],
+  } as unknown as Parameters<typeof squadView>[1];
+  const show = ({ agent, after, list, offset }: PluginScreenParameters) => {
+    const view = squadView('scope', page, { now: 0, after: after as string | undefined, agent: agent as string | undefined,
+      only: list === undefined ? undefined : { list: list as 'requests', offset: Number(offset) } });
+    Schema.decodeUnknownSync(readSquadScreen.output)(view);
+    assert.ok(Buffer.byteLength(JSON.stringify(view)) < 64 * 1024);
+    return view;
+  };
+  const readAll = (place: PluginScreenParameters, title: string) => {
+    const rows: { text: string; parameters: PluginScreenParameters | undefined }[] = [];
+    let at: PluginScreenParameters | undefined = place, reads = 0;
+    while (at) {
+      assert.ok(++reads < 50, 'each continuation goes further');
+      const items: readonly PluginScreenItem[] = show(at).sections.find(section => section.title === title)!.items;
+      at = undefined;
+      for (const item of items) {
+        if (item.kind === 'link' && item.parameters?.offset !== undefined) {
+          assert.match(item.label, /^Show more (pending requests|agents|delegates)$/);
+          assert.equal(item.parameters.after, place.after);
+          assert.equal(item.parameters.agent, place.agent);
+          at = item.parameters;
+        } else rows.push({ text: item.kind === 'text' ? item.text : item.kind === 'link' ? `${item.label} ${item.detail}` : '',
+          parameters: item.kind === 'link' ? item.parameters : undefined });
+      }
+    }
+    return { rows, reads };
+  };
+  const expected = requests.map((_, i) => i);
+  for (const place of [{}, { agent: threadKey('lead'), after: 'earlier' }]) {
+    const { rows, reads } = readAll(place, 'Pending requests');
+    assert.ok(reads > 1);
+    assert.deepEqual(rows.map(row => Number(/Request (\d+)\./.exec(row.text)?.[1])), expected);
+  }
+  for (const [place, title, ids] of [
+    [{}, 'Agents', actors.map(actor => actor.id)],
+    [{ agent: threadKey('lead') }, 'Delegates', actors.slice(1).map(actor => actor.id)],
+  ] as const) {
+    const { rows } = readAll(place, title);
+    assert.deepEqual(rows.map(row => row.parameters?.agent).sort(), [...ids].sort());
+    assert.equal(new Set(rows.map(row => row.text.split(' Completed')[0])).size, ids.length, 'clipped names stay distinct');
+  }
+});
+
+test('the Squad overview carries the real squad for the world and names what it left out', () => {
+  const sha256 = 'a'.repeat(64);
+  const at = (minute: number) => new Date(Date.parse(timestamp) + minute * 60_000).toISOString();
+  const page = (agents: number, events: number, wide = '') => ({ revision: 1, state: 'ready', next: null, threads: Array.from({ length: agents }, (_, i) => ({
+    type: 'thread', threadId: 'agent-' + i, revision: '1', watermark: 1, gaps: [],
+    actors: [{ id: threadKey('agent-' + i), name: `Agent ${i}${wide}`, provider: 'codex', parentId: i ? threadKey('agent-0') : null,
+      link: i ? 'linked' : 'root', status: i === agents - 1 ? 'running' : 'completed', startedAt: timestamp, endedAt: null,
+      files: Array.from({ length: events }, (_, n) => ({ id: 'edit-' + n, kind: 'file_change', path: `src/${n}.ts`, status: 'completed',
+        at: at(2 * Math.floor(n / 2)), checkoutId: null })),
+      tools: Array.from({ length: events }, (_, n) => ({ id: 'tool-' + n, kind: 'command', status: 'completed', at: at(2 * n + 1), checkoutId: null })),
+      work: [{ kind: 'issue', id: 'issue-' + i, scope: 'repo', key: '#' + i, title: null }] }],
+    operations: [], requests: i !== agents - 2 ? [] : [{ kind: 'command', reason: 'Run it', implicated: { actorId: threadKey('agent-' + i), precision: 'exact' },
+      response: { type: 'live' }, owner: { environmentId: 'environment', projectId: 'project', threadId: 'agent-' + i, requestId: 'request' } }],
+    deliveries: i || agents < 2 ? [] : [{ messageId: 'old', senderThreadId: 'agent-1', recipientThreadId: 'agent-0', at: timestamp }],
+  })) }) as unknown as Parameters<typeof squadView>[1];
+  const show = (value: ReturnType<typeof page>, options: Partial<Parameters<typeof squadView>[2]> = {}) => {
+    const view = squadView('scope', value, { now: 0, canShowVisual: true, ...options });
+    assert.ok(Buffer.byteLength(JSON.stringify(view)) <= 64 * 1024);
+    assert.ok(view.sections.at(-1)!.items.some(item => item.kind === 'submit'));
+    assert.ok((view.visual?.data.length ?? 0) <= 32_768);
+    return { view, squad: view.visual && JSON.parse(view.visual.data) as ReturnType<typeof squadForProject> };
+  };
+  const small = page(3, 2), long = page(12, 200), crowd = page(400, 6, '漢"'.repeat(60));
+  assert.equal(show(small).squad, undefined, 'a release without the script has only its list');
+  Object.assign(globalThis, { __TRACEDECAY_SQUAD_VISUAL_SHA256__: sha256 });
+  try {
+    assert.equal(show(small, { canShowVisual: undefined }).squad, undefined);
+    const all = show(small);
+    assert.equal(all.view.visual?.sha256, sha256);
+    assert.deepEqual(all.squad, JSON.parse(JSON.stringify(squadForProject('scope', small.threads, false))));
+    assert.equal(show(small, { agent: threadKey('agent-0') }).squad, undefined);
+    assert.equal(show(small, { only: { list: 'others', offset: 0 } }).squad, undefined);
+    assert.equal(show(page(0, 0)).squad, undefined, 'an empty project keeps its explanation');
+
+    const { squad: worked } = show(long);
+    assert.equal(worked!.actors.length, 12);
+    assert.match(worked!.coverage.reasons.at(-1)!, /^Left out to fit this view: older activity\.$/);
+    assert.equal(worked!.coverage.actors, 'complete');
+    assert.equal(worked!.deliveries, undefined, 'a message older than the activity shown is not the latest news');
+    for (const { files = [], tools = [] } of worked!.actors) {
+      assert.equal(tools.at(-1)!.id, 'tool-199', 'the latest activity stays');
+      assert.ok(tools.length < 200);
+      const first = tools[0]!.at;
+      assert.deepEqual(files.map(({ id }) => id), long.threads[0]!.actors[0]!.files!.filter(file => file.at > first).map(({ id }) => id));
+    }
+
+    const { squad: some, view } = show(crowd);
+    const ids = new Set(some!.actors.map(({ id }) => id));
+    assert.ok(ids.size > 20 && ids.size < 400);
+    assert.ok(ids.has(threadKey('agent-399')) && ids.has(threadKey('agent-398')), 'working and waiting agents come first');
+    assert.equal(some!.requests.length, 1);
+    assert.equal(some!.coverage.actors, 'partial');
+    assert.equal(some!.coverage.omittedActors, 400 - ids.size);
+    assert.match(some!.coverage.reasons.at(-1)!, new RegExp(`^Left out to fit this view: ${400 - ids.size} agents, `));
+    for (const actor of some!.actors)
+      if (actor.parentId !== null) assert.equal(actor.link, ids.has(actor.parentId) ? 'linked' : 'missing_parent');
+    const items: readonly PluginScreenItem[] = view.sections.flatMap(section => section.items);
+    assert.ok(items.filter(item => item.kind === 'link' && item.parameters?.agent).length > 20, 'the list keeps its room');
+    assert.ok(items.some(item => item.kind === 'link' && item.label === 'Show more agents'));
+  } finally {
+    Reflect.deleteProperty(globalThis, '__TRACEDECAY_SQUAD_VISUAL_SHA256__');
+  }
+});
 
 const changed = (threadId: string) => ({ sequence: 1, subject: 'thread', eventType: 'message.updated', threadId, membership: 'present' });
 // Read the roster each time the worker is about to read a thread. `live` is T3's answer about

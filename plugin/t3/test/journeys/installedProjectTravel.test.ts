@@ -1187,9 +1187,8 @@ async function travel(t: TestContext, id: CaseId) {
         const since = calls.length;
         await page.evaluate(scope => window.showPage(scope), { environmentId, projectId: project.id });
         await town.waitFor();
-        await zone('Market square').waitFor();
         assert.equal(await agentDetails.count(), 0);
-        return startWalk(project, 'project-map', since);
+        return startWalk(project, 'project-map', since, await button('Walk Bramblewick').isVisible());
       }
 
       async function chooseSecondResident(since: number) {
