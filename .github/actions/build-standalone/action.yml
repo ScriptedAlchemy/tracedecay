@@ -73,4 +73,9 @@ runs:
         TD_STANDALONE_PLATFORM: ${{ inputs.platform }}
       # Both files install the whole package. Side by side on a Windows runner,
       # the installs slow each other past the time limit of one npm command.
-      run: TEST_JOBS=1 node .github/tools/remote-canary/run-tests.mjs plugin/t3/test/release/standalonePackage.test.ts plugin/t3/test/release/npmPackages.test.ts
+      run: |
+        # Keep the clean installs and npm caches on the runner's workspace drive.
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          export TEMP="$RUNNER_TEMP" TMP="$RUNNER_TEMP"
+        fi
+        TEST_JOBS=1 node .github/tools/remote-canary/run-tests.mjs plugin/t3/test/release/standalonePackage.test.ts plugin/t3/test/release/npmPackages.test.ts

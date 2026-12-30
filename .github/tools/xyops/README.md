@@ -6,6 +6,7 @@ shared runner slots. The dashboard is on the tailnet only.
 | File | Runs on | Purpose |
 | --- | --- | --- |
 | `bridge.py` | Mac Studio | Starts and stops jobs, and posts results on GitHub |
+| `mac-workspaces.py` | MacBook Pro | Reclaims job folders left behind after cancellation |
 | `event.sh` | ubuntu-main | The script of the xyOps event `t3linux` |
 | `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` and shared cache helpers |
 | `pr-event.sh` | ubuntu-main | Event source for each path-filtered TraceDecay PR check |
@@ -43,11 +44,11 @@ job script and its helpers from master before it checks out the PR.
 
 ## Operate it
 
-The LaunchAgent `com.scriptedalchemy.xyops-bridge` runs a copy of `bridge.py`
-from `~/.config/xyops`. Copy the file there and restart the agent after a change:
+The LaunchAgent `com.scriptedalchemy.xyops-bridge` runs the bridge from
+`~/.config/xyops`. Install both files there and restart the agent after a change.
 
 ```sh
-cp .github/tools/xyops/bridge.py ~/.config/xyops/bridge.py
+cp .github/tools/xyops/{bridge,mac-workspaces}.py ~/.config/xyops/
 launchctl kickstart -k gui/$(id -u)/com.scriptedalchemy.xyops-bridge
 tail ~/.config/xyops/bridge.log
 ```
@@ -59,6 +60,14 @@ T3 Code's data folder: it belongs to one version of the app, and an update break
 the plist, run `launchctl bootout` and `launchctl bootstrap`. `kickstart` keeps the old settings.
 
 ## macOS CI
+
+If a cancellation interrupts the exit trap, the workspace can fill the disk
+and prevent the next job from starting. Every five minutes the bridge uses the
+MacBook's isolated fleet launcher over SSH to check `/Users/xyops-ci/jobs`.
+It gives the exit trap two minutes after xyOps confirms a Mac job has finished.
+It skips unknown jobs, links and directories still named by a worker process.
+Only the exact scratch directory seen during the check is eligible. The
+shared caches and iOS evidence live outside this directory.
 
 `t3mobile` runs T3 Code's mobile static analysis. Fork CI consumes its status
 for the owner's affected PRs and main. Configure the event with the MacBook
