@@ -57,7 +57,6 @@ priv fn go_scope(file: StoredFile, project: str -> Option<str>) -> GoScope {
     }
     let aliases = Map.new<Vec<u8>, GoAlias>()
     for row in file.imports {
-        if row.glob || row.public { continue }
         let .Some(local) = row.local else { continue }
         let specifier = fact_bytes(file.text, row.specifier)
         let alias = if project(std.text.from_utf8_lossy(specifier)) is .Some(dir) {

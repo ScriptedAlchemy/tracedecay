@@ -10,7 +10,7 @@ namespace engine
 priv fn go_file(path: str, package: str, lines: [str]) -> StoredFile {
     let file = empty_file()
     file.path = fact_text(mut file.text, path)
-    go_declare(mut file, "go_package", package)
+    bare_symbol(mut file, "go_package", package)
     for line in lines {
         let space = std.text.find(line, " ") ?? line.len()
         let rest = if space == line.len() { "" } else { line[space + 1..line.len()].clone() }
@@ -23,10 +23,10 @@ priv fn go_file(path: str, package: str, lines: [str]) -> StoredFile {
                     public: false, glob: false, relative: false, start: 0, end: 0 })
             },
             "type" => {
-                go_declare(mut file, "struct", rest)
+                bare_symbol(mut file, "struct", rest)
                 go_fact(mut file, IT_GO_NAMED, "", "", false)
             },
-            "interface" => go_declare(mut file, "interface_type", rest),
+            "interface" => bare_symbol(mut file, "interface_type", rest),
             "promotes" => go_fact(mut file, IT_GO_PROMOTES, "", "|$rest", false),
             "embeds" => go_fact(mut file, IT_GO_EMBEDS, "", "|$rest", false),
             "field" => go_fact(mut file, IT_GO_FIELD, "", rest, false),
@@ -35,7 +35,7 @@ priv fn go_file(path: str, package: str, lines: [str]) -> StoredFile {
             "empty" => go_fact(mut file, IT_GO_EMPTY, "", "", false),
             "func" | "func*" => {
                 let parts = rest.split(" ")
-                go_declare(mut file, "struct_method", parts[1].split("|")[0])
+                bare_symbol(mut file, "struct_method", parts[1].split("|")[0])
                 go_fact(mut file, IT_GO_RECEIVER, parts[0], rest[parts[0].len() + 1..rest.len()], line.starts_with("func* "))
             },
             _ => { assert false },
@@ -44,7 +44,8 @@ priv fn go_file(path: str, package: str, lines: [str]) -> StoredFile {
     file
 }
 
-priv fn go_declare(mut file: StoredFile, kind: str, name: str) {
+// A symbol that has only a kind and a name.
+priv fn bare_symbol(mut file: StoredFile, kind: str, name: str) {
     let none = FactText { at: 0, len: 0 }
     file.symbols.push(StoredSymbol { occurrence: none, identity: none, qualified: none,
         name: fact_text(mut file.text, name), kind: fact_text(mut file.text, kind), visibility: none, signature: .None,
@@ -105,18 +106,17 @@ priv fn go_edges(files: [Shared<StoredFile>], admit: u64 -> bool) -> Option<Vec<
 // Each `implementor interface` pair by simple name, sorted.
 priv fn implements(move sources: Vec<StoredFile>) -> str {
     let names = Map.new<u32, str>()
-    let files = Vec.new_linear<Shared<StoredFile>>()
-    for file in move sources {
-        for row in 0..file.symbols.len() {
-            names.insert((files.len_linear() * 100 + row).to_u32(), std.text.from_utf8_lossy(fact_bytes(file.text, file.symbols[row].name)))
+    for file in 0..sources.len() {
+        for row in 0..sources[file].symbols.len() {
+            names.insert((file * 100 + row).to_u32(), stored_word(sources[file], sources[file].symbols[row].name))
         }
-        files.push_linear(Shared.new(move file))
     }
+    let files = share_files(move sources)
     let pairs = Vec.new<str>()
     if go_edges(files.view_linear(), { _ => true }) is .Some(edges) {
         for edge in edges { pairs.push("${names.get_cloned(edge.from) ?? "?"} ${names.get_cloned(edge.to) ?? "?"}") }
     }
-    std.Vec.drain_with(move files, { move file => Shared.release(move file) })
+    release_files(move files)
     pairs.sort()
     std.text.join(pairs, ", ")
 }
@@ -229,10 +229,9 @@ test "an import path names the same type only when it means the same directory" 
 }
 
 test "an edge carries the span of the named type" {
-    let files = Vec.new_linear<Shared<StoredFile>>()
-    files.push_linear(Shared.new(go_file("a.go", "a", ["interface Closer", "method Close", "type Conn", "func Conn Close"])))
+    let files = share_files([go_file("a.go", "a", ["interface Closer", "method Close", "type Conn", "func Conn Close"])])
     let .Some(edges) = go_edges(files.view_linear(), { _ => true }) else { assert false; return }
-    std.Vec.drain_with(move files, { move file => Shared.release(move file) })
+    release_files(move files)
     assert edges.len() == 1
     let edge = edges[0]
     assert edge.from == 2 && edge.to == 1 && edge.kind == RELATION_IMPLEMENTS && authority_word(edge.authority) == "name_resolved"
@@ -240,13 +239,14 @@ test "an edge carries the span of the named type" {
 }
 
 test "refused memory and every checkpoint stop the work" {
-    let files = Vec.new_linear<Shared<StoredFile>>()
-    for file in move go_fixture() { files.push_linear(Shared.new(move file)) }
+    let files = share_files(go_fixture())
     let asked = Vec.new<u64>()
     let .Some(edges) = go_edges(files.view_linear(), { bytes => asked.push(bytes); true }) else { assert false; return }
     // The tables come first, and the first rows are charged on top of them.
-    assert edges.len() == 3 && asked.len() == 4
+    // The room that they took is stated again.
+    assert edges.len() == 3 && asked.len() == 5
     assert asked[0] > 0 && asked[1] == 0 && asked[2] == 0 && asked[3] == asked[0] + 4 * std.mem.size_of<StoredEdge>()
+    assert asked[4] == asked[3]
     for stop in 0..asked.len() {
         let seen = 0u64
         assert go_edges(files.view_linear(), { _ => seen += 1; seen <= stop }).is_none()
@@ -255,5 +255,5 @@ test "refused memory and every checkpoint stop the work" {
     let limit = asked[3]
     assert go_edges(files.view_linear(), { bytes => bytes <= limit }).is_some()
     assert go_edges(files.view_linear(), { bytes => bytes < limit }).is_none()
-    std.Vec.drain_with(move files, { move file => Shared.release(move file) })
+    release_files(move files)
 }
