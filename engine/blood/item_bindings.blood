@@ -1,0 +1,45 @@
+namespace engine
+
+priv struct ItemBindings {
+    definitions: Set<str>
+    values: Set<str>
+}
+
+priv fn item_bindings() -> ItemBindings {
+    ItemBindings { definitions: Set.new<str>(), values: Set.new<str>() }
+}
+
+// A local function has no graph symbol. Its calls belong to the enclosing
+// declaration, but a closer value or member can shadow a file-level target.
+priv fn item_hides_member(bindings: ItemBindings, members: Vec<Set<str>>, name: str) -> bool {
+    if bindings.definitions.len() == 0 { return false }
+    for i in 0..members.len() {
+        if members[i].contains(name) { return true }
+    }
+    false
+}
+
+priv fn item_hides(bindings: ItemBindings, members: Vec<Set<str>>, name: str, nested: bool) -> bool {
+    bindings.definitions.contains(name) ||
+        (nested && (bindings.values.contains(name) || item_hides_member(bindings, members, name)))
+}
+
+test "member bindings cover sibling methods and stop at the enclosing type" {
+    let scopes = Vec.new<Set<str>>()
+    let outer = Set.new<str>()
+    outer.insert("property")
+    scopes.push(move outer)
+    let bindings = item_bindings()
+    assert !item_hides_member(bindings, scopes, "property")
+    bindings.definitions.insert("local")
+    assert !item_hides(bindings, scopes, "property", false)
+    assert item_hides(bindings, scopes, "property", true)
+    let inner = Set.new<str>()
+    inner.insert("parameter")
+    scopes.push(move inner)
+    assert item_hides_member(bindings, scopes, "parameter") && item_hides_member(bindings, scopes, "property")
+    scopes.truncate(1)
+    assert !item_hides_member(bindings, scopes, "parameter") && item_hides_member(bindings, scopes, "property")
+    scopes.truncate(0)
+    assert !item_hides_member(bindings, scopes, "property")
+}

@@ -1,14 +1,5 @@
 namespace engine
 
-priv struct LuaBindings {
-    definitions: Set<str>
-    values: Set<str>
-}
-
-priv fn lua_hides(bindings: LuaBindings, name: str, nested: bool) -> bool {
-    bindings.definitions.contains(name) || (nested && bindings.values.contains(name))
-}
-
 // The same field can occur more than once in a parameter or variable list.
 // Return the shared cursor to the binding before item_walk descends.
 priv fn lua_record_names(cursor: u64, source: [u8], mut names: Set<str>) -> bool
@@ -54,7 +45,7 @@ needs { SyntaxWalkTree } {
 priv fn lua_calls(s: ItemSink, source: [u8], root: TSNode, body: TSNode) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if body.id == 0 { return true }
-    let bindings = LuaBindings { definitions: Set.new<str>(), values: Set.new<str>() }
+    let bindings = item_bindings()
     let collected = item_walk(s, root, [], { _site, kind =>
         match kind {
             "function_declaration" => lua_record_names(s.cursor, source, mut bindings.definitions),
@@ -74,7 +65,7 @@ needs { SyntaxWalkTree, ItemOutput } {
         } else if kind == "function_call" {
             let callee = cpp_field(site, "name")
             let name = cpp_text(source, callee)
-            callee.id == 0 || lua_hides(bindings, name, cpp_start(site) < local_end) ||
+            callee.id == 0 || item_hides(bindings, [], name, cpp_start(site) < local_end) ||
                 lua_lost_receiver(source, root, callee) || item_call(s, site, name)
         } else { true }
     })
@@ -163,12 +154,12 @@ needs { SyntaxWalkTree, ItemOutput } {
 }
 
 test "Lua local definitions hide every exact call and values hide only nested calls" {
-    let bindings = LuaBindings { definitions: Set.new<str>(), values: Set.new<str>() }
+    let bindings = item_bindings()
     bindings.definitions.insert("helper")
     bindings.values.insert("callback")
-    assert lua_hides(bindings, "helper", false) && lua_hides(bindings, "helper", true)
-    assert !lua_hides(bindings, "callback", false) && lua_hides(bindings, "callback", true)
-    assert !lua_hides(bindings, "t.helper", true) && !lua_hides(bindings, "t:callback", true)
+    assert item_hides(bindings, [], "helper", false) && item_hides(bindings, [], "helper", true)
+    assert !item_hides(bindings, [], "callback", false) && item_hides(bindings, [], "callback", true)
+    assert !item_hides(bindings, [], "t.helper", true) && !item_hides(bindings, [], "t:callback", true)
 }
 
 test "Lua require fallback strips only edge quotes" {

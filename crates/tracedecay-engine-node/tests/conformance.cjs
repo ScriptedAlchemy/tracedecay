@@ -1232,6 +1232,40 @@ test('retained nested symbol spans follow Unicode whitespace edits', async t => 
   }
 });
 
+test('retained Kotlin member edits expose file calls from nested local functions', async t => {
+  const engine = new CodeEngine('fixture.kotlin', 'checkout');
+  const cold = new CodeEngine('fixture.kotlin', 'checkout');
+  t.after(() => { engine.close(); cold.close(); });
+  const path = 'nested.kt';
+  const source = [
+    'fun target() {}',
+    'fun free() {}',
+    'class Outer {',
+    '  val target = 2',
+    '  class Inner {',
+    '    fun run() {',
+    '      fun local() { target(); free() }',
+    '      local()',
+    '    }',
+    '  }',
+    '}',
+    '',
+  ].join('\n');
+  await engine.index([{ path, source }]);
+  const caller = { path, name: 'run', line: 6 };
+  const before = await engine.facts(true);
+  assert.equal(before.relations.filter(edge => edge.kind === 'calls').length, 1);
+  assert.ok(!before.unresolved.some(ref => ref.kind === 'calls' && ref.name === 'target'));
+  assert.deepEqual((await engine.impact(path, 'free')).callers, [caller]);
+
+  const edit = { path, source: source.replace('val target', 'val masked') };
+  await engine.indexRetained([edit], []);
+  assert.deepEqual((await engine.impact(path, 'target')).callers, [caller]);
+  assert.deepEqual((await engine.impact(path, 'free')).callers, [caller]);
+  await cold.index([edit]);
+  assert.deepEqual(await engine.facts(true), await cold.facts(true));
+});
+
 test('retained Zig edits keep method callers separate from file callers', async t => {
   const engine = new CodeEngine('fixture.zig', 'checkout');
   const cold = new CodeEngine('fixture.zig', 'checkout');

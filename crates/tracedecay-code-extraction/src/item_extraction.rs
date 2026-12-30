@@ -47,6 +47,24 @@ const IT_USES: u32 = 29;
 const IT_IMPLEMENTS: u32 = 30;
 const IT_ANNOTATION: u32 = 31;
 const IT_OPEN: u32 = 32;
+const IT_ABSTRACT_METHOD: u32 = 33;
+const IT_CASE_CLASS: u32 = 34;
+const IT_COMPANION_OBJECT: u32 = 35;
+const IT_DATA_CLASS: u32 = 36;
+const IT_GENERIC_PARAM: u32 = 37;
+const IT_INNER_CLASS: u32 = 38;
+const IT_KOTLIN_OBJECT: u32 = 39;
+const IT_KOTLIN_PACKAGE: u32 = 40;
+const IT_PASCAL_PROGRAM: u32 = 41;
+const IT_PASCAL_RECORD: u32 = 42;
+const IT_PASCAL_UNIT: u32 = 43;
+const IT_PROCEDURE: u32 = 44;
+const IT_SCALA_OBJECT: u32 = 45;
+const IT_SCALA_PACKAGE: u32 = 46;
+const IT_SEALED_CLASS: u32 = 47;
+const IT_VAL_FIELD: u32 = 48;
+const IT_VAR_FIELD: u32 = 49;
+const IT_RECEIVES: u32 = 50;
 
 const IT_PRIVATE: u32 = 1;
 const IT_SCOPE: u32 = 2;
@@ -65,6 +83,10 @@ const IT_END_BODY: u32 = 8192;
 const IT_OUTER_NAME: u32 = 16384;
 const IT_PARENT_COMMENT: u32 = 32768;
 const IT_OUTER_SCOPE: u32 = 65536;
+const IT_PUB_CRATE: u32 = 131072;
+const IT_PUB_SUPER: u32 = 262144;
+const IT_AUX: u32 = 524288;
+const IT_ANNOTATED: u32 = 1048576;
 
 unsafe extern "C" {
     fn td_extract_item(
@@ -79,6 +101,7 @@ unsafe extern "C" {
         uppercase: extern "C" fn(u32) -> u32,
         emit: unsafe extern "C" fn(
             *mut c_void,
+            u32,
             u32,
             u32,
             *const TSNode,
@@ -122,8 +145,7 @@ impl Sink<'_, '_> {
         &mut self,
         kind: u32,
         flags: u32,
-        site: TsNode<'_>,
-        span: Option<TsNode<'_>>,
+        (site, span, row_offset): (TsNode<'_>, Option<TsNode<'_>>, u32),
         [name, signature, doc, suffix]: [&str; 4],
         metrics: Option<ComplexityMetrics>,
     ) -> Result<(), ItemError> {
@@ -151,7 +173,7 @@ impl Sink<'_, '_> {
         }
         if matches!(
             kind,
-            IT_CALL | IT_INCLUDE | IT_EXTENDS | IT_USES | IT_IMPLEMENTS
+            IT_CALL | IT_INCLUDE | IT_EXTENDS | IT_USES | IT_IMPLEMENTS | IT_RECEIVES
         ) {
             if flags & !(IT_RAW | IT_PARENT | IT_ZERO_COLUMNS | IT_OWNER_LINE) != 0 {
                 return Err(ItemError::Invalid("reference flags"));
@@ -165,6 +187,7 @@ impl Sink<'_, '_> {
             .to_owned();
             let edge = match kind {
                 IT_INCLUDE | IT_USES => EdgeKind::Uses,
+                IT_RECEIVES => EdgeKind::Receives,
                 IT_IMPLEMENTS => EdgeKind::Implements,
                 IT_EXTENDS => EdgeKind::Extends,
                 _ => EdgeKind::Calls,
@@ -185,7 +208,9 @@ impl Sink<'_, '_> {
                     .ok_or(ItemError::Invalid("missing reference line"))?
                     .start_line
             } else {
-                start.row as u32
+                (start.row as u32)
+                    .checked_add(row_offset)
+                    .ok_or(ItemError::Invalid("reference line overflow"))?
             };
             state.push_reference_at(owner, name, edge, line, column);
             return Ok(());
@@ -215,10 +240,31 @@ impl Sink<'_, '_> {
             IT_PREPROCESSOR_DEF => NodeKind::PreprocessorDef,
             IT_PROPERTY => NodeKind::Property,
             IT_TYPEDEF => NodeKind::Typedef,
+            IT_ABSTRACT_METHOD => NodeKind::AbstractMethod,
+            IT_CASE_CLASS => NodeKind::CaseClass,
+            IT_COMPANION_OBJECT => NodeKind::CompanionObject,
+            IT_DATA_CLASS => NodeKind::DataClass,
+            IT_GENERIC_PARAM => NodeKind::GenericParam,
+            IT_INNER_CLASS => NodeKind::InnerClass,
+            IT_KOTLIN_OBJECT => NodeKind::KotlinObject,
+            IT_KOTLIN_PACKAGE => NodeKind::KotlinPackage,
+            IT_PASCAL_PROGRAM => NodeKind::PascalProgram,
+            IT_PASCAL_RECORD => NodeKind::PascalRecord,
+            IT_PASCAL_UNIT => NodeKind::PascalUnit,
+            IT_PROCEDURE => NodeKind::Procedure,
+            IT_SCALA_OBJECT => NodeKind::ScalaObject,
+            IT_SCALA_PACKAGE => NodeKind::ScalaPackage,
+            IT_SEALED_CLASS => NodeKind::SealedClass,
+            IT_VAL_FIELD => NodeKind::ValField,
+            IT_VAR_FIELD => NodeKind::VarField,
             _ => return Err(ItemError::Invalid("declaration kind")),
         };
         if flags
             & !(IT_PRIVATE
+                | IT_PUB_CRATE
+                | IT_PUB_SUPER
+                | IT_AUX
+                | IT_ANNOTATED
                 | IT_SCOPE
                 | IT_SIGNATURE
                 | IT_COMMENT
@@ -257,12 +303,16 @@ impl Sink<'_, '_> {
             if flags & IT_END_BODY == 0 {
                 let start = span.start_position();
                 node.start_line = start.row as u32;
-                node.attrs_start_line = node.start_line;
+                if flags & IT_ANNOTATED == 0 {
+                    node.attrs_start_line = node.start_line;
+                }
                 node.start_column = start.column as u32;
             }
-            let end = span.end_position();
-            node.end_line = end.row as u32;
-            node.end_column = end.column as u32;
+            if flags & IT_ANNOTATED == 0 {
+                let end = span.end_position();
+                node.end_line = end.row as u32;
+                node.end_column = end.column as u32;
+            }
         }
         if flags & IT_ZERO_COLUMNS != 0 {
             node.start_column = 0;
@@ -285,9 +335,13 @@ impl Sink<'_, '_> {
         } else if !suffix.is_empty() {
             node.qualified_name = format!("{}::{suffix}", state.qualified_prefix());
         }
-        if flags & IT_PRIVATE != 0 {
-            node.visibility = Visibility::Private;
-        }
+        node.visibility = match flags & (IT_PRIVATE | IT_PUB_CRATE | IT_PUB_SUPER) {
+            0 => Visibility::Pub,
+            IT_PRIVATE => Visibility::Private,
+            IT_PUB_CRATE => Visibility::PubCrate,
+            IT_PUB_SUPER => Visibility::PubSuper,
+            _ => return Err(ItemError::Invalid("conflicting visibility flags")),
+        };
         if flags & IT_SIGNATURE != 0 {
             node.signature = Some(signature.to_owned());
         }
@@ -302,6 +356,15 @@ impl Sink<'_, '_> {
         } else {
             (flags & IT_DOC != 0 || !doc.is_empty()).then(|| doc.to_owned())
         };
+        if flags & IT_AUX != 0 {
+            let owner = latest.ok_or(ItemError::Invalid("parameter without a declaration"))?;
+            state
+                .node_stack
+                .push((owner.name.clone(), owner.id.clone()));
+            state.push_declaration(node);
+            state.node_stack.pop();
+            return Ok(());
+        }
         self.latest = Some(state.nodes.len());
         if flags & IT_OUTER_SCOPE != 0 {
             let frame = state
@@ -341,6 +404,7 @@ unsafe extern "C" fn emit(
     context: *mut c_void,
     kind: u32,
     flags: u32,
+    row_offset: u32,
     sites: *const TSNode,
     site_count: usize,
     name: *const u8,
@@ -372,14 +436,23 @@ unsafe extern "C" fn emit(
             return Err(ItemError::Invalid("foreign or missing site"));
         }
         let site = TsNode::from_raw(sites[0]);
+        if row_offset != 0
+            && (!matches!(kind, IT_EXTENDS | IT_IMPLEMENTS)
+                || flags != IT_ZERO_COLUMNS
+                || row_offset as usize > site.end_position().row - site.start_position().row)
+        {
+            return Err(ItemError::Invalid("reference line outside declaration"));
+        }
         let span = sites.get(1).map(|s| TsNode::from_raw(*s));
-        if flags & IT_END_BODY != 0 && span.is_none() {
-            return Err(ItemError::Invalid("missing body span"));
+        if flags & (IT_END_BODY | IT_ANNOTATED) != 0 && span.is_none() {
+            return Err(ItemError::Invalid("missing declaration span"));
         }
         let metrics = match metrics_len {
             0 => None,
-            8 if matches!(kind, IT_FUNCTION | IT_METHOD | IT_CONSTRUCTOR)
-                && !metrics.is_null()
+            8 if matches!(
+                kind,
+                IT_FUNCTION | IT_METHOD | IT_CONSTRUCTOR | IT_PROCEDURE | IT_ABSTRACT_METHOD
+            ) && !metrics.is_null()
                 && metrics.is_aligned() =>
             {
                 let [counters @ .., status] = *metrics.cast::<[u32; 8]>();
@@ -390,8 +463,7 @@ unsafe extern "C" fn emit(
         sink.record(
             kind,
             flags,
-            site,
-            span,
+            (site, span, row_offset),
             [
                 text(name, name_len)?,
                 text(signature, signature_len)?,
@@ -554,3 +626,15 @@ item_extractor!(LuaExtractor, 18, "Lua", &["lua"]);
 
 #[cfg(feature = "lang-nix")]
 item_extractor!(NixExtractor, 19, "Nix", &["nix"]);
+
+item_extractor!(KotlinExtractor, 20, "Kotlin", &["kt", "kts"]);
+
+item_extractor!(ScalaExtractor, 21, "Scala", &["scala", "sc"]);
+
+item_extractor!(SwiftExtractor, 22, "Swift", &["swift"]);
+
+#[cfg(feature = "lang-vbnet")]
+item_extractor!(VbNetExtractor, 23, "VB.NET", &["vb"]);
+
+#[cfg(feature = "lang-pascal")]
+item_extractor!(PascalExtractor, 24, "Pascal", &["pas", "pp", "dpr", "lpr"]);

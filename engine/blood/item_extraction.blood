@@ -32,6 +32,24 @@ priv const IT_USES: u32 = 29
 priv const IT_IMPLEMENTS: u32 = 30
 priv const IT_ANNOTATION: u32 = 31
 priv const IT_OPEN: u32 = 32
+priv const IT_ABSTRACT_METHOD: u32 = 33
+priv const IT_CASE_CLASS: u32 = 34
+priv const IT_COMPANION_OBJECT: u32 = 35
+priv const IT_DATA_CLASS: u32 = 36
+priv const IT_GENERIC_PARAM: u32 = 37
+priv const IT_INNER_CLASS: u32 = 38
+priv const IT_KOTLIN_OBJECT: u32 = 39
+priv const IT_KOTLIN_PACKAGE: u32 = 40
+priv const IT_PASCAL_PROGRAM: u32 = 41
+priv const IT_PASCAL_RECORD: u32 = 42
+priv const IT_PASCAL_UNIT: u32 = 43
+priv const IT_PROCEDURE: u32 = 44
+priv const IT_SCALA_OBJECT: u32 = 45
+priv const IT_SCALA_PACKAGE: u32 = 46
+priv const IT_SEALED_CLASS: u32 = 47
+priv const IT_VAL_FIELD: u32 = 48
+priv const IT_VAR_FIELD: u32 = 49
+priv const IT_RECEIVES: u32 = 50
 
 priv const IT_PRIVATE: u32 = 1
 priv const IT_SCOPE: u32 = 2
@@ -50,6 +68,10 @@ priv const IT_END_BODY: u32 = 8192
 priv const IT_OUTER_NAME: u32 = 16384
 priv const IT_PARENT_COMMENT: u32 = 32768
 priv const IT_OUTER_SCOPE: u32 = 65536
+priv const IT_PUB_CRATE: u32 = 131072
+priv const IT_PUB_SUPER: u32 = 262144
+priv const IT_AUX: u32 = 524288
+priv const IT_ANNOTATED: u32 = 1048576
 
 @derive(Copy)
 priv struct ItemSink {
@@ -62,7 +84,7 @@ priv struct ItemSink {
 
 extern service ItemOutput {
     @indirect priv fn uppercase(callback: u64, codepoint: u32) -> u32;
-    @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, sites: [TSNode],
+    @indirect priv fn send(callback: u64, context: u64, kind: u32, flags: u32, row_offset: u32, sites: [TSNode],
                            name: [u8], signature: [u8], doc: [u8], suffix: [u8], metrics: [u32]) -> u32;
     @indirect priv fn call(callback: u64, context: u64, line: u32, column: u32,
                            start: u32, end: u32) -> u32;
@@ -99,6 +121,11 @@ pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], path: [u8], budg
                 17 => item_objc(s, source, node),
                 18 => item_lua(s, source, node),
                 19 => item_nix(s, source, node),
+                20 => item_kotlin(s, source, node),
+                21 => item_scala(s, source, node),
+                22 => item_swift(s, source, node),
+                23 => item_vbnet(s, source, node),
+                24 => item_pascal(s, source, node),
                 _ => false,
             }
             if ok { 1 } else { 0 }
@@ -108,6 +135,42 @@ pub fn td_extract_item(cursor: u64, dialect: u32, source: [u8], path: [u8], budg
 
 priv fn item_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     if node.id == 0 { "<anonymous>" } else { cpp_text(source, node) }
+}
+
+// Indexed Tree-sitter lookups restart from the first child. Collect wide
+// sibling lists in order before nested visitors reuse the cursor.
+priv fn item_children(s: ItemSink, node: TSNode) -> Vec<TSNode> needs { SyntaxWalkTree, ItemOutput } {
+    let children = Vec.with_capacity<TSNode>(cpp_count(node).to_u64())
+    if node.id == 0 { return children }
+    let root = node
+    ItemOutput.reset(s.cursor, move root)
+    if SyntaxWalkTree.first_child(s.cursor) {
+        loop {
+            children.push(SyntaxWalkTree.current_node(s.cursor))
+            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+        }
+    }
+    children
+}
+
+priv fn item_find_child(s: ItemSink, node: TSNode, kinds: [str]) -> TSNode
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 { return node }
+    let root = node
+    ItemOutput.reset(s.cursor, move root)
+    if SyntaxWalkTree.first_child(s.cursor) {
+        loop {
+            let child = SyntaxWalkTree.current_node(s.cursor)
+            let tag = complexity_child_kind(child)
+            for kind in kinds {
+                if tag == kind { return child }
+            }
+            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+        }
+    }
+    let absent = node
+    absent.id = 0
+    absent
 }
 
 priv fn item_child(node: TSNode, kind: str) -> TSNode needs { SyntaxWalkTree } {
@@ -138,17 +201,53 @@ needs { SyntaxWalkTree, ItemOutput } {
     }
 }
 
+priv fn item_annotation_prefix(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    let child = node
+    recovery_kind(node, "annotation") || SyntaxWalkTree.node_extra(move child)
+}
+
+priv fn item_after_annotations(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
+    let root = node
+    ItemOutput.reset(s.cursor, move root)
+    if !SyntaxWalkTree.first_child(s.cursor) { return node }
+    loop {
+        let child = SyntaxWalkTree.current_node(s.cursor)
+        if !item_annotation_prefix(child) {
+            if !recovery_kind(child, "modifiers") { return child }
+            if SyntaxWalkTree.first_child(s.cursor) {
+                loop {
+                    let modifier = SyntaxWalkTree.current_node(s.cursor)
+                    if !item_annotation_prefix(modifier) { return modifier }
+                    if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+                }
+                if !SyntaxWalkTree.parent(s.cursor) { return node }
+            }
+        }
+        if !SyntaxWalkTree.next_sibling(s.cursor) { return node }
+    }
+}
+
 priv fn item_qualified(s: ItemSink, node: TSNode, kind: u32, flags: u32,
                        name: str, signature: str, doc: str, suffix: str) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     if node.id == 0 || node.tree == 0 { return false }
-    ItemOutput.send(s.emit, s.context, kind, flags, [node], name, signature, doc, suffix, []) == 1
+    if flags & IT_ANNOTATED != 0 {
+        return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, item_after_annotations(s, node)],
+                               name, signature, doc, suffix, []) == 1
+    }
+    ItemOutput.send(s.emit, s.context, kind, flags, 0, [node], name, signature, doc, suffix, []) == 1
+}
+
+priv fn item_reference_line(s: ItemSink, node: TSNode, kind: u32, name: str, offset: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    if node.id == 0 { return false }
+    ItemOutput.send(s.emit, s.context, kind, IT_ZERO_COLUMNS, offset, [node], name, "", "", "", []) == 1
 }
 
 priv fn item_spanned(s: ItemSink, node: TSNode, span: TSNode, kind: u32, flags: u32,
                      name: str, signature: str, doc: str) -> bool needs { SyntaxWalkTree, ItemOutput } {
     if node.id == 0 || span.id == 0 { return false }
-    ItemOutput.send(s.emit, s.context, kind, flags, [node, span], name, signature, doc, "", []) == 1
+    ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, span], name, signature, doc, "", []) == 1
 }
 
 priv fn item_emit(s: ItemSink, node: TSNode, kind: u32, flags: u32,
@@ -168,10 +267,14 @@ needs { SyntaxWalkTree, ItemOutput } {
     if status != 1 && status != 2 { return false }
     metrics[7] = status
     if flags & IT_END_BODY != 0 {
-        return ItemOutput.send(s.emit, s.context, kind, flags, [node, measured],
+        return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, measured],
                                name, signature, doc, suffix, metrics) == 1
     }
-    ItemOutput.send(s.emit, s.context, kind, flags, [node], name, signature, doc, suffix, metrics) == 1
+    if flags & IT_ANNOTATED != 0 {
+        return ItemOutput.send(s.emit, s.context, kind, flags, 0, [node, item_after_annotations(s, node)],
+                               name, signature, doc, suffix, metrics) == 1
+    }
+    ItemOutput.send(s.emit, s.context, kind, flags, 0, [node], name, signature, doc, suffix, metrics) == 1
 }
 
 priv fn item_measured(s: ItemSink, source: [u8], node: TSNode, kind: u32, flags: u32, name: str,

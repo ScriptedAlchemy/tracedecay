@@ -1,15 +1,16 @@
 use std::time::Duration;
 
 use tracedecay_code_extraction::incremental::{
-    ParseCompleteness, ParseDocumentIdentity, ParseError, ParseLimits, ParsePartialReason,
-    ParsePoint, ParseReuse, RetainedParseDocument,
+    ParseChangedRange, ParseCompleteness, ParseDocumentIdentity, ParseError, ParseLimits,
+    ParsePartialReason, ParsePoint, ParseReuse, RetainedParseDocument,
 };
 use tracedecay_code_extraction::parsed_extraction::{
-    ParsedExtractionDisposition, ParsedExtractionResetReason,
+    ParsedExtractionDisposition, ParsedExtractionResetReason, ParsedExtractionScope,
 };
 use tracedecay_code_extraction::{
-    ExtractionArtifactV1, ImportModuleKindV1, ImportNamespaceV1, LanguageExtractor, RustExtractor,
-    TypeScriptExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1,
+    ExtractionArtifactV1, ImportModuleKindV1, ImportNamespaceV1, KotlinExtractor,
+    LanguageExtractor, RustExtractor, SwiftExtractor, TypeScriptExtractor, TypeScriptReceiverV1,
+    TypeScriptTypeRowV1, ts_provider,
 };
 use tracedecay_domain::{
     CommitId, ContentDigest, ExtractionResult, ManifestDigest, NodeKind, ProjectId, RefId,
@@ -1290,4 +1291,64 @@ fn inserted_terminator_outside_any_callable_stays_unaccounted() {
         .expect("top-level terminator has no callable owner");
     assert_eq!(site.start, ParsePoint { row: 0, column: 15 });
     assert_eq!((site.start_byte, site.end_byte), (15, 15));
+}
+
+#[test]
+fn changed_regions_limit_kotlin_and_swift_to_the_edited_declaration() {
+    let cases: [(&dyn LanguageExtractor, &str, &str); 2] = [
+        (
+            &KotlinExtractor,
+            "sample.kt",
+            "fun untouched() = 1\n\nfun changed() = 2\n",
+        ),
+        (
+            &SwiftExtractor,
+            "sample.swift",
+            "func untouched() {}\n\nfunc changed() {}\n",
+        ),
+    ];
+    for (extractor, path, source) in cases {
+        let tree = ts_provider::parse_extractor_source(
+            &extractor.retained_grammar_key(path),
+            extractor.language_name(),
+            source,
+        )
+        .expect("parse source");
+        let root = tree.root_node();
+        let changed = root
+            .children(&mut root.walk())
+            .find(|node| {
+                node.kind() == "function_declaration"
+                    && source[node.byte_range()].contains("changed")
+            })
+            .expect("changed top-level declaration");
+        let range = ParseChangedRange {
+            start_byte: changed.start_byte() + 1,
+            end_byte: changed.end_byte() - 1,
+            start_position: changed.start_position().into(),
+            end_position: changed.end_position().into(),
+        };
+        let extracted = extractor.extract_parsed_artifact_prepared(
+            path,
+            source,
+            source,
+            &tree,
+            ParsedExtractionScope::ChangedRegions(&[range]),
+        );
+        assert_eq!(
+            extracted.disposition,
+            ParsedExtractionDisposition::ChangedRegions
+        );
+        assert_eq!(extracted.metrics.visited_top_level_nodes, 1);
+        assert_eq!(extracted.metrics.visited_bytes, changed.byte_range().len());
+        let functions = extracted
+            .artifact
+            .result
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeKind::Function)
+            .map(|node| node.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(functions, ["changed"], "{path}");
+    }
 }

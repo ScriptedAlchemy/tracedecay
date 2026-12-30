@@ -38,6 +38,25 @@ priv fn item_prev_named(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     SyntaxWalkTree.node_prev_named(move current)
 }
 
+priv fn item_clean_doc(comment: str) -> str {
+    let text = item_trim(comment)
+    let start: u64 = 0
+    let end = text.len()
+    if text.starts_with("/**") && text.ends_with("*/") {
+        if end < 5 { return "" }
+        start = 3
+        end -= 2
+    }
+    let doc = ""
+    for raw in text[start..end].lines() {
+        let line = item_trim(raw)
+        let offset: u64 = if line.starts_with("* ") { 2 } else if line.starts_with("*") { 1 } else { 0 }
+        doc.push(line[offset..line.len()])
+        doc.push("\n")
+    }
+    item_trim(doc)
+}
+
 priv fn item_doc_lines(source: [u8], node: TSNode, kind: str, alternate_kind: str,
                        prefix: str, required: bool) -> Option<str> needs { SyntaxWalkTree } {
     let lines = Vec.new<str>()
@@ -63,4 +82,16 @@ test "import words and declaration whitespace follow Unicode boundaries" {
     assert item_trim("\t\u{2003}a b\r\n") == "a b"
     assert (item_word(" \topen\u{2003}Δ.Tools  ", 1) ?? "") == "Δ.Tools"
     assert item_word("using  ", 1) is .None
+}
+
+test "Scaladoc strips one marker and one space and preserves interior indentation" {
+    assert item_clean_doc("/**\r\n * first\r\n *   indented  \r\n *\r\n *last\r\n */") ==
+        "first\n  indented\n\nlast"
+    assert item_clean_doc("/**   */") == ""
+    assert item_clean_doc("/** unfinished") == "/** unfinished"
+}
+
+test "Kotlin KDoc strips one space after the star and keeps paragraph spacing" {
+    assert item_clean_doc("/**\r\n * α\r\n *\r\n *   beta\n *gamma\n */") == "α\n\n  beta\ngamma"
+    assert item_clean_doc("/** */") == ""
 }

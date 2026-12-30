@@ -297,3 +297,17 @@ End Class
         .collect();
     assert_eq!(annot_refs.len(), 3, "expected 3 Annotates refs");
 }
+
+#[test]
+fn skipped_vb_field_does_not_hide_the_next_declaration() {
+    let source =
+        "Class Holder\n    Private erializable As Integer\n    Public kept As Integer\nEnd Class\n";
+    let result = VbNetExtractor.extract_artifact("holder.vb", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    assert!(
+        result
+            .nodes
+            .iter()
+            .any(|n| n.kind == NodeKind::Field && n.name == "kept")
+    );
+}

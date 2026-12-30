@@ -15,13 +15,11 @@ mod c_extractor;
 mod cpp_extractor;
 mod csharp_extractor;
 mod go_extractor;
+mod item_extraction;
 mod java_extractor;
-mod kotlin_extractor;
 mod python_extractor;
 mod rust_extractor;
-mod scala_extractor;
 mod svelte_extractor;
-mod swift_extractor;
 mod typescript_extractor;
 
 pub(crate) mod annotations;
@@ -44,14 +42,10 @@ pub mod ts_provider;
 mod bash_extractor;
 
 // Medium
-#[cfg(feature = "lang-pascal")]
-mod pascal_extractor;
 #[cfg(feature = "lang-protobuf")]
 mod proto_extractor;
 #[cfg(feature = "lang-ruby")]
 mod ruby_extractor;
-#[cfg(feature = "lang-vbnet")]
-mod vbnet_extractor;
 
 // Full
 #[cfg(feature = "lang-batch")]
@@ -62,28 +56,6 @@ mod cobol_extractor;
 mod dockerfile_extractor;
 #[cfg(feature = "lang-gwbasic")]
 mod gwbasic_extractor;
-#[cfg(any(
-    feature = "lang-clojure",
-    feature = "lang-dart",
-    feature = "lang-elixir",
-    feature = "lang-erlang",
-    feature = "lang-fortran",
-    feature = "lang-fsharp",
-    feature = "lang-glsl",
-    feature = "lang-haskell",
-    feature = "lang-hlsl",
-    feature = "lang-julia",
-    feature = "lang-lua",
-    feature = "lang-nix",
-    feature = "lang-objc",
-    feature = "lang-ocaml",
-    feature = "lang-php",
-    feature = "lang-powershell",
-    feature = "lang-r",
-    feature = "lang-wgsl",
-    feature = "lang-zig"
-))]
-mod item_extraction;
 #[cfg(feature = "lang-json")]
 mod json_extractor;
 #[cfg(feature = "lang-lean")]
@@ -121,13 +93,11 @@ pub use extraction_artifact::{
     SqlSchemaObjectKindV1, TypeScriptReceiverV1, TypeScriptTypeRowV1, import_module_kind,
 };
 pub use go_extractor::GoExtractor;
+pub use item_extraction::{KotlinExtractor, ScalaExtractor, SwiftExtractor};
 pub use java_extractor::JavaExtractor;
-pub use kotlin_extractor::KotlinExtractor;
 pub use python_extractor::PythonExtractor;
 pub use rust_extractor::RustExtractor;
-pub use scala_extractor::ScalaExtractor;
 pub use svelte_extractor::SvelteExtractor;
-pub use swift_extractor::SwiftExtractor;
 pub use typescript_extractor::{
     TypeScriptExtractor, TypeScriptModuleReferenceKind, is_test_framework_call_signature,
 };
@@ -139,18 +109,18 @@ pub use bash_extractor::BashExtractor;
 pub use item_extraction::DartExtractor;
 #[cfg(feature = "lang-nix")]
 pub use item_extraction::NixExtractor;
+#[cfg(feature = "lang-pascal")]
+pub use item_extraction::PascalExtractor;
 #[cfg(feature = "lang-php")]
 pub use item_extraction::PhpExtractor;
 #[cfg(feature = "lang-powershell")]
 pub use item_extraction::PowerShellExtractor;
-#[cfg(feature = "lang-pascal")]
-pub use pascal_extractor::PascalExtractor;
+#[cfg(feature = "lang-vbnet")]
+pub use item_extraction::VbNetExtractor;
 #[cfg(feature = "lang-protobuf")]
 pub use proto_extractor::ProtoExtractor;
 #[cfg(feature = "lang-ruby")]
 pub use ruby_extractor::RubyExtractor;
-#[cfg(feature = "lang-vbnet")]
-pub use vbnet_extractor::VbNetExtractor;
 
 // Full
 #[cfg(feature = "lang-batch")]

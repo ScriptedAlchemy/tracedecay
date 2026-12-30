@@ -1,0 +1,312 @@
+namespace engine
+
+priv fn vbnet_ident(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree, ItemOutput } {
+    let name = cpp_field(node, "name")
+    if name.id == 0 { item_find_child(s, node, ["identifier"]) } else { name }
+}
+
+priv fn vbnet_visibility(s: ItemSink, node: TSNode, source: [u8]) -> u32
+needs { SyntaxWalkTree, ItemOutput } {
+    let modifiers = cpp_field(node, "modifiers")
+    if modifiers.id == 0 { return IT_PRIVATE }
+    ItemOutput.reset(s.cursor, move modifiers)
+    if !SyntaxWalkTree.first_child(s.cursor) { return IT_PRIVATE }
+    loop {
+        let modifier = SyntaxWalkTree.current_node(s.cursor)
+        if recovery_kind(modifier, "modifier") {
+            match cpp_text(source, modifier) {
+                "Public" => return 0,
+                "Private" => return IT_PRIVATE,
+                "Friend" => return IT_PUB_CRATE,
+                "Protected" => return IT_PUB_SUPER,
+                _ => (),
+            }
+        }
+        if !SyntaxWalkTree.next_sibling(s.cursor) { return IT_PRIVATE }
+    }
+}
+
+priv fn vbnet_strip_xml(text: str) -> str {
+    let result = ""
+    let start: u64 = 0
+    let in_tag = false
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        if byte != '<' && byte != '>' { continue }
+        if !in_tag { result.push(text[start..i]) }
+        in_tag = byte == '<'
+        start = i + 1
+    }
+    if !in_tag { result.push(text[start..text.len()]) }
+    item_trim(result)
+}
+
+priv fn vbnet_doc(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let lines = Vec.new<str>()
+    let prev = cpp_prev(node)
+    while prev.id != 0 {
+        if recovery_kind(prev, "comment") {
+            let text = item_trim(cpp_text(source, prev))
+            if !text.starts_with("'''") { break }
+            let line = vbnet_strip_xml(text[3..text.len()])
+            if !line.is_empty() { lines.push(move line) }
+        } else if !recovery_kind(prev, "blank_line") { break }
+        prev = cpp_prev(prev)
+    }
+    let doc = ""
+    for i in 0..lines.len() {
+        if i != 0 { doc.push("\n") }
+        doc.push(lines[lines.len() - i - 1])
+    }
+    doc
+}
+
+priv fn vbnet_annotations(s: ItemSink, source: [u8], block: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let children = item_children(s, block)
+    for i in 0..children.len() {
+        let attr = children[i]
+        if !recovery_kind(attr, "attribute") { continue }
+        let text = item_trim(cpp_text(source, attr))
+        let ident = item_find_child(s, attr, ["identifier", "qualified_name"])
+        let name = if ident.id != 0 { cpp_text(source, ident) }
+                   else { item_trim(text[0..std.bytes.find_byte(text, 0, text.len(), '(')]) }
+        if !item_emit(s, attr, IT_ANNOTATION, IT_SIGNATURE, name, "<$text>", "") { return false }
+    }
+    true
+}
+
+priv fn vbnet_class_refs(s: ItemSink, source: [u8], node: TSNode, decl: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let prev = cpp_prev(decl)
+    while prev.id != 0 {
+        match complexity_child_kind(prev) {
+            "attribute_block" => {
+                if !vbnet_annotations(s, source, prev) { return false }
+            },
+            "blank_line" | "comment" => (),
+            _ => break,
+        }
+        prev = cpp_prev(prev)
+    }
+
+    // Tree-sitter can split Inherits and Implements across fields and ERROR nodes.
+    let offset: u32 = 0
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    while start < end {
+        let stop = std.bytes.find_byte(source, start, end, '\n')
+        let from = token_trim_start(source, start, stop)
+        if token_starts(source, from, stop, "Inherits ") {
+            let base = item_trim_bytes(source[from + 9..stop])
+            if !base.is_empty() && !item_reference_line(s, node, IT_EXTENDS, base, offset) {
+                return false
+            }
+        } else if token_starts(source, from, stop, "Implements ") {
+            for raw in item_trim_bytes(source[from + 11..stop]).split(",") {
+                let name = item_trim(raw)
+                if !name.is_empty() && !item_reference_line(s, node, IT_IMPLEMENTS, name, offset) {
+                    return false
+                }
+            }
+        }
+        start = stop + 1
+        offset += 1
+    }
+    true
+}
+
+priv fn vbnet_callable(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = if kind == IT_CONSTRUCTOR { "New" } else { item_name(source, vbnet_ident(s, node)) }
+    let flags = vbnet_visibility(s, node, source)
+    if cpp_start(node) < cpp_end(node) { flags |= IT_SIGNATURE }
+    if !item_measured(s, source, node, kind, flags, name, item_first_line(source, node), "", node, 29) {
+        return false
+    }
+    if kind == IT_METHOD {
+        let attributes = cpp_field(node, "attributes")
+        if attributes.id != 0 && !vbnet_annotations(s, source, attributes) { return false }
+    }
+    item_walk(s, node, ["method_declaration", "constructor_declaration", "class_block"], { site, tag =>
+        if tag == "invocation" {
+            let target = cpp_field(site, "target")
+            if target.id == 0 {
+                target = cpp_child(site, 0)
+                if target.id == 0 || recovery_kind(target, "argument_list") { target = site }
+            }
+            item_call(s, site, cpp_text(source, target))
+        } else { true }
+    })
+}
+
+priv fn vbnet_property(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = item_name(source, vbnet_ident(s, node))
+    let signature = "Property $name"
+    let clause = item_find_child(s, node, ["as_clause"])
+    if clause.id != 0 {
+        let ty = cpp_field(clause, "type")
+        if ty.id == 0 { ty = item_find_child(s, clause, ["type"]) }
+        if ty.id != 0 {
+            signature.push(" As ")
+            signature.push(cpp_text(source, ty))
+        }
+    }
+    item_emit(s, node, IT_PROPERTY, IT_SIGNATURE | vbnet_visibility(s, node, source), name, signature, "")
+}
+
+priv fn vbnet_fields(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let text = item_trim(cpp_text(source, node))
+    if text.starts_with("Inherits") || text.starts_with("erializable") ||
+       text.starts_with("Implements") { return true }
+    let flags = IT_SIGNATURE | vbnet_visibility(s, node, source)
+    let children = item_children(s, node)
+    for i in 0..children.len() {
+        let child = children[i]
+        if !recovery_kind(child, "variable_declarator") { continue }
+        let ident = vbnet_ident(s, child)
+        let name = cpp_text(source, if ident.id == 0 { child } else { ident })
+        if name == "Inherits" || name.starts_with("erializable") { continue }
+        if !item_emit(s, node, IT_FIELD, flags, name, text, "") { return false }
+    }
+    true
+}
+
+priv fn vbnet_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let text = item_trim(cpp_text(source, node))
+    let flags = IT_SIGNATURE | IT_PRIVATE
+    let word: u64 = if text.starts_with("Public Const ") {
+        flags = IT_SIGNATURE
+        2
+    } else if text.starts_with("Private Const ") { 2 }
+      else if text.starts_with("Const ") { 1 }
+      else { return true }
+    let name = item_word(text, word) ?? "<anonymous>"
+    item_emit(s, node, IT_CONST, flags, name, text, vbnet_doc(source, node))
+}
+
+priv fn vbnet_import(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let text = item_trim(cpp_text(source, node))
+    let ns = cpp_field(node, "namespace")
+    let path = if ns.id != 0 { cpp_text(source, ns) }
+               else if text.starts_with("Imports ") { item_trim(text[8..text.len()]) }
+               else { text.clone() }
+    item_emit(s, node, IT_USE, IT_SIGNATURE | IT_PRIVATE, path, text, "") &&
+        item_emit(s, node, IT_USES, 0, path, "", "")
+}
+
+priv fn vbnet_block(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let decl = cpp_parent(node)
+    let ident = vbnet_ident(s, node)
+    let name = item_name(source, ident)
+    let signature = if kind == IT_ENUM { "Enum $name" } else { item_first_line(source, node) }
+    if signature.is_empty() {
+        let keyword = if kind == IT_STRUCT { "Structure" }
+                      else if kind == IT_INTERFACE { "Interface" }
+                      else if kind == IT_MODULE { "Module" }
+                      else { "Class" }
+        signature = "$keyword ${cpp_text(source, ident)}"
+    }
+    if !item_emit(s, node, kind, IT_SIGNATURE, name, signature, vbnet_doc(source, decl)) {
+        return false
+    }
+    if (kind == IT_CLASS || kind == IT_INNER_CLASS) && !vbnet_class_refs(s, source, node, decl) {
+        return false
+    }
+    item_open(s, node)
+}
+
+@derive(Copy)
+priv enum VbnetContext { Search, TypeDeclaration(bool), Members, Variants }
+
+priv struct VbnetFrame {
+    node: TSNode
+    children: Vec<TSNode>
+    next: u64
+    context: VbnetContext
+}
+
+priv fn item_vbnet(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let frames = Vec.new<VbnetFrame>()
+    let current = node
+    let context: VbnetContext = .Search
+    loop {
+        let tag = complexity_child_kind(current)
+        let children: Option<VbnetContext> = .None
+        let ok = match context {
+            .Search => match tag {
+                "imports_statement" => vbnet_import(s, source, current),
+                "ERROR" => vbnet_constant(s, source, current),
+                "type_declaration" => {
+                    children = .Some(.TypeDeclaration(false))
+                    true
+                },
+                _ => {
+                    children = .Some(.Search)
+                    true
+                },
+            },
+            .TypeDeclaration(nested) => {
+                let kind = match tag {
+                    "class_block" => if nested { IT_INNER_CLASS } else { IT_CLASS },
+                    "structure_block" => IT_STRUCT,
+                    "interface_block" => IT_INTERFACE,
+                    "module_block" => IT_MODULE,
+                    "enum_block" => IT_ENUM,
+                    _ => 0,
+                }
+                if kind == 0 { true } else {
+                    children = if kind == IT_ENUM { .Some(.Variants) } else { .Some(.Members) }
+                    vbnet_block(s, source, current, kind)
+                }
+            },
+            .Members => match tag {
+                "method_declaration" => vbnet_callable(s, source, current, IT_METHOD),
+                "constructor_declaration" => vbnet_callable(s, source, current, IT_CONSTRUCTOR),
+                "property_declaration" => vbnet_property(s, source, current),
+                "field_declaration" => vbnet_fields(s, source, current),
+                "type_declaration" => {
+                    children = .Some(.TypeDeclaration(true))
+                    true
+                },
+                _ => true,
+            },
+            .Variants => tag != "enum_member" ||
+                item_emit(s, current, IT_VARIANT, IT_SIGNATURE, item_name(source, vbnet_ident(s, current)),
+                          item_trim(cpp_text(source, current)), ""),
+        }
+        if !ok { return false }
+        if children is .Some(mode) {
+            frames.push(VbnetFrame {
+                node: current, children: item_children(s, current), next: 0, context: mode,
+            })
+        }
+        loop {
+            if frames.is_empty() { return true }
+            let last = frames.len() - 1
+            let next = frames[last].next
+            context = frames[last].context
+            if next < frames[last].children.len() {
+                current = frames[last].children[next]
+                frames[last].next += 1
+                break
+            }
+            if (context is .Members || context is .Variants) && !item_close(s, frames[last].node) {
+                return false
+            }
+            frames.truncate(last)
+        }
+    }
+}
+
+test "VB XML documentation strips tags and keeps interior whitespace" {
+    assert vbnet_strip_xml("  <summary>λ  <b>文</b>  x</summary>  ") == "λ  文  x"
+    assert vbnet_strip_xml("  <summary>") == ""
+    assert vbnet_strip_xml("a > b <incomplete") == "a  b"
+}
