@@ -15,10 +15,11 @@ use crate::common::{
 };
 use crate::complexity::{ComplexityError, ComplexityMetrics, TRAVERSAL_BUDGET, decode_metrics};
 use crate::extraction_artifact::{
-    CallableArityV1, ExtractedCallableArityV1, ExtractedImportEvidenceV1,
-    ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1, ExtractionArtifactV1, ImportBindingV1,
-    ImportNamespaceV1, SchemaEvidenceIssueV1, SchemaEvidenceLanguageV1, SchemaEvidenceStatusV1,
-    SqlSchemaActionV1, SqlSchemaObjectKindV1,
+    CallableArityV1, ExtractedCallableArityV1, ExtractedGoMethodSetRowV1,
+    ExtractedImportEvidenceV1, ExtractedSchemaEvidenceV1, ExtractedSchemaFactV1,
+    ExtractionArtifactV1, GoMethodSetRowV1, GoMethodSignatureV1, GoTypeTokenV1, GoTypeV1,
+    ImportBindingV1, ImportNamespaceV1, SchemaEvidenceIssueV1, SchemaEvidenceLanguageV1,
+    SchemaEvidenceStatusV1, SqlSchemaActionV1, SqlSchemaObjectKindV1,
 };
 use crate::parsed_extraction::{
     ParsedExtractionArtifactV1, ParsedExtractionResetReason, ParsedExtractionScope,
@@ -114,6 +115,20 @@ const IT_SCHEMA_ISSUE: u32 = 84;
 const SC_PARSE: u32 = 1;
 const SC_DYNAMIC: u32 = 2;
 const SC_UNSUPPORTED: u32 = 3;
+const IT_GO_PACKAGE: u32 = 85;
+const IT_GO_MANIFEST: u32 = 86;
+const IT_STRUCT_METHOD: u32 = 87;
+const IT_STRUCT_TAG: u32 = 88;
+const IT_INTERFACE_TYPE: u32 = 89;
+const IT_GO_FIELD: u32 = 90;
+const IT_GO_NAMED: u32 = 91;
+const IT_GO_EMPTY: u32 = 92;
+const IT_GO_GENERIC: u32 = 93;
+const IT_GO_RECEIVER: u32 = 94;
+const IT_GO_METHOD: u32 = 95;
+const IT_GO_PROMOTES: u32 = 96;
+const IT_GO_EMBEDS: u32 = 97;
+const IT_GO_TYPE_LIMIT: u32 = 98;
 const IT_PARENT_ID: u32 = 8388608;
 const IT_END_LINE: u32 = 16777216;
 const IT_VALUE: u32 = 2097152;
@@ -184,6 +199,8 @@ unsafe extern "C" {
 enum ItemError {
     #[error("Blood item extraction failed (status {status}, trap {trap})")]
     Walk { status: u32, trap: i32 },
+    #[error("Go type expansion exceeds the traversal budget")]
+    GoTypeLimit,
     #[error("Invalid Blood item event: {0}")]
     Invalid(&'static str),
     #[error("Blood item callback panicked")]
@@ -197,6 +214,10 @@ fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
         IT_PROTO_MESSAGE => NodeKind::ProtoMessage,
         IT_PROTO_SERVICE => NodeKind::ProtoService,
         IT_PROTO_RPC => NodeKind::ProtoRpc,
+        IT_GO_PACKAGE => NodeKind::GoPackage,
+        IT_STRUCT_METHOD => NodeKind::StructMethod,
+        IT_STRUCT_TAG => NodeKind::StructTag,
+        IT_INTERFACE_TYPE => NodeKind::InterfaceType,
         IT_FUNCTION => NodeKind::Function,
         IT_STRUCT => NodeKind::Struct,
         IT_FIELD => NodeKind::Field,
@@ -256,6 +277,7 @@ fn declaration_kind(kind: u32) -> Result<NodeKind, ItemError> {
 struct Evidence {
     imports: Vec<ExtractedImportEvidenceV1>,
     arities: Vec<ExtractedCallableArityV1>,
+    go_method_sets: Vec<ExtractedGoMethodSetRowV1>,
     schema: Option<ExtractedSchemaEvidenceV1>,
 }
 
@@ -360,7 +382,77 @@ impl Evidence {
     }
 }
 
+fn go_method_row(
+    kind: u32,
+    flags: u32,
+    parameters: u32,
+    name: &str,
+    receiver: &str,
+    text: &str,
+    rows: &[u32],
+) -> Result<GoMethodSetRowV1, ItemError> {
+    let malformed = ItemError::Invalid("Go type token");
+    if !rows.len().is_multiple_of(3) || flags > 1 {
+        return Err(malformed);
+    }
+    let mut types = Vec::new();
+    let mut tokens = GoTypeV1::new();
+    let mut start = 0;
+    for &[tag, middle, end] in rows.as_chunks::<3>().0 {
+        let end = end as usize;
+        let middle = middle as usize;
+        let token = text
+            .get(start..end)
+            .ok_or(ItemError::Invalid("Go token span"))?;
+        match (tag, middle) {
+            (0, 0) if token.is_empty() => types.push(std::mem::take(&mut tokens)),
+            (1, 0) => tokens.push(GoTypeTokenV1::Text(token.to_owned())),
+            (2, 0) => tokens.push(GoTypeTokenV1::Local(token.to_owned())),
+            (3, split) if (start..=end).contains(&split) && text.is_char_boundary(split) => {
+                tokens.push(GoTypeTokenV1::Qualified {
+                    package: text[start..split].to_owned(),
+                    name: text[split..end].to_owned(),
+                });
+            }
+            _ => return Err(malformed),
+        }
+        start = end;
+    }
+    if start != text.len() || !tokens.is_empty() || parameters as usize > types.len() {
+        return Err(malformed);
+    }
+    if matches!(kind, IT_GO_EMBEDS | IT_GO_PROMOTES) {
+        if flags != 0 || parameters != 1 {
+            return Err(malformed);
+        }
+        let [embedded]: [GoTypeV1; 1] = types
+            .try_into()
+            .map_err(|_| ItemError::Invalid("Go embedded type"))?;
+        return Ok(if kind == IT_GO_EMBEDS {
+            GoMethodSetRowV1::Embeds { embedded }
+        } else {
+            GoMethodSetRowV1::Promotes { embedded }
+        });
+    }
+    let results = types.split_off(parameters as usize);
+    let method = GoMethodSignatureV1 {
+        name: name.to_owned(),
+        params: types,
+        results,
+    };
+    match kind {
+        IT_GO_RECEIVER => Ok(GoMethodSetRowV1::Receiver {
+            type_name: receiver.to_owned(),
+            method,
+            generic: flags != 0,
+        }),
+        IT_GO_METHOD if flags == 0 => Ok(GoMethodSetRowV1::InterfaceMethod { method }),
+        _ => Err(ItemError::Invalid("Go method kind")),
+    }
+}
+
 struct Sink<'a, 's> {
+    source: &'s str,
     evidence: &'a mut Evidence,
     state: &'a mut ExtractionState<'s>,
     tree: *const TSTree,
@@ -389,6 +481,42 @@ impl Sink<'_, '_> {
         }
         let state = &mut *self.state;
         let latest = self.latest.and_then(|index| state.nodes.get(index));
+        if kind == IT_GO_MANIFEST {
+            let mut node = state.declaration(NodeKind::Module, name, site);
+            node.id = generate_node_id(&state.file_path, &node.kind, name, flags);
+            node.start_line = flags;
+            node.attrs_start_line = flags;
+            node.end_line = flags;
+            node.start_column = 0;
+            node.end_column = detail;
+            node.signature = Some(signature.to_owned());
+            state.push_declaration(node);
+            return Ok(());
+        }
+        if matches!(
+            kind,
+            IT_GO_FIELD | IT_GO_EMPTY | IT_GO_NAMED | IT_GO_GENERIC
+        ) {
+            let row = match kind {
+                IT_GO_FIELD => GoMethodSetRowV1::Field {
+                    name: name.to_owned(),
+                },
+                IT_GO_EMPTY => GoMethodSetRowV1::EmptyInterface,
+                IT_GO_NAMED => GoMethodSetRowV1::NamedType,
+                IT_GO_GENERIC => GoMethodSetRowV1::GenericInterface,
+                _ => return Err(ItemError::Invalid("Go type row")),
+            };
+            self.evidence
+                .go_method_sets
+                .push(ExtractedGoMethodSetRowV1 {
+                    node_id: state
+                        .parent_node_id()
+                        .ok_or(ItemError::Invalid("missing Go declaration"))?
+                        .to_owned(),
+                    row,
+                });
+            return Ok(());
+        }
         if matches!(
             kind,
             IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT | IT_IMPORT_NAMESPACE
@@ -397,6 +525,9 @@ impl Sink<'_, '_> {
                 (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, 0) => ("java", ImportNamespaceV1::Type),
                 (27, IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
                     ("java", ImportNamespaceV1::Value)
+                }
+                (45, IT_IMPORT_NAMESPACE | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT, IT_VALUE) => {
+                    ("go", ImportNamespaceV1::Value)
                 }
                 (28, IT_IMPORT_SIDE_EFFECT, 0) => ("ruby", ImportNamespaceV1::SideEffect),
                 (34, IT_IMPORT_NAMESPACE | IT_IMPORT_NAMED | IT_IMPORT_GLOB, IT_VALUE) => {
@@ -600,7 +731,14 @@ impl Sink<'_, '_> {
                 _ => EdgeKind::Calls,
             };
             let name = if kind == IT_CALL && flags & IT_RAW == 0 {
-                bounded_call_name(name)
+                let spelling = match span {
+                    Some(callee) => self
+                        .source
+                        .get(callee.byte_range())
+                        .ok_or(ItemError::Invalid("callee span"))?,
+                    None => name,
+                };
+                bounded_call_name(spelling)
             } else {
                 Cow::Borrowed(name)
             };
@@ -624,6 +762,22 @@ impl Sink<'_, '_> {
                     .checked_add(row_offset)
                     .ok_or(ItemError::Invalid("reference line overflow"))?
             };
+            if kind == IT_RECEIVES
+                && let Some(declaration) = span
+            {
+                state.edges.push(Edge {
+                    source: owner.clone(),
+                    target: local_node_id(
+                        &state.file_path,
+                        state.source,
+                        &NodeKind::Struct,
+                        &name,
+                        declaration,
+                    ),
+                    kind: EdgeKind::Receives,
+                    line: Some(line),
+                });
+            }
             state.push_reference_at(owner, name, edge, line, column, argument_count);
             return Ok(());
         }
@@ -839,6 +993,85 @@ unsafe extern "C" fn emit(
             return Err(ItemError::Invalid("foreign or missing site"));
         }
         let site = TsNode::from_raw(sites[0]);
+        if (IT_GO_PACKAGE..=IT_GO_TYPE_LIMIT).contains(&kind) && sink.dialect != 45 {
+            return Err(ItemError::Invalid("foreign Go event"));
+        }
+        if kind == IT_GO_TYPE_LIMIT {
+            return Err(ItemError::GoTypeLimit);
+        }
+        if matches!(
+            kind,
+            IT_GO_FIELD
+                | IT_GO_NAMED
+                | IT_GO_EMPTY
+                | IT_GO_GENERIC
+                | IT_GO_METHOD
+                | IT_GO_PROMOTES
+                | IT_GO_EMBEDS
+        ) && sink.state.node_stack.len() != 2
+        {
+            return Err(ItemError::Invalid("missing Go type owner"));
+        }
+        if matches!(
+            kind,
+            IT_GO_PROMOTES | IT_GO_EMBEDS | IT_GO_RECEIVER | IT_GO_METHOD
+        ) {
+            if flags > 1 || site_count != 1 {
+                return Err(ItemError::Invalid("Go signature event"));
+            }
+            let rows = if metrics_len == 0 {
+                &[]
+            } else if metrics.is_null()
+                || !metrics.is_aligned()
+                || metrics_len > isize::MAX as usize / 4
+            {
+                return Err(ItemError::Invalid("Go type slice"));
+            } else {
+                std::slice::from_raw_parts(metrics, metrics_len)
+            };
+            let owner = if kind == IT_GO_RECEIVER {
+                sink.latest
+                    .and_then(|index| sink.state.nodes.get(index))
+                    .filter(|node| node.kind == NodeKind::StructMethod)
+                    .map(|node| node.id.as_str())
+            } else {
+                sink.state.parent_node_id()
+            }
+            .ok_or(ItemError::Invalid("Go method owner"))?;
+            let row = go_method_row(
+                kind,
+                flags,
+                detail,
+                text(name, name_len)?,
+                text(signature, signature_len)?,
+                text(doc, doc_len)?,
+                rows,
+            )?;
+            sink.evidence
+                .go_method_sets
+                .push(ExtractedGoMethodSetRowV1 {
+                    node_id: owner.to_owned(),
+                    row,
+                });
+            return Ok(());
+        }
+        if kind == IT_GO_MANIFEST {
+            if site_count != 1 || metrics_len != 0 {
+                return Err(ItemError::Invalid("Go manifest event"));
+            }
+            return sink.record(
+                kind,
+                flags,
+                (site, None, detail),
+                [
+                    text(name, name_len)?,
+                    text(signature, signature_len)?,
+                    "",
+                    "",
+                ],
+                None,
+            );
+        }
         if flags & IT_END_LINE != 0 && kind != IT_MODULE {
             return Err(ItemError::Invalid("end line without module"));
         }
@@ -862,7 +1095,12 @@ unsafe extern "C" fn emit(
             0 => None,
             8 if matches!(
                 kind,
-                IT_FUNCTION | IT_METHOD | IT_CONSTRUCTOR | IT_PROCEDURE | IT_ABSTRACT_METHOD
+                IT_FUNCTION
+                    | IT_STRUCT_METHOD
+                    | IT_METHOD
+                    | IT_CONSTRUCTOR
+                    | IT_PROCEDURE
+                    | IT_ABSTRACT_METHOD
             ) && !metrics.is_null()
                 && metrics.is_aligned() =>
             {
@@ -911,6 +1149,7 @@ fn extract_items(
     state.open_file(source, tree);
     let mut evidence = Evidence::for_document(dialect, file_path);
     let mut sink = Sink {
+        source,
         evidence: &mut evidence,
         state: &mut state,
         tree: tree.root_node().into_raw().tree,
@@ -972,6 +1211,7 @@ fn extract_items(
     let mut artifact =
         ExtractionArtifactV1::with_imports(state.into_result(start), evidence.imports);
     artifact.callable_arities = evidence.arities;
+    artifact.go_method_sets = evidence.go_method_sets;
     artifact.schema_evidence = evidence.schema.map(|mut schema| {
         if !schema.issues.is_empty() {
             schema.status = if schema.language == SchemaEvidenceLanguageV1::Sql
@@ -1162,3 +1402,5 @@ item_extractor!(MsBasic2Extractor, 42, "MS BASIC 2.0", &["bas"]);
 item_extractor!(ProtoExtractor, 43, "Protobuf", &["proto"]);
 #[cfg(feature = "lang-sql")]
 item_extractor!(SqlExtractor, 44, "SQL", &["sql"]);
+
+item_extractor!(GoExtractor, 45, "Go", &["go", "mod"]);

@@ -11,7 +11,6 @@ mod types;
 
 // Lite. Always available (no cfg needed)
 mod astro_extractor;
-mod go_extractor;
 mod item_extraction;
 mod rust_extractor;
 mod svelte_extractor;
@@ -44,10 +43,9 @@ pub use extraction_artifact::{
     SchemaEvidenceIssueV1, SchemaEvidenceLanguageV1, SchemaEvidenceStatusV1, SqlSchemaActionV1,
     SqlSchemaObjectKindV1, TypeScriptReceiverV1, TypeScriptTypeRowV1, import_module_kind,
 };
-pub use go_extractor::GoExtractor;
 pub use item_extraction::{
-    CExtractor, CSharpExtractor, CppExtractor, JavaExtractor, KotlinExtractor, PythonExtractor,
-    ScalaExtractor, SwiftExtractor,
+    CExtractor, CSharpExtractor, CppExtractor, GoExtractor, JavaExtractor, KotlinExtractor,
+    PythonExtractor, ScalaExtractor, SwiftExtractor,
 };
 pub use rust_extractor::RustExtractor;
 pub use svelte_extractor::SvelteExtractor;

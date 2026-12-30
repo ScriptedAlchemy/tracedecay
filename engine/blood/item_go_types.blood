@@ -1,0 +1,211 @@
+namespace engine
+
+@derive(Copy)
+priv struct GoTypeGroup {
+    ty: TSNode
+    variadic: bool
+    count: u64
+}
+
+priv fn go_parameter_groups(s: ItemSink, list: TSNode) -> Vec<GoTypeGroup>
+needs { SyntaxWalkTree, ItemOutput } {
+    let groups = Vec.new<GoTypeGroup>()
+    for param in item_children(s, list) {
+        let named = param
+        if !SyntaxWalkTree.node_named(move named) { continue }
+        let ty = cpp_field(param, "type")
+        if ty.id == 0 { continue }
+        let first = cpp_field(param, "name")
+        let count: u64 = 0
+        if first.id != 0 {
+            let root = param
+            ItemOutput.reset(s.cursor, move root)
+            let field: u16 = 0
+            if SyntaxWalkTree.first_child(s.cursor) {
+                loop {
+                    let current = SyntaxWalkTree.current_field_id(s.cursor)
+                    if field == 0 && SyntaxWalkTree.current_node(s.cursor).id == first.id {
+                        field = current
+                    }
+                    if field != 0 && current == field { count += 1 }
+                    if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+                }
+            }
+        }
+        let variadic = recovery_kind(param, "variadic_parameter_declaration")
+        groups.push(GoTypeGroup { ty, variadic, count: std.num.max(1u64, count) })
+    }
+    groups
+}
+
+@derive(Copy)
+priv enum GoTypeStep {
+    Visit(TSNode),
+    Parameter(GoTypeGroup, bool),
+    Repeat(u64, u64),
+    Open,
+    Close,
+}
+
+// Nested grouped parameters multiply the same type. Charge the extra
+// tokens and their spelling before copying anything in the group.
+priv fn go_repeat_fits(tokens: Vec<GoToken>, start: u64, count: u64, mut remaining: u64) -> bool {
+    if count <= 1 { return true }
+    let cost: u64 = 1
+    for i in start..tokens.len() {
+        cost += 1 + match tokens[i] {
+            .Text(name) | .Local(name) => name.len(),
+            .Qualified(package, name) => package.len() + name.len(),
+        }
+    }
+    if count - 1 > remaining / cost { return false }
+    remaining -= (count - 1) * cost
+    true
+}
+
+priv fn go_push_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec<str>,
+                       mut tokens: Vec<GoToken>, mut remaining: u64) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<GoTypeStep>()
+    pending.push(.Visit(node))
+    loop {
+        let step = pending.pop() catch { std.NotFound { .. } => break, }
+        let site = match step {
+            .Visit(child) => child,
+            .Open => { tokens.push(.Text("(")); continue },
+            .Close => { tokens.push(.Text(")")); continue },
+            .Parameter(group, comma) => {
+                if comma { tokens.push(.Text(",")) }
+                if group.count > 1 { pending.push(.Repeat(tokens.len(), group.count)) }
+                if group.variadic { tokens.push(.Text("...")) }
+                pending.push(.Visit(group.ty))
+                continue
+            },
+            .Repeat(start, count) => {
+                if !go_repeat_fits(tokens, start, count, mut remaining) { return false }
+                let end = tokens.len()
+                for _ in 1..count {
+                    tokens.push(.Text(","))
+                    for i in start..end {
+                        let token = tokens[i].clone()
+                        tokens.push(move token)
+                    }
+                }
+                continue
+            },
+        }
+        if site.id == 0 { continue }
+        let kind = complexity_child_kind(site)
+        match kind {
+            "comment" | ";" => (),
+            "type_identifier" => {
+                let name = cpp_text(source, site)
+                let predeclared = match name {
+                    "any" | "bool" | "byte" | "comparable" | "complex64" | "complex128" |
+                    "error" | "float32" | "float64" | "int" | "int8" | "int16" | "int32" |
+                    "int64" | "rune" | "string" | "uint" | "uint8" | "uint16" | "uint32" |
+                    "uint64" | "uintptr" => true,
+                    _ => false,
+                }
+                if predeclared && !type_params.contains(name) { tokens.push(.Text(move name)) }
+                else { tokens.push(.Local(move name)) }
+            },
+            "qualified_type" => {
+                let package = cpp_field(site, "package")
+                let name = cpp_field(site, "name")
+                if package.id != 0 && name.id != 0 {
+                    tokens.push(.Qualified(cpp_text(source, package), cpp_text(source, name)))
+                }
+            },
+            "parenthesized_type" => pending.push(.Visit(cpp_named(site, 0))),
+            "parameter_list" => {
+                tokens.push(.Text("("))
+                pending.push(.Close)
+                let groups = go_parameter_groups(s, site)
+                let i = groups.len()
+                while i > 0 {
+                    i -= 1
+                    pending.push(.Parameter(groups[i], i != 0))
+                }
+            },
+            _ => {
+                let function = kind == "function_type" || kind == "method_elem"
+                if !function && cpp_count(site) == 0 {
+                    tokens.push(.Text(cpp_text(source, site)))
+                    continue
+                }
+                let result = if function { cpp_field(site, "result").id } else { 0 }
+                let children = item_children(s, site)
+                let i = children.len()
+                while i > 0 {
+                    i -= 1
+                    let child = children[i]
+                    let wrap = child.id == result && !recovery_kind(child, "parameter_list")
+                    if wrap { pending.push(.Close) }
+                    pending.push(.Visit(child))
+                    if wrap { pending.push(.Open) }
+                }
+            },
+        }
+    }
+    true
+}
+
+priv fn go_tokens(s: ItemSink, source: [u8], node: TSNode, type_params: Vec<str>) -> Option<Vec<GoToken>>
+needs { SyntaxWalkTree, ItemOutput } {
+    let tokens = Vec.new<GoToken>()
+    let remaining = s.budget
+    if !go_push_tokens(s, source, node, type_params, mut tokens, mut remaining) { return .None }
+    .Some(move tokens)
+}
+
+priv fn go_signature_types(s: ItemSink, source: [u8], list: TSNode,
+                           type_params: Vec<str>) -> Option<Vec<Vec<GoToken>>> needs { SyntaxWalkTree, ItemOutput } {
+    let remaining = s.budget
+    let types = Vec.new<Vec<GoToken>>()
+    for group in go_parameter_groups(s, list) {
+        let tokens = Vec.new<GoToken>()
+        if group.variadic { tokens.push(.Text("...")) }
+        if !go_push_tokens(s, source, group.ty, type_params, mut tokens, mut remaining) ||
+           !go_repeat_fits(tokens, 0, group.count, mut remaining) { return .None }
+        for _ in 1..group.count { types.push(tokens.clone()) }
+        types.push(move tokens)
+    }
+    .Some(move types)
+}
+
+priv fn go_uses_type_param(types: Vec<Vec<GoToken>>, type_params: Vec<str>) -> bool {
+    for i in 0..types.len() {
+        for j in 0..types[i].len() {
+            if types[i][j] is .Local(name) {
+                if type_params.contains(name) { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn go_signature(s: ItemSink, source: [u8], node: TSNode, receiver: str, type_params: Vec<str>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let name = cpp_text(source, cpp_field(node, "name"))
+    let .Some(params) = go_signature_types(s, source, cpp_field(node, "parameters"), type_params)
+        else { return go_type_limit(s, node) }
+    let result = cpp_field(node, "result")
+    let results = Vec.new<Vec<GoToken>>()
+    if recovery_kind(result, "parameter_list") {
+        let .Some(rows) = go_signature_types(s, source, result, type_params)
+            else { return go_type_limit(s, node) }
+        results = move rows
+    } else if result.id != 0 {
+        let .Some(tokens) = go_tokens(s, source, result, type_params)
+            else { return go_type_limit(s, node) }
+        results.push(move tokens)
+    }
+    let generic = !type_params.is_empty() &&
+        (go_uses_type_param(params, type_params) || go_uses_type_param(results, type_params))
+    let kind = if recovery_kind(node, "method_elem") { IT_GO_METHOD } else { IT_GO_RECEIVER }
+    go_evidence(s, node, kind, name, receiver, generic, params, results)
+}
+
+priv fn go_type_limit(s: ItemSink, site: TSNode) -> bool needs { SyntaxWalkTree, ItemOutput } {
+    item_emit(s, site, IT_GO_TYPE_LIMIT, 0, "", "", "")
+}

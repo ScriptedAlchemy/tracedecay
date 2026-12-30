@@ -815,3 +815,42 @@ fn a_variable_hides_the_package_of_its_name_to_the_end_of_its_block() {
         ["rows.Before", "short.Kept", "short.After", "rows.Free"]
     );
 }
+
+#[test]
+fn nested_grouped_function_parameters_refuse_excessive_expansion() {
+    let mut ty = "int".to_owned();
+    for _ in 0..20 {
+        ty = format!("func(a, b {ty})");
+    }
+    let source = format!("package p\ntype T interface {{ Accept({ty}) }}\n");
+    let artifact = GoExtractor.extract_artifact("nested.go", &source);
+    assert!(
+        artifact
+            .result
+            .errors
+            .iter()
+            .any(|error| error.contains("Go type expansion"))
+    );
+    assert!(artifact.result.nodes.is_empty());
+    assert!(artifact.go_method_sets.is_empty());
+}
+
+#[test]
+fn type_switch_alias_only_hides_packages_in_its_cases() {
+    let source = r#"package p
+import "fmt"
+func F(v any) {
+    switch fmt := v.(type) { case T: fmt.Println() }
+    fmt.Println()
+}
+"#;
+    let result = GoExtractor.extract_artifact("types.go", source).result;
+    assert!(result.errors.is_empty(), "{:?}", result.errors);
+    let lines: Vec<_> = result
+        .unresolved_refs
+        .iter()
+        .filter(|r| r.reference_name == "fmt.Println")
+        .map(|r| r.line)
+        .collect();
+    assert_eq!(lines, [4]);
+}

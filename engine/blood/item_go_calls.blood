@@ -1,0 +1,112 @@
+namespace engine
+
+@derive(Copy)
+priv struct GoBindingScope {
+    node: TSNode
+    end: u64
+    bare: bool
+}
+
+priv struct GoHiddenPackage {
+    name: str
+    start: u64
+    end: u64
+}
+
+priv fn go_call_bindings(s: ItemSink, source: [u8], root: TSNode, packages: Set<str>,
+                         mut bare: Set<str>, mut hidden: Vec<GoHiddenPackage>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let pending = Vec.new<GoBindingScope>()
+    let has_switch_alias = false
+    pending.push(GoBindingScope { node: root, end: cpp_end(root), bare: true })
+    while !pending.is_empty() {
+        let scope = pending.pop() catch { std.NotFound { .. } => return false, }
+        let node = scope.node
+        let kind = complexity_child_kind(node)
+        let binds_bare = scope.bare && kind != "function_type"
+        if !binds_bare && packages.is_empty() { continue }
+        let field = match kind {
+            "parameter_declaration" | "variadic_parameter_declaration" | "var_spec" |
+            "const_spec" => "name",
+            "short_var_declaration" | "range_clause" | "receive_statement" => "left",
+            "type_switch_statement" => "alias",
+            _ => "",
+        }
+        let anchor = node
+        ItemOutput.reset(s.cursor, move anchor)
+        if !field.is_empty() {
+            let names = Set.new<str>()
+            if !item_record_field(s.cursor, source, field, mut names) { return false }
+            for name in names.items_view() {
+                if binds_bare { bare.insert(name.clone()) }
+                if packages.contains(name) {
+                    if kind == "type_switch_statement" {
+                        // An alias covers the case bodies, including closures, but not the switch operand.
+                        has_switch_alias = true
+                        let value = cpp_field(node, "value")
+                        if value.id != 0 {
+                            hidden.push(GoHiddenPackage { name: name.clone(), start: cpp_end(value), end: cpp_end(node) })
+                        }
+                    } else {
+                        hidden.push(GoHiddenPackage { name: name.clone(), start: cpp_end(node), end: scope.end })
+                    }
+                }
+            }
+        }
+        let boundary = kind == "block" || kind == "func_literal" || kind == "function_declaration" ||
+            kind == "method_declaration" || kind.ends_with("_case") || kind == "if_statement" ||
+            kind == "for_statement" || kind == "select_statement" || kind.ends_with("_switch_statement")
+        let end = if boundary { cpp_end(node) } else { scope.end }
+        if !SyntaxWalkTree.first_child(s.cursor) { continue }
+        // Pushing siblings in source order visits declarations in descending end-byte order.
+        loop {
+            let child = SyntaxWalkTree.current_node(s.cursor)
+            let named = child
+            if SyntaxWalkTree.node_named(move named) && cpp_count(child) != 0 {
+                pending.push(GoBindingScope { node: child, end, bare: binds_bare })
+            }
+            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+        }
+    }
+    if has_switch_alias { hidden.sort_by { a, b => b.start.cmp(a.start) } }
+    true
+}
+
+priv fn go_call(s: ItemSink, source: [u8], site: TSNode, bare: Set<str>,
+                mut hidden: Vec<GoHiddenPackage>, mut hidden_until: Map<str, u64>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let callee = cpp_named(site, 0)
+    if callee.id == 0 || recovery_kind(callee, "func_literal") { return true }
+    if cpp_end(callee) - cpp_start(callee) > 1024 {
+        return item_spanned(s, site, callee, IT_CALL, 0, "", "", "")
+    }
+    let name = cpp_text(source, callee)
+    if bare.contains(name) { return true }
+    let dot = std.bytes.find_byte(name, 0, name.len(), '.')
+    if dot < name.len() {
+        let at = cpp_start(site)
+        while !hidden.is_empty() && hidden[hidden.len() - 1].start <= at {
+            let binding = hidden.pop() catch { std.NotFound { .. } => return false, }
+            let previous = hidden_until.lookup_str(binding.name) ?? 0
+            hidden_until.insert(binding.name.clone(), std.num.max(previous, binding.end))
+        }
+        if at < (hidden_until.lookup_str(name[0..dot]) ?? 0) { return true }
+    }
+    item_call(s, site, name)
+}
+
+priv fn go_calls(s: ItemSink, source: [u8], root: TSNode, packages: Set<str>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let initializer = recovery_kind(root, "var_spec")
+    let body = if initializer { root } else { item_find_child(s, root, ["block"]) }
+    if body.id == 0 { return true }
+    let bare = Set.new<str>()
+    let hidden = Vec.new<GoHiddenPackage>()
+    if !initializer && !go_call_bindings(s, source, root, packages, mut bare, mut hidden) {
+        return false
+    }
+    let hidden_until = Map.new<str, u64>()
+    item_walk(s, body, [], { site, kind =>
+        kind != "call_expression" || go_call(s, source, site, bare, mut hidden, mut hidden_until)
+    })
+}

@@ -1,11 +1,5 @@
 namespace engine
 
-priv fn haskell_uppercase(text: str, properties: u64) -> bool needs { ItemOutput } {
-    if text.is_empty() { return false }
-    if text.byte(0) < 128 { return std.text.is_ascii_upper(text.byte(0)) }
-    (ItemOutput.properties(properties, std.text.decode_char(text, 0).c) & 1) != 0
-}
-
 priv fn haskell_import_name(text: str, properties: u64) -> str needs { ItemOutput } {
     let start = token_trim_start(text, 0, text.len())
     let first = true
@@ -13,7 +7,7 @@ priv fn haskell_import_name(text: str, properties: u64) -> str needs { ItemOutpu
         let end = start
         while end < text.len() && token_space_width(text, end, text.len()) == 0 { end += 1 }
         let word = text[start..end]
-        if !first && haskell_uppercase(word, properties) { return word.clone() }
+        if !first && item_uppercase(word, properties) { return word.clone() }
         first = false
         start = token_trim_start(text, end, text.len())
     }
@@ -41,7 +35,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             "variable" | "operator" | "prefix_id" if function => return .Some(cpp_text(source, child)),
             "constructor" | "type" | "name" if !function => {
                 let name = cpp_text(source, child)
-                if haskell_uppercase(name, properties) { return .Some(name) }
+                if item_uppercase(name, properties) { return .Some(name) }
             },
             _ => {},
         }

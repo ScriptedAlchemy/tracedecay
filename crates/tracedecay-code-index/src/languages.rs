@@ -296,7 +296,7 @@ impl StaticLanguageRegistry {
                 "rust" => 24,
                 "typescript" => 22,
                 "svelte" | "astro" => 18,
-                "go" => 12,
+                "go" => 13,
                 "python" => 11,
                 "java" => 10,
                 "cpp" | "metal" | "ruby" | "protobuf" | "kotlin" | "lua" | "scala" | "sql"

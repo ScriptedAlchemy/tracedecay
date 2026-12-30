@@ -152,41 +152,6 @@ needs { SyntaxWalkTree, ItemOutput } {
     true
 }
 
-priv fn scala_pattern(cursor: u64, source: [u8], mut names: Set<str>) -> bool
-needs { SyntaxWalkTree } {
-    let depth: u64 = 0
-    loop {
-        let part = SyntaxWalkTree.current_node(cursor)
-        if recovery_kind(part, "identifier") {
-            names.insert(cpp_text(source, part))
-        } else if SyntaxWalkTree.first_child(cursor) {
-            depth += 1
-            continue
-        }
-        while depth > 0 && !SyntaxWalkTree.next_sibling(cursor) {
-            if !SyntaxWalkTree.parent(cursor) { return false }
-            depth -= 1
-        }
-        if depth == 0 { return true }
-    }
-}
-
-// A binding may repeat a field. Restore the cursor before the owner walk continues.
-priv fn scala_record_field(cursor: u64, source: [u8], field: str, mut names: Set<str>) -> bool
-needs { SyntaxWalkTree } {
-    if !SyntaxWalkTree.first_child(cursor) { return true }
-    loop {
-        if SyntaxWalkTree.current_field_name(cursor) is .Some(key) {
-            let name = key.to_str() catch { std.Malformed { .. } => return false, }
-            if name == field && !scala_pattern(cursor, source, mut names) {
-                return false
-            }
-        }
-        if !SyntaxWalkTree.next_sibling(cursor) { break }
-    }
-    SyntaxWalkTree.parent(cursor)
-}
-
 priv fn scala_members(s: ItemSink, source: [u8], children: Vec<TSNode>, tag: str, mut names: Set<str>) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let class_params = tag == "class_definition" || tag == "trait_definition" || tag == "enum_definition"
@@ -212,7 +177,7 @@ needs { SyntaxWalkTree, ItemOutput } {
             _ => continue,
         }
         ItemOutput.reset(s.cursor, move child)
-        if !scala_record_field(s.cursor, source, field, mut names) { return false }
+        if !item_record_field(s.cursor, source, field, mut names) { return false }
     }
     true
 }
@@ -284,7 +249,7 @@ needs { SyntaxWalkTree } {
                 let named = pattern
                 if SyntaxWalkTree.node_named(move named) {
                     if !recovery_kind(pattern, "guard") &&
-                       !scala_pattern(s.cursor, source, mut bindings.values) { return false }
+                       !item_binding_pattern(s.cursor, source, mut bindings.values) { return false }
                     break
                 }
                 if !SyntaxWalkTree.next_sibling(s.cursor) { break }
@@ -293,7 +258,7 @@ needs { SyntaxWalkTree } {
         },
         _ => return true,
     }
-    scala_record_field(s.cursor, source, field, mut bindings.values)
+    item_record_field(s.cursor, source, field, mut bindings.values)
 }
 
 priv fn scala_callee(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {

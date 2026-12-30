@@ -50,7 +50,8 @@ needs { SyntaxWalkTree } {
         let next = SyntaxWalkTree.node_next_named(move current)
         if next.id == 0 { break }
         let next_start = next
-        if SyntaxWalkTree.node_start_point(move next_start).row != end_point.row { break }
+        if SyntaxWalkTree.node_start_point(move next_start).row != end_point.row &&
+           !is_attached_leading_syntax(complexity_child_kind(last)) { break }
         last = next
         let next_end = next
         end_point = SyntaxWalkTree.node_end_point(move next_end)

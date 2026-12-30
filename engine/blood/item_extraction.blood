@@ -85,9 +85,23 @@ priv const IT_FIELD_FACT: u32 = 81
 priv const IT_RPC_FACT: u32 = 82
 priv const IT_SQL_CHANGE: u32 = 83
 priv const IT_SCHEMA_ISSUE: u32 = 84
+priv const IT_GO_TYPE_LIMIT: u32 = 98
 priv const SC_PARSE: u32 = 1
 priv const SC_DYNAMIC: u32 = 2
 priv const SC_UNSUPPORTED: u32 = 3
+priv const IT_GO_PACKAGE: u32 = 85
+priv const IT_GO_MANIFEST: u32 = 86
+priv const IT_STRUCT_METHOD: u32 = 87
+priv const IT_STRUCT_TAG: u32 = 88
+priv const IT_INTERFACE_TYPE: u32 = 89
+priv const IT_GO_FIELD: u32 = 90
+priv const IT_GO_NAMED: u32 = 91
+priv const IT_GO_EMPTY: u32 = 92
+priv const IT_GO_GENERIC: u32 = 93
+priv const IT_GO_RECEIVER: u32 = 94
+priv const IT_GO_METHOD: u32 = 95
+priv const IT_GO_PROMOTES: u32 = 96
+priv const IT_GO_EMBEDS: u32 = 97
 priv const IT_PARENT_ID: u32 = 8388608
 priv const IT_END_LINE: u32 = 16777216
 priv const IT_VALUE: u32 = 2097152
@@ -185,11 +199,18 @@ needs { SyntaxWalkTree, ItemOutput } {
 
 // Visitors reset the scratch cursor freely. The document cursor always stays
 // on the current root child, including across nested declarations.
-priv fn item_document(s: ItemSink, document: u64, source: [u8], properties: u64,
+priv fn item_document(s: ItemSink, document: u64, source: [u8], path: [u8], properties: u64,
                       full: bool, ranges: [u64], mut metrics: [u64]) -> bool
 needs { SyntaxWalkTree, ItemOutput } {
     let root = SyntaxWalkTree.current_node(document)
     if root.id == 0 || root.tree == 0 || cpp_end(root) > source.len() { return false }
+    if s.dialect == 45 && std.bytes.ends_with(path, ".mod") {
+        let manifest = (path.len() == 6 && std.bytes.ends_with(path, "go.mod")) ||
+                       std.bytes.ends_with(path, "/go.mod")
+        return !manifest || go_manifest(s, source, root)
+    }
+    let packages = if s.dialect == 45 { go_packages(s, source, document, root) } else { Set.new<str>() }
+    let structs = Map.new<str, TSNode>()
     let script = s.dialect == 31
     if script && !item_emit(s, root, IT_SCRIPT, IT_SCOPE | IT_PARENT_ID, "", "", "") { return false }
     let batch = if s.dialect == 32 { item_children(s, root) } else { Vec.new<TSNode>() }
@@ -241,6 +262,7 @@ needs { SyntaxWalkTree, ItemOutput } {
                     41 | 42 => basic_line(s, source, node, mut lines),
                     43 => item_proto(s, source, node, mut package_name),
                     44 => item_sql(s, source, node, mut order),
+                    45 => item_go(s, source, node, properties, packages, mut structs),
                     _ => visit_item(s, source, node, properties),
                 }
                 if !ok { return false }
@@ -282,7 +304,7 @@ pub fn td_extract_document(document: u64, cursor: u64, dialect: u32, source: [u8
                 _ => false,
             }
             // Reset remains authoritative even if a full walk rejects a stale tree.
-            let ok = item_document(s, document, source, properties, full == 1 || reset, ranges, mut metrics)
+            let ok = item_document(s, document, source, path, properties, full == 1 || reset, ranges, mut metrics)
             let status: u32 = if ok { 1 } else { 0 }
             if reset { status | 2 } else { status }
         }
@@ -515,4 +537,39 @@ needs { SyntaxWalkTree, ItemOutput } {
             if SyntaxWalkTree.current_node(s.cursor).id == root.id { return true }
         }
     }
+}
+
+priv fn item_binding_pattern(cursor: u64, source: [u8], mut names: Set<str>) -> bool
+needs { SyntaxWalkTree } {
+    let depth: u64 = 0
+    loop {
+        let part = SyntaxWalkTree.current_node(cursor)
+        if recovery_kind(part, "identifier") {
+            names.insert(cpp_text(source, part))
+        } else if SyntaxWalkTree.first_child(cursor) {
+            depth += 1
+            continue
+        }
+        while depth > 0 && !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return false }
+            depth -= 1
+        }
+        if depth == 0 { return true }
+    }
+}
+
+// A binding may repeat a field. Restore the cursor before the owner walk continues.
+priv fn item_record_field(cursor: u64, source: [u8], field: str, mut names: Set<str>) -> bool
+needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(cursor) { return true }
+    loop {
+        if SyntaxWalkTree.current_field_name(cursor) is .Some(key) {
+            let name = key.to_str() catch { std.Malformed { .. } => return false, }
+            if name == field && !item_binding_pattern(cursor, source, mut names) {
+                return false
+            }
+        }
+        if !SyntaxWalkTree.next_sibling(cursor) { break }
+    }
+    SyntaxWalkTree.parent(cursor)
 }

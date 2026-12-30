@@ -12,9 +12,10 @@ use tracedecay_code_extraction::parsed_extraction::{
     ParsedExtractionDisposition, ParsedExtractionResetReason, ParsedExtractionScope,
 };
 use tracedecay_code_extraction::{
-    CExtractor, CSharpExtractor, CppExtractor, ExtractionArtifactV1, ImportModuleKindV1,
-    ImportNamespaceV1, KotlinExtractor, LanguageExtractor, PythonExtractor, RustExtractor,
-    SwiftExtractor, TypeScriptExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1, ts_provider,
+    CExtractor, CSharpExtractor, CppExtractor, ExtractionArtifactV1, GoExtractor,
+    ImportModuleKindV1, ImportNamespaceV1, KotlinExtractor, LanguageExtractor, PythonExtractor,
+    RustExtractor, SwiftExtractor, TypeScriptExtractor, TypeScriptReceiverV1, TypeScriptTypeRowV1,
+    ts_provider,
 };
 use tracedecay_domain::{
     CommitId, ContentDigest, ExtractionResult, ManifestDigest, NodeKind, ProjectId, RefId,
@@ -1660,4 +1661,38 @@ fn sql_edit_keeps_statement_order_across_siblings() {
         "CREATE TABLE pets (id INT);\nCREATE TABLE people (id INT);\nDROP TABLE people;\n",
         ParsedExtractionResetReason::ChangedRootIdentity,
     );
+}
+
+#[test]
+fn go_edits_rebind_packages_and_restore_direct_receivers() {
+    for (before, after) in [
+        (
+            "package x\nimport b \"\"\nfunc F(b T) { b.Run() }\n",
+            "package x\nimport a \"\"\nfunc F(b T) { b.Run() }\n",
+        ),
+        (
+            "package x\n// Old\ntype T struct{}\n",
+            "package x\n// New\ntype T struct{}\n",
+        ),
+        (
+            "package x\nimport b \"dep\"\nfunc F(b T) { b.Run() }\n",
+            "package x\nimport a \"dep\"\nfunc F(b T) { b.Run() }\n",
+        ),
+        (
+            "package x\ntype T struct{}\nfunc (t T) F() { f() }\n",
+            "package x\ntype T struct{}\nfunc (t T) F() { g() }\n",
+        ),
+        (
+            "package x\ntype T struct{}\nfunc (t T) F() {}\n",
+            "package x\ntype T struct{ a int }\nfunc (t T) F() {}\n",
+        ),
+    ] {
+        check_sibling_edit(
+            &GoExtractor,
+            "example.go",
+            before,
+            after,
+            ParsedExtractionResetReason::ModuleBindingsChanged,
+        );
+    }
 }

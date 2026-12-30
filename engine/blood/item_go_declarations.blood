@@ -1,0 +1,130 @@
+namespace engine
+
+priv fn go_promote(s: ItemSink, source: [u8], node: TSNode, field: bool) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let ty = cpp_field(node, "type")
+    if recovery_kind(ty, "generic_type") { ty = cpp_field(ty, "type") }
+    if !recovery_kind(ty, "type_identifier") && !recovery_kind(ty, "qualified_type") { return true }
+    let .Some(tokens) = go_tokens(s, source, ty, Vec.new<str>()) else { return go_type_limit(s, node) }
+    if field && !tokens.is_empty() {
+        let ok = match tokens[tokens.len() - 1] {
+            .Text(_) => true,
+            .Local(name) => item_emit(s, node, IT_GO_FIELD, 0, name, "", ""),
+            .Qualified(_, name) => item_emit(s, node, IT_GO_FIELD, 0, name, "", ""),
+        }
+        if !ok { return false }
+    }
+    go_embedding(s, node, IT_GO_PROMOTES, move tokens)
+}
+
+priv fn go_struct_field(s: ItemSink, source: [u8], node: TSNode, properties: u64) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let first: Option<TSNode> = .None
+    let tag: Option<TSNode> = .None
+    let root = node
+    ItemOutput.reset(s.cursor, move root)
+    if SyntaxWalkTree.first_child(s.cursor) {
+        loop {
+            let child = SyntaxWalkTree.current_node(s.cursor)
+            match complexity_child_kind(child) {
+                "field_identifier" if first.is_none() => { first = .Some(child) },
+                "raw_string_literal" if tag.is_none() => { tag = .Some(child) },
+                _ => {},
+            }
+            if SyntaxWalkTree.current_field_name(s.cursor) is .Some(field) {
+                let key = field.to_str() catch { std.Malformed { .. } => return false, }
+                if key == "name" && !item_emit(s, child, IT_GO_FIELD, 0, cpp_text(source, child), "", "") {
+                    return false
+                }
+            }
+            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+        }
+    }
+    if first.is_none() && !go_promote(s, source, node, true) { return false }
+    let name = if first is .Some(id) { cpp_text(source, id) } else { "<anonymous>" }
+    let flags = IT_SIGNATURE | go_visibility(name, properties)
+    if !item_emit(s, node, IT_FIELD, flags, name, item_trim_bytes(source[cpp_start(node)..cpp_end(node)]), "") {
+        return false
+    }
+    if tag is .Some(literal) {
+        return item_emit(s, literal, IT_STRUCT_TAG, IT_AUX | IT_SIGNATURE | IT_PRIVATE,
+                         "${name}:tag", cpp_text(source, literal), "")
+    }
+    true
+}
+
+priv fn go_interface(s: ItemSink, source: [u8], spec: TSNode, body: TSNode, properties: u64) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let generic = cpp_field(spec, "type_parameters").id != 0
+    if generic && !item_emit(s, spec, IT_GO_GENERIC, 0, "", "", "") { return false }
+    let empty = true
+    for child in item_children(s, body) {
+        match complexity_child_kind(child) {
+            "type_elem" => {
+                empty = false
+                let id = item_find_child(s, child, ["type_identifier"])
+                if id.id != 0 && !item_emit(s, child, IT_EXTENDS, IT_PARENT, cpp_text(source, id), "", "") {
+                    return false
+                }
+                if !generic {
+                    let .Some(tokens) = go_tokens(s, source, child, Vec.new<str>()) else { return go_type_limit(s, child) }
+                    if !go_embedding(s, child, IT_GO_EMBEDS, move tokens) { return false }
+                }
+            },
+            "method_elem" => {
+                empty = false
+                if !generic && !go_signature(s, source, child, "", Vec.new<str>()) { return false }
+                let id = cpp_field(child, "name")
+                if id.id == 0 { continue }
+                let name = cpp_text(source, id)
+                let flags = IT_COMMENT | IT_SIGNATURE | go_visibility(name, properties)
+                let signature = item_trim_bytes(source[cpp_start(child)..cpp_end(child)])
+                if !item_emit(s, child, IT_ABSTRACT_METHOD, flags, name, signature, "") { return false }
+            },
+            _ => {},
+        }
+    }
+    generic || !empty || item_emit(s, spec, IT_GO_EMPTY, 0, "", "", "")
+}
+
+priv fn go_declarations(s: ItemSink, source: [u8], node: TSNode, properties: u64,
+                        mut structs: Map<str, TSNode>) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    let brace = std.bytes.find_byte(source, start, end, '{')
+    for spec in item_children(s, node) {
+        let alias = recovery_kind(spec, "type_alias")
+        if !alias && !recovery_kind(spec, "type_spec") { continue }
+        let name = item_name(source, item_find_child(s, spec, ["type_identifier"]))
+        let body = item_find_child(s, spec, ["struct_type"])
+        if body.id == 0 { body = item_find_child(s, spec, ["interface_type"]) }
+        let kind = if alias || body.id == 0 { IT_ALIAS }
+                   else if recovery_kind(body, "struct_type") { IT_STRUCT }
+                   else { IT_INTERFACE_TYPE }
+        let flags = IT_SCOPE | IT_COMMENT | go_visibility(name, properties)
+        let signature = ""
+        if kind == IT_ALIAS || brace < end {
+            flags |= IT_SIGNATURE
+            let stop = if kind == IT_ALIAS { end } else { brace }
+            signature = item_trim_bytes(source[start..stop])
+        }
+        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+        if kind == IT_INTERFACE_TYPE {
+            if !go_interface(s, source, spec, body, properties) { return false }
+        } else {
+            if !item_emit(s, spec, IT_GO_NAMED, 0, "", "", "") { return false }
+            if alias && !go_promote(s, source, spec, false) { return false }
+            if kind == IT_STRUCT {
+                if structs.lookup_str(name).is_none() { structs.insert(name.clone(), node) }
+                let fields = item_find_child(s, body, ["field_declaration_list"])
+                for field in item_children(s, fields) {
+                    if recovery_kind(field, "field_declaration") &&
+                       !go_struct_field(s, source, field, properties) { return false }
+                }
+            }
+        }
+        if !item_close(s, node) { return false }
+    }
+    true
+}

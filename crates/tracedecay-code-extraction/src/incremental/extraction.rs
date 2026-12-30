@@ -107,14 +107,40 @@ impl RetainedParseDocument {
         if matches!(delta.disposition, ParsedExtractionDisposition::Reset { .. }) {
             return Ok(self.complete_composite_reset(extractor, delta));
         }
-        // A Python binding shadows receivers in later, unchanged definitions.
-        // Include removed bindings, which have no row in the new traversal.
-        if self.language_id() == "python"
-            && (!delta.artifact.imports.is_empty()
+        // Import edits can change shadowing in untouched definitions. A
+        // removed binding has no row in the new traversal.
+        let imports_changed = || {
+            !delta.artifact.imports.is_empty()
                 || previous.imports.iter().any(|binding| {
                     binding.span.end_byte >= edit.start_byte as u64
                         && binding.start_line as usize <= edit.old_end_position.row
-                }))
+                })
+        };
+        // A direct Go receiver edge spans the struct and its later method.
+        let go_bindings_changed = || {
+            let has_struct = previous
+                .result
+                .nodes
+                .iter()
+                .any(|node| node.kind == NodeKind::Struct);
+            let binding = |kind: &NodeKind| {
+                matches!(kind, NodeKind::Use | NodeKind::Struct)
+                    || (has_struct && *kind == NodeKind::StructMethod)
+            };
+            delta
+                .artifact
+                .result
+                .nodes
+                .iter()
+                .any(|node| binding(&node.kind))
+                || previous.result.nodes.iter().any(|node| {
+                    binding(&node.kind)
+                        && node.start_line as usize <= edit.old_end_position.row
+                        && node.end_line as usize >= edit.start_position.row
+                })
+        };
+        if (self.language_id() == "python" && imports_changed())
+            || (self.language_id() == "go" && go_bindings_changed())
         {
             return Ok(self.full_artifact(
                 extractor,

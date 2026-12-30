@@ -1,0 +1,120 @@
+namespace engine
+
+priv fn go_version(segment: str) -> bool {
+    if segment.len() < 2 || segment.byte(0) != 'v' { return false }
+    for i in 1..segment.len() {
+        if segment.byte(i) < '0' || segment.byte(i) > '9' { return false }
+    }
+    true
+}
+
+priv fn go_default_package_name(path: str) -> str {
+    let end = path.len()
+    let start = end
+    while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    if start > 0 && go_version(path[start..end]) {
+        end = start - 1
+        start = end
+        while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    }
+    let suffix = end
+    while suffix > start && path.byte(suffix - 1) != '.' { suffix -= 1 }
+    if suffix > start && go_version(path[suffix..end]) { end = suffix - 1 }
+    path[start..end].clone()
+}
+
+priv fn go_import_specs(s: ItemSink, declaration: TSNode) -> Vec<TSNode>
+needs { SyntaxWalkTree, ItemOutput } {
+    let specs = Vec.new<TSNode>()
+    for child in item_children(s, declaration) {
+        if recovery_kind(child, "import_spec") {
+            specs.push(child)
+        } else if recovery_kind(child, "import_spec_list") {
+            for spec in item_children(s, child) {
+                if recovery_kind(spec, "import_spec") { specs.push(spec) }
+            }
+        }
+    }
+    specs
+}
+
+priv fn go_import_path(source: [u8], literal: TSNode) -> str needs { SyntaxWalkTree } {
+    let start = cpp_start(literal)
+    let end = cpp_end(literal)
+    while start < end && (source[start] == '"' || source[start] == '`') { start += 1 }
+    while end > start && (source[end - 1] == '"' || source[end - 1] == '`') { end -= 1 }
+    std.text.from_utf8_slice(source[start..end]) ?? "<invalid utf8>"
+}
+
+priv fn go_packages(s: ItemSink, source: [u8], document: u64, root: TSNode) -> Set<str>
+needs { SyntaxWalkTree, ItemOutput } {
+    let packages = Set.new<str>()
+    if !SyntaxWalkTree.first_child(document) { return packages }
+    loop {
+        let declaration = SyntaxWalkTree.current_node(document)
+        if recovery_kind(declaration, "import_declaration") {
+            for spec in go_import_specs(s, declaration) {
+                let alias = cpp_field(spec, "name")
+                if alias.id != 0 {
+                    let _ = packages.insert(cpp_text(source, alias))
+                } else {
+                    let path = cpp_field(spec, "path")
+                    if path.id == 0 { continue }
+                    let _ = packages.insert(go_default_package_name(go_import_path(source, path)))
+                }
+            }
+        }
+        if !SyntaxWalkTree.next_sibling(document) { break }
+    }
+    ItemOutput.reset(document, move root)
+    packages
+}
+
+priv fn go_imports(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    for spec in go_import_specs(s, node) {
+        let signature = item_trim_bytes(source[cpp_start(spec)..cpp_end(spec)])
+        let name = std.text.trim_matches(signature, "\"")
+        if !item_emit(s, spec, IT_USE, IT_PRIVATE | IT_SIGNATURE, name, signature, "") ||
+           !item_emit(s, spec, IT_USES, 0, name, "", "") { return false }
+
+        let literal = cpp_field(spec, "path")
+        if literal.id == 0 { continue }
+        let path = go_import_path(source, literal)
+        if path.is_empty() { continue }
+        let alias = cpp_field(spec, "name")
+        let local = if alias.id == 0 { go_default_package_name(path) } else { cpp_text(source, alias) }
+        if alias.id != 0 && (local == "." || local == "_") {
+            let kind = if local == "." { IT_IMPORT_GLOB } else { IT_IMPORT_SIDE_EFFECT }
+            if !item_emit(s, spec, kind, IT_VALUE, path, "", "") { return false }
+        } else if !item_emit(s, spec, IT_IMPORT_NAMESPACE, IT_VALUE, path, "", local) { return false }
+    }
+    true
+}
+
+priv fn go_manifest(s: ItemSink, source: [u8], root: TSNode) -> bool
+needs { SyntaxWalkTree, ItemOutput } {
+    let keyword = "module"
+    let start: u64 = 0
+    let line: u64 = 0
+    while start < source.len() {
+        let newline = grammar_line_end(source, start)
+        let end = newline
+        if newline < source.len() && end > start && source[end - 1] == '\r' { end -= 1 }
+        let stop = std.bytes.find(source, start, end, "//")
+        let directive = token_trim_start(source, start, stop)
+        let after = directive + keyword.len()
+        if token_starts(source, directive, stop, keyword) && token_space_width(source, after, stop) > 0 {
+            let path = std.text.trim_matches(item_trim_bytes(source[after..stop]), "\"")
+            if !path.is_empty() {
+                if line > std.u32.MAX.to_u64() || end - start > std.u32.MAX.to_u64() { return false }
+                let signature = item_trim_bytes(source[start..end])
+                return ItemOutput.send(s.emit, s.context, IT_GO_MANIFEST, line.to_u32(), (end - start).to_u32(),
+                                       [root], path, signature, "", "", []) == 1
+            }
+        }
+        line += 1
+        start = newline + 1
+    }
+    true
+}

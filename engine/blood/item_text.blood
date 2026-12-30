@@ -100,3 +100,9 @@ test "Kotlin KDoc strips one space after the star and keeps paragraph spacing" {
     assert item_clean_doc("/**\r\n * α\r\n *\r\n *   beta\n *gamma\n */") == "α\n\n  beta\ngamma"
     assert item_clean_doc("/** */") == ""
 }
+
+priv fn item_uppercase(text: str, properties: u64) -> bool needs { ItemOutput } {
+    if text.is_empty() { return false }
+    if text.byte(0) < 128 { return std.text.is_ascii_upper(text.byte(0)) }
+    (ItemOutput.properties(properties, std.text.decode_char(text, 0).c) & 1) != 0
+}
