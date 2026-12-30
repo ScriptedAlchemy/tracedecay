@@ -129,8 +129,14 @@ The [declaration planner](symbol_plan.blood) orders symbols by source span,
 qualified name and kind. Equal spans share the earliest enclosing row.
 It counts occurrences of each qualified name and kind, then uses the
 [canonical writer](identity.blood) to bind each logical identity to the file
-and each physical occurrence to the source bytes. The [generation index](symbol_order.blood)
-sorts records by occurrence and rejects duplicate occurrences.
+and each physical occurrence to the source bytes. A generation
+[orders the symbols of all files](generation_seal.blood) by occurrence, rejects
+a repeated one, and orders imports by path. The [file store](file_store.blood)
+defines the records that generations share. Rust still builds typed records, so
+a [bridge](file_bridge.blood) copies each file into Blood,
+[seals the generation](generation_store.blood) with relations that name symbols
+by ordinal, and lends the sealed order back. A generation is charged for both
+copies.
 
 [Same-file resolution](file_resolution.blood) indexes declarations and
 import scopes once per file. [Graph construction](file_graph.blood) uses

@@ -15,13 +15,15 @@ use tracedecay_domain::{
 };
 use tracedecay_process_resources::resident_memory::ResidentMemoryOperationV1;
 
-use super::helpers::{RelationTables, edge_evidence, resolve_cross_file_references_charged};
+use super::helpers::{
+    RelationTables, cross_edges, edge_evidence, resolve_cross_file_references_charged,
+};
 use super::records::{Records, destroy};
 use super::{
     CodeIndexCapturedFileV1, CodeIndexExecutionControlV1, CodeIndexPresealWorkPhaseV1,
     CodeIndexPresealWorkV1, CodeIndexProductionConfigV1, CodeIndexProductionErrorV1 as Error,
     CodeIndexPublishedGenerationV1, ConstructionMemoryV1, checkpoint,
-    collect_source_files_bounded_ordered, extract_file, ordered_imports, resident_bytes,
+    collect_source_files_bounded_ordered, extract_file, resident_bytes,
 };
 use crate::blood::Text;
 use crate::chunks::IndexedFileV1;
@@ -29,6 +31,7 @@ use crate::extract::TreeSitterExtractor;
 use crate::languages::StaticLanguageRegistry;
 use crate::lineage::{GenerationSymbolIndexV1, GenerationSymbolV1};
 use crate::parallelism::CodeIndexParallelismErrorV1;
+use crate::stored::{FileRow, StoredGeneration, order_symbols};
 
 type FileHandle = Arc<IndexedFileV1>;
 
@@ -135,6 +138,9 @@ enum Failure {
 /// charge covers every record until that record is gone.
 struct Builder<'a> {
     generation: Option<CodeIndexPublishedGenerationV1>,
+    /// The sealed symbol order, until the relations are sealed too.
+    order: Vec<FileRow>,
+    stored: Option<StoredGeneration>,
     relations: Option<RelationTables>,
     symbols: Option<GenerationSymbolIndexV1>,
     input: Materialization<'a>,
@@ -229,12 +235,14 @@ impl Builder<'_> {
 
     fn relate(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
         let files = ledger.files();
+        let held = resident_bytes::order_bytes(self.order.len());
+        let held = ledger.retained.saturating_add(held as u64);
         let (memory, control) = (&mut self.memory, self.input.control);
         let mut completed = 0;
         let resolved = resolve_cross_file_references_charged(
             files,
             control,
-            &mut |bytes| memory.resize(ledger.retained.saturating_add(bytes)),
+            &mut |bytes| memory.resize(held.saturating_add(bytes)),
             &mut || {
                 checkpoint(control)?;
                 completed += 1;
@@ -247,12 +255,22 @@ impl Builder<'_> {
             },
         )?;
         checkpoint(control)?;
-        let tables = edge_evidence(files, resolved)?;
+        let sealing = resident_bytes::sealing_bytes(files, &resolved)?;
+        self.memory.resize(held.saturating_add(sealing as u64))?;
+        let cross = cross_edges(files, &resolved)?;
+        drop(resolved);
+        let order = std::mem::take(&mut self.order);
+        let id = self.input.generation_id.as_str();
+        let stored = StoredGeneration::seal(id, files, &order, &cross)?;
+        drop(cross);
+        let tables = stored.read(|sealed| edge_evidence(files, &order, sealed.edges))??;
         let retained = resident_bytes::record_bytes(&tables.edges, resident_bytes::edge_heap_bytes)
             .saturating_add(resident_bytes::record_bytes(
                 &tables.abstentions,
                 resident_bytes::abstention_heap_bytes,
-            ));
+            ))
+            .saturating_add(stored.bytes());
+        self.stored = Some(stored);
         self.relations = Some(tables);
         Ok(Cost {
             retained,
@@ -261,11 +279,12 @@ impl Builder<'_> {
     }
 
     fn index(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
-        let rows = ledger.files().iter().enumerate().flat_map(|(file, row)| {
-            let symbols = row.symbols.iter().cloned();
-            symbols.map(move |record| GenerationSymbolV1 { record, file })
-        });
-        self.symbols = Some(GenerationSymbolIndexV1::from_rows(ledger.symbols, rows)?);
+        let ordering = resident_bytes::ordering_bytes(ledger.symbols);
+        self.memory
+            .resize(ledger.retained.saturating_add(ordering as u64))?;
+        self.order = order_symbols(ledger.files(), ledger.symbols)?;
+        let symbols = GenerationSymbolIndexV1::sealed(ledger.files(), &self.order)?;
+        self.symbols = Some(symbols);
         Ok(Cost::default())
     }
 
@@ -274,9 +293,12 @@ impl Builder<'_> {
     fn assemble(&mut self, ledger: &Ledger) -> Result<Cost, Error> {
         let RelationTables { edges, abstentions } = staged(self.relations.take())?;
         let symbols = staged(self.symbols.take())?;
-        let count = ledger.files().iter().map(|file| file.imports.len()).sum();
-        let rows = ordered_imports(ledger.files()).map(|(_, _, row)| row.clone());
-        let imports = Records::seal(count, rows, |_| {})?;
+        let stored = staged(self.stored.take())?;
+        let imports = stored.read(|sealed| {
+            let rows = sealed.imports.iter();
+            let rows = rows.map(|at| ledger.files()[at.file()].imports[at.row()].clone());
+            Records::seal(sealed.imports.len(), rows, |_| {})
+        })??;
         let generation_id = self.input.generation_id.clone();
         let project_id = self.input.config.project_id.clone();
         let snapshot = self.input.snapshot.clone();
@@ -292,6 +314,7 @@ impl Builder<'_> {
             imports,
             edges,
             edge_abstentions: abstentions,
+            stored: Arc::new(stored),
             test_roots: OnceLock::new(),
             retained_bytes: OnceLock::new(),
         });
@@ -456,6 +479,8 @@ impl Materialization<'_> {
         };
         let mut builder = Builder {
             generation: None,
+            order: Vec::new(),
+            stored: None,
             relations: None,
             symbols: None,
             extractor: TreeSitterExtractor::new(),
