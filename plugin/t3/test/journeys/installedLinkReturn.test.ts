@@ -187,6 +187,7 @@ test.skipIf(Boolean(skip))('a withdrawn link leaves a notice, the keyboard and t
       }, { identity, rows, scope: { environmentId, projectId: id } });
 
       const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
+      await page.getByRole('button', { name: 'Walk Bramblewick' }).click();
       const button = (name: string) => walk.getByRole('button', { name, exact: true });
       const focused = (locator: Locator) => locator.evaluate(element => element === document.activeElement);
       /** Waits until two draws, half a second apart, show the same walker and camera at this door. */

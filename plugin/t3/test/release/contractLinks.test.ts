@@ -44,7 +44,9 @@ test('concurrent standalone refreshes keep the new contracts link readable', asy
 });
 
 test('concurrent host preparations keep the new SDK link readable', async t => {
-  const { root, plugin, link } = await fixture(t, 'build.mjs', 'bundleWorker.mjs', 'prepare-contracts.mjs', 'sdk.mjs');
+  const { root, plugin, link } = await fixture(
+    t, 'build.mjs', 'bundleSquadVisual.mjs', 'bundleWorker.mjs', 'prepare-contracts.mjs', 'sdk.mjs',
+  );
   const host = join(root, 'host');
   const modules = join(host, 'examples/plugin-thread-context/node_modules');
   const previous = join(root, 'previous-contracts');
