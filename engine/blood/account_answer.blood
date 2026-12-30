@@ -60,13 +60,13 @@ needs { ParseHost, std.Unsafe } {
     let known = account_file(evidence.rows, file.slot)
     scan_source(text.text, file.path, table.words, table.ends, table.names, found.sites,
         found.modules, mode, known.edges, known.imports,
-        { => if site_running(watch) { 1 } else { 0 } },
+        { => site_running(watch) },
         { binding, group, slot, damaged =>
             same_local(binding, group, slot, damaged, evidence.locals, table.words, table.ends, text.text, found.sites)
         },
         { places, omitted =>
             rows.more += std.num.min(omitted, std.u32.MAX - rows.more)
-            if put_places(mut rows, file.path, places, table.words, table.ends) { 1 } else { 0 }
+            put_places(mut rows, file.path, places, table.words, table.ends)
         })
 }
 
