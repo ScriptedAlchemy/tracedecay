@@ -158,6 +158,18 @@ test("the allowlist admits only its named files and positions", (t) => {
   ]);
 });
 
+test("refusal probes leave the rest of the integration tests covered", (t) => {
+  const probes = {
+    "plugin/t3/test/release/standalonePackage.test.ts": "call('retired', 'tracedecay_impact', { symbol: target }),",
+    "plugin/t3/test/standalone/standaloneMcp.test.ts": "mcp.send(call(7, 'tracedecay_impact', { symbol: { name: 'greet' } }));",
+    "sdks/typescript/test/installed-package.test.mjs": 'assert.equal((await post("tracedecay_source_body", {})).status, 404);',
+  };
+  const result = check(tree(t, Object.fromEntries(Object.entries(probes).map(([file, probe]) =>
+    [file, `  ${probe}\ncall('active', 'tracedecay_impact', {});\n`]))));
+  assert.equal(result.status, 1);
+  assert.deepEqual(result.violations.sort(), Object.keys(probes).map(file => file + ":2: tracedecay_impact").sort());
+});
+
 test("only tracked regular text files are scanned", (t) => {
   const root = tree(
     t,
