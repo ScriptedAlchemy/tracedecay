@@ -1,6 +1,7 @@
 import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { citationSource } from './citedCheckout.ts';
 import { sha256Hex as sha } from './hex.ts';
 import { relativePath as path } from './path.ts';
 
@@ -50,14 +51,7 @@ export const RememberInput = Schema.Struct({ ...citation, projectRevision: revis
 export const FeedbackVerdict = Schema.Literals(['helpful', 'unhelpful', 'irrelevant']);
 export const CitationSource = Schema.Literals(['matching', 'changed', 'other-worktree', 'unavailable']);
 
-// A saved decision cites one checkout's bytes. It matches only that checkout's current file.
-export function citationSource(
-  item: Pick<Decision, 'worktree' | 'digest'>, current: { readonly worktree: string; readonly digest: string } | null,
-): typeof CitationSource.Type {
-  if (!current) return 'unavailable';
-  if (item.worktree !== current.worktree) return 'other-worktree';
-  return item.digest === current.digest ? 'matching' : 'changed';
-}
+export { citationSource };
 
 export const ImpactResult = Schema.Struct({
   analysis: Analysis, projectRevision: revision, more: Schema.Boolean,

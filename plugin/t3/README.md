@@ -203,14 +203,14 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 
 | Tool | Scope and limits |
 | --- | --- |
-| `impact` | Inspects a path and optional symbol in the admitted checkout. Reading source requires filesystem read permission. |
+| `impact` | Inspects a path and optional symbol in the admitted checkout, or in a registered folder when you pass its `repository` ID from `code-repositories`. A project folder that holds several repositories needs the ID. Reading source requires filesystem read permission. |
 | `code-query` | Runs a bounded code query through the native worker with filesystem read permission. Use `dead-code` with a file path for conservative [review hints](CODEGRAPH.md). |
 | `code-repositories` | Use `{}` for registered folders or `{"worktrees":true}` for linked checkouts. Pass the selected ID to `code-query` as `repository` or `worktreeId`, respectively. |
 | `code-lineage` | Checks recorded tool edits against saved lines and declaration ranges for a file and optional symbol. |
 | `discover-delegation` | Finds local delegated threads. Follow `next` even when a path filter gives an empty page. |
 | `expand-delegation` | Reads one authorized descendant’s repository list or edit evidence. [Follow an edit to its run](HOSTED-EVIDENCE.md). |
 | `decision-search` | Lists project decisions without a worker. A query requests native ranking, which requires filesystem read permission. A search reads up to 16 pages of 64 records at one project revision, ranks up to 128 lexical matches and returns up to 16 results. The response marks partial coverage when a limit cuts the search short. Stored citations have unverified file freshness. |
-| `memory-search` | Searches [project facts](#project-memory) and file decisions together, or reads one fact by ID. Pass `next` as `cursor` for the same search. If either collection changes, start again without a cursor. Checking a cited file requires filesystem read permission. |
+| `memory-search` | Searches [project facts](#project-memory) and file decisions together, or reads one fact by ID. Pass `next` as `cursor` for the same search. If either collection changes, start again without a cursor. Each cited file is checked in the registered checkout that the citation names. Checking a cited file requires filesystem read permission. |
 | `fact-save`, `fact-edit`, `fact-supersede`, `fact-restore`, `fact-forget`, `fact-feedback` | Change project facts, in every permission mode and without an approval prompt. Each call needs a command ID and the memory revision it last read. |
 | `project-summaries` | Searches saved [conversation summaries](#conversation-summaries) in every thread of the project with `{ "query": "storage" }`, or lists the newest with empty input. Add `threadId` for one thread. Pass `next` as `cursor` for the same search. If the collection changes, start again without a cursor. The `generation` field distinguishes off, paused, enabled and stopped. A stop includes its reason and time. You can still read saved summaries while generation is stopped. Searching never calls a model. |
 | `project-summary` | Reads one summary with `{ "id": "…" }`. Add `"source": 1` for the original messages and follow `next`. |
