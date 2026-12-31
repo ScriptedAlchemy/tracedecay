@@ -362,8 +362,15 @@ priv fn crate_folder(g: ModuleGraph, path: str) -> str {
 priv fn offer_package(mut g: ModuleGraph, manifest: str) {
     let leads = g.leads.get_cloned(manifest) ?? []
     if !std.slice.any(leads, { lead => lead.kind == .Package && lead.module != "private" }) { return }
-    let named = std.slice.any(leads, { lead => lead.kind == .Entry })
-    for file in package_files(g, manifest, .None) ?? (if named { files_below(g, folder_of(manifest), "a.ts") } else { [] }) { offer_file(mut g, file) }
+    let offered = Vec.new<str>()
+    let unknown = false
+    if package_files(g, manifest, .None) is .Some(files) { offered = files } else { unknown = std.slice.any(leads, { lead => lead.kind == .Entry }) }
+    for lead in leads {
+        if lead.kind != .Given { continue }
+        if entry_files(g, manifest, lead.module) is .Some(files) { offered.append_cloned(files) } else { unknown = true }
+    }
+    if unknown { offered = files_below(g, folder_of(manifest), "a.ts") }
+    for file in offered { offer_file(mut g, file) }
 }
 
 // None when the job stops.

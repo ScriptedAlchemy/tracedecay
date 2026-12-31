@@ -573,7 +573,10 @@ An export stays out of the answer unless all of this holds:
   placed does not count.
 - **No package offers it.** What the entries of a `package.json` without
   `"private": true` name counts, also as a built file, and so does what those
-  files pass on. An entry that nobody can place keeps the whole package. In Rust
+  files pass on. `"./src/": "./src/"` in `exports` offers every file below that
+  folder. What `typesVersions` names counts too, but it does not change where an
+  import of this checkout leads. An entry that nobody can place keeps the whole
+  package. In Rust
   a `pub use` or a chain of `pub mod` gives a module away. In Python only what an
   `__init__.py` declares or takes with a star counts as public. Go has no such
   check. So an exported name of a public library can be reported in both.

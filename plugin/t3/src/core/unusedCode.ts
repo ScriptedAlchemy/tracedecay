@@ -58,7 +58,7 @@ const moduleName = (path: string) => posix.basename(path.replace(/\/mod\.rs$/, '
 const spellsModule = (name: string, text: string, path: string) => new RegExp(path.endsWith('.ipynb') ? `\\b${RegExp.escape(name)}\\b` :
   `[/"'\`=]${RegExp.escape(name)}(?:\\.\\w+)*["'\`?#\\s>]`).test(text);
 /** What the engine follows in a manifest or the setting of a compiler, or what only lists files there. */
-const followed = ['main', 'module', 'types', 'typings', 'browser', 'react-native', 'source', 'bin', 'exports', 'publishConfig', 'files', 'sideEffects', 'include', 'exclude'];
+const followed = ['main', 'module', 'types', 'typings', 'browser', 'react-native', 'source', 'bin', 'exports', 'typesVersions', 'publishConfig', 'files', 'sideEffects', 'include', 'exclude'];
 /** The text of a setting without what the engine follows. One with comments stays whole. */
 function unfollowed(path: string, text: string) {
   if (!/(?:^|\/)(?:package|[jt]sconfig[^/]*)\.json$/.test(path)) return text;

@@ -26,8 +26,8 @@ const python = 'def hit(): pass\ndef anchor(): pass\n';
 const script = (name: string, use: string, more: Files = {}): Row => [name, { 'shop.ts': text, 'anchor.ts': anchor, 'use.ts': use, ...more }, []];
 const dead = ([name, files]: Row, more: Files = {}, rows = ['shop.ts hit']): Row => [`dead twin: ${name}`, { ...files, ...more }, rows];
 /** `src/shop.ts` in a package with this manifest. */
-const offered = (name: string, manifest: object | string, rows: readonly string[] = []): Row => [name, {
-  'package.json': typeof manifest === 'string' ? manifest : JSON.stringify(manifest, null, 2), 'src/shop.ts': text, 'src/anchor.ts': anchor }, rows];
+const offered = (name: string, manifest: object | string, rows: readonly string[] = [], more: Files = {}): Row => [name, {
+  'package.json': typeof manifest === 'string' ? manifest : JSON.stringify(manifest, null, 2), 'src/shop.ts': text, 'src/anchor.ts': anchor, ...more }, rows];
 /** `pkg/mod.py` with one plain import, and one more file. */
 const module = (name: string, use: string, more: Files = {}, rows: readonly string[] = []): Row => [name, {
   'pkg/__init__.py': '', 'pkg/mod.py': python, 'anchor.py': 'from pkg.mod import anchor\nanchor()\n', 'use.py': use, ...more }, rows];
@@ -182,6 +182,17 @@ const table: readonly Row[] = [
   offered('an entry with a star', { name: 'store', exports: { './*': './src/*' } }), offered('a built entry', { name: 'store', exports: { './shop': { import: './dist/shop.js' } } }),
   offered('an entry that nobody can place', { name: 'store', exports: { './shop': './dist/bundle.js' } }), offered('a manifest on one line', '{"name":"store","version":"1.0.0","main":"./src/shop.ts"}'),
   offered('a manifest that is no JSON', '{"name":"store",,}'),
+  // A folder needs a slash behind both the key and the target. Anything else is its index file.
+  ...[{ exports: { './src/': './src/' } }, { exports: { '.': './src/index.ts', './': './' } }, { exports: { './code/': { import: './src/' } } }]
+    .map((manifest, at) => offered(`an entry for a folder ${at}`, { name: 'store', ...manifest }, [], { 'src/index.ts': '' })),
+  ...[{ main: './src/' }, { exports: { './src': './src' } }, { exports: { './src': './src/' } }, { exports: { './src/': './src' } }, { exports: { './lib/': './lib/' } }]
+    .map((manifest, at) => offered(`dead twin: an entry for a folder ${at}`, { name: 'store', ...manifest }, ['src/shop.ts hit'], { 'src/index.ts': '', 'lib/x.ts': '' })),
+  ...[{ '*': { '*': ['./src/*'] } }, { '>=4': { more: ['src/anchor.ts', './src/shop.ts'] } }, { '*': { '*': ['./dist/ts4/*'] } }]
+    .map((typesVersions, at) => offered(`types for others ${at}`, { name: 'store', main: './src/anchor.ts', typesVersions })),
+  ...[{ typesVersions: { '*': { '*': ['./types/*'], x: ['./types/x.ts'] } } }, { private: true, typesVersions: { '*': { '*': ['./src/shop.ts', './src/*'] } } }]
+    .map((manifest, at) => offered(`dead twin: types for others ${at}`, { name: 'store', main: './src/anchor.ts', ...manifest }, ['src/shop.ts hit'], { 'types/x.ts': '' })),
+  workspace('a package whose types for others stand elsewhere', { main: './src/main.ts', typesVersions: { '*': { '*': ['./src/other.ts'] } } }, "import * as ui from '@w/ui';\nui[name]();\n",
+    { 'ui/src/other.ts': text, 'ui/src/late.ts': "import { anchor } from './other';\nanchor();\n" }, ['ui/src/other.ts hit']),
   offered('dead twin: an entry for another file', { name: 'store', main: './src/anchor.ts' }, ['src/shop.ts hit']),
   offered('dead twin: a private package', { name: 'store', private: true, main: './src/shop.ts' }, ['src/shop.ts hit']),
 

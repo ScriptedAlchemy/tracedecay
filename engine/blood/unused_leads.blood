@@ -356,8 +356,15 @@ priv fn entry_leads(manifest: std.json.DocNode, mut leads: Vec<Lead>) {
         for row in rows {
             let texts = Vec.new<str>()
             manifest_strings(row.1, mut texts)
-            for text in texts { leads.push(review_lead(.Entry, text, row.0)) }
+            // `"./src/": "./src/"` offers every file below that folder.
+            for text in texts { leads.push(if row.0.ends_with("/") && text.ends_with("/") { review_lead(.Entry, "$text*", "${row.0}*") } else { review_lead(.Entry, text, row.0) }) }
         }
+    }
+    // Compilers of others read these paths. No import of this checkout does.
+    if manifest.get("typesVersions") is .Some(versions) {
+        let texts = Vec.new<str>()
+        manifest_strings(versions, mut texts)
+        for text in texts { leads.push(review_lead(.Given, text, "")) }
     }
 }
 
