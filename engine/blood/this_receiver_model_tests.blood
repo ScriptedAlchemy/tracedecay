@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: typescript_bindings, file_select
+
 // One shape of a `this` call in `a.ts`. `main` calls `this.<member>` and a
 // receiver row names `owner`, marked as a `this` or as an ordinary type name.
 // `status` is declared as a member of `res`, in `a.ts` or another file, once or
@@ -41,7 +43,7 @@ priv fn this_binding(case: ThisCase) -> str {
     calls
 }
 
-// Subjects: ts_resolve_receiver, ts_member, ts_reference
+// Subjects: typescript_bindings
 test "a marked this binds only the one instance member of its owner in its own file" {
     for code in 0..THIS_CASES {
         let case = this_case(code)
@@ -57,7 +59,7 @@ priv fn bare_target(kind: u32, name: str) -> str {
     selected(LOCAL_TYPESCRIPT, symbols, [1], call, no_imports())
 }
 
-// Subjects: eligible_target, file_select
+// Subjects: file_select
 test "a bare TypeScript name never binds a method, and a receiver changes nothing else" {
     for kind in [IT_FUNCTION, IT_ARROW_FUNCTION, IT_METHOD, IT_CONST, IT_CLASS, IT_VAR_FIELD, IT_INTERFACE] {
         let through = bare_target(kind, "this.work")
