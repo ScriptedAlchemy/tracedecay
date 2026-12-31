@@ -1937,3 +1937,54 @@ test('world review checks private declarations across files before display limit
   assert.deepEqual((await read({ reviewUnused: true })).unused?.candidates, []);
   assert.equal((await read({ head: '0'.repeat(40), reviewUnused: true })).unused, undefined);
 });
+
+test('an impact tool walk leaves no trace on a generation that other questions share', async t => {
+  // The checkout of the host comparison: a test reaches greet only through caller.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-walk-scope-')));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, symbol.filePath), definition);
+  await writeFile(join(root, 'src/use.ts'), 'import { greet } from "./defs";\nexport function caller() { return greet(); }\n');
+  await writeFile(join(root, 'src/reach.test.ts'), 'import { caller } from "./use";\nexport function reaches() { caller(); }\n');
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args],
+    { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q', '-b', 'main');
+  git('add', '.');
+  git('commit', '-qm', 'start');
+  const open = (projectId: string) => {
+    const reader = openReader({ projectId, workspaceRoot: root });
+    t.onTestFinished(() => reader.close());
+    return reader;
+  };
+  type Impact = Reply & { generation: string; reused: boolean; tests: { name: string; path: string }[] };
+  type Code = Reply & { index: { generation: number; state: string; changedPaths: string[]; indexedAt: unknown } };
+  const affected = { projectCode: { operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] } };
+  const freshness = { projectCode: { operation: 'freshness' } };
+  const tool = async (reader: ReturnType<typeof open>) => {
+    const answer = await reader.query(null, { path: symbol.filePath, symbol: symbol.name }) as Impact;
+    assert.equal(answer.state, 'ready');
+    // The impact tool keeps its own scope: its walk reaches the test that calls greet through caller.
+    assert.deepEqual(answer.tests.map(row => [row.path, row.name]), [['src/reach.test.ts', 'reaches']]);
+    return answer;
+  };
+  // The same code question in every reader. Two also ask the impact tool: one twice after it, one before it.
+  const after = open('tool-after'), only = open('code-only'), first = open('tool-first');
+  const baseline = await only.query(null, affected) as Code;
+  const asked = await after.query(null, affected) as Code;
+  assert.deepEqual(asked.coverage, baseline.coverage);
+  // Each walk reuses the generation that the code question indexed, so it must leave that generation as it was.
+  for (const answer of [await tool(after), await tool(after)]) assert.equal(answer.reused, true);
+  await tool(first);
+  assert.deepEqual((await first.query(null, affected) as Code).coverage, baseline.coverage);
+  await writeFile(join(root, symbol.filePath), definition.replace('hello', 'goodbye'));
+  const [shared, ...others] = await Promise.all([only, after, first].map(reader => reader.query(null, freshness))) as Code[];
+  assert.equal(shared!.index.state, 'stale');
+  assert.deepEqual(shared!.index.changedPaths, [symbol.filePath]);
+  assert.equal(shared!.index.generation, asked.index.generation);
+  // Each generation describes the files it holds, whatever the impact tool walked over it.
+  for (const answer of others) {
+    assert.deepEqual(answer.index, { ...shared!.index, indexedAt: answer.index.indexedAt });
+    assert.deepEqual(answer.coverage, shared!.coverage);
+  }
+  await tool(after);
+});
