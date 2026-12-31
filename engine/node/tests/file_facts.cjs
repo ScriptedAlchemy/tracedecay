@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { Graph, covered, open } = require('./support/graph.cjs');
+const { Graph, covered, digest, open } = require('./support/graph.cjs');
 
 // Index one file alone and read back what the engine keeps of it.
 async function read(t, path, source) {
@@ -69,6 +69,21 @@ test('files without declarations have no symbols and are complete', async t => {
     assert.equal(coverage.filesIndexed, 1);
     assert.equal(coverage.filesPartial, 0);
   }
+});
+
+test('a final nesting cut publishes partial facts while syntax keeps the original source', async t => {
+  const engine = open(t);
+  const path = 'nested.js';
+  // Removing the deep middle statement joins the surrounding expressions.
+  const source = `${'!'.repeat(998)}x\nif(1){${'if(1)'.repeat(997)}x();}\n+y;`;
+  const { coverage, partialPaths } = await engine.index([{ path, source }]);
+  assert.deepEqual([coverage.filesIndexed, coverage.filesPartial, coverage.notRead, partialPaths], [1, 1, [], [path]]);
+
+  const syntax = await engine.syntax(path);
+  assert.equal(syntax.state, 'rows');
+  assert.equal(syntax.digest, digest(source));
+  assert.equal(syntax.nodes[3], Buffer.byteLength(source));
+  assert.ok(syntax.names.includes('if_statement'));
 });
 
 // Two same-line methods share a kind, name and start line. Each relation must

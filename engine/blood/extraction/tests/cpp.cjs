@@ -464,6 +464,15 @@ test('test_macros_with_keyword_arguments_keep_their_bodies', async () => {
   assert.deepEqual(file.callsWithin('TEST'), ['EXPECT_EQ 0:20', 'format 0:30', 'check 1:21']);
 });
 
+test('keyword repair reaches preprocessor branches without promoting local statements', async () => {
+  for (const branch of ['#elif A', '#elifdef A', '#else']) {
+    const file = await complete(`#if B\n${branch}\nTEST(suite, enum) { check(); }\n#endif\n`);
+    assert.deepEqual(file.callsWithin('TEST'), ['check 2:20']);
+  }
+  const local = await complete('void f() { TEST(suite, enum) { check(); } }\n');
+  assert.deepEqual(local.starts(), [[0, 'f']]);
+});
+
 test('deleted_templates_are_discoverable', async () => {
   const file = await complete(`namespace adl {
 template <typename, typename Out> void write(Out, foo) = delete;
@@ -501,6 +510,10 @@ test('unsupported_cpp_expressions_are_reported', async () => {
     'int a; LIB_PRAGMA(diagnostic ignored "-Wx")\nint b;\n',
     'TEST(suite, enum)\nint b;\n',
     'int* p = delete;\n',
+    'void f() = -;\n',
+    'void f() = !;\n',
+    'void f() = *;\n',
+    'void f() = delete, g();\n',
     'int g(int a, F(!b)) {}\n',
     'void f() { TEST(suite, enum) { run(); } }\nint g( ;\n',
   ]) await partial(source);
