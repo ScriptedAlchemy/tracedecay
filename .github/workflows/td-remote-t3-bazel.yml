@@ -35,6 +35,8 @@ permissions:
 env:
   T3_PIN_SHA: d9275cbd0b46634d0fb5a1d1a71b8d3561c6ed38
   T3_PLUGINS_PIN_SHA: 38e3537b7ca5fa5daad89d8e8e957c859f1c9d3f
+  # T3's mobile plugin runtime, ahead of T3_PIN_SHA. Only the runtime candidate job uses it.
+  T3_RUNTIME_SHA: d0eb60ca711e0a76866e8c47630c2c633901898c
   RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
 concurrency:
@@ -455,6 +457,75 @@ jobs:
           path: ${{ runner.temp }}/overhead/readers.*
           if-no-files-found: warn
           retention-days: 14
+
+  # Phones host plugin views in T3's plugin runtime, which the normal pin predates. These tests run
+  # against that candidate, with the engine linux-package built. Every other job keeps T3_PIN_SHA.
+  runtime-candidate:
+    name: Linux tests on the T3 runtime candidate
+    needs: linux-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      T3_ROOT: ${{ github.workspace }}/t3code
+      TRACEDECAY_ENGINE_ADDON: ${{ github.workspace }}/bazel-bin/engine/node/tracedecay_engine_node.node
+    steps:
+      - name: Check out the TraceDecay revision under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check out the T3 runtime candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ScriptedAlchemy/t3code
+          ref: ${{ env.T3_RUNTIME_SHA }}
+          path: t3code
+          persist-credentials: false
+
+      - name: Verify both inputs
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_RUNTIME_SHA"
+          echo "TraceDecay $GITHUB_SHA with the T3 runtime candidate $T3_RUNTIME_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: t3code/package.json
+          package-manager-cache: false
+
+      - uses: ./.github/actions/setup-pnpm
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          package_json_file: t3code/package.json
+          dest: ${{ runner.temp }}/t3-pnpm
+
+      - name: Install the candidate's dependencies used by the remotes
+        working-directory: t3code
+        run: |
+          pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
+            --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
+
+      - name: Download the engine this run built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tracedecay-engine-linux-x64-glibc-${{ github.sha }}
+          path: bazel-bin/engine/node
+
+      - name: Build the remotes against the candidate
+        run: |
+          chmod 555 "$TRACEDECAY_ENGINE_ADDON"
+          node plugin/t3/build.ts "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
+            --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"
+
+      - name: Install the Chromium builds pinned by the dashboard and the candidate
+        run: |
+          dashboard/node_modules/.bin/playwright install --with-deps --only-shell chromium
+          "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
+
+      - name: Run the tests that need the plugin runtime
+        run: xargs bash .github/tools/remote-canary/node-test.sh < .github/tools/remote-canary/tests/runtime-candidate.txt
 
   installed-companion:
     # scripts/companion-publication.mjs requires these jobs by name.

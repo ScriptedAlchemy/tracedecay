@@ -61,8 +61,8 @@ function views(generation: number, callerName: string): Views {
   };
 }
 
-async function mountRelationships(t: TestContext) {
-  const page = await openPanel(t);
+async function mountRelationships(t: TestContext, pageOptions?: NonNullable<Parameters<typeof openPanel>[1]>['pageOptions']) {
+  const page = await openPanel(t, pageOptions && { pageOptions });
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.evaluate(({ scope, path, text, tables }) => {
@@ -96,6 +96,25 @@ const select = (page: Page) => page.getByRole('combobox', { name: 'Symbol' });
 const entries = (page: Page) => page.locator('section li').allTextContents();
 const callsFor = (page: Page, client: string) => page.evaluate(client => window.calls.filter(call => call.client === client), client);
 const choose = (page: Page) => select(page).selectOption({ label: 'load · src/lib.ts:1' });
+
+// T3 shows the file preview's actions on phones too, folded and unfolded.
+test.skipIf(!process.env.T3_ROOT)('a finger reaches every relationship control on a folded phone', async t => {
+  const { page, errors } = await mountRelationships(t, { viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
+  assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the page reports a finger');
+  await page.evaluate(() => window.show('first'));
+  await toggle(page).tap();
+  await choose(page);
+  await page.getByText('Tests that may reach this symbol').waitFor();
+  const boxes = await page.locator('.td-relationships').evaluate(root =>
+    [...root.querySelectorAll<HTMLElement>('summary, button, select, input')].map(element => {
+      const { left, right, width, height } = element.getBoundingClientRect();
+      return { name: (element.textContent ?? '').trim() || element.tagName, left, right, width, height };
+    }));
+  assert.ok(boxes.length >= 2, `the summary and symbol choice are measured: ${JSON.stringify(boxes)}`);
+  assert.deepEqual(boxes.filter(box => box.width < 44 || box.height < 44 || box.left < 0 || box.right > 320), []);
+  assert.equal(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth), 0, 'nothing scrolls sideways');
+  assert.deepEqual(errors, []);
+}, 60000);
 
 test.skipIf(!process.env.T3_ROOT)('a wider caller sample supersedes the outline but must agree with tests and later freshness reads', async t => {
     const { page, errors } = await mountRelationships(t);
@@ -273,5 +292,52 @@ test.skipIf(!process.env.T3_ROOT)('a workspace revision aborts late answers and 
   const count = (await callsFor(page, 'first')).length;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   assert.equal((await callsFor(page, 'first')).length, count, 'revoked access kept issuing reads');
+  assert.deepEqual(errors, []);
+}, 60000);
+
+// T3's mobile clients open this view in a plugin runtime page. Its feature bridge runs only reads the
+// release declares, re-checks that each scope is the mounted thread's, and refuses with `retryable: false`.
+test.skipIf(!process.env.T3_ROOT)('every read stays within what a mobile runtime mount grants, and a bridge refusal is reported', async t => {
+  const { page, errors } = await mountRelationships(t);
+  type Request = { identity: { pluginId: string }; localId: string; version: string; kind: string; access: string; deadlineMs?: number };
+  await page.evaluate(table => {
+    const bridged = (name: string, answer: (operation: Operation) => unknown): Client => ({
+      async invoke(identity, operation, query, options) {
+        const { localId, version, scope: kind, access } = operation as Record<string, unknown>;
+        window.calls.push({ client: name, operation: query.operation, scope: options.scope,
+          request: { identity, localId, version, kind, access, deadlineMs: (options as { deadlineMs?: number }).deadlineMs } } as never);
+        return answer(query.operation);
+      },
+    });
+    window.clients.granted = bridged('granted', operation => ({ ok: true, value: structuredClone(table[operation]) }));
+    window.clients.forbidden = bridged('forbidden', () => ({ ok: false, code: 'forbidden', retryable: false }));
+    window.clients.foreign = bridged('foreign', () => ({ ok: false, code: 'invalid-scope', retryable: false }));
+    return window.show('granted');
+  }, views(7, 'runOld'));
+  await toggle(page).click();
+  await choose(page);
+  await page.getByText('Tests that may reach this symbol').waitFor();
+  const granted = await callsFor(page, 'granted') as unknown as { scope: typeof scope; request: Request }[];
+  assert.ok(granted.length >= 4, `the outline, callers, tests and freshness were read: ${granted.length}`);
+  for (const { scope: owner, request } of granted) {
+    assert.deepEqual(owner, scope, 'every read names the mounted thread and nothing wider');
+    assert.equal(request.identity.pluginId, 'tracedecay/workspace');
+    assert.deepEqual([request.localId, request.version, request.kind, request.access], ['code-query', '1', 'thread', 'read']);
+    assert.equal(request.deadlineMs, 20000, 'each read carries its own deadline');
+  }
+
+  // The bridge refuses a thread without file access as forbidden, and a scope it does not own as invalid.
+  for (const [name, notice] of [
+    ['forbidden', 'T3 declined this read.'],
+    ['foreign', 'File relationships are unavailable for this checkout right now.'],
+  ] as const) {
+    await page.evaluate(name => window.show(name), name);
+    await page.waitForFunction(() => !document.querySelector('details')?.open);
+    await toggle(page).click();
+    await page.getByText(notice, { exact: false }).waitFor();
+    assert.ok((await callsFor(page, name)).length > 0, `${name}: the refusal came from a read`);
+    assert.deepEqual(await entries(page), [], `${name}: nothing from the granted client remains`);
+    assert.equal(await page.getByText('Tests that may reach this symbol').count(), 0);
+  }
   assert.deepEqual(errors, []);
 }, 60000);

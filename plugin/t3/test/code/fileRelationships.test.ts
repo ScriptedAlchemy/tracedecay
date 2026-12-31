@@ -1,24 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { test, type TestContext } from '@rstest/core';
+import { test } from '@rstest/core';
 import * as Schema from 'effect/Schema';
-import { createWorker } from '../../engine.ts';
-import { readCode } from '../../src/codeQueryDefinition.ts';
 import { openPanel } from '../openPanel.mjs';
-import { nativeAddon } from '../engineResources.mjs';
+import { data, decodeQuery, fixture, scope, type Query, type Result } from '../nativeRelationships.ts';
 
-const decodeQuery = Schema.decodeUnknownSync(readCode.input);
-const decodeResult = Schema.decodeUnknownSync(readCode.output, { onExcessProperty: 'error' });
-const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
-const text = 'export function load() {}\nexport function run() { load(); }\n';
-const data = { path: 'lib.ts', text, initialLine: null, workspaceRevision: null };
 const symbol = { name: 'load', filePath: data.path, line: 1 };
-type Query = typeof readCode.input.Type;
-type Result = typeof readCode.output.Type;
 type Client = {
   invoke: (identity: unknown, operation: { localId: string }, query: Query,
     options: { scope: typeof scope; signal: AbortSignal }) => Promise<unknown>;
@@ -51,18 +39,6 @@ test('the shared browser operation rejects scope overrides and traversing paths'
   ]) assert.throws(() => decodeQuery(input), Schema.isSchemaError);
 });
 
-async function fixture(t: TestContext) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-relationships-')));
-  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
-  execFileSync('git', ['init', '-q', '--template=', root], {
-    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
-  });
-  await writeFile(join(root, 'lib.ts'), text);
-  await writeFile(join(root, 'lib.test.ts'), "import { run } from './lib';\nit('works', () => { run(); });\n");
-  const reader = createWorker({ projectId: scope.projectId, workspaceRoot: root }, createRequire(import.meta.url)(nativeAddon));
-  t.onTestFinished(() => reader.close());
-  return { root, query: async (input: Query) => decodeResult(await reader.query({ input: { projectCode: input } })) };
-}
 
 test.skipIf(!process.env.T3_ROOT)('the emitted file action distinguishes native direct callers from transitive tests and discards stale reads', async t => {
   const { query } = await fixture(t);

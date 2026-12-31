@@ -54,3 +54,9 @@
 }
 .td-impact .td-decision-status:empty { margin: 0; }
 /* T3 resets paragraph margins in Settings. */
+
+@media (pointer: coarse) {
+  .td-impact :is(summary, input, select, button) { min-block-size: 44px; }
+  .td-impact button { min-inline-size: 44px; }
+  .td-impact summary { align-content: center; }
+}

@@ -66,10 +66,10 @@ export function DecisionSearchResult({ scope, resultKey, actions }: {
       : 'T3 could not open this citation in the selected thread.');
   }
 
-  if (!hit) return <p role="status">{hit === null
+  if (!hit) return <p role="status" className="td-decision-result">{hit === null
     ? 'This decision is unavailable. Search again to see current results.'
     : 'Reading decision…'}</p>;
-  return <section aria-label="Saved decision">
+  return <section aria-label="Saved decision" className="td-decision-result">
     <h3>{hit.path} · revision {hit.revision}</h3>
     <p style={{ whiteSpace: 'pre-wrap' }}>{hit.note}</p>
     <p>Source unverified. Check the file in the workspace before relying on this decision.</p>
