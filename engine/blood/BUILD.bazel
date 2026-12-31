@@ -346,30 +346,20 @@ js_test(
     node_options = ["--test", "--test-isolation=none"],
 )
 
-cc_test(
-    name = "extraction_heap_test",
-    srcs = ["extraction/heap.c"],
-    local_defines = select({
-        "@platforms//os:linux": ["TEST_GRAMMAR_REFUSAL"],
-        "//conditions:default": [],
-    }),
-    linkopts = select({
-        "@platforms//os:linux": ["-Wl,--wrap=ts_parser_set_language"],
-        "//conditions:default": [],
-    }),
-    linkstatic = True,
-    deps = [":extraction_engine"],
-)
-
 genrule(
     name = "native_refusal_archive",
     testonly = True,
     tags = ["manual"],
-    srcs = _SOURCES + ["extraction/native_refusal.blood"],
+    srcs = _SOURCES + ["extraction/extraction.blood", "extraction/native_refusal.blood"],
     tools = [":toolchain"],
     outs = ["extraction/libnative_refusal.a"],
-    cmd = _RELEASE + """
+    # Bind only the staged test archive to the fault injectors. Zig does
+    # not support GNU ld's --wrap, which also affects unrelated libraries.
+    cmd = _EXTRACTION + """
     cp "$$root/$(location extraction/native_refusal.blood)" .
+    sed -i 's/"calloc"/"td_test_calloc"/;s/"realloc"/"td_test_realloc"/' lifecycle.blood
+    sed -i 's/"ts_parser_set_language"/"td_test_set_language"/' parser.blood
+    sed -i 's/"td_grammar_count"/"td_test_grammar_count"/' grammar_provider.blood
     "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
     """,
 )
@@ -382,19 +372,23 @@ cc_import(
 )
 
 cc_test(
-    name = "native_refusal_test",
-    srcs = ["extraction/native_refusal.c"],
-    linkopts = [
-        "-Wl,--wrap=calloc",
-        "-Wl,--wrap=realloc",
-        "-Wl,--wrap=td_grammar_count",
-    ],
+    name = "extraction_heap_test",
+    srcs = ["extraction/heap.c"] + select({
+        "@platforms//os:linux": ["extraction/native_refusal.c"],
+        "//conditions:default": [],
+    }),
+    local_defines = select({
+        "@platforms//os:linux": ["TEST_NATIVE_REFUSALS"],
+        "//conditions:default": [],
+    }),
     linkstatic = True,
-    target_compatible_with = ["@platforms//os:linux"],
-    deps = [
-        ":native_refusal_native",
-        "//engine/grammars",
-        "//engine/grammars:runtime",
-        "//engine/node/resources",
-    ],
+    deps = select({
+        "@platforms//os:linux": [
+            ":native_refusal_native",
+            "//engine/grammars",
+            "//engine/grammars:runtime",
+            "//engine/node/resources",
+        ],
+        "//conditions:default": [":extraction_engine"],
+    }),
 )
