@@ -88,13 +88,15 @@ async function workspace(t: TestContext, backgroundCount: number) {
         return first as { value: { next?: unknown } } | undefined;
       }
       if (performance.now() > end || outcome.status === 'failed') {
-        console.log(JSON.stringify({ state: outcome.status, workers: workers.statuses() }));
+        console.log(JSON.stringify({ status: outcome.status, state: 'state' in outcome ? outcome.state : undefined,
+          actual, expected, workers: workers.statuses() }));
         assert.equal(outcome.status, 'complete');
         assert.deepEqual(actual, expected);
         assert.deepEqual(keys, links);
         assert.fail('Roster did not converge');
       }
-      yield* Effect.sleep('35 millis');
+      // Match the panel after activity. Each saved page rechecks membership while the worker catches up.
+      yield* Effect.sleep('250 millis');
     }
   });
   await run(seed, infrastructure);
