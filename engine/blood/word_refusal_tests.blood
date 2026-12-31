@@ -1,0 +1,32 @@
+namespace engine
+
+extern service RefusedWordPin {
+    @c_symbol("td_test_refuse_word_pin") priv fn create() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+}
+
+@c_fn("td_test_refuse_word_pin")
+pub fn refuse_word_pin(_address: u64, _count: u64) -> u64 { 0 }
+
+test "a refused word pin leaves the previous checkout version intact" {
+    let root = checkout_select(0, b"refused pin", 0)
+    assert root != 0
+    defer checkout_drop(root, 0)
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins, PoolPins, RefusedWordPin } {
+            let previous = WordRow { key: 1, size: 2, stamp: 1, flags: 8 }
+            assert put_file(root, previous, b"v1", 0, 0, 0)
+            let file = LaneFile {
+                row: WordRow { key: 1, size: 4, stamp: 2, flags: 8 },
+                version: std.bytes.of_str("v2"), kept: true, words: [8u32, 16],
+            }
+            let host = RefreshHost {
+                context: 0, cancelled: 0, expired: 0, read: 0, vocabulary: 0, list: 0,
+                create: RefusedWordPin.create().raw(), live: 0, retain: 0, release: 0,
+            }
+            let pool = empty_pool()
+            assert publish_file(mut pool, root, file, host) == 2
+            assert pool.rows.is_empty() && pool.heads.len() == 0 && pool.used == 0
+            assert version_known(root, 1, b"v1") && !version_known(root, 1, b"v2")
+        }
+    }
+}

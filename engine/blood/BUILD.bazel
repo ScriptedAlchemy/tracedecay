@@ -349,6 +349,52 @@ js_test(
 cc_test(
     name = "extraction_heap_test",
     srcs = ["extraction/heap.c"],
+    local_defines = select({
+        "@platforms//os:linux": ["TEST_GRAMMAR_REFUSAL"],
+        "//conditions:default": [],
+    }),
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--wrap=ts_parser_set_language"],
+        "//conditions:default": [],
+    }),
     linkstatic = True,
     deps = [":extraction_engine"],
+)
+
+genrule(
+    name = "native_refusal_archive",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _SOURCES + ["extraction/native_refusal.blood"],
+    tools = [":toolchain"],
+    outs = ["extraction/libnative_refusal.a"],
+    cmd = _RELEASE + """
+    cp "$$root/$(location extraction/native_refusal.blood)" .
+    "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
+    """,
+)
+
+cc_import(
+    name = "native_refusal_native",
+    testonly = True,
+    static_library = "extraction/libnative_refusal.a",
+    tags = ["manual"],
+)
+
+cc_test(
+    name = "native_refusal_test",
+    srcs = ["extraction/native_refusal.c"],
+    linkopts = [
+        "-Wl,--wrap=calloc",
+        "-Wl,--wrap=realloc",
+        "-Wl,--wrap=td_grammar_count",
+    ],
+    linkstatic = True,
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        ":native_refusal_native",
+        "//engine/grammars",
+        "//engine/grammars:runtime",
+        "//engine/node/resources",
+    ],
 )
