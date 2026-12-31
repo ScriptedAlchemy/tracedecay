@@ -22,6 +22,61 @@ int add(int a, int b) {
   assert.deepEqual(file.all('function').map(node => [node.name, node.signature]), [['add', 'int add(int a, int b)']]);
 });
 
+test('function try blocks retain calls and the callable signature', async () => {
+  const file = await extract('try.cpp', `void f() try {} catch (...) { g(); }
+struct A { A() try { go(); } catch (...) { stop(); } };
+`);
+  const fn = file.node('f', 'function');
+  const ctor = file.node('A', 'constructor');
+  assert.deepEqual([fn.signature, file.calls(fn)], ['void f()', ['g']]);
+  assert.deepEqual([ctor.signature, file.calls(ctor)], ['A()', ['go', 'stop']]);
+});
+
+test('record definitions retain the objects they declare in the enclosing scope', async () => {
+  const file = await extract('records.cpp', `class C {} c;
+struct S { void method(); } s;
+union U {} u;
+enum E {} e;
+struct { int x; } data;
+`);
+  file.assertNames({ class: ['C'], struct: ['S'], union: ['U'], enum: ['E'], static: ['c', 's', 'u', 'e', 'data'] });
+  assert.deepEqual(file.members('S'), ['method']);
+  const objects = new Set(file.names('static'));
+  assert.deepEqual(file.members('records.cpp').filter(name => objects.has(name)), ['c', 's', 'u', 'e', 'data']);
+  assert.equal(file.node('data', 'static').signature, 'struct { int x; } data');
+});
+
+test('variable templates take their names from their declarators', async () => {
+  const file = await extract('templates.cpp', `template<class T> T value;
+template<class T> T *initialized = nullptr;
+`);
+  assert.deepEqual(file.all('template').map(node => [node.name, node.signature]), [
+    ['value', 'template<class T> T value'],
+    ['initialized', 'template<class T> T *initialized = nullptr'],
+  ]);
+});
+
+test('conversion operators retain their destination type and body calls', async () => {
+  const file = await extract('operators.cpp', `struct Box {
+    operator int() const { return get(); }
+    operator const char*() const;
+    virtual operator bool() const = 0;
+};
+`);
+  const conversion = file.node('operator int', 'method');
+  assert.equal(conversion.signature, 'operator int() const');
+  assert.deepEqual(file.calls(conversion), ['get']);
+  assert.deepEqual(file.names('method'), ['operator int', 'operator const char*']);
+  assert.deepEqual(file.names('abstract_method'), ['operator bool']);
+});
+
+test('scoped attributes take their name from the attribute name field', async () => {
+  const file = await extract('attrs.cpp', '[[gnu::hot]] void run() {}');
+  assert.equal(file.node('hot', 'annotation_usage').signature, '[[gnu::hot]]');
+  assert.deepEqual(file.pairs('annotates'), [['hot', 'run']]);
+  assert.deepEqual(file.refs('annotates'), ['hot']);
+});
+
 test('test_cpp_class_with_methods_and_fields', async () => {
   const file = await extract('dog.cpp', `
 class Dog {
@@ -616,7 +671,8 @@ struct Named { int first; } named;
       ['function', 'kit/kit.cpp::<anonymous>', '<anonymous>', 'public', '58:0-58:37', 'int kit::Box::further()'],
       ['static', 'kit/kit.cpp::shared', 'shared', 'public', '59:0-59:18', 'extern int shared'],
       ['static', 'kit/kit.cpp::cursor', 'cursor', 'private', '60:0-60:19', 'static int *cursor'],
-      // `struct Later;` declares nothing, and the variable `named` has no row.
+      // `struct Later;` declares nothing. The variable and its type both have rows.
+      ['static', 'kit/kit.cpp::named', 'named', 'public', '62:0-62:34', 'struct Named { int first; } named'],
       ['struct', 'kit/kit.cpp::Named', 'Named', 'public', '62:0-62:27', 'struct Named'],
       ['field', 'kit/kit.cpp::Named::first', 'first', 'public', '62:15-62:25', 'int first'],
     ],
@@ -668,6 +724,7 @@ struct Named { int first; } named;
       ['contains', 'kit/kit.cpp', 'kit/kit.cpp::<anonymous>', 58],
       ['contains', 'kit/kit.cpp', 'kit/kit.cpp::shared', 59],
       ['contains', 'kit/kit.cpp', 'kit/kit.cpp::cursor', 60],
+      ['contains', 'kit/kit.cpp', 'kit/kit.cpp::named', 62],
       ['contains', 'kit/kit.cpp', 'kit/kit.cpp::Named', 62],
       ['contains', 'kit/kit.cpp::Named', 'kit/kit.cpp::Named::first', 62],
     ],

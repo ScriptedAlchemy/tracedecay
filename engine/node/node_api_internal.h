@@ -48,6 +48,7 @@ extern void td_control_close(uint64_t);
   X(napi_get_element)                        \
   X(napi_get_global)                         \
   X(napi_get_named_property)                 \
+  X(napi_get_null)                           \
   X(napi_get_reference_value)                \
   X(napi_get_undefined)                      \
   X(napi_get_value_bool)                     \

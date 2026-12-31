@@ -56,9 +56,12 @@ needs { SyntaxWalkTree } {
     if params.id == 0 { params = item_find_child(s, node, ["type_parameters"]) }
     for child in item_children(s, params) {
         if !SyntaxWalkTree.node_named(child) { continue }
-        if !complexity_child_kind(child).contains("type_parameter") { continue }
-        let ident = item_find_child(s, child, ["identifier"])
-        if ident.id == 0 { ident = item_find_child(s, child, ["type_identifier"]) }
+        // An invariant parameter is its bare name, with no node around it.
+        let ident = match complexity_child_kind(child) {
+            "identifier" | "operator_identifier" | "wildcard" => child,
+            "covariant_type_parameter" | "contravariant_type_parameter" => cpp_field(child, "name"),
+            _ => continue,
+        }
         let signature = cpp_text(source, child)
         let name = if ident.id == 0 { signature.clone() } else { cpp_text(source, ident) }
         if !item_qualified(s, child, IT_GENERIC_PARAM, IT_AUX | IT_SIGNATURE | IT_PRIVATE,
@@ -167,6 +170,20 @@ priv fn scala_callee(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree }
     cpp_text(source, callee)
 }
 
+priv fn scala_call(s: ItemSink, source: [u8], site: TSNode, kind: str, nested: bool,
+                   bindings: ItemBindings, members: Vec<Set<str>>) -> bool
+needs { SyntaxWalkTree } {
+    match kind {
+        "call_expression" => {
+            let name = scala_callee(source, site)
+            item_hides(bindings, members, name, nested) || item_call(s, site, name)
+        },
+        "instance_expression" => item_creation(s, source, site,
+            item_named_child(site, ["type_identifier", "generic_type", "stable_type_identifier"])),
+        _ => true,
+    }
+}
+
 priv fn scala_calls(s: ItemSink, source: [u8], node: TSNode, body: TSNode, members: Vec<Set<str>>) -> bool
 needs { SyntaxWalkTree } {
     if body.id == 0 { return true }
@@ -175,17 +192,11 @@ needs { SyntaxWalkTree } {
         scala_binding(s, source, site, kind, mut bindings)
     })
     if !collected { return false }
-    scala_walk_owner(s, body, false, { site, kind, nested =>
-        match kind {
-            "call_expression" => {
-                let name = scala_callee(source, site)
-                item_hides(bindings, members, name, nested) || item_call(s, site, name)
-            },
-            "instance_expression" => item_creation(s, source, site,
-                item_named_child(site, ["type_identifier", "generic_type", "stable_type_identifier"])),
-            _ => true,
-        }
-    })
+    // The walk visits only what is below `body`, which can itself be the call.
+    scala_call(s, source, body, complexity_child_kind(body), false, bindings, members) &&
+        scala_walk_owner(s, body, false, { site, kind, nested =>
+            scala_call(s, source, site, kind, nested, bindings, members)
+        })
 }
 
 priv fn scala_package(s: ItemSink, source: [u8], node: TSNode) -> bool

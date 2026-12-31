@@ -5,7 +5,7 @@ import * as Schema from 'effect/Schema';
 import type { Generation, SampleFile } from './codeEngines.ts';
 import { listNames, type Listing } from './checkoutListing.ts';
 import { git, type ProcessError } from './git.ts';
-import { manifestsFor, usesOf } from './nameUses.mjs';
+import { manifestsFor, usesOf, type RunNative, type UsesEngine } from './nameUses.mjs';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
 import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes, type Read, type SourceFailure } from './sourceReader.ts';
 import type { EditorDocuments } from './standaloneQuerySession.ts';
@@ -723,6 +723,9 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
   return { head, note, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, prepare, tier, roots, missing };
 });
 
+/** Lends an engine for as long as `use` runs. */
+type WithEngine = <A, E>(use: (native: RunNative<UsesEngine>) => Effect.Effect<A, E>) => Effect.Effect<A, E>;
+
 /**
  * The files a walk needs: where it starts, then for each round of declarations
  * it has reached, the files that can use them. `memo` keeps each round's search
@@ -730,8 +733,8 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
  */
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   root: string, { starts, rounds, bytes = Infinity }: { readonly starts: readonly string[]; readonly rounds?: readonly Round[]; readonly bytes?: number },
-  { retained, editorDocuments, own, api, wordsBy, inspect = false, memo = new Map() }:
-    QueryOptions & { readonly retained?: Retained | undefined; readonly own?: Own; readonly inspect?: boolean },
+  { retained, editorDocuments, own, api, wordsBy, withEngine, inspect = false, memo = new Map() }:
+    QueryOptions & { readonly retained?: Retained | undefined; readonly own?: Own; readonly withEngine: WithEngine; readonly inspect?: boolean },
 ) {
   const { head, note, once, listed, sourceWords, keep: project, load, tier, roots, read, prepare, missing } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
   const available = (path: string) => listed.has(path) && !missing.has(path);
@@ -749,13 +752,14 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   if (!inspect && starts.some(path => !available(path))) return null;
   const words = rounds?.length ? yield* sourceWords() : undefined;
   const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
+  const leads = yield* once('leads', () => Effect.succeed(new Map<string, string>()));
   // Without a round nobody asks for uses, and with one the words are complete.
-  const context = { listed, words: words!, keep: project, read, prepare };
+  const context = { listed, words: words!, keep: project, read, prepare, leads };
   // Later hops and tighter byte allowances replay earlier rounds in the same order.
   const rankRound = Effect.fn(function* ({ declarations }: Round) {
     const wanted = declarations.filter(row => available(row.path));
     if (!wanted.length) return { files: [], support: [] };
-    const { files, direct, support } = yield* usesOf(wanted, context);
+    const { files, direct, support } = yield* withEngine(native => usesOf(wanted, { ...context, native }));
     const folders = [...new Set(wanted.map(row => dirname(row.path)))].map(dir => dir.split('/'));
     const distance = (path: string) => {
       const from = dirname(path).split('/');
@@ -768,7 +772,8 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
       }
       return nearest;
     };
-    const ranked = files.map(path => ({ path, tier: tier(path), direct: direct.has(path), distance: distance(path) }));
+    const near = new Set(direct);
+    const ranked = files.map(path => ({ path, tier: tier(path), direct: near.has(path), distance: distance(path) }));
     ranked.sort((a, b) => a.tier - b.tier || Number(b.direct) - Number(a.direct) || a.distance - b.distance || (a.path < b.path ? -1 : 1));
     return { files: ranked.map(row => row.path), support };
   });

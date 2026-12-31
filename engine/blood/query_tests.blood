@@ -46,23 +46,25 @@ test "only unique endpoints enter a route and partial routes stay unavailable" {
     for state in 0..32u64 { assert valid_route(state & 3, (state >> 2) & 3, state & 16 != 0) }
 }
 
-test "potential tests answer no test query and an interrupted walk stops the selection" {
+test "potential tests show the declaration alone and an interrupted walk stops the selection" {
     let sample = sample_generation([covering_file("a.rs", 1)], [])
     defer release_sample(move sample)
     let index = seal_sample(sample, [0u32], { => true })?
     index.limited = true
     let view = sealed_view(sample.generation, index)
-    assert selected_nodes(view, code_query(.Tests, "", "s0"))? == "unavailable"
-    assert selected_nodes(view, code_query(.Callers, "", "s0"))? == "matched symbol:a.rs:s0"
+    let sources = sample.sources.view_linear()
+    // A limit was reached, because nobody looked for a test.
+    assert selected_nodes(view, sources, code_query(.Tests, "", "s0"))? == "matched symbol:a.rs:s0 cut"
+    assert selected_nodes(view, sources, code_query(.Callers, "", "s0"))? == "matched symbol:a.rs:s0"
     let checks = 0u64
-    let whole = try answer_selection(code_query(.Callers, "", "s0"), view, { =>
+    let whole = try answer_selection(code_query(.Callers, "", "s0"), view, sources, false, .None, { =>
         checks += 1
         true
     })
     assert whole.is_ok() && checks > 3
     for stop in 1..=checks {
         let calls = 0u64
-        let stopped = try answer_selection(code_query(.Callers, "", "s0"), view, { =>
+        let stopped = try answer_selection(code_query(.Callers, "", "s0"), view, sources, false, .None, { =>
             calls += 1
             calls < stop
         })

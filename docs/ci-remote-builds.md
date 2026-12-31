@@ -1,7 +1,6 @@
 # Bazel CI on the private fleet
 
-Repository checks, Linux tests, Clippy, production feature validation, and the
-shipped CLI build run independently. They share no generated artifacts between
+Repository checks, Linux tests, and the shipped CLI build run independently. They share no generated artifacts between
 jobs, so fleet work can start while repository checks run. Each check still
 reports its own result before merge.
 
@@ -13,8 +12,7 @@ Keep Python aligned with the hosted build jobs because `setup-python` on macOS
 requires a writable hosted tool cache. Put temporary files under `TMPDIR` or
 `RUNNER_TEMP`. Other jobs use GitHub-hosted runners.
 
-Linux x86_64 test shards
-and Clippy, plus repository gates and the shipped CLI build, connect to the
+Linux x86_64 tests, repository gates and the shipped CLI build, connect to the
 private NativeLink coordinator through the official Tailscale action. GitHub
 supplies checkout, analysis, local compilation, test execution, artifacts, and
 check reporting; Ubuntu-main and
@@ -24,21 +22,20 @@ ARM Linux retains hosted execution. Hosted macOS ARM64 selects the Darwin fleet 
 native compilation still requires compatible Xcode/SDK installations, not just
 matching OS and CPU architecture.
 
-Windows x86_64 CI enrolls through the same restricted identity and sends
-`Rustc` actions, including native linking, to the Windows MINI worker.
-Build scripts and tests remain on GitHub's Windows runner. Both machines expose
+Windows x86_64 CI enrolls through the same restricted identity and shares
+the action cache of the Windows MINI worker. Builds and tests remain on GitHub's Windows runner. Both machines expose
 MSVC 14.44.35207 through a `V:` drive mapping to the existing Visual Studio installation;
 Bazel selects Windows SDK 10.0.26100.0. This avoids machine-specific Enterprise
 versus BuildTools paths without copying the toolchain. The setup fails if the
 pinned compiler is missing or `V:` is already occupied. The Windows execution
 platform matches `OSFamily=windows` and `cpu_arch=x86_64`.
 
-Hosted Linux and macOS CI runners use dynamic execution for Rustc actions. The
-GitHub-hosted runner and compatible remote workers may compile the same action;
+Hosted Linux and macOS CI runners use dynamic execution for TestRunner actions. The
+GitHub-hosted runner and compatible remote workers may run the same action;
 Bazel keeps the first result and cancels the competing branch. Local compilation
 uses two CPU slots and half the hosted runner's RAM, alongside forty in-flight
 actions. Windows keeps sixteen in-flight actions and the same two local CPU slots
-for build scripts, tests, and fallback compilation. These resource estimates bound
+for compilation and tests. These resource estimates bound
 admission, not the compiler's actual memory consumption. Workstations already
 enrolled as NativeLink workers retain their shared-scheduler profile so the same
 physical resources are not admitted independently twice.
@@ -46,12 +43,8 @@ physical resources are not admitted independently twice.
 Linux and macOS use sandboxed local execution, so the losing branch never
 writes the shared output tree. Windows has no local sandbox: an unsandboxed
 dynamic branch wrote the execroot while the remote result for the same action
-landed, failing builds with missing `.rlib`/`.pdb` outputs and output-digest
-mismatches. Windows therefore compiles Rustc actions remotely only.
-Linux/macOS TestRunner actions also use dynamic execution; Windows tests remain
-local. Tests carry Node, Rust Analyzer, and their compiler tools as declared
-runfiles. Each remote test reserves four worker CPU units and its Rust harness
-uses four threads. The local test branch reserves the hosted runner CPU budget
+landed, failing builds with missing outputs and output-digest mismatches.
+Windows tests therefore remain local. The local test branch reserves the hosted runner CPU budget
 so suites do not compete with one another for local cores. The shared action
 cache remains enabled.
 
@@ -138,7 +131,7 @@ OAuth client with its own audience and `actor_id` claim:
 
 Every workflow that requests a client id, and the client it may receive:
 
-- `ci.yml`: `debug-cli`, `gates`, `macos-test`, `linux-test`, `clippy`,
+- `ci.yml`: `debug-cli`, `gates`, `macos-test`, `linux-test`,
   `windows-test`, `shipped-cli`, `shipped-native` (Windows only): any of the
   three.
 - `sdk-conformance.yml`: `packages`, `production-router`: owner or bot.

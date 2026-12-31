@@ -188,6 +188,13 @@ test "an empty interface and one of an external test package gain no implementor
         "Box Shape, Fake sealed, Ok sealed, Simple Adder"
 }
 
+test "an embedded empty interface does not hide a promoted method" {
+    let lines = ["interface Empty", "empty", "interface Through", "embeds @Empty",
+        "interface Closer", "method Close", "type Inner", "func Inner Close",
+        "type Outer", "promotes @Through", "promotes @Inner"]
+    assert implements([go_file("a.go", "a", lines)]) == "Inner Closer, Outer Closer"
+}
+
 test "a signature that names a type parameter of its receiver matches nothing" {
     assert implements([go_file("gen/gen.go", "gen", ["type U", "interface Namer", "method Name||string",
         "interface Getter", "method Get||@U", "interface Labeler", "method Label||string",
@@ -216,6 +223,15 @@ test "parameter and result boundaries are part of a signature" {
     let lines = ["interface Two", "method F|int|int", "interface One", "method F|int||int", "interface Joined", "method F|int int",
         "type A", "func A F|int|int", "type B", "func B F|int||int", "type C", "func C F|int int"]
     assert implements([go_file("a.go", "a", lines)]) == "A Two, B One, C Joined"
+}
+
+test "predeclared aliases match as parameter and result types" {
+    let lines = ["interface Convert", "method Apply|byte||rune",
+        "type Match", "func Match Apply|uint8||int32", "type Wrong", "func Wrong Apply|uint8||uint32",
+        "import other example.com/other", "type Foreign", "func Foreign Apply|other.byte||int32",
+        "interface Field", "method Apply|struct { byte int }||rune",
+        "type DifferentField", "func DifferentField Apply|struct { uint8 int }||int32"]
+    assert implements([go_file("a.go", "a", lines)]) == "Match Convert"
 }
 
 test "an import path names the same type only when it means the same directory" {

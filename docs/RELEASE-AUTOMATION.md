@@ -237,8 +237,7 @@ The attestation of the release file names the workflow that built it.
 ## SDK release boundary
 
 The TypeScript SDK (`@tracedecay/sdk`) is a release artifact: `release.yml`
-publishes it to npm on the stable release trigger. Every Cargo workspace
-package remains private (`publish = false`).
+publishes it to npm on the stable release trigger.
 
 The TypeScript SDK bundles the Effect HTTP transport. The unprivileged build
 verifies code generation, typechecks the SDK, runs its loopback tests, and

@@ -928,6 +928,17 @@ test('a search shortens long signatures before it leaves a match out', async t =
   assert.ok((one?.symbol.signature?.length ?? 0) > 1000);
 });
 
+test('a shortened signature never ends in half a character', async t => {
+  const { root, run } = await fixture(t);
+  // One name is a letter longer, so every cut falls inside a character of one of them.
+  const wide = ['even', 'other'].flatMap(name => Array.from({ length: 25 }, (_, i) =>
+    `export function wide_${name}${10 + i}(face = "${'😀'.repeat(900)}") {}\n`));
+  await writeFile(join(root, 'src/wide.ts'), wide.join(''));
+  const { matches } = await run({ operation: 'search', text: 'wide', limit: 50 });
+  assert.equal(matches.length, 50);
+  assert.ok(matches.every(({ symbol }) => symbol.signature?.endsWith('…') && symbol.signature.isWellFormed()));
+});
+
 test('a search reads the checkout once and then only the files that changed', async t => {
   const { root, reader } = await fixture(t);
   await Promise.all(Array.from({ length: 80 }, (_, i) => writeFile(join(root, `f${i}.ts`), `export const beacon${i} = 1;\n`)));

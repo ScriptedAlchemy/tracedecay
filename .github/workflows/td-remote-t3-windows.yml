@@ -22,11 +22,8 @@ on:
       - ".github/tools/remote-canary/qualify.sh"
       - ".github/tools/remote-canary/tests/installed-offline.txt"
       - ".bazel*"
-      - ".cargo/**"
       - ".gitattributes"
-      - "Cargo.*"
       - "MODULE.bazel*"
-      - "rust-toolchain.toml"
       - "engine/node/tests/conformance.cjs"
       - "engine/node/tests/support/graph.cjs"
       - "engine/blood/memory_platform.blood"
@@ -46,10 +43,7 @@ on:
       - "plugin/t3/test/release/contractLinks.test.ts"
       - "plugin/t3/test/release/portableCancellation.test.ts"
       - "plugin/t3/test/release/qualification.test.ts"
-      - "scripts/bazel/gen_builds.py"
       - "scripts/bazel/platforms/BUILD.bazel"
-      - "scripts/bazel/rust_*.bzl"
-      - "scripts/bazel/rust_test_environment_probe.rs"
   schedule:
     - cron: '23 7 * * *'
 

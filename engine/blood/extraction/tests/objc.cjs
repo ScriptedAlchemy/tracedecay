@@ -72,7 +72,7 @@ test('test_objc_extract_class_with_protocol_conformance', async () => {
   assert.ok(file.refs('extends').includes('Base'));
   assert.ok(file.refs('implements').includes('Serializable'));
   assert.deepEqual(file.names('property'), ['port', 'connected']);
-  assert.deepEqual(file.names('method'), ['initWithHost', 'connect', 'disconnect', 'connectionWithHost']);
+  assert.deepEqual(file.names('method'), ['initWithHost:port:', 'connect', 'disconnect', 'connectionWithHost']);
 });
 
 test('test_objc_extract_implementation', async () => {
@@ -149,16 +149,16 @@ test('test_fixture_objc', async () => {
   assert.deepEqual(file.members('Base'),
     ['name', 'initWithName', 'description', 'initWithName', 'description', 'validate']);
   assert.deepEqual(file.members('Connection'), [
-    'port', 'connected', 'initWithHost', 'connect', 'disconnect', 'connectionWithHost',
-    'initWithHost', 'connect', 'disconnect', 'connectionWithHost', 'toJson', 'toJsonString',
+    'port', 'connected', 'initWithHost:port:', 'connect', 'disconnect', 'connectionWithHost',
+    'initWithHost:port:', 'connect', 'disconnect', 'connectionWithHost', 'toJson', 'toJsonString',
   ]);
   assert.ok(file.node('logMessage', 'function'));
   assert.deepEqual(file.refs('extends'), ['NSObject', 'Base']);
   assert.deepEqual(file.refs('implements'), ['NSObject', 'Serializable']);
   assert.deepEqual(file.calls(), [
     'super.init', 'name.copy', 'NSString.stringWithFormat', 'NSStringFromClass', 'self.class', 'NSAssert',
-    'super.initWithName', 'NSLog', '[self alloc].initWithHost', 'self.alloc', 'NSJSONSerialization.dataWithJSONObject',
-    'self.toJson', '[NSString alloc].initWithData', 'NSString.alloc', 'NSLog',
+    'super.initWithName', 'NSLog', '[self alloc].initWithHost:port:', 'self.alloc', 'NSJSONSerialization.dataWithJSONObject:options:error:',
+    'self.toJson', '[NSString alloc].initWithData:encoding:', 'NSString.alloc', 'NSLog',
   ]);
 });
 
@@ -229,8 +229,7 @@ static int count(void) { return [[Box alloc] size] + probe(0); }
       ['enum', 'kit/kit.m::Flags', 'Flags', 'public', '9:0-11:2', 'typedef NS_OPTIONS(NSUInteger, Flags)'],
       ['enum_variant', 'kit/kit.m::Flags::FlagA', 'FlagA', 'public', '10:1-10:6', 'FlagA'],
       ['typedef', 'kit/kit.m::Word', 'Word', 'public', '12:0-12:27', 'typedef unsigned long Word'],
-      // The name of a function pointer is lost, unlike in C.
-      ['typedef', 'kit/kit.m::<anonymous>', '<anonymous>', 'public', '13:0-13:29', 'typedef void (*Handler)(int)'],
+      ['typedef', 'kit/kit.m::Handler', 'Handler', 'public', '13:0-13:29', 'typedef void (*Handler)(int)'],
       ['typedef', 'kit/kit.m::Switch', 'Switch', 'public', '14:0-14:28', 'typedef enum { OFF } Switch'],
       // A protocol has no rows for its properties.
       ['interface', 'kit/kit.m::Opener', 'Opener', 'public', '17:0-20:4', '@protocol Opener <NSObject, NSCopying>'],
@@ -238,15 +237,15 @@ static int count(void) { return [[Box alloc] size] + probe(0); }
       ['class', 'kit/kit.m::Box', 'Box', 'public', '22:0-27:4', '@interface Box<T> : Base <Opener>'],
       ['property', 'kit/kit.m::Box::label', 'label', 'public', '23:0-23:46', '@property (nonatomic, strong) NSString *label'],
       ['property', 'kit/kit.m::Box::size', 'size', 'public', '24:0-24:34', '@property (assign) NSInteger size'],
-      // A method has the first part of its selector as its name.
-      ['method', 'kit/kit.m::Box::grow', 'grow', 'public', '25:0-25:35', '- (void)grow:(int)by to:(int)limit'],
+      // A selector of several labels keeps them all, and one label is the bare name.
+      ['method', 'kit/kit.m::Box::grow:to:', 'grow:to:', 'public', '25:0-25:35', '- (void)grow:(int)by to:(int)limit'],
       ['method', 'kit/kit.m::Box::boxOf', 'boxOf', 'public', '26:0-26:32', '+ (instancetype)boxOf:(int)size'],
       // A category is a class of the same name. Its own name is only in the signature.
       ['class', 'kit/kit.m::Box', 'Box', 'public', '29:0-31:4', '@interface Box (Extras)'],
       ['method', 'kit/kit.m::Box::extra', 'extra', 'public', '30:0-30:14', '- (void)extra'],
       ['class', 'kit/kit.m::Lid', 'Lid', 'public', '33:0-34:4', '@interface Lid : Box <Opener, NSCoding>'],
       ['impl', 'kit/kit.m::Box', 'Box', 'public', '36:0-42:4', '@implementation Box'],
-      ['method', 'kit/kit.m::Box::grow', 'grow', 'public', '38:0-41:1', '- (void)grow:(int)by to:(int)limit'],
+      ['method', 'kit/kit.m::Box::grow:to:', 'grow:to:', 'public', '38:0-41:1', '- (void)grow:(int)by to:(int)limit'],
       // A variable has no row, and `static` does not make a function private.
       ['function', 'kit/kit.m::probe', 'probe', 'public', '45:0-45:19', 'int probe(int *at)'],
       ['function', 'kit/kit.m::count', 'count', 'public', '46:0-46:64', 'static int count(void)'],
@@ -262,35 +261,35 @@ static int count(void) { return [[Box alloc] size] + probe(0); }
       ['contains', 'kit/kit.m', 'kit/kit.m::Flags', 9],
       ['contains', 'kit/kit.m::Flags', 'kit/kit.m::Flags::FlagA', 10],
       ['contains', 'kit/kit.m', 'kit/kit.m::Word', 12],
-      ['contains', 'kit/kit.m', 'kit/kit.m::<anonymous>', 13],
+      ['contains', 'kit/kit.m', 'kit/kit.m::Handler', 13],
       ['contains', 'kit/kit.m', 'kit/kit.m::Switch', 14],
       ['contains', 'kit/kit.m', 'kit/kit.m::Opener', 17],
       ['contains', 'kit/kit.m::Opener', 'kit/kit.m::Opener::open', 19],
       ['contains', 'kit/kit.m', 'kit/kit.m::Box@22:0', 22],
       ['contains', 'kit/kit.m::Box@22:0', 'kit/kit.m::Box::label', 23],
       ['contains', 'kit/kit.m::Box@22:0', 'kit/kit.m::Box::size', 24],
-      ['contains', 'kit/kit.m::Box@22:0', 'kit/kit.m::Box::grow@25:0', 25],
+      ['contains', 'kit/kit.m::Box@22:0', 'kit/kit.m::Box::grow:to:@25:0', 25],
       ['contains', 'kit/kit.m::Box@22:0', 'kit/kit.m::Box::boxOf', 26],
       ['contains', 'kit/kit.m', 'kit/kit.m::Box@29:0', 29],
       ['contains', 'kit/kit.m::Box@29:0', 'kit/kit.m::Box::extra', 30],
       ['contains', 'kit/kit.m', 'kit/kit.m::Lid', 33],
       ['contains', 'kit/kit.m', 'kit/kit.m::Box@36:0', 36],
-      ['contains', 'kit/kit.m::Box@36:0', 'kit/kit.m::Box::grow@38:0', 38],
+      ['contains', 'kit/kit.m::Box@36:0', 'kit/kit.m::Box::grow:to:@38:0', 38],
       ['contains', 'kit/kit.m', 'kit/kit.m::probe', 45],
       ['contains', 'kit/kit.m', 'kit/kit.m::count', 46],
     ],
     references: [
       ['implements', 'kit/kit.m::Opener', 'NSObject', '17:18'],
       ['implements', 'kit/kit.m::Opener', 'NSCopying', '17:28'],
-      // Only the first list in angle brackets is read. Here that is the type parameter, so `Opener` is missing.
-      ['implements', 'kit/kit.m::Box@22:0', 'T', '22:15'],
+      // The type parameter in angle brackets is not an adopted protocol.
       ['extends', 'kit/kit.m::Box@22:0', 'Base', '22:20'],
+      ['implements', 'kit/kit.m::Box@22:0', 'Opener', '22:26'],
       ['extends', 'kit/kit.m::Lid', 'Box', '33:17'],
       ['implements', 'kit/kit.m::Lid', 'Opener', '33:22'],
       ['implements', 'kit/kit.m::Lid', 'NSCoding', '33:30'],
-      ['calls', 'kit/kit.m::Box::grow@38:0', 'self.log', '39:1'],
-      ['calls', 'kit/kit.m::Box::grow@38:0', 'fit', '40:1'],
-      ['calls', 'kit/kit.m::Box::grow@38:0', 'limit.apply', '40:12'],
+      ['calls', 'kit/kit.m::Box::grow:to:@38:0', 'self.log', '39:1'],
+      ['calls', 'kit/kit.m::Box::grow:to:@38:0', 'fit', '40:1'],
+      ['calls', 'kit/kit.m::Box::grow:to:@38:0', 'limit.apply', '40:12'],
       // A message inside a receiver is a call of its own, after the one around it.
       ['calls', 'kit/kit.m::count', '[Box alloc].size', '46:32'],
       ['calls', 'kit/kit.m::count', 'Box.alloc', '46:33'],
@@ -301,4 +300,37 @@ static int count(void) { return [[Box alloc] size] + probe(0); }
       'retained parse incomplete: [SyntaxErrors]; first Error at 6:26',
     ],
   });
+});
+
+test('a generic class adopts the protocols after its superclass', async () => {
+  const file = await extract('generic.m', `@interface Box<T> : Base <Readable>
+@end
+@interface Bag<T> : Base
+@end
+@interface Jar : Base<T> <Sized>
+@end
+`);
+  assert.deepEqual(file.refs('extends'), ['Base', 'Base', 'Base']);
+  assert.deepEqual(file.refs('implements'), ['Readable', 'Sized']);
+});
+
+test('a function pointer typedef has the name it declares', async () => {
+  const file = await extract('handler.m', 'typedef void (*Handler)(int);\n');
+  assert.deepEqual(file.names('typedef'), ['Handler']);
+});
+
+test('messages and methods are named by their whole selector', async () => {
+  const file = await extract('selector.m', `@implementation Sum
+- (void)add:(int)a to:(int)b { [x add:a to:b]; [x add:1]; [x reset]; }
+- (id)init NS_DESIGNATED_INITIALIZER { return self; }
+@end
+`);
+  assert.deepEqual(file.names('method'), ['add:to:', 'init']);
+  assert.deepEqual(file.calls(), ['x.add:to:', 'x.add', 'x.reset']);
+});
+
+test('the alias of a forward enum macro is not a variant', async () => {
+  const file = await read('forward.m', 'typedef NS_ENUM(NSInteger, Mode) Mode;\n');
+  assert.deepEqual(file.names('enum'), ['Mode']);
+  assert.deepEqual(file.names('enum_variant'), []);
 });

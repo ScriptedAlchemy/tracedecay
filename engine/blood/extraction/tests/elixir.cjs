@@ -48,14 +48,13 @@ import Kit.Box
       ['use', 'kit/kit.ex::use', 'Kit.Pile', 'private', '3:2-3:23', 'alias Kit.Pile, as: P'],
       // A struct has the name of its module.
       ['class', 'kit/kit.ex::Kit.Box::Kit.Box', 'Kit.Box', 'public', '5:2-5:19', 'defstruct side: 1'],
-      // The name of a function includes its parameters.
-      ['function', String.raw`kit/kit.ex::Kit.Box::area(side, by \\ 1)`, String.raw`area(side, by \\ 1)`, 'public', '7:2-12:5',
-        String.raw`def area(side, by \\ 1) do`],
-      ['function', 'kit/kit.ex::Kit.Box::area(0)', 'area(0)', 'public', '13:2-13:25', 'def area(0), do: zero()'],
-      ['function', 'kit/kit.ex::Kit.Box::grow(x)', 'grow(x)', 'private', '15:2-15:29', 'defp grow(x), do: helper(x)'],
-      ['function', 'kit/kit.ex::Kit.Box::twice(x)', 'twice(x)', 'public', '17:2-19:5', 'defmacro twice(x) do'],
+      // A function is named without its parameters.
+      ['function', 'kit/kit.ex::Kit.Box::area', 'area', 'public', '7:2-12:5', String.raw`def area(side, by \\ 1) do`],
+      ['function', 'kit/kit.ex::Kit.Box::area', 'area', 'public', '13:2-13:25', 'def area(0), do: zero()'],
+      ['function', 'kit/kit.ex::Kit.Box::grow', 'grow', 'private', '15:2-15:29', 'defp grow(x), do: helper(x)'],
+      ['function', 'kit/kit.ex::Kit.Box::twice', 'twice', 'public', '17:2-19:5', 'defmacro twice(x) do'],
       ['module', 'kit/kit.ex::Kit.Box::Inner', 'Inner', 'public', '22:4-25:7', null],
-      ['function', 'kit/kit.ex::Kit.Box::Inner::hidden', 'hidden', 'public', '23:6-23:29', 'defmacrop hidden, do: 1'],
+      ['function', 'kit/kit.ex::Kit.Box::Inner::hidden', 'hidden', 'private', '23:6-23:29', 'defmacrop hidden, do: 1'],
       ['class', 'kit/kit.ex::Kit.Box::Inner::Inner', 'Inner', 'public', '24:6-24:20', 'defstruct [:a]'],
       ['use', 'kit/kit.ex::use', 'Kit.Box', 'private', '29:0-29:14', 'import Kit.Box'],
     ],
@@ -65,10 +64,10 @@ import Kit.Box
       ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::use@2:2', 2],
       ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::use@3:2', 3],
       ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::Kit.Box', 5],
-      ['contains', 'kit/kit.ex::Kit.Box', String.raw`kit/kit.ex::Kit.Box::area(side, by \\ 1)`, 7],
-      ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::area(0)', 13],
-      ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::grow(x)', 15],
-      ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::twice(x)', 17],
+      ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::area@7:2', 7],
+      ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::area@13:2', 13],
+      ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::grow', 15],
+      ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::twice', 17],
       ['contains', 'kit/kit.ex::Kit.Box', 'kit/kit.ex::Kit.Box::Inner', 22],
       ['contains', 'kit/kit.ex::Kit.Box::Inner', 'kit/kit.ex::Kit.Box::Inner::hidden', 23],
       ['contains', 'kit/kit.ex::Kit.Box::Inner', 'kit/kit.ex::Kit.Box::Inner::Inner', 24],
@@ -77,9 +76,14 @@ import Kit.Box
     references: [
       // Only a `do` block gives calls, so `zero` and `helper` have no rows. Macros give none at all.
       // A directive in a body is a call, and a definition is not.
-      ['calls', String.raw`kit/kit.ex::Kit.Box::area(side, by \\ 1)`, 'grow', '8:12'],
-      ['calls', String.raw`kit/kit.ex::Kit.Box::area(side, by \\ 1)`, 'require', '9:4'],
-      ['calls', String.raw`kit/kit.ex::Kit.Box::area(side, by \\ 1)`, 'P.run', '11:10'],
+      ['calls', 'kit/kit.ex::Kit.Box::area@7:2', 'grow', '8:12'],
+      ['calls', 'kit/kit.ex::Kit.Box::area@7:2', 'require', '9:4'],
+      ['calls', 'kit/kit.ex::Kit.Box::area@7:2', 'P.run', '11:10'],
     ],
   });
+});
+
+test('a guard and an operator head give the function name alone', async () => {
+  const file = await extract('a.ex', 'defmodule A do\n  def f(x) when x > 0, do: x\n  def left + right, do: left\n  defmacrop m(x) do\n    x\n  end\nend\n');
+  assert.deepEqual(file.nodes.slice(2).map(node => node.name), ['f', '+', 'm']);
 });

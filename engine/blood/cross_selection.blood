@@ -22,16 +22,20 @@ priv fn cross_dependency(index: CrossIndex, files: [Shared<StoredFile>], access:
         let row = file.imports[slot]
         let .Some(name) = row.imported else { return .Some(.None) }
         if row.glob { return .Some(.None) }
-        let .Some(candidates) = index.names.get_view_str(stored_word(file, name)) else { return .Some(.None) }
         let found: Option<CrossTarget> = .None
-        for i in 0..candidates.len() {
-            if i % 64 == 0 && !admit(0) { return .None }
-            let target = candidates[i]
-            let home = index.files[target.file]
-            if home.language != CROSS_RUST || home.symbols[target.symbol].mask & RELATION_USES == 0 ||
-               !cross_import_matches(index, files, file, access, access, row, target) { continue }
-            if found.is_some() { return .Some(.None) }
-            found = .Some(target)
+        let steps = 0u64
+        for probe in cross_import_probes(index, files, file, access, row, stored_word(file, name)) {
+            let .Some(candidates) = index.names.get_view_str(probe) else { continue }
+            for target in candidates {
+                if steps % 64 == 0 && !admit(0) { return .None }
+                steps += 1
+                let home = index.files[target.file]
+                if home.language != CROSS_RUST || home.symbols[target.symbol].mask & RELATION_USES == 0 ||
+                   !cross_import_matches(index, files, file, access, access, row, target) ||
+                   !cross_accessible(index, files, access, target) { continue }
+                if found.is_some() { return .Some(.None) }
+                found = .Some(target)
+            }
         }
         .Some(found)
     })
@@ -82,6 +86,20 @@ priv fn cross_probe_names(move simple: str, chains: [Vec<CrossHop>]) -> Vec<str>
         }
     }
     probes
+}
+
+// The names that the declaration behind an import of `simple` can carry.
+priv fn cross_import_probes(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, access: u64,
+                            row: StoredImport, simple: str) -> Vec<str> {
+    let specifier = stored_word(file, row.specifier)
+    let chain = if !row.relative {
+        cross_bare_hops(index, files, access, access, specifier, simple)
+    } else if cross_import_path(index, specifier, simple, access) is .Some(qualified) {
+        cross_project_hops(index, files, access, access, qualified)
+    } else {
+        Vec.new<CrossHop>()
+    }
+    cross_probe_names(simple.clone(), [move chain])
 }
 
 // Whether the hits are the cfg sites of one definition.
@@ -148,7 +166,8 @@ priv fn cross_select(index: CrossIndex, files: [Shared<StoredFile>], file: Store
         let .Some(imported) = row.imported else { return .Some([]) }
         let simple = stored_word(file, imported)
         if simple.is_empty() || reference_blocked(simple) { return .Some([]) }
-        return cross_hits(index, files, access, [move simple], kind,
+        let probes = cross_import_probes(index, files, file, access, row, simple)
+        return cross_hits(index, files, access, probes, kind,
                           { target => cross_import_matches(index, files, file, access, access, row, target) }, admit)
     }
     if index.files[access].parents.is_empty() || cross_declares(index, access, name, kind) { return .Some([]) }
@@ -176,7 +195,8 @@ priv fn cross_hits(index: CrossIndex, files: [Shared<StoredFile>], access: u64, 
             if steps % 64 == 0 && !admit(0) { return .None }
             steps += 1
             let home = index.files[target.file]
-            if home.language == language && home.symbols[target.symbol].mask & kind != 0 && matches(target) {
+            if home.language == language && home.symbols[target.symbol].mask & kind != 0 && matches(target) &&
+               (language != CROSS_RUST || cross_accessible(index, files, access, target)) {
                 hits.push(target)
             }
         }

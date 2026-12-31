@@ -34,6 +34,33 @@ priv fn next_mention(text: [u8], name: [u8], offset: u64) -> u64 {
     text.len()
 }
 
+// A line can contain several imports followed by a use. Only a semicolon
+// after the closing quote separates the import from the next statement.
+priv fn import_prefix(prefix: [u8]) -> bool {
+    let end = prefix.len()
+    let at = token_trim_start(prefix, 0, end)
+    while at < end {
+        if prefix[at] == ';' {
+            at = token_trim_start(prefix, at + 1, end)
+            continue
+        }
+        if !std.bytes.starts_with(prefix[at..], b"import") { return false }
+        at += 6
+        while at < end && prefix[at] != 34 && prefix[at] != 39 { at += 1 }
+        if at == end { return true }
+        let quote = prefix[at]
+        at += 1
+        while at < end && prefix[at] != quote {
+            if prefix[at] == '\\' && at + 1 < end { at += 1 }
+            at += 1
+        }
+        if at == end { return true }
+        at = token_trim_start(prefix, at + 1, end)
+        if at == end || prefix[at] != ';' { return true }
+    }
+    false
+}
+
 priv fn bare_module(text: [u8], name: [u8]) -> bool {
     let at = 0u64
     while at < text.len() {
@@ -43,7 +70,7 @@ priv fn bare_module(text: [u8], name: [u8]) -> bool {
         let next = token_trim_start(text, at, text.len())
         if next < text.len() && text[next] == '.' { continue }
         let prefix = text[recovery_line_start(text, first)..first]
-        if !std.bytes.starts_with(prefix[token_trim_start(prefix, 0, prefix.len())..], b"import") { return true }
+        if !import_prefix(prefix) { return true }
     }
     false
 }

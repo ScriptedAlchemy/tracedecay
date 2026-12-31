@@ -22,8 +22,6 @@ pub struct EngineRequest {
     // Rows of `Lines`.
     ranges: u64
     range_count: u64
-    exact: ReportText
-    suffix: ReportText
     root: ReportText
     // Rows of `ReportText`.
     others: u64
@@ -31,11 +29,51 @@ pub struct EngineRequest {
     // Rows of `HostedSource`.
     hosted: u64
     hosted_count: u64
+    // Rows of `PathMark`.
+    marks: u64 = 0
+    mark_count: u64 = 0
+    // The files of a sample in the order of the host, and those that a map
+    // visits. Both are rows of `ReportText`.
+    paths: u64 = 0
+    path_count: u64 = 0
+    streets: u64 = 0
+    street_count: u64 = 0
+    // Names the sample in the digests of its edges.
+    fingerprint: ReportText = ReportText { address: 0, length: 0 }
     operation: u32
     limit: u32
     depth: u32
+    // The bytes of one frame, or 0, and those that the host adds to it.
+    frame: u32 = 0
+    host: u32 = 0
+    // What the host adds only beside a review, or how many notes of a selection
+    // it keeps.
+    notes: u32 = 0
+    // Notes of its own that the host drops at last, in bytes.
+    spare: u32 = 0
     has_target: bool
     resolve: bool
+    // Whether declarations show their logical identity.
+    identity: bool = false
+    // Whether dependencies are followed to the files that import.
+    incoming: bool = false
+    // Whether the sample left files out before the engine saw it.
+    omitted: bool = false
+    // Whether a selection takes calls through a likely receiver.
+    member: bool = false
+}
+
+// What the host says about one file.
+@repr(C) @derive(Copy)
+pub struct PathMark {
+    path: ReportText
+    mark: u32
+}
+
+// A page lists at most as many rows as a query, and a search has words.
+@export("td_admit_page")
+pub fn admit_page(request: EngineRequest, words: bool) -> bool {
+    request.limit > 0 && request.limit <= 200 && (!words || (request.other_count > 0 && request.other_count <= 8))
 }
 
 @export("td_admit_query")

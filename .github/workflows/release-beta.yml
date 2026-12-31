@@ -19,7 +19,6 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: always
   RELEASE_TAG: ${{ inputs.release_tag }}
 
 concurrency:

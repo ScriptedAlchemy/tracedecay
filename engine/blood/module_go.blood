@@ -62,6 +62,8 @@ priv fn go_package_function(index: GoPackageIndex, world: ModuleWorld, dir: str,
         let member = module_member(world, source, world.scopes[source].path, name, .None)
         let .Some(.Symbol(bound)) = member else { continue }
         if module_kind(world, bound) != "function" { continue }
+        // Imported packages, including dot imports, expose only exported names.
+        if package.is_none() && module_private(world, bound) { continue }
         if found.is_some() { return .Some(.Missing) }
         found = .Some(.Symbol(bound))
     }

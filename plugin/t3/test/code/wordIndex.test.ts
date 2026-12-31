@@ -10,6 +10,7 @@ import * as Effect from 'effect/Effect';
 import { captureWalk, nameScorer, sample, source } from '../../src/core/workerSources.ts';
 import { gitIndex, openWords, wordIndex, type AddonWords, type WordAddon } from '../../src/core/wordIndex.ts';
 import { HostSources, type SourceQuery, type SourceRow } from '../../src/core/hostFiles.ts';
+import type { UsesEngine } from '../../src/core/nameUses.mjs';
 import type { NativeEngine } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
@@ -17,10 +18,10 @@ type NativeSymbol = { id: string; test?: boolean };
 type NativeRows = { symbols: NativeSymbol[]; files: { path: string }[] };
 type Sample = Parameters<NativeEngine['index']>[0];
 const api: WordAddon & {
-  CodeEngine: new (project: string, worktree: string) => Pick<NativeEngine, 'index' | 'close'> & {
+  CodeEngine: new (project: string, worktree: string) => Pick<NativeEngine, 'index' | 'close'> & UsesEngine & {
     declarationNames(files: Sample): Promise<{ path: string; names: string[] }[]>;
     facts(resolveImports: boolean): Promise<NativeRows>;
-    outline(files: Sample): Promise<NativeRows>;
+    outline(files: Sample): Promise<unknown>;
   };
 } = createRequire(import.meta.url)(nativeAddon);
 
@@ -45,10 +46,11 @@ test('a walk leaves over-budget sources out of the query memo and can admit them
   execFileSync('git', ['init', '-q', '--template=', root], {
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
-  const memo = new Map();
+  const memo = new Map(), engine = new api.CodeEngine('walk', 'fixture');
+  t.onTestFinished(() => engine.close());
   const walk = (bytes: number) => Effect.runPromise(captureWalk(root, {
     starts: ['defs.go'], rounds: [{ hop: 0, declarations: [{ path: 'defs.go', name: 'Target' }] }], bytes,
-  }, { api, memo }) as Effect.Effect<Effect.Success<ReturnType<typeof captureWalk>>, unknown>);
+  }, { api, memo, withEngine: use => use(work => Effect.promise(() => Promise.resolve(work(engine)))) }) as Effect.Effect<Effect.Success<ReturnType<typeof captureWalk>>, unknown>);
   const small = await walk(100);
   assert.ok(small);
   assert.deepEqual(small.files.map((file: { path: string }) => file.path), ['defs.go', 'go.mod', 'use0.go']);
@@ -250,7 +252,8 @@ test('an outline lists the declarations of a graph with the same identities', as
   for (const path of ['src/core/searchHints.mjs', 'src/core/deadline.ts', 'src/core/wordIndex.ts', 'test/code/wordIndex.test.ts'])
     files.push({ path, source: await readFile(join(import.meta.dirname, '../..', path), 'utf8').catch(() => 'export const gone = 1;\n') });
   files.push({ path: 'a.rs', source: '#[test]\nfn checks() {}\npub struct S { field: u8 }\nimpl S { fn own(&self) {} }\n' });
-  const outline = await engine.outline(files);
+  await engine.outline(files);
+  const outline = await engine.facts(false);
   await engine.index(files);
   const facts = await engine.facts(false);
   // Only a graph knows which declarations tests reach, so the outline's mark may differ.

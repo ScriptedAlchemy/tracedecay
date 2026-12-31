@@ -84,3 +84,22 @@ exit /b 0
     ],
   });
 });
+
+test('Batch commands accept mixed case, echo suppression, tabs and quoted assignments', async () => {
+  const source = [
+    '@set QUIET=1',
+    'sEt MIXED=1',
+    'set "QUOTED=1"',
+    'set\tTAB=1',
+    '@sEt\t/A\t"TOTAL=1+2"',
+    ':Start',
+    'Call :Work',
+    '@cAlL\t:Work',
+    'Call :EOF',
+    ':Work',
+    '',
+  ].join('\n');
+  const file = await extract('variants.bat', source);
+  assert.deepEqual(file.names('const'), ['QUIET', 'MIXED', 'QUOTED', 'TAB', 'TOTAL']);
+  assert.deepEqual(file.calls(file.node('Start', 'function')), ['Work', 'Work']);
+});

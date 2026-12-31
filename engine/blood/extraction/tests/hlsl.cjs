@@ -2,6 +2,29 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { extract, readsInPlace } = require('../support.cjs');
 
+test('constant buffers own their fields with and without a register binding', async () => {
+  const file = await extract('buffers.hlsl', `cbuffer Params { float power; };
+cbuffer Bound : register(b0) /* binding */ {
+  float intensity;
+};
+float shade() { return saturate(power); }
+`);
+  assert.deepEqual(file.nodes.slice(1).map(node => [
+    node.kind, node.name, node.visibility, node.startLine, node.endLine, node.endColumn, node.signature,
+  ]), [
+    ['struct', 'Params', 'public', 0, 0, 31, 'cbuffer'],
+    ['field', 'power', 'public', 0, 0, 29, 'float power'],
+    ['struct', 'Bound', 'public', 1, 3, 1, 'cbuffer'],
+    ['field', 'intensity', 'public', 2, 2, 18, 'float intensity'],
+    ['function', 'shade', 'public', 4, 4, 41, 'float shade()'],
+  ]);
+  assert.deepEqual(file.pairs('contains'), [
+    ['buffers.hlsl', 'Params'], ['Params', 'power'], ['buffers.hlsl', 'Bound'], ['Bound', 'intensity'],
+    ['buffers.hlsl', 'shade'],
+  ]);
+  assert.deepEqual(file.callsByOwner(), [['function', 'shade', 4, ['saturate']]]);
+});
+
 test('hlsl_keeps_struct_fields_and_body_calls_with_their_owners', async () => {
   const file = await extract('light.hlsl', `struct Light { float3 tint; float weights[2]; };
 float shade(float x);

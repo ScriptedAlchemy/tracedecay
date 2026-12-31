@@ -101,8 +101,7 @@ test "resolution Ruby require cycles bind exactly one loaded method" {
     verify_resolution(4096, resolution_ruby, ["only direct requires"])
 }
 
-// Two star paths to b.render lose the unique declaration, and the released engine does the same.
-test "KNOWN BUG: Python star paths to one declaration leave a call open" {
+test "Python star paths to one declaration resolve the same call" {
     let app = resolution_file("main.py", "python")
     resolution_import(mut app, "a", "", "*", false)
     resolution_import(mut app, "b", "", "*", false)
@@ -114,5 +113,7 @@ test "KNOWN BUG: Python star paths to one declaration leave a call open" {
     let files = resolution_share([move app, move a, move b])
     defer release_files(move files)
     let .Some(table) = module_bindings(files.view_linear(), false, { _ => true }) else { assert false; return }
-    assert table.rows.len() == 1 && table.rows[0].symbol.is_none()
+    assert table.rows.len() == 1
+    let .Some(hit) = table.rows[0].symbol else { assert false; return }
+    assert hit.file == 2 && hit.row == 0
 }

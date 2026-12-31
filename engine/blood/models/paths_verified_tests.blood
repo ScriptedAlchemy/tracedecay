@@ -47,61 +47,74 @@ test "resolution TypeScript paths baseUrl output and package targets over all so
     verify_resolution(1024, resolution_paths, ["reverse fallbacks", "index before file", "ignore output", "ignore subpath"])
 }
 
-// A Node ESM import incorrectly activates the browser condition.
-test "KNOWN BUG: TypeScript workspace exports activate browser for a Node import" {
+test "TypeScript workspace exports skip the browser condition for a Node import" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "lib", true, "exports",
         r#""exports":{"browser":"./web.js","import":"./node.js"}"#)
     modules.sources.insert("lib/web.ts", 0)
+    assert ts_resolve_path(modules, "main.ts", "kit").is_none()
     modules.sources.insert("lib/node.ts", 1)
-    assert ts_resolve_path(modules, "main.ts", "kit") == .Some(0)
+    assert ts_resolve_path(modules, "main.ts", "kit") == .Some(1)
 }
 
-// A root-only exports map lets kit/internal resolve, and the released engine does the same.
-test "KNOWN BUG: an unexported package subpath resolves to its physical file" {
+test "TypeScript package exports block unexported physical subpaths" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":{".":"./api.js"}"#)
     modules.sources.insert("lib/internal.ts", 1)
-    assert ts_resolve_path(modules, "main.ts", "kit/internal") == .Some(1)
+    modules.sources.insert("lib/src/internal.ts", 2)
+    assert ts_resolve_path(modules, "main.ts", "kit/internal").is_none()
+    assert ts_resolve_path(modules, "main.ts", "./lib/internal") == .Some(1)
 }
 
-// The wildcard * beats the more specific ui/*, and the released engine does the same.
-test "KNOWN BUG: a broader TypeScript paths pattern wins against a longer prefix" {
+test "TypeScript paths select the longest matching prefix before probing its targets" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "", false, "compilerOptions",
         r#""compilerOptions":{"paths":{"ui/*":["local/*"],"*":["generic/*"]}}"#)
     modules.sources.insert("generic/ui/a.ts", 0)
-    assert ts_resolve_path(modules, "main.ts", "ui/a") == .Some(0)
+    assert ts_resolve_path(modules, "main.ts", "ui/a").is_none()
     modules.sources.insert("local/a.ts", 1)
-    assert ts_resolve_path(modules, "main.ts", "ui/a") == .Some(0)
+    assert ts_resolve_path(modules, "main.ts", "ui/a") == .Some(1)
 }
 
-// The probe prefers emitted JS to TS and substitutes .ts for .mjs instead of .mts.
-test "KNOWN BUG: TypeScript extension substitution prefers emitted JS and crosses module kinds" {
+test "TypeScript extension substitution prefers source and preserves module kinds" {
     let modules = ts_modules()
     modules.sources.insert("a.ts", 1)
-    assert ts_resolve_path(modules, "main.ts", "./a.mjs") == .Some(1)
     modules.sources.insert("a.js", 0)
-    assert ts_resolve_path(modules, "main.ts", "./a.js") == .Some(0)
+    assert ts_resolve_path(modules, "main.ts", "./a.mjs").is_none()
+    assert ts_resolve_path(modules, "main.ts", "./a.cjs").is_none()
+    assert ts_resolve_path(modules, "main.ts", "./a.js") == .Some(1)
+    modules.sources.insert("a.mts", 2)
+    modules.sources.insert("a.cts", 3)
+    assert ts_resolve_path(modules, "main.ts", "./a.mjs") == .Some(2)
+    assert ts_resolve_path(modules, "main.ts", "./a.cjs") == .Some(3)
 }
 
-// A package self-reference misses the output mapping used by the same relative path.
-test "KNOWN BUG: package self-reference ignores the declared TypeScript output directory" {
+test "TypeScript package self-reference follows the package's declared output mapping" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":"./compiled/api.js""#)
     assert resolution_manifest(mut modules, "lib", false, "compilerOptions",
         r#""compilerOptions":{"rootDir":"source","outDir":"compiled"}"#)
     modules.sources.insert("lib/source/api.ts", 0)
     assert ts_resolve_path(modules, "lib/source/main.ts", "../compiled/api.js") == .Some(0)
-    assert ts_resolve_path(modules, "lib/source/main.ts", "kit").is_none()
+    assert ts_resolve_path(modules, "lib/source/main.ts", "kit") == .Some(0)
 }
 
-// A linked workspace dependency wins even when baseUrl provides a local file.
-test "KNOWN BUG: a workspace dependency outranks a TypeScript baseUrl match" {
+test "TypeScript baseUrl matches precede workspace dependencies" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":"./api.js""#)
     assert resolution_manifest(mut modules, "app", false, "compilerOptions", r#""compilerOptions":{"baseUrl":"src"}"#)
-    modules.sources.insert("app/src/kit.ts", 0)
     modules.sources.insert("lib/api.ts", 1)
     assert ts_resolve_path(modules, "app/main.ts", "kit") == .Some(1)
+    modules.sources.insert("app/src/kit.ts", 0)
+    assert ts_resolve_path(modules, "app/main.ts", "kit") == .Some(0)
+}
+
+test "TypeScript conditional exports choose the first active condition in declaration order" {
+    let modules = ts_modules()
+    assert resolution_manifest(mut modules, "pkg", true, "exports",
+        r#""exports":{"import":"./esm.js","default":"./fallback.js"}"#)
+    modules.sources.insert("pkg/fallback.ts", 2)
+    assert ts_resolve_path(modules, "main.ts", "kit").is_none()
+    modules.sources.insert("pkg/esm.ts", 1)
+    assert ts_resolve_path(modules, "main.ts", "kit") == .Some(1)
 }

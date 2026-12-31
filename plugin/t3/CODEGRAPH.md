@@ -121,16 +121,17 @@ about the same checkout does not use them.
 
 `callers`, `references`, `impact`, `tests`, `affected` and `path` follow uses of
 a declaration. In a checkout too large for one sample the reader does not guess
-which nearby files matter. It asks the word index, and goes on step by step:
+which nearby files matter. It asks the word index and the engine, and goes on step by step:
 
 1. Read the file of the declaration.
 2. Ask the engine which declarations the walk has reached so far.
-3. Look up the files that hold their names. Follow JavaScript re-exports and
-   Python import aliases through successive names, including JavaScript default
+3. Look up the files that hold their names. Follow JavaScript and Rust re-exports
+   and Python import aliases through successive names, including JavaScript default
    exports, until no new name or forwarding module is found. A JavaScript file
    also has to hold the name of a module that leads
    there, or it is not even read. Keep a file only if one of its imports, a barrel, a package name, its
-   crate or its module can lead to the declaration. The engine still has to
+   crate or its module can lead to the declaration. The engine decides this. `src/core/nameUses.mjs`
+   gives it the paths, words and files that it asks for. It still has to
    resolve every use before it becomes an edge.
 4. Add the files that such a path runs through: barrels, enclosing Rust modules,
    `package.json`, `tsconfig.json`, `Cargo.toml` and `go.mod`. Index the result,

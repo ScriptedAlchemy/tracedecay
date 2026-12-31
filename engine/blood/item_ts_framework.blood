@@ -44,7 +44,7 @@ priv fn ts_test_title(text: [u8], template: bool) -> str {
 priv enum TsTestStep {
     Call(TSNode),
     Statement(TSNode, u32),
-    Close(TSNode, TSNode, u32),
+    Close(TSNode),
 }
 
 priv fn ts_test_enter(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState, mut pending: Vec<TsTestStep>) -> bool
@@ -72,7 +72,11 @@ needs { SyntaxWalkTree } {
     if owner == 0 { return false }
     let .Some(site) = callback else { return true }
     if !ts_open(s, node, owner, mut ctx) { return false }
-    pending.push(.Close(node, site, owner))
+    if ctx.calls {
+        ts_index(s, source, mut ctx.receivers)
+        ctx.scan.limits.insert(owner, site)
+    }
+    pending.push(.Close(node))
     let body = item_find_child(s, site, ["statement_block"])
     if body.id == 0 { return ts_calls(s, source, site, owner, .None, mut ctx) }
     for child in item_stacked(s, body) { pending.push(.Statement(child, owner)) }
@@ -108,10 +112,7 @@ needs { SyntaxWalkTree } {
                     _ => if !ts_calls(s, source, stmt, owner, .None, mut ctx) { return false },
                 }
             },
-            .Close(call, callback, owner) => {
-                if !ts_suppress_test(s, source, callback, owner, mut ctx) ||
-                   !ts_close(s, call, mut ctx) { return false }
-            },
+            .Close(call) => if !ts_close(s, call, mut ctx) { return false },
         }
     }
     true

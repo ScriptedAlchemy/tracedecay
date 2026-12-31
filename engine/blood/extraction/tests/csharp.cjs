@@ -499,7 +499,7 @@ namespace Kit.Boxes
   });
 });
 
-test('a namespace without braces holds nothing', async () => {
+test('a namespace without braces holds the rest of the file', async () => {
   const file = await extract('Kit.cs', `namespace Kit;
 
 class Box
@@ -507,18 +507,18 @@ class Box
     void Go() {}
 }
 `);
-  // What follows it belongs to the file, and its qualified names lack the namespace.
+  // Its span stays the line that states it.
   assert.deepEqual(file.everything(), {
     nodes: [
       ['file', 'Kit.cs', 'Kit.cs', 'public', '0:0-5:0', null],
       ['namespace', 'Kit.cs::Kit', 'Kit', 'public', '0:0-0:14', 'namespace Kit'],
-      ['class', 'Kit.cs::Box', 'Box', 'private', '2:0-5:1', 'class Box'],
-      ['method', 'Kit.cs::Box::Go', 'Go', 'private', '4:4-4:16', 'void Go()'],
+      ['class', 'Kit.cs::Kit::Box', 'Box', 'private', '2:0-5:1', 'class Box'],
+      ['method', 'Kit.cs::Kit::Box::Go', 'Go', 'private', '4:4-4:16', 'void Go()'],
     ],
     edges: [
       ['contains', 'Kit.cs', 'Kit.cs::Kit', 0],
-      ['contains', 'Kit.cs', 'Kit.cs::Box', 2],
-      ['contains', 'Kit.cs::Box', 'Kit.cs::Box::Go', 4],
+      ['contains', 'Kit.cs::Kit', 'Kit.cs::Kit::Box', 2],
+      ['contains', 'Kit.cs::Kit::Box', 'Kit.cs::Kit::Box::Go', 4],
     ],
   });
 });
@@ -549,4 +549,9 @@ test('an attribute without a declaration annotates nothing', async () => {
     references: [['annotates', 'Kit.cs::Box::@Pure', 'Pure', '3:5']],
     lost: ['retained parse incomplete: [SyntaxErrors]; first Error at 3:1'],
   });
+});
+
+test('a file-scoped namespace owns the class after it', async () => {
+  const file = await extract('Kit.cs', 'namespace Kit;\nclass Box {}');
+  assert.deepEqual(file.pairs('contains'), [['Kit.cs', 'Kit'], ['Kit', 'Box']]);
 });

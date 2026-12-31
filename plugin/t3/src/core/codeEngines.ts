@@ -12,18 +12,23 @@ export const retainedCheckouts = 2;
 
 /** One file of a sample. The text is missing when the last read's stamp still holds and the engine has the file. */
 export type SampleFile = { readonly path: string; readonly sha: string; readonly source?: string | Buffer | undefined };
-type Sample<File extends SampleFile = SampleFile> = {
-  readonly files: readonly File[]; readonly head?: string | undefined; readonly fingerprint: string;
+type Sample = {
+  readonly files: readonly SampleFile[]; readonly head?: string | undefined; readonly fingerprint: string;
 };
 type EngineInput = { readonly path: string; readonly source: string | Buffer | undefined; readonly pathRank?: number };
+type RetainedInput = { readonly path: string; readonly digest: string; readonly pathRank?: number };
 export type Coverage = {
   readonly filesListed: number; readonly filesIndexed: number; readonly filesPartial: number;
   readonly notRead?: readonly { readonly path: string }[];
 };
 export type Indexed = { readonly headCommit?: string | undefined; readonly coverage: Coverage; readonly partialPaths: readonly string[] };
-type OutlinedFile = { readonly path: string; readonly digest: string; readonly language: string };
-type OutlinedSymbol = { readonly path: string };
-type Outline = { readonly files: readonly OutlinedFile[]; readonly symbols: readonly OutlinedSymbol[]; readonly partialPaths: readonly string[] };
+type Summary = {
+  readonly nodes: number;
+  readonly edges: number;
+  readonly files: number;
+  readonly indexedLanguages: readonly string[];
+  readonly pending: number;
+};
 
 /** What the last successful index or outline of a checkout left behind, along with the selector it was made for. */
 export type Generation = {
@@ -33,7 +38,7 @@ export type Generation = {
   readonly generation: number;
   readonly fingerprint: string;
   readonly roster: ReadonlyMap<string, string>;
-  readonly outline?: Omit<Outline, 'partialPaths'> & { readonly relations: readonly []; readonly imports: readonly []; readonly unresolved: readonly [] };
+  readonly outline?: true;
   /** The graph that the engine still holds beside an outline. */
   readonly graph?: Generation | undefined;
   readonly pending?: number;
@@ -50,9 +55,9 @@ export type Slot<Engine> = {
 /** What this pool asks of the addon's `CodeEngine`. Each question asks its engine for more. */
 export interface CodeEngine {
   index(files: readonly EngineInput[], head?: string): Promise<Indexed>;
-  indexRetained(files: readonly EngineInput[], retained: readonly { readonly path: string; readonly digest: string; readonly pathRank: number }[],
-    head?: string): Promise<Indexed>;
-  outline(files: readonly EngineInput[], head?: string): Promise<Outline & { readonly coverage: Coverage }>;
+  indexRetained(files: readonly EngineInput[], retained: readonly RetainedInput[], head?: string): Promise<Indexed>;
+  outline(files: readonly EngineInput[], retained?: readonly RetainedInput[], head?: string):
+    Promise<Pick<Indexed, 'coverage' | 'partialPaths'> & { readonly summary: Summary }>;
   beginSample(): void;
   endSample(): void;
   cancel(): boolean;
@@ -72,27 +77,21 @@ export function rankedSources<File extends { readonly path: string }>(files: Ite
   });
 }
 
-const byPath = (a: { readonly path: string }, b: { readonly path: string }) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path));
+/** What the engine counted in a generation, for the reports about it. */
+export function generationCensus({ nodes, edges, files, indexedLanguages, pending }: Summary, lastUpdated: number) {
+  return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending };
+}
 
-/**
- * An outline of these files, in the order and with the counts of the engine. The
- * rows of one file depend on its path and text alone, so a file that the last
- * outline read keeps its rows.
- */
-async function outlineFiles(engine: CodeEngine, { files, head }: Sample<SampleFile & { readonly size: number }>, last: Outline | undefined) {
-  const digests = new Map(last?.files.map(({ path, digest }) => [path, digest]));
-  const same = files.filter(({ path, sha }) => digests.get(path) === 'sha256:' + sha);
-  // The engine refuses a list without any source it can parse, so it always gets one.
-  const again = same.reduce<typeof same[number] | undefined>((least, file) => least && least.size <= file.size ? least : file, undefined);
-  const kept = new Set(same.filter(file => file !== again).map(({ path }) => path));
-  const read = await engine.outline(files.filter(({ path }) => !kept.has(path)).map(({ path, source }) => ({ path, source })), head);
-  if (!last || !kept.size) return read;
-  const merge = <Row extends { readonly path: string }>(before: readonly Row[], now: readonly Row[]) => [...before.filter(({ path }) => kept.has(path)), ...now].sort(byPath);
-  const outlined = merge(last.files, read.files);
-  const symbols = Map.groupBy([...last.symbols.filter(({ path }) => kept.has(path)), ...read.symbols], row => row.path);
-  const partialPaths = merge(last.partialPaths.map(path => ({ path })), read.partialPaths.map(path => ({ path }))).map(({ path }) => path);
-  return { files: outlined, symbols: outlined.flatMap(({ path }) => symbols.get(path) ?? []), partialPaths,
-    coverage: { ...read.coverage, filesListed: files.length, filesIndexed: outlined.length, filesPartial: partialPaths.length } };
+/** The files that the engine has to read, and those it can take from the generation in `current`. */
+function shareSources(files: Sample['files'], current: Generation | undefined) {
+  const changed: EngineInput[] = [];
+  const unchanged: RetainedInput[] = [];
+  const unread = new Set(current?.indexed.coverage.notRead?.map(file => file.path));
+  for (const { path, source, sha, pathRank } of rankedSources(files)) {
+    if (!unread.has(path) && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
+    else changed.push({ path, source, pathRank });
+  }
+  return { changed, unchanged };
 }
 
 /** Node and the addon reject with Errors. Most of them have a `code`. */
@@ -149,19 +148,18 @@ export const makeCodeEngines = <Engine extends CodeEngine>({ open, capacity = re
   // The engine keeps its last graph while an outline answers a search.
   const graphOf = ({ current }: Slot<Engine>) => current?.outline ? current.graph : current;
   const outline = Effect.fn('TraceDecay.outlineSample')(function* (
-    checkout: Generation['checkout'], snapshot: Sample<SampleFile & { readonly size: number }>, selector: object | undefined,
+    checkout: Generation['checkout'], snapshot: Sample, selector: object | undefined,
   ) {
     const clock = yield* Clock.Clock;
     const slot = yield* retain(checkout.root);
+    // It extends what the last question saw, an outline or a graph.
+    const { changed, unchanged } = shareSources(snapshot.files, slot.current);
     yield* runNative(slot, async engine => {
-      const last = slot.current?.outline && { ...slot.current.outline, partialPaths: slot.current.indexed.partialPaths };
-      const { files, symbols, coverage, partialPaths } = await outlineFiles(engine, snapshot, last);
-      const indexedAt = clock.currentTimeMillisUnsafe(), graph = graphOf(slot);
-      slot.current = { ...selector, checkout, outline: { files, symbols, relations: [], imports: [], unresolved: [] },
-        graph, indexed: { headCommit: snapshot.head, coverage, partialPaths },
-        indexedAt, generation: generation(slot, snapshot), fingerprint: snapshot.fingerprint, roster: roster(snapshot), pending: 0,
-        indexedLanguages: [...new Set(files.map(file => file.language))].sort(),
-        stats: { nodes: symbols.length, edges: 0, files: files.length, lastUpdated: indexedAt } };
+      const { summary, coverage, partialPaths } = await engine.outline(changed, unchanged, snapshot.head);
+      const indexedAt = clock.currentTimeMillisUnsafe();
+      slot.current = { ...selector, checkout, outline: true, graph: graphOf(slot), indexed: { headCommit: snapshot.head, coverage, partialPaths },
+        indexedAt, generation: generation(slot, snapshot), fingerprint: snapshot.fingerprint, roster: roster(snapshot),
+        ...generationCensus(summary, indexedAt) };
     });
     return slot;
   }, releaseUnpublished);
@@ -170,13 +168,7 @@ export const makeCodeEngines = <Engine extends CodeEngine>({ open, capacity = re
   ) {
     const clock = yield* Clock.Clock;
     const slot = yield* retain(checkout.root);
-    const current = graphOf(slot);
-    const changed: EngineInput[] = [], unchanged: { path: string; digest: string; pathRank: number }[] = [];
-    const unread = new Set(current?.indexed.coverage.notRead?.map(file => file.path));
-    for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
-      if (!unread.has(path) && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
-      else changed.push({ path, source, pathRank });
-    }
+    const { changed, unchanged } = shareSources(snapshot.files, graphOf(slot));
     // Record the roster and selector together on native promotion. An
     // interruption waits for that settlement, so it sees both changes or neither.
     yield* runNative(slot, async engine => {
