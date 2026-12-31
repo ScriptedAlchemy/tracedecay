@@ -6,7 +6,7 @@ import { identity } from '../src/schema.ts';
 import { serverImports } from './fixtureHost.mjs';
 
 // Opt in only the test plugin. Both the task port and the provider ledger check this setting.
-const pluginGeneration = { [identity.pluginId]: { enabled: true } };
+export const pluginGeneration = { [identity.pluginId]: { enabled: true } };
 
 /** Include unknown future refusal codes that the pinned schema cannot construct. */
 export function refusal(code) {
@@ -22,7 +22,7 @@ export async function generationWorker(instanceId, generate, refuse = Effect.voi
   const { TextGenerators } = await load('textGeneration/TextGenerators');
   const runner = Object.assign(
     request => request.beforeDispatch.pipe(Effect.andThen(Effect.suspend(() => generate(request)))),
-    { checkConfig: refuse },
+    { checkConfig: refuse, matchesConfig: () => true },
   );
   const generators = Layer.succeed(TextGenerators, {
     featureRunner: id => Effect.succeed(id === instanceId ? runner : undefined),
@@ -82,6 +82,8 @@ export async function providerLayer(stores, selection, generate, otherModels = [
       models: [model, ...otherModels].map(slug => ({ slug, name: slug, isCustom: true, capabilities: null })),
     })) },
     textGeneration: { generateFeature: generate },
+    // Never retired or superseded: the fixture keeps one instance for the whole test.
+    orchestrationAdapter: {},
   };
   const settings = layerTest({ pluginGeneration, providerInstances: { [instanceId]: { driver, enabled: true, config: {} } } });
   return Layer.mergeAll(
