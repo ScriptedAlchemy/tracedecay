@@ -1,10 +1,10 @@
 // Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // What T3 said about one tracked file in a search, kept for later questions. `begin`, `search` and `keep` are recall()
-// and askHost() in wordIndex.mjs, which reuse an answer only while stampHolds(). The file changes at any moment, and
+// and askHost() in wordIndex.ts, which reuse an answer only while stampHolds(). The file changes at any moment, and
 // each content has a stamp of its own, which a file written in the last two seconds lacks. Being deleted is one of
 // these contents.
-import { stampHolds } from '../src/core/heldStamps.mjs';
+import { stampHolds } from '../src/core/heldStamps.ts';
 
 type Content = 0 | 1 | 2;
 type Kept = 'none' | Content;

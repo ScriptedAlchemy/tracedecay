@@ -341,7 +341,7 @@ pattern was `grep -A 20 "pub fn resolve_provider_api_key"`, reading a function o
 by name without knowing which file it lives in.
 
 **Status:** Moved to the Effect standalone entry point as one call.
-`standalone.mjs <checkout> --source` (MCP tool `tracedecay_code_source`) resolves a name,
+`standalone.ts <checkout> --source` (MCP tool `tracedecay_code_source`) resolves a name,
 optionally narrowed by file and line, and returns the declaration text and its 1-based
 line range only while the file still matches the indexed digest. The two Rust routes that
 served this were retired.

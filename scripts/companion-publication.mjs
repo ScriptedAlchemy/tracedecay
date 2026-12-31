@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { advertisedTargets, checkedPin, downloadPackage, manifestName, matches, npmRegistry, packageName, packageVersion, pinShape }
-  from '../plugin/t3/companion-release.mjs';
+  from '../plugin/t3/companion-release.ts';
 import { companionState } from './companion-state.mjs';
 import { integrityOf, registryDocument } from './publish-npm-packages.mjs';
 

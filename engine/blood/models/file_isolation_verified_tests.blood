@@ -73,7 +73,7 @@ priv fn isolation_case(case: u64) -> bool {
     for file in 0..3 { work.push_linear(Shared.new(isolation_source(file, kinds[file]))) }
     let sources = work.view_linear()
     let none = Vec.new_linear<Shared<StoredFile>>()
-    let built = try build_generation_files(b"isolation", sources, none.view_linear(), 1 + case % 3, { jobs =>
+    let built = try build_generation_files(b"isolation", sources, none.view_linear(), 1 + case % 3, false, { jobs =>
         let answers = Vec.new<Result<StoredFile, FileStop>>()
         for job in jobs { answers.push(Shared.with(sources[job.source], { source => isolation_record(source, kinds[job.source]) })) }
         answers

@@ -4,6 +4,9 @@ namespace engine
 // over one JavaScript value at a time, and each is judged before the next is
 // read. A refused row therefore costs no more than its path.
 priv const SOURCE_FILES: u64 = 512
+// A program is read once and nothing of it stays, so it can be a whole repository.
+priv const PROGRAM_FILES: u64 = 65_536
+priv const PROGRAM_BYTES: u64 = 512 * 1024 * 1024
 priv const SOURCE_BYTES: u64 = 1024 * 1024
 priv const ROSTER_BYTES: u64 = 8 * 1024 * 1024
 priv const SOURCE_PATH_BYTES: u64 = 4096
@@ -23,6 +26,8 @@ priv struct SourceInput {
 
 priv struct SourceInputs {
     files: Vec<SourceInput>
+    // A longer source is listed and not read.
+    longest: u64
     // What new sources may still bring. Capture counts retained ones too.
     remaining: u64
     // The row whose other values the host is reading.
@@ -33,31 +38,32 @@ priv struct SourceInputs {
 @derive(Copy, Eq)
 priv enum SourceRefusal {
     Unread
-    TooManyFiles
+    TooManyFiles { most: u64 }
     LongText
     Path { rule: TextRule }
     AbsolutePath
     DuplicatePath
     Digest { rule: TextRule }
-    OverBudget
+    OverBudget { program: bool }
 }
 
 priv fn source_refusal_text(refusal: SourceRefusal) -> str {
     match refusal {
         .Unread => "",
-        .TooManyFiles => "source roster exceeds 512 files",
+        .TooManyFiles { most } => "source roster exceeds $most files",
         .LongText => "string exceeds its UTF-8 byte limit",
         .Path { rule } => rule_refusal("snapshot logical path", rule) ?? "",
         .AbsolutePath => "logical paths must be repository-relative",
         .DuplicatePath => "source roster contains a duplicate path",
         .Digest { rule } => rule_refusal("ContentDigest", rule) ?? "",
-        .OverBudget => "source exceeds the 8 MiB roster limit",
+        .OverBudget { program } => "source exceeds the ${if program { PROGRAM_BYTES / (1024 * 1024) } else { ROSTER_BYTES / (1024 * 1024) }} MiB roster limit",
     }
 }
 
-priv fn open_inputs(fresh: u64, retained: u64) -> SourceInputs fails { SourceRefusal } {
-    if fresh > SOURCE_FILES || retained > SOURCE_FILES - fresh { fail .TooManyFiles }
-    SourceInputs { files: [], remaining: ROSTER_BYTES, row: 0 }
+priv fn open_inputs(fresh: u64, retained: u64, program: bool) -> SourceInputs fails { SourceRefusal } {
+    let most = if program { PROGRAM_FILES } else { SOURCE_FILES }
+    if fresh > most || retained > most - fresh { fail .TooManyFiles { most } }
+    SourceInputs { files: [], longest: if program { PROGRAM_BYTES } else { SOURCE_BYTES }, remaining: if program { PROGRAM_BYTES } else { ROSTER_BYTES }, row: 0 }
 }
 
 // `fill` writes the text and one terminating byte, or answers false.
@@ -87,11 +93,11 @@ priv fn list_input(mut inputs: SourceInputs, move path: Vec<u8>) fails { SourceR
 // Decide from its length alone whether a new source is read. An oversized one
 // leaves the budget alone.
 priv fn charge_input(mut inputs: SourceInputs, length: u64) -> bool fails { SourceRefusal } {
-    if length > SOURCE_BYTES {
+    if length > inputs.longest {
         inputs.files[inputs.row].kind = .Oversized
         return false
     }
-    if length > inputs.remaining { fail .OverBudget }
+    if length > inputs.remaining { fail .OverBudget { program: inputs.longest == PROGRAM_BYTES } }
     inputs.remaining -= length
     true
 }
@@ -109,7 +115,7 @@ priv fn supply_path(mut inputs: SourceInputs, length: u64, fill: (mut [u8]) -> b
 }
 
 priv fn supply_source(mut inputs: SourceInputs, length: u64, fill: (mut [u8]) -> bool) fails { SourceRefusal } {
-    if charge_input(mut inputs, length)? { inputs.files[inputs.row].text = read_input(length, SOURCE_BYTES, fill)? }
+    if charge_input(mut inputs, length)? { inputs.files[inputs.row].text = read_input(length, inputs.longest, fill)? }
 }
 
 priv fn supply_digest(mut inputs: SourceInputs, length: u64, fill: (mut [u8]) -> bool) fails { SourceRefusal } {
@@ -130,11 +136,11 @@ priv fn accept_input(step: Result<(), SourceRefusal>, context: u64, refuse: u64)
 
 // A true answer without a handle means that the box could not be allocated.
 @export("td_open_inputs")
-pub fn td_open_inputs(fresh: u64, retained: u64, context: u64, refuse: u64, mut inputs: u64) -> bool {
+pub fn td_open_inputs(fresh: u64, retained: u64, program: bool, context: u64, refuse: u64, mut inputs: u64) -> bool {
     inputs = 0
     provide { std.Unsafe } {
         provide { InputHost } {
-            let opened = open_inputs(fresh, retained) catch {
+            let opened = open_inputs(fresh, retained, program) catch {
                 refusal => return accept_input(.Err(refusal), context, refuse),
             }
             if std.hot.try_box_new_shared<SourceInputs>(move opened) is .Ok(handle) { inputs = handle }

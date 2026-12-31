@@ -1,4 +1,4 @@
-const evidence = '../src/core/listingEvidence.mjs';
+const evidence = '../src/core/listingEvidence.ts';
 export default [
   {
     name: 'an ignored folder counts as the listed file',

@@ -1,0 +1,304 @@
+namespace engine
+
+// Syntax of TypeScript that its grammar does not know. The parser gets a text
+// of the same length without it, and the lowering reads every name and span
+// from the source itself, where it finds again what was left out here.
+
+priv fn script_word_at(source: [u8], at: u64, word: str) -> bool {
+    let end = at + word.len()
+    token_starts(source, at, source.len(), word) && (at == 0 || !script_part(source[at - 1])) &&
+        (end == source.len() || !script_part(source[end]))
+}
+
+priv fn script_part(byte: u8) -> bool { byte >= 128 || ascii_word(byte) || byte == '$' }
+
+priv fn skip_quoted(source: [u8], at: u64) -> Option<u64> {
+    if at >= source.len() || (source[at] != '"' && source[at] != '\'') { return .None }
+    let end = at + 1
+    while end < source.len() && source[end] != source[at] && source[end] != '\n' { end += if source[end] == '\\' { 2 } else { 1 } }
+    if end < source.len() && source[end] == source[at] { .Some(end + 1) } else { .None }
+}
+
+// The end of `import("x")` with an optional `typeof` in front, and its path.
+@derive(Copy)
+priv struct ImportSpan { from: u64, end: u64, path: ModuleSpan }
+
+priv fn import_span(source: [u8], start: u64) -> Option<ImportSpan> {
+    let from = if script_word_at(source, start, "typeof") { skip_spaces(source, start + 6) } else { start }
+    if !script_word_at(source, from, "import") { return .None }
+    let open = skip_spaces(source, from + 6)
+    if open >= source.len() || source[open] != '(' { return .None }
+    let path = skip_spaces(source, open + 1)
+    let after = skip_quoted(source, path)?
+    let close = skip_spaces(source, after)
+    // Source inside a template can look like an import and hold a substitution.
+    let plain = std.bytes.find_byte(source, path, after, '$') == after && (start == 0 || source[start - 1] != '.')
+    if close >= source.len() || source[close] != ')' || !plain { return .None }
+    .Some(ImportSpan { from, end: close + 1, path: ModuleSpan { start: path, end: after } })
+}
+
+// The names of a module behind an import, which the grammar cannot read inside
+// a type. One name of the same length stands for it.
+priv fn fit_import(source: [u8], start: u64, mut text: [u8]) -> u64 {
+    let .Some(span) = import_span(source, start) else { return start + 1 }
+    for i in start..span.end { text[i] = '_' }
+    span.end
+}
+
+// `in` and `out` in front of the name of a type parameter.
+priv fn fit_variance(source: [u8], start: u64, mut text: [u8]) {
+    let at = skip_spaces(source, start)
+    let end = at
+    for word in ["in", "out"] {
+        if script_word_at(source, end, word) && skip_spaces(source, end + word.len()) > end + word.len() { end = skip_spaces(source, end + word.len()) }
+    }
+    if end == at || end >= source.len() || !script_part(source[end]) || std.text.is_ascii_digit(source[end]) { return }
+    let next = skip_spaces(source, skip_script_name(source, end))
+    let follows = next < source.len() && (source[next] == ',' || source[next] == '>' || source[next] == '=' ||
+        script_word_at(source, next, "extends"))
+    if follows { grammar_blank(mut text, at, end) }
+}
+
+priv fn skip_script_name(source: [u8], from: u64) -> u64 {
+    let at = from
+    while at < source.len() && script_part(source[at]) { at += 1 }
+    at
+}
+
+priv fn fit_script(source: [u8]) -> Vec<u8> {
+    let text = source.to_vec()
+    let at = 0u64
+    while at < source.len() {
+        let byte = source[at]
+        if byte == 'i' || byte == 't' { at = fit_import(source, at, mut text); continue }
+        // A lone carriage return ends a line and a statement too.
+        if byte == '\r' && at + 1 < source.len() && source[at + 1] != '\n' { text[at] = '\n' }
+        if byte == '<' || byte == ',' { fit_variance(source, at + 1, mut text) }
+        if byte == 'e' && script_word_at(source, at, "export") {
+            let next = skip_spaces(source, at + 6)
+            let star = skip_spaces(source, next + 4)
+            if script_word_at(source, next, "type") && star < source.len() && source[star] == '*' { grammar_blank(mut text, next, next + 4) }
+        }
+        at += 1
+    }
+    text
+}
+
+// A generic signature on a line of its own ends the one before it. The grammar
+// takes it for type arguments of the last type there. A semicolon in place of
+// the space in front separates them.
+priv fn separate_signatures(mut text: [u8]) -> bool {
+    let changed = false
+    for at in 1..text.len() {
+        if text[at] != '<' || !script_part(text[std.num.min(skip_spaces(text, at + 1), text.len() - 1)]) { continue }
+        let line = line_start(text, at)
+        if line == 0 || skip_blanks(text, line) != at { continue }
+        let before = code_end_before(text, line)
+        let arrow = before > 1 && text[before - 2] == '=' && text[before - 1] == '>'
+        let ended = before > 0 && !arrow && (script_part(text[before - 1]) || text[before - 1] == '>' || text[before - 1] == ']' ||
+            text[before - 1] == '}' || text[before - 1] == ')')
+        if ended && signature_ahead(text, at) {
+            text[at - 1] = ';'
+            changed = true
+        }
+    }
+    changed
+}
+
+priv fn line_start(text: [u8], at: u64) -> u64 {
+    let start = at
+    while start > 0 && text[start - 1] != '\n' { start -= 1 }
+    start
+}
+
+priv fn skip_blanks(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && (text[at] == ' ' || text[at] == '\t') { at += 1 }
+    at
+}
+
+// Where the code above a line ends, over empty lines and lines of comment.
+priv fn code_end_before(text: [u8], line: u64) -> u64 {
+    let end = line
+    while end > 0 {
+        while end > 0 && std.bytes.is_space(text[end - 1]) { end -= 1 }
+        let start = line_start(text, end)
+        let first = skip_blanks(text, start)
+        if !token_starts(text, first, end, "//") && !token_starts(text, first, end, "/*") && !token_starts(text, first, end, "*") { return end }
+        end = start
+    }
+    0
+}
+
+// Whether a list of type parameters and then one of parameters starts here.
+priv fn signature_ahead(text: [u8], start: u64) -> bool {
+    let end = closing_angle(text, start) ?? text.len()
+    end + 1 < text.len() && text[end + 1] == '('
+}
+
+// The end of a list in angle brackets that starts here.
+priv fn closing_angle(text: [u8], start: u64) -> Option<u64> {
+    let angles = 0u64
+    let brackets = 0u64
+    let at = start
+    while at < text.len() && at < start + 4096 {
+        match text[at] {
+            '<' => angles += 1,
+            '>' => if text[at - 1] != '=' {
+                angles -= 1
+                if angles == 0 { return .Some(at) }
+            },
+            '(' | '[' | '{' => brackets += 1,
+            ')' | ']' | '}' => {
+                if brackets == 0 { return .None }
+                brackets -= 1
+            },
+            ';' => if brackets == 0 { return .None },
+            '"' | '\'' => at = (skip_quoted(text, at) ?? at + 1) - 1,
+            _ => {},
+        }
+        at += 1
+    }
+    .None
+}
+
+priv const TYPE_HEAD: [u8; 7] = b"type a="
+
+// The source with nothing but the types between two angle brackets in it, at
+// the same place, as the elements of a tuple.
+priv fn type_text(source: [u8], angles: ModuleSpan) -> Vec<u8> {
+    let text = source.to_vec()
+    grammar_blank(mut text, 0, source.len())
+    for i in 0..TYPE_HEAD.len() { text[angles.start - TYPE_HEAD.len() + i] = TYPE_HEAD[i] }
+    for i in angles.start..angles.end { text[i] = source[i] }
+    text[angles.start] = '['
+    text[angles.end - 1] = ']'
+    text
+}
+
+// Type arguments that the grammar took for comparisons: in front of a template,
+// and a list with a comma in front of a call. The compiler takes them for types
+// if they can be read as such, whatever else they could be. A name in their
+// place is one type, and they are parsed apart.
+priv fn fit_type_lists(t: FlowSyntax, mut text: [u8], job: u64) -> Vec<FlowSyntax>
+needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal, ScriptUnread } {
+    let types: Vec<FlowSyntax> = []
+    let done = 0u64
+    for row in 1..t.parents.len() {
+        let start = flow_start(t, row)
+        if flow_kind(t, row) != "<" || start < std.num.max(done, TYPE_HEAD.len()) || (!script_part(t.source[start - 1]) && t.source[start - 1] != ')') { continue }
+        let .Some(close) = closing_angle(t.source, start) else { continue }
+        let end = close + 1
+        if end == t.source.len() { continue }
+        let compared = match flow_kind(t, t.parents[row].to_u64()) { "binary_expression" | "ERROR" => true, _ => false }
+        let called = compared && t.source[end] == '(' && std.bytes.find_byte(t.source, start, close, ',') < close
+        if !called && t.source[end] != '`' { continue }
+        let list = script_rows_of("a.ts", t.source, type_text(t.source, ModuleSpan { start, end }), job)?
+        if broken_rows(list) > 0 { continue }
+        for i in skip_spaces(t.source, start + 1)..close { text[i] = '_' }
+        types.push(move list)
+        done = end
+    }
+    types
+}
+
+// What may stand in text but not for the grammar: an ampersand in markup that
+// starts no reference, and in a tagged template a backslash that escapes
+// nothing. The compiler refuses the second in every other template.
+priv fn fit_plain_text(t: FlowSyntax, mut text: [u8]) -> bool {
+    let changed = false
+    for row in 1..t.parents.len() {
+        let from = flow_start(t, row)
+        let end = flow_end(t, row)
+        let kind = flow_kind(t, row)
+        let around = t.parents[row].to_u64()
+        let refused: u8 = '&'
+        if kind == "jsx_text" {
+            from = end
+            end = std.num.min(end + 1, text.len())
+        } else if kind != "ERROR" { continue }
+        else {
+            match flow_kind(t, around) {
+                "jsx_element" | "string" => {},
+                "template_string" => if flow_kind(t, t.parents[around].to_u64()) == "call_expression" { refused = '\\' } else { continue },
+                _ => continue,
+            }
+        }
+        for i in from..end {
+            if text[i] == refused {
+                text[i] = '_'
+                changed = true
+            }
+        }
+    }
+    changed
+}
+
+priv fn broken_rows(t: FlowSyntax) -> u64 {
+    let count = 0u64
+    for row in 0..t.parents.len() {
+        let kind = flow_kind(t, row)
+        if kind == "ERROR" || kind == "MISSING" { count += 1 }
+    }
+    count
+}
+
+// A tree that has too many rows, or that took too long.
+priv struct ScriptUnread { state: str }
+
+priv fn script_rows_of(path: [u8], source: [u8], text: [u8], job: u64) -> FlowSyntax
+needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal, ScriptUnread } {
+    let read = read_syntax("typescript", path, text, SYNTAX_TOKENS, job)?
+    if read.state != "rows" { fail ScriptUnread { state: read.state.clone() } }
+    flow_syntax(source.to_vec(), move read)
+}
+
+// The rows of a script, with every token. A file with syntax that stays
+// unreadable is read again in a text that avoids more, as long as that helps.
+priv fn read_script(path: [u8], source: [u8], typed: bool, job: u64) -> FlowSyntax
+needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal, ScriptUnread } {
+    let text = fit_script(source)
+    let best = script_rows_of(path, source, text, job)?
+    let types = if typed { fit_type_lists(best, mut text, job)? } else { [] }
+    let listed = !types.is_empty()
+    for _ in 0..FITTINGS {
+        let broken = broken_rows(best)
+        let changed = broken > 0 && separate_signatures(mut text)
+        if broken > 0 && fit_plain_text(best, mut text) { changed = true }
+        if !listed && !changed { break }
+        let next = script_rows_of(path, source, text, job)?
+        if broken_rows(next) >= std.num.max(broken, 1) { break }
+        next.types = if listed { std.mem.take(mut types) } else { std.mem.take(mut best.types) }
+        listed = false
+        best = move next
+    }
+    best
+}
+
+priv const FITTINGS: u64 = 3
+
+// A comment behind a statement without a semicolon is no part of it.
+priv fn end_before_comments(mut t: FlowSyntax) {
+    let moved = Set.new<u64>()
+    for i in 0..t.parents.len() {
+        let node = t.parents.len() - 1 - i
+        let end = flow_end(t, node)
+        let last: Option<u64> = .None
+        let commented = false
+        let row = node + 1
+        while row < flow_after(t, node) {
+            if flow_part(t, row) {
+                last = .Some(row)
+                commented = false
+            } else { commented = true }
+            row = flow_after(t, row)
+        }
+        if last is .Some(part) && node > 0 {
+            // The parts are done already, so the end of the last one can have moved.
+            if commented || moved.contains(part) {
+                t.rows[node * SYNTAX_COLUMNS + 3] = flow_end(t, part).to_u32()
+                if flow_end(t, node) != end { let _ = moved.insert(node) }
+            }
+        }
+    }
+}

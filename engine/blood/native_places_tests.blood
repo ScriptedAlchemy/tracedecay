@@ -1,0 +1,57 @@
+namespace engine
+
+test "a Go method belongs to the type of its receiver" {
+    assert receiver_owner("func (q *Queue) Push(n int)") == "Queue"
+    assert receiver_owner("func (Queue) Len() int") == "Queue"
+    assert receiver_owner("func ( q  Queue[T]) Len() int") == "Queue"
+    assert receiver_owner("func (*Queue) Len() int") == "Queue"
+    assert receiver_owner("func Push(n int)") == ""
+    assert receiver_owner("type Queue struct") == ""
+}
+
+test "an owner is what stands between the path and the name" {
+    assert enclosing_name("a.rs", "a.rs::Rows::close", "close") == "Rows"
+    assert enclosing_name("a.rs", "a.rs::outer::Rows::close", "close") == "outer::Rows"
+    assert enclosing_name("a.rs", "a.rs::close", "close") == ""
+    assert enclosing_name("a.rs", "b.rs::Rows::close", "close") == ""
+}
+
+test "a call site shows its line only when it spells one name" {
+    assert called_name("close") && called_name("$$x1") && called_name("größe")
+    assert !called_name("") && !called_name("1a") && !called_name("a.b") && !called_name("a b")
+}
+
+test "a package is named by the last part of its path that is no version" {
+    assert flow_go_package("example.com/x/v2") == "x" && flow_go_package("sync") == "sync"
+    assert flow_go_package("v2") == "v2" && flow_go_package("a/vendor") == "vendor"
+}
+
+test "Rust paths hold what their type or function is known for" {
+    assert flow_rs_holder("std::sync::Mutex::new") == .Some(.Lock)
+    assert flow_rs_holder("alloc::sync::Mutex::default") == .Some(.Lock)
+    assert flow_rs_holder("core::sync::atomic::AtomicU64::new") == .Some(.State)
+    assert flow_rs_holder("std::sync::Mutex::lock") == .None
+    assert flow_rs_holder("tokio::spawn") == .Some(.Task)
+}
+
+priv fn named_sign(name: str, line: u64, end: u64, limit: str) -> str {
+    "{\"id\":\"$name\",\"name\":\"$name\",\"kind\":\"function\",\"owner\":\"\",\"line\":$line,\"endLine\":$end,\"exported\":false,\"blocks\":[],\"limitations\":[\"$limit\"]}"
+}
+
+test "an opened file whose tree is refused keeps its signs and the calls that are proven" {
+    let source = b"def greet():\n    return 1\n\ndef run():\n    return greet()\n"
+    let sites = [NativeSite { name: "greet", id: "greet", start: 0, end: 25 }, NativeSite { name: "run", id: "run", start: 27, end: 55 }]
+    let call = NativeEdge { source: 1, target: 0, authority: 2, start: 49, end: 54, placed: true }
+    // The same call twice, then guesses, a call from outside its declaration and one past its end.
+    let edges = [call, call, NativeEdge { authority: 4, ..call }, NativeEdge { authority: 5, ..call }, NativeEdge { authority: 6, ..call },
+        NativeEdge { source: 0, ..call }, NativeEdge { start: 20, ..call }, NativeEdge { end: 56, ..call }]
+    let rooms = [FlowRoom { id: "run", name: "run", kind: "function", owner: "", line: 4, end_line: 5 },
+        FlowRoom { id: "greet", name: "greet", kind: "function", owner: "", line: 1, end_line: 2 }]
+    let file = NativeFile { path: "routes.py", digest: "d", language: "python", rooms: rooms.to_vec(), sites: sites.to_vec(), edges: edges.to_vec() }
+    let given = SourceFile { path: b"routes.py".to_vec(), text: source.to_vec(), digest: [], occurrence: [], language: b"python".to_vec(), statements: [] }
+    let refused = SyntaxRead { state: "timed-out", names: [], ends: [], nodes: [] }
+    let text = json_opened_file(move file, given, .Some(move refused), { => false })
+    let limit = "This file could not be analyzed in time. Its declarations are named without their operations."
+    let signs = "${named_sign("greet", 1, 2, limit)},${named_sign("run", 4, 5, limit)}"
+    assert text == "{\"path\":\"routes.py\",\"digest\":\"d\",\"status\":\"partial\",\"definitions\":[$signs],\"diagnostics\":[],\"limitations\":[\"$limit\"],\"nativeCalls\":[{\"source\":\"run\",\"target\":\"greet\",\"authority\":\"name_resolved\",\"line\":5}]}"
+}

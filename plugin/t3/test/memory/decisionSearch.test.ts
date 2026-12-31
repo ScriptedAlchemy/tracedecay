@@ -24,15 +24,17 @@ import * as Schema from 'effect/Schema';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as SqlClient from 'effect/sql/SqlClient';
 import * as TestClock from 'effect/testing/TestClock';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { decisionSearch, readDecisions } from '../../src/decisionSearch.ts';
 import { Decision, decisions } from '../../src/impact.ts';
 import { knowledge } from '../../src/impactHost.ts';
-import type { ranked } from '../../src/decisionSearchDefinition.ts';
+import { type ranked, score as nativeScore } from '../../src/decisionSearchDefinition.ts';
 import { identity } from '../../src/schema.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 const year = 365 * 86_400_000;
+const ranks = Schema.decodeUnknownSync(Schema.Array(nativeScore),
+  { onExcessProperty: 'error' });
 
 test('native memory ranking needs no source checkout for an admitted project or linked thread', async t => {
   const reader = createReader({ projectId: 'fixture' }, nativeAddon);
@@ -43,7 +45,8 @@ test('native memory ranking needs no source checkout for an admitted project or 
       content: 'sqlite', entities: ['sqlite'], trust: 1, updatedAt: 1000, retrievalCount: 0, fts: 1, jaccard: 1,
     }],
   } };
-  const [score] = await reader.query(null, input);
+  const [score] = ranks(await reader.query(null, input));
+  assert.ok(score);
   assert.equal(score.scoreMillionths, 500_000);
   assert.equal(score.decay, 0.5);
   assert.deepEqual(await reader.query('/absent/linked-checkout', input), [score]);

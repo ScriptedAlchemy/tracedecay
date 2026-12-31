@@ -1,0 +1,138 @@
+namespace engine
+
+// Writes files of a program description as JSON. The schema is `programSchema`
+// in the dashboard's `program.ts`, and a property that is absent there is left
+// out here.
+
+priv fn json_key(mut out: std.bytes.Bytes, key: str) {
+    let last = out.view_of()[out.len() - 1]
+    if last != '{' && last != '[' { out.push_byte(',') }
+    std.json.push_str(mut out, key)
+    out.push_byte(':')
+}
+
+// Starts the next value of a list.
+priv fn json_next(mut out: std.bytes.Bytes) { if out.view_of()[out.len() - 1] != '[' { out.push_byte(',') } }
+
+// Source text is valid UTF-8 by the time it gets here.
+priv fn json_text(mut out: std.bytes.Bytes, text: [u8]) {
+    out.push_byte('"')
+    let start = 0u64
+    for i in 0..text.len() {
+        let byte = text[i]
+        if byte >= 32 && byte != '"' && byte != '\\' { continue }
+        out.push_bytes(text[start..i])
+        std.json.push_escape_byte(mut out, byte)
+        start = i + 1
+    }
+    out.push_bytes(text[start..])
+    out.push_byte('"')
+}
+
+priv fn json_field(mut out: std.bytes.Bytes, key: str, text: [u8]) {
+    json_key(mut out, key)
+    json_text(mut out, text)
+}
+
+// An empty text is absent.
+priv fn json_optional(mut out: std.bytes.Bytes, key: str, text: [u8]) { if text.len() > 0 { json_field(mut out, key, text) } }
+
+priv fn json_count(mut out: std.bytes.Bytes, key: str, value: u64) {
+    json_key(mut out, key)
+    out.push_u64(value)
+}
+
+priv fn json_flag(mut out: std.bytes.Bytes, key: str, value: bool) {
+    json_key(mut out, key)
+    out.push_str(if value { "true" } else { "false" })
+}
+
+priv fn json_texts(mut out: std.bytes.Bytes, key: str, texts: [str]) {
+    json_key(mut out, key)
+    out.push_byte('[')
+    for text in texts {
+        json_next(mut out)
+        json_text(mut out, text)
+    }
+    out.push_byte(']')
+}
+
+priv fn json_step(mut out: std.bytes.Bytes, step: FlowStep, source: [u8]) {
+    json_next(mut out)
+    out.push_byte('{')
+    json_field(mut out, "id", step.id)
+    json_field(mut out, "kind", step_word(step.kind))
+    json_field(mut out, "text", source[step.start..step.end])
+    json_count(mut out, "line", step.line)
+    json_count(mut out, "endLine", step.end_line)
+    if step.facts.reference is .Some(reference) { json_field(mut out, "reference", reference_word(reference)) }
+    json_optional(mut out, "externalModule", step.facts.module)
+    json_optional(mut out, "target", step.facts.target)
+    if step.facts.binding is .Some(binding) { json_field(mut out, "binding", binding_word(binding)) }
+    if step.facts.role is .Some(role) { json_field(mut out, "role", role_word(role)) }
+    match step.facts.waits {
+        .Unstated => {},
+        .Dynamic => json_field(mut out, "dependencies", "dynamic"),
+        .Always => json_field(mut out, "dependencies", "always"),
+        .Listed(values) => json_texts(mut out, "dependencies", values),
+    }
+    out.push_byte('}')
+}
+
+priv fn json_block_id(mut out: std.bytes.Bytes, room: str, block: u64) {
+    out.push_byte('"')
+    out.push_str(room)
+    out.push_str(":b")
+    out.push_u64(block)
+    out.push_byte('"')
+}
+
+priv fn json_room(mut out: std.bytes.Bytes, room: FlowRoom, source: [u8]) {
+    json_next(mut out)
+    out.push_byte('{')
+    json_field(mut out, "id", room.id)
+    json_field(mut out, "name", room.name)
+    json_field(mut out, "kind", room.kind)
+    json_field(mut out, "owner", room.owner)
+    json_count(mut out, "line", room.line)
+    json_count(mut out, "endLine", room.end_line)
+    json_flag(mut out, "exported", room.exported)
+    json_optional(mut out, "visibility", room.visibility)
+    if room.owner_exported is .Some(exported) { json_flag(mut out, "ownerExported", exported) }
+    json_key(mut out, "blocks")
+    out.push_byte('[')
+    for i in 0..room.blocks.len() {
+        json_next(mut out)
+        out.push_byte('{')
+        json_key(mut out, "id")
+        json_block_id(mut out, room.id, i)
+        json_key(mut out, "operations")
+        out.push_byte('[')
+        for step in room.blocks[i].steps { json_step(mut out, step, source) }
+        out.push_byte(']')
+        json_key(mut out, "exits")
+        out.push_byte('[')
+        for exit in room.blocks[i].exits {
+            json_next(mut out)
+            out.push_byte('{')
+            json_key(mut out, "to")
+            json_block_id(mut out, room.id, exit.to)
+            json_field(mut out, "kind", exit_word(exit.kind))
+            out.push_byte('}')
+        }
+        out.push_byte(']')
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+    json_texts(mut out, "limitations", room.limitations)
+    out.push_byte('}')
+}
+
+// The start of a file's object, up to its declarations. The digest comes with
+// the name of its algorithm, which the schema does not want.
+priv fn json_file(mut out: std.bytes.Bytes, path: [u8], digest: [u8], status: str) {
+    out.push_byte('{')
+    json_field(mut out, "path", path)
+    json_field(mut out, "digest", if std.bytes.starts_with(digest, DIGEST_TAG) { digest[DIGEST_TAG.len()..] } else { digest })
+    json_field(mut out, "status", status)
+}

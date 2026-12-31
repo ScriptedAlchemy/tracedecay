@@ -4,7 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { createReader } from '../../engine.mjs';
+import * as Schema from 'effect/Schema';
+import { createReader } from '../../engine.ts';
+import { Analysis } from '../../src/core/impact.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { hostCode, installedRelease, symbol } from '../hostCodeFixture.mjs';
 import { nativeAddon } from '../engineResources.mjs';
 import { withHostSearchNote } from '../hostSearchNote.ts';
@@ -23,11 +26,14 @@ test.skipIf(!process.env.T3_ROOT)('selected host and direct reader agree on chan
     const path = symbol.filePath;
     const affected = { operation: 'affected', filePath: path, lineRanges: [{ start: 2, end: 2 }] };
     const direct = (input: object) => Effect.promise(() => reader.query(null, input));
+    const isCodeResult = Schema.is(ProjectCodeQueryResult);
+    const isImpact = Schema.is(Analysis);
 
     await host.run(Effect.gen(function* () {
       const compare = Effect.fn('compareProjectQueries')(function* (projectCode) {
         const result = yield* query(projectCode);
         const local = yield* direct({ projectCode });
+        assert.ok(isCodeResult(local));
         for (const answer of [result, local]) {
           assert.equal(answer.operation, projectCode.operation);
           assert.equal(answer.checkoutPath, workspaceRoot);
@@ -39,7 +45,7 @@ test.skipIf(!process.env.T3_ROOT)('selected host and direct reader agree on chan
         assert.deepEqual(result.coverage, withHostSearchNote(local.coverage));
         assert.deepEqual(result.sourceDigests, local.sourceDigests);
         // T3's result has no field for the logical identity that the engine adds.
-        assert.deepEqual(result.nodes, local.nodes.map(({ identity: _identity, ...node }: Node) => node));
+        assert.deepEqual(result.nodes, local.nodes.map(({ identity: _identity, ...node }) => node));
         assert.deepEqual(result.edges, local.edges);
         assert.deepEqual(result.symbolGroups, local.symbolGroups);
         return result;
@@ -47,6 +53,7 @@ test.skipIf(!process.env.T3_ROOT)('selected host and direct reader agree on chan
       const probe = Effect.gen(function* () {
         const result = yield* compare(affected);
         const impact = yield* direct({ path, symbol: symbol.name });
+        assert.ok(isImpact(impact));
         assert.equal(impact.state, 'ready');
         assert.equal(impact.head, head);
         assert.equal(impact.selection, 'symbol');

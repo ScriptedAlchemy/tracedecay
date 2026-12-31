@@ -137,11 +137,13 @@ priv fn seal_tables(files: [Shared<StoredFile>], mut held: u64, admit: u64 -> bo
 }
 
 priv fn fill_generation(plan: [PlannedFile], sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], workers: u64,
-                        mut files: Vec<Shared<StoredFile>>, mut held: u64,
+                        outline: bool, mut files: Vec<Shared<StoredFile>>, mut held: u64,
                         read: [FreshFile] -> Vec<Result<StoredFile, FileStop>>, admit: u64 -> bool, check: () -> bool) -> SealedTables fails { JobStop } {
     read_windows(plan, sources, parent, workers, mut files, mut held, read, admit, check)?
     order_files(mut files)
-    seal_tables(files.view_linear(), mut held, admit, check)?
+    if !outline { return seal_tables(files.view_linear(), mut held, admit, check)? }
+    let symbols = order_symbols(files.view_linear(), { bytes => admit_above(held, bytes, admit) })?
+    SealedTables { symbols: move symbols, relations: Relations { edges: [], abstentions: 0 }, imports: [] }
 }
 
 // What a generation and all of its files retain. A replaced generation is
@@ -156,15 +158,15 @@ priv fn generation_bytes(generation: StoredGeneration) -> u64 {
 // One generation from the readable files of a roster. Unchanged files keep the
 // record of `parent`, which this never changes. A failure releases whatever was
 // built. `admit` states all bytes that the build holds, and `check` is the
-// checkpoint between steps that hold nothing new.
-priv fn build_generation_files(id: [u8], sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], workers: u64,
+// checkpoint between steps that hold nothing new. An `outline` resolves nothing.
+priv fn build_generation_files(id: [u8], sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], workers: u64, outline: bool,
                                read: [FreshFile] -> Vec<Result<StoredFile, FileStop>>, admit: u64 -> bool, check: () -> bool) -> StoredGeneration
 fails { JobStop } {
     let held = binding_bytes(sources.len(), std.mem.size_of<PlannedFile>() + std.mem.size_of<Shared<StoredFile>>())
     if !admit(held) { fail .Stopped }
     let plan = plan_files(sources, parent)
     let files = Vec.with_capacity<Shared<StoredFile>>(plan.len())
-    let tables = fill_generation(plan, sources, parent, workers, mut files, mut held, read, admit, check) catch {
+    let tables = fill_generation(plan, sources, parent, workers, outline, mut files, mut held, read, admit, check) catch {
         stop => {
             release_files(move files)
             fail stop
@@ -174,7 +176,7 @@ fails { JobStop } {
     let Relations { edges, abstentions } = move relations
     let generation = StoredGeneration {
         id: std.slice.to_vec(id), files: move files, symbols: move symbols, edges: move edges,
-        imports: move imports, abstentions,
+        imports: move imports, abstentions, outline,
     }
     if !admit(generation_bytes(generation)) {
         release_generation(move generation)

@@ -11,8 +11,8 @@ import { createInterface } from 'node:readline';
 import { setTimeout as wait } from 'node:timers/promises';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { HostSources, hostReader } from '../../src/core/hostFiles.mjs';
-import { openWords } from '../../src/core/wordIndex.mjs';
+import { HostSources, hostReader, type SourceQuery, type SourceRow } from '../../src/core/hostFiles.ts';
+import { openWords } from '../../src/core/wordIndex.ts';
 import { checkoutAddon, nativeAddon } from '../engineResources.mjs';
 import { hostReadFrames } from '../hostGitFixture.mjs';
 import { installStandalone } from '../standaloneFixture.mjs';
@@ -39,7 +39,7 @@ async function workers(scratch: string, root: string) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env });
   /** A worker, and a T3 that may be able to search and hands over at most `perQuestion` files that it did not send before. */
   const open = (offer: object, perQuestion = Infinity) => {
-    const child = spawn(process.execPath, [join(plugin, 'engine.mjs')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, [join(plugin, 'engine.ts')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
     send({ format: 1, project: { projectId: 'large', workspaceRoot: root } });
     let id = 0;
@@ -174,17 +174,16 @@ test('a search that cannot read every file answers from those it has, and the ne
 test('each question goes on where the last one stopped', async t => {
   const { root, put } = await checkout(t, {}), api = createRequire(import.meta.url)(nativeAddon);
   await settle();
-  type Query = { files: { path: string; version?: string }[]; maxBytes: number };
   /** One question to a T3 that allows this many batches beside those it keeps for the answer. */
   const ask = async (batches: number, paths = padding) => {
     const left = { reads: 64 + batches, bytes: Infinity }, asked: string[] = [];
-    const read = ({ files }: Query) => Effect.sync(() => {
+    const read = ({ files }: SourceQuery) => Effect.sync(() => {
       left.reads--;
       return files.map(({ path, version: known }) => {
         asked.push(path);
         const { size, mtimeNs, ino } = lstatSync(join(root, path), { bigint: true }), version = `${mtimeNs}${ino}`.padStart(64, '0');
-        return known === version ? { state: 'unchanged', size: Number(size), version } :
-          { state: 'read', size: Number(size), version, bytes: readFileSync(join(root, path)) };
+        return (known === version ? { state: 'unchanged', size: Number(size), version } :
+          { state: 'read', size: Number(size), version, bytes: readFileSync(join(root, path)) }) as SourceRow;
       });
     });
     const words = await Effect.runPromise(openWords(api, root, paths, undefined, 60_000).pipe(

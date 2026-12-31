@@ -10,9 +10,13 @@ import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, test, rs } from '@rstest/core';
 import { pathToFileURL } from 'node:url';
 import * as Effect from 'effect/Effect';
-import { bundleWorker } from '../../bundleWorker.mjs';
-import { folderMark } from '../../src/core/repositoryMark.mjs';
+import * as Schema from 'effect/Schema';
+import { bundleWorker } from '../../bundleWorker.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
+import { folderMark } from '../../src/core/repositoryMark.ts';
 import { queryCheckout } from '../../src/core/standaloneIdentity.ts';
+import { Places, Survey } from '../../src/core/survey.ts';
+import { WorkerResult } from '../../src/lineage/definition.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { NativeEngine } from '../nativeFixture.ts';
 
@@ -22,10 +26,11 @@ type Engine = NativeEngine & {
   ): ReturnType<NativeEngine['index']>;
 };
 const addon: { CodeEngine: { new (project: string, owner: string): Engine; readonly prototype: Engine } } = createRequire(import.meta.url)(nativeAddon);
+const decodeCode = Schema.decodeUnknownSync(ProjectCodeQueryResult);
 const input = { projectCode: { operation: 'symbols', filePath: 'lib.rs' } };
 let stage: string;
 let entry: string;
-let api: Pick<typeof import('../../engine.mjs'), 'createReader' | 'createWorker'>;
+let api: Pick<typeof import('../../engine.ts'), 'createReader' | 'createWorker'>;
 let env: NodeJS.ProcessEnv;
 
 beforeAll(async () => {
@@ -93,17 +98,18 @@ test('one owner admits only one read, aliases share its generation and other pro
   t.onTestFinished(b.close);
   const alias = join(stage, 'alias');
   await symlink(first.workspaceRoot, alias, 'dir');
-  const [initial, refused, other] = await Promise.all([
+  const [initialReply, refused, other] = await Promise.all([
     a.query({ input }), a.query({ repositoryRoot: alias, input }), b.query({ input }),
   ]);
   assert.deepEqual(refused, { state: 'unavailable', cause: 'timeout', retryable: true });
-  assert.equal(initial.nodes[0].name, 'first');
-  assert.equal(other.nodes[0].name, 'second');
+  const initial = decodeCode(initialReply);
+  assert.equal(initial.nodes[0]?.name, 'first');
+  assert.equal(decodeCode(other).nodes[0]?.name, 'second');
   await writeFile(join(first.workspaceRoot, 'lib.rs'), 'pub fn edited() {}');
-  const edited = await a.query({ repositoryRoot: alias, input });
-  assert.equal(edited.nodes[0].name, 'edited');
+  const edited = decodeCode(await a.query({ repositoryRoot: alias, input }));
+  assert.equal(edited.nodes[0]?.name, 'edited');
   assert.equal(edited.index.generation, initial.index.generation + 1);
-  assert.deepEqual((await a.query({ input })).index, edited.index);
+  assert.deepEqual(decodeCode(await a.query({ input })).index, edited.index);
   await rename(first.workspaceRoot, join(stage, 'moved'));
   await rename((await project('replacement')).workspaceRoot, first.workspaceRoot);
   assert.deepEqual(await a.query({ input }), { state: 'unavailable', cause: 'missing', retryable: false });
@@ -117,9 +123,9 @@ test('a temporary sample uses the retained engine and leaves its navigation gene
   t.onTestFinished(reader.close);
   const index = rs.spyOn(addon.CodeEngine.prototype, 'index');
   const before = await reader.query(null, input);
-  const proof = await reader.query(null, { codeLineage: { filePath: 'lib.rs', postimages: [] } });
+  const proof = Schema.decodeUnknownSync(WorkerResult)(await reader.query(null, { codeLineage: { filePath: 'lib.rs', postimages: [] } }));
   assert.equal(proof.state, 'verified');
-  assert.equal(proof.symbols[0].name, 'target');
+  assert.equal(proof.symbols[0]?.name, 'target');
   assert.deepEqual(await reader.query(null, input), before);
   assert.equal(index.mock.calls.length, 2);
   assert.equal(index.mock.contexts[1], index.mock.contexts[0]);
@@ -130,7 +136,7 @@ test('checkout replacement during a temporary proof retires its engine and withh
   const replacement = await project('target');
   const reader = api.createReader(repo, nativeAddon);
   t.onTestFinished(reader.close);
-  assert.equal((await reader.query(null, input)).nodes[0].name, 'target');
+  assert.equal(decodeCode(await reader.query(null, input)).nodes[0]?.name, 'target');
   const { index } = addon.CodeEngine.prototype;
   const close = rs.spyOn(addon.CodeEngine.prototype, 'close');
   rs.spyOn(addon.CodeEngine.prototype, 'index').mockImplementationOnce(async function (this: Engine, ...args) {
@@ -152,7 +158,7 @@ test('closing the portable reader drains an active sample before releasing the c
   const repo = await project('target');
   const reader = api.createReader(repo, nativeAddon);
   t.onTestFinished(reader.close);
-  assert.equal((await reader.query(null, input)).nodes[0].name, 'target');
+  assert.equal(decodeCode(await reader.query(null, input)).nodes[0]?.name, 'target');
   const started = Promise.withResolvers<void>();
   const held = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -253,7 +259,7 @@ test('a damaged saved map fails its own read and leaves the portable worker serv
   send({ format: 1, project: repo, cache: { directory, retention: 'derived' } });
   assert.deepEqual(await ask(1, open(0)), { state: 'unavailable', cause: 'internal', retryable: false });
   assert.deepEqual(await ask(2, open(1)), { state: 'unavailable', cause: 'internal', retryable: false });
-  assert.equal((await ask(3, input)).nodes[0].name, 'survivor');
+  assert.equal((await ask(3, input)).nodes[0]?.name, 'survivor');
   // Without the damaged row the same read reaches the host, so the row is what failed it.
   await rm(join(directory, 'bramblewick-land-v4.json'));
   const { state, need } = await ask(4, open(0));
@@ -275,9 +281,9 @@ test('closing on the last captured byte releases the file without opening a temp
   }) });
   t.onTestFinished(worker.close);
   const environmentId = 'fixture';
-  const { checkoutId, head } = await worker.query({ input: {
+  const { checkoutId, head } = Schema.decodeUnknownSync(Survey)(await worker.query({ input: {
     survey: { environmentId, directory: '', offset: 0, branches: false },
-  } });
+  } }));
   const frame = { input: { worldPlaces: { environmentId, checkoutId, head, path: 'lib.rs' } } };
   const { open } = fs;
   let sourceHandle: Awaited<ReturnType<typeof open>> | undefined;
@@ -305,7 +311,7 @@ test('closing on the last captured byte releases the file without opening a temp
   }
   const fresh = api.createWorker(repo, addon);
   t.onTestFinished(fresh.close);
-  assert.equal((await fresh.query(frame)).state, 'page');
+  assert.equal(Schema.decodeUnknownSync(Places)(await fresh.query(frame)).state, 'page');
 });
 
 test('a failed or cancelled native update leaves the portable reader able to refresh', async t => {
@@ -314,8 +320,8 @@ test('a failed or cancelled native update leaves the portable reader able to ref
   t.onTestFinished(worker.close);
   const ask = (projectCode: object = input.projectCode) => worker.query({ input: { projectCode } });
   await writeFile(join(repo.workspaceRoot, 'peer.rs'), 'pub fn peer() {}');
-  const first = await ask();
-  assert.equal(first.nodes[0].name, 'target');
+  const first = decodeCode(await ask());
+  assert.equal(first.nodes[0]?.name, 'target');
   await writeFile(join(repo.workspaceRoot, 'lib.rs'), 'pub fn edited() {}');
   const { indexRetained } = addon.CodeEngine.prototype;
   type Update = Parameters<Engine['indexRetained']>;
@@ -334,15 +340,16 @@ test('a failed or cancelled native update leaves the portable reader able to ref
     assert.equal(update.mock.calls.length, 1);
     await assert.rejects(update.mock.results[0]!.value, error);
     update.mockRestore();
-    const stale = await ask({ operation: 'freshness' });
+    const stale = decodeCode(await ask({ operation: 'freshness' }));
     assert.equal(stale.index.state, 'stale');
     assert.equal(stale.index.generation, first.index.generation);
     assert.deepEqual(stale.index.changedPaths, ['lib.rs']);
   }
-  const refreshed = await ask();
-  assert.equal(refreshed.nodes[0].name, 'edited');
+  const refreshedReply = await ask();
+  const refreshed = decodeCode(refreshedReply);
+  assert.equal(refreshed.nodes[0]?.name, 'edited');
   assert.equal(refreshed.index.generation, first.index.generation + 1);
-  assert.deepEqual(await ask(), refreshed);
+  assert.deepEqual(await ask(), refreshedReply);
 });
 
 test('the portable worker drains replies and exits cleanly on EOF or termination', { timeout: 30000 }, async t => {
@@ -371,7 +378,7 @@ _extensions['.node'] = (module, filename) => {
       send({ id, input });
       const frame = await portableReply(lines, send, repo.workspaceRoot);
       assert.equal(frame.id, id);
-      assert.equal(frame.value.nodes[0].name, 'portable');
+      assert.equal(frame.value.nodes[0]?.name, 'portable');
     }
     if (stop === 'SIGTERM') child.kill(stop);
     else child.stdin.end();

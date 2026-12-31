@@ -1,10 +1,10 @@
 // Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // Which checkout a reader answers for, across its first lookup and any later reads. `start` is `binding` in
-// boundReader() of plugin/t3/engine.mjs. In a read, `first` is boundCheckout() before the work and `last` is the lookup
+// boundReader() of plugin/t3/engine.ts. In a read, `first` is boundCheckout() before the work and `last` is the lookup
 // in confirmSample() after it, both through lookup(). `query` turns a slow lookup into the timeout reply. Each lookup
 // is judged by sameCheckout(), and a replaced checkout keeps the path of the one it replaced.
-import { sameCheckout } from '../src/core/checkoutIdentity.mjs';
+import { sameCheckout } from '../src/core/checkoutIdentity.ts';
 
 type Look = 'same' | 'replaced' | 'slow';
 

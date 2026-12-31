@@ -18,12 +18,12 @@ import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import type * as Scope from 'effect/Scope';
 import * as TestClock from 'effect/testing/TestClock';
-import { createReader, createWorker } from '../../engine.mjs';
+import { createReader, createWorker } from '../../engine.ts';
 import { codeQuery, readCode } from '../../src/codeQuery.ts';
 import { makeLspFeatures, responseError } from '../../src/core/lspFeatures.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { RepositoryGraph } from '../../src/core/survey.ts';
-import { openStandaloneQueries } from '../../standalone.mjs';
+import { openStandaloneQueries } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
@@ -963,6 +963,17 @@ test('a search shortens long signatures before it leaves a match out', async t =
   assert.ok(matches.every(({ symbol }) => symbol.signature?.startsWith('wide') || symbol.signature?.includes('function wide')));
   const [one] = (await run({ operation: 'search', text: 'wide7', limit: 50 })).matches;
   assert.ok((one?.symbol.signature?.length ?? 0) > 1000);
+});
+
+test('a shortened signature never ends in half a character', async t => {
+  const { root, run } = await fixture(t);
+  // One name is a letter longer, so every cut falls inside a character of one of them.
+  const wide = ['even', 'other'].flatMap(name => Array.from({ length: 25 }, (_, i) =>
+    `export function wide_${name}${10 + i}(face = "${'😀'.repeat(900)}") {}\n`));
+  await writeFile(join(root, 'src/wide.ts'), wide.join(''));
+  const { matches } = await run({ operation: 'search', text: 'wide', limit: 50 });
+  assert.equal(matches.length, 50);
+  assert.ok(matches.every(({ symbol }) => symbol.signature?.endsWith('…') && symbol.signature.isWellFormed()));
 });
 
 test('a search reads the checkout once and then only the files that changed', async t => {

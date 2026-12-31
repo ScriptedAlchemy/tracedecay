@@ -1,0 +1,123 @@
+namespace engine
+
+// A search in a checkout that only the host can read. It runs from the start
+// each time with everything that the host has said so far. Where it needs more,
+// it ends and says what: which paths the checkout lists, which files hold a
+// word or what a file leads to. The host asks again with the answers, so the
+// engine keeps nothing between two calls and any of them can be stopped.
+
+// A declaration whose users are wanted.
+priv struct WantedName {
+    path: str
+    name: str
+    kind: str
+    visibility: str
+    qualified: str
+}
+
+priv struct Inquiry {
+    // Each path that was asked for, and whether the checkout lists it.
+    paths: Map<str, bool>
+    // The files that hold each word, in the order in which the host found them.
+    words: Map<str, Set<str>>
+    leads: Map<str, Vec<Lead>>
+    asked: Asked
+}
+
+// What one run asks for. The host can look up the words of `ahead` along with
+// the others when a search is slow, because they are needed next.
+priv struct Asked {
+    paths: Vec<str>
+    words: Vec<str>
+    ahead: Vec<str>
+    files: Vec<str>
+}
+
+// The run ended because something is unknown.
+@derive(Copy)
+priv enum Gap { Unknown }
+
+priv fn open_inquiry() -> Inquiry {
+    Inquiry { paths: Map.new(), words: Map.new(), leads: Map.new(), asked: Asked { paths: [], words: [], ahead: [], files: [] } }
+}
+
+// Each row starts with what it is about. An unknown one is ignored.
+priv fn read_inquiry(rows: [Vec<str>], mut wanted: Vec<WantedName>) -> Inquiry {
+    let inquiry = open_inquiry()
+    for row in rows {
+        if row.len() < 2 { continue }
+        match row[0] {
+            "wanted" => if row.len() == 6 {
+                wanted.push(WantedName { path: row[1].clone(), name: row[2].clone(), kind: row[3].clone(), visibility: row[4].clone(), qualified: row[5].clone() })
+            },
+            "path" => { let _ = inquiry.paths.insert(row[1].clone(), row.len() > 2) },
+            "word" => {
+                let files = Set.new<str>()
+                for path in row[2..row.len()] { let _new = files.insert(path.clone()) }
+                let _ = inquiry.words.insert(row[1].clone(), move files)
+            },
+            "leads" => if row.len() == 3 { let _ = inquiry.leads.insert(row[1].clone(), read_leads(row[2])) },
+            _ => {},
+        }
+    }
+    inquiry
+}
+
+priv fn know_paths(mut q: Inquiry, paths: [str]) fails { Gap } {
+    let missing = Set.new<str>()
+    for path in paths { if !q.paths.contains(path) && missing.insert(path.clone()) { q.asked.paths.push(path.clone()) } }
+    if !missing.is_empty() { fail .Unknown }
+}
+
+priv fn listed(q: Inquiry, path: str) -> bool { q.paths.lookup_str(path) ?? false }
+
+priv fn know_words(mut q: Inquiry, words: [str]) fails { Gap } {
+    let missing = Set.new<str>()
+    for word in words { if !q.words.contains(word) && missing.insert(word.clone()) { q.asked.words.push(word.clone()) } }
+    if !missing.is_empty() { fail .Unknown }
+}
+
+priv fn held_by(q: Inquiry, word: str, path: str) -> bool {
+    if q.words.get_view(word) is .Some(files) { files.contains(path) } else { false }
+}
+
+// The files that hold a known word.
+priv fn holders_of(q: Inquiry, word: str) -> Vec<str> {
+    if q.words.get_view(word) is .Some(files) { files.items_view().to_vec() } else { [] }
+}
+
+priv fn know_leads(mut q: Inquiry, files: [str]) fails { Gap } {
+    let missing = Set.new<str>()
+    for path in files { if !q.leads.contains(path) && missing.insert(path.clone()) { q.asked.files.push(path.clone()) } }
+    if !missing.is_empty() { fail .Unknown }
+}
+
+priv fn each_lead(q: Inquiry, path: str, visit: (Lead) -> ()) {
+    if q.leads.get_view(path) is .Some(leads) { for lead in leads { visit(lead) } }
+}
+
+// Every folder from that of the file up to the root, nearest first and with its
+// slash. The root is empty.
+priv fn folders_above(path: str) -> Vec<str> {
+    let folders = Vec.new<str>()
+    let at = path.len()
+    while std.bytes.rfind_byte(path[0..at], '/') is .Some(slash) {
+        folders.push(path[0..slash + 1].clone())
+        at = slash
+    }
+    folders.push("")
+    folders
+}
+
+// Asks for the nearest files of this name above each path at once.
+priv fn know_nearest(mut q: Inquiry, paths: [str], name: str) fails { Gap } {
+    let candidates = Vec.new<str>()
+    for path in paths { for folder in folders_above(path) { candidates.push("$folder$name") } }
+    know_paths(mut q, candidates)?
+}
+
+// The folder of the nearest file of this name, with its slash.
+priv fn nearest_folder(q: Inquiry, path: str, name: str) -> Option<str> {
+    for folder in folders_above(path) { if listed(q, "$folder$name") { return .Some(folder.clone()) } }
+    .None
+}

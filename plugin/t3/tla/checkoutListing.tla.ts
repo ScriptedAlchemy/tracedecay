@@ -1,9 +1,9 @@
-// checkoutListing.mjs: listingRules, Git, and keep run at different times.
+// checkoutListing.ts: listingRules, Git, and keep run at different times.
 // Start without info/exclude so it can appear only for Git's read. Replacing
 // a file with an ignored build/ directory changes the checkout folder stamp.
 // Bound both directories to two mutations. Stamps stand for settled observations.
 // `sameStamps` and `listable` are the checks of checkoutListing.mjs.
-import { listable, sameStamps } from '../src/core/listingEvidence.mjs';
+import { listable, sameStamps } from '../src/core/listingEvidence.ts';
 
 type Entry = 'file' | 'link' | 'folder' | 'missing';
 type Stamp = { folder: number; rules: number[] };

@@ -1,11 +1,11 @@
-## limit (static) L9
+## limit (var) L9
 0:
   operation L9 4
   call L9 double(4) -> double
   write L9 limit = double(4) {module}
   => end
 
-## Run (struct_method) L16
+## Run (method) L16
 0:
   input L16 p *Pool
   input L16 ctx context.Context

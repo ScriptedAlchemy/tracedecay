@@ -39,8 +39,10 @@ test('the module and its class keep their names, order and property attributes',
   ]);
   assert.equal(native.CHECKOUT_SOURCE_INPUTS, 2);
   const methods = [
-    'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'endSample', 'facts', 'impact', 'index',
-    'indexRetained', 'outline', 'reached', 'selectProjectCodeV1', 'syntax',
+    'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'dependencies', 'endSample', 'facts', 'impact', 'index',
+    'indexRetained', 'leads', 'loaders', 'map', 'marks', 'outline', 'places', 'program', 'reached', 'roomProgram', 'search',
+    'selectProjectCodeV1', 'shapes',
+    'syntax', 'unused', 'unusedCandidates', 'users',
   ];
   assert.deepEqual(Object.getOwnPropertyNames(CodeEngine.prototype), [...methods, 'constructor']);
   for (const name of methods) {
@@ -85,9 +87,32 @@ test('converted arguments fail before the engine, and texts fail after its admis
     ['index', [[], 7], string, shut],
     ['index', [[{}], ''], ['InvalidArg', 'CommitId must not be empty'], shut],
     ['indexRetained', [[file]], length],
-    ['outline', [[{}], ''], ['InvalidArg',
+    ['outline', [[{}], undefined, 'a'], ['InvalidArg',
       "Object property 'path' type mismatch. Expect value to be String, but received Undefined"], shut],
-    ['outline', [[file], ' '], ['InvalidArg', 'CommitId is not canonical'], shut],
+    ['outline', [[file], null, ' '], ['InvalidArg', 'CommitId is not canonical'], shut],
+    ['outline', [[file], 7], length],
+    ['search', [7], length],
+    ['search', [['a'], 1, [{ path: '../a', tier: 1 }]], ['InvalidArg', 'snapshot logical path is not canonical']],
+    ['search', [['a'], 'x', []], number('String')],
+    ['search', [['a'], 201, []], ['InvalidArg', 'invalid bounded page']],
+    ['search', [[], 1, []], ['InvalidArg', 'invalid bounded page']],
+    ['search', [['a'], 1, [], { frame: { bytes: 1 } }], ['InvalidArg',
+      "Object property 'host' type mismatch. Expect value to be Number, but received Undefined"]],
+    ['dependencies', ['a.rs', 'both', 1], ['InvalidArg', 'unsupported dependency direction']],
+    ['dependencies', ['a.rs', 'imports', 0], ['InvalidArg', 'invalid bounded page']],
+    ['map', ['f', ['a.rs'], 7], length],
+    ['map', ['f', ['a.rs'], [], undefined, { omitted: 1 }], ['InvalidArg',
+      "Object property 'omitted' type mismatch. Expect value to be Option<Boolean>, but received Number"]],
+    ['unusedCandidates', ['a/../b.rs'], ['InvalidArg', 'snapshot logical path is not canonical']],
+    ['unused', ['a.rs', 'b', 1], length],
+    ['places', ['../a.rs'], ['InvalidArg', 'snapshot logical path is not canonical']],
+    ['places', [undefined, 'x'.repeat(1537)], ['InvalidArg', 'string exceeds its UTF-8 byte limit']],
+    ['users', [{}], length],
+    ['users', [[['wanted', 'a.rs'], 7]], length],
+    ['users', [[['wanted', 7]]], ['StringExpected', 'Failed to convert JavaScript value `Number 7 ` into rust type `String`']],
+    ['leads', [[['a.ts', 'x']], 7], string],
+    ['loaders', [[], 1], flag],
+    ['marks', ['a.rs', 'a', 'x'], number('String')],
     ['declarationNames', ['abc'], length],
     ['impact', [7], string, shut],
     ['impact', ['a.rs', 7], string, shut],
@@ -164,8 +189,7 @@ test('a value of the wrong type is described the way it was before', async t => 
     [{ to() {} }, mismatch('to', 'Option<Object>', 'Function')],
     [{ to: { path: 7, name: 7 } }, mismatch('path', 'Option<String>', 'Number')],
     [{ to: { path: '../x', name: 7 } }, mismatch('name', 'Option<String>', 'Number')],
-    [{ member: 7n }, mismatch('member', 'Option<Object>', 'BigInt')],
-    [{ member: {} }, mismatch('exact', 'String', 'Undefined')],
+    [{ member: 7n }, mismatch('member', 'Option<Boolean>', 'BigInt')],
     [{ ranges: [{}] }, 'Missing field `start`'],
     [{ ranges: [{ start: 1 }] }, 'Missing field `end`'],
   ]) refuses(select(filter), 'InvalidArg', message);
@@ -212,8 +236,8 @@ test('properties are read once, in order, and never after a refusal', async t =>
     return reads.join(' ');
   };
   const big = { path: 'b.rs', source: 'x'.repeat(1024 * 1024 + 1), pathRank: 'x' };
-  const filter = trace => trace('filter', { member: trace('member', { exact: 'b', suffix: '.b' }) });
-  const filtered = 'filter.line filter.ranges filter.to filter.member member.exact member.suffix';
+  const filter = trace => trace('filter', { member: true });
+  const filtered = 'filter.line filter.ranges filter.to filter.member';
   const checkout = 'hosted.path hosted.bytes hosted.version hosted.size hosted.missing';
   const account = (operation, source) => trace => engine.account(operation, 1, [trace('row', source)], '/nonexistent', [],
     'a.rs', 'b', filter(trace), [trace('hosted', hosted)]);
@@ -246,7 +270,7 @@ test('a getter that throws reaches the caller unchanged and leaves the engine id
     () => engine.index(element),
     () => engine.indexRetained([], [row('digest', { path: 'a.rs' })]),
     reached(row('line')), reached(row('ranges')), reached(row('to')), reached(row('member')),
-    reached({ to: row('name') }), reached({ member: row('suffix', { exact: 'b' }) }), reached({ ranges: [row('end', { start: 1 })] }),
+    reached({ to: row('name') }), () => engine.search(['b'], 1, [], { frame: row('host', { bytes: 1 }) }), reached({ ranges: [row('end', { start: 1 })] }),
     () => engine.account('callers', 1, [], 'r', element, 'a.rs', 'b'),
     () => engine.account('callers', 1, [], 'r', [], 'a.rs', 'b', undefined, [row('size', hosted)]),
   ]) assert.throws(call, error => error === thrown);
@@ -305,8 +329,9 @@ test('results list optional properties last and leave absent ones out', async t 
   assert.deepEqual(Object.keys(await engine.impact('x.none')), listed);
   assert.deepEqual(Object.keys(impact.callers[0]), ['path', 'name', 'line']);
   const outline = await engine.outline([file]);
-  assert.deepEqual(Object.keys(outline), ['files', 'symbols', 'coverage', 'partialPaths']);
-  assert.deepEqual(Object.keys(outline.symbols[0]).slice(-3), ['visibility', 'test', 'signature']);
+  assert.deepEqual(Object.keys(outline), ['summary', 'coverage', 'partialPaths']);
+  assert.deepEqual(outline.summary, { nodes: 2, edges: 0, files: 1, pending: 0, indexedLanguages: ['rust'] });
+  await engine.index([file, large], 'head');
   const syntax = await engine.syntax('a.rs');
   assert.deepEqual(Object.keys(syntax), ['state', 'names', 'nodes', 'digest']);
   assert.ok(syntax.nodes instanceof Uint32Array && syntax.nodes.length > 0 && syntax.nodes.length % 5 === 0);

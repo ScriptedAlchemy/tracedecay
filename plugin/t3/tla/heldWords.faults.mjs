@@ -29,7 +29,7 @@ export default [
   },
   {
     name: 'any kept stamp counts as current',
-    file: '../src/core/heldStamps.mjs',
+    file: '../src/core/heldStamps.ts',
     find: ' && now === kept',
     replace: '',
     breaks: 'reusedWordsMatchTheFiles',

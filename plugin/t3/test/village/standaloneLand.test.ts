@@ -7,12 +7,14 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, test, rs, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
 import { sharedRegions } from '../../../../dashboard/src/workspaces/agents/squad/village/worldPlan.ts';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { dashboardLand } from '../../src/core/dashboardLand.ts';
-import { dashboardProjectMethods } from '../../src/core/dashboardProjectData.mjs';
+import { dashboardProjectMethods, type DashboardReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
-import * as lastingMap from '../../src/core/lastingMap.mjs';
+import { Survey } from '../../src/core/survey.ts';
+import * as lastingMap from '../../src/core/lastingMap.ts';
 import type { LandClaim } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
 import { decisionHistory } from '../../src/standaloneDecisions.ts';
 
@@ -24,6 +26,7 @@ const run = <A, E>(operation: (input: unknown) => Effect.Effect<A, E>) =>
 type Address = { projectId: string; checkoutId: string };
 type Place = Pick<LandClaim, 'gate' | 'land'>;
 type Places = Record<string, Place>;
+type UseReader = Parameters<typeof dashboardProjectMethods>[1];
 type DashboardMethods = {
   projects(input: unknown): Promise<(Address & { label: string })[]>;
   land(input: unknown): Promise<LandClaim & Address>;
@@ -72,8 +75,8 @@ async function world(t: TestContext, names: string[]) {
     const unsaved: string[] = [];
     const store = saved ? dashboardLand(saved, projects.checkouts, reason => { unsaved.push(reason); }) : undefined;
     const methods = dashboardProjectMethods(projects,
-      ({ root }: { root: string }, use: (reader: { survey: () => Effect.Effect<{ count: number }, Error> }) => unknown) =>
-        use({ survey: () => files.has(root) ? Effect.succeed({ count: required(files, root) }) : Effect.fail(new Error('unreadable')) }),
+      (({ root }, use) =>
+        use({ survey: () => files.has(root) ? Effect.succeed({ count: required(files, root) }) : Effect.fail(new Error('unreadable')) } as unknown as DashboardReader)) as UseReader,
       run, invalid, store) as DashboardMethods;
     const rows = new Map((await methods.projects({})).map(({ label, projectId, checkoutId }) => [label, { projectId, checkoutId }]));
     const place = async (name: string, more?: boolean) => {
@@ -139,13 +142,20 @@ test('a restart keeps the lots inside a project after its history has moved on',
   const doors = async (file?: string, roots = [root]) => {
     const unsaved: string[] = [];
     const lots = file ? dashboardLand({ history: file }, roots.map(root => ({ root, placeId: '', mapId: 'a'.repeat(64) })), reason => { unsaved.push(reason); }).lots : undefined;
-    const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, { map: 'a'.repeat(64), lots: lots ?? { previous: async () => undefined, save: async () => {} } });
+    const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, { map: 'a'.repeat(64), lots: lots ?? { previous: async () => undefined, save: async () => true } });
     try {
       const found = new Map();
       for (let offset = 0, total = 1; offset < total; offset += 12) {
-        const page = await reader.query(null, { survey: { directory: '', offset, branches: false, environmentId: 'standalone' } });
+        const page = Schema.decodeUnknownSync(Survey)(
+          await reader.query(null, { survey: { directory: '', offset, branches: false, environmentId: 'standalone' } }));
         total = page.total;
-        for (const { path, parcel, entrance } of page.entries) found.set(path, parcel ?? 'row ' + entrance.row);
+        for (const { path, parcel, entrance } of page.entries) {
+          if (parcel !== undefined) found.set(path, parcel);
+          else {
+            assert.ok(entrance, path);
+            found.set(path, 'row ' + entrance.row);
+          }
+        }
       }
       return { found, unsaved };
     } finally { await reader.close(); }
@@ -348,8 +358,7 @@ test('a standalone listener gives every tab one map, whichever checkout it opens
   // Only the census is supplied here. Checkout identity and grants are the real ones.
   const files = new Map(roots.map((root, i) => [root, [4, 900, 60][i]]));
   const listener = () => dashboardProjectMethods(projects,
-    ({ root }: { root: string }, use: (reader: { survey: () => Effect.Effect<{ count: number | undefined }> }) => unknown) =>
-      use({ survey: () => Effect.succeed({ count: files.get(root) }) }), run, invalid, undefined) as DashboardMethods;
+    (({ root }, use) => use({ survey: () => Effect.succeed({ count: files.get(root) }) } as unknown as DashboardReader)) as UseReader, run, invalid, undefined) as DashboardMethods;
   const rows = (await listener().projects({})).map(({ projectId, checkoutId }) => ({ projectId, checkoutId }));
   assert.equal(rows.length, 3);
   const read = async (order: Address[]) => {

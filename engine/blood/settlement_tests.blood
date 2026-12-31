@@ -67,7 +67,7 @@ test "a query is judged by the request that carries it" {
         let named = RequestSelector { name: lend_name(c"b"), ..none }
         let request = EngineRequest {
             files: 0, commit: absent_text(), source: named, target: none, ranges: 0, range_count: 0,
-            exact: absent_text(), suffix: absent_text(), root: absent_text(), others: 0, other_count: 0,
+            root: absent_text(), others: 0, other_count: 0,
             hosted: 0, hosted_count: 0, operation: 3, limit: 1, depth: 1,
             has_target: false, resolve: false,
         }

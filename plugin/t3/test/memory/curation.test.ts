@@ -12,7 +12,7 @@ import * as Layer from 'effect/Layer';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { readDecisionCuration, recordDecisionFeedback } from '../../src/curation/definition.ts';
 import { decisionCuration, decisionCurationReader, decisionFeedbackStorage } from '../../src/curation/host.ts';
 import { Decision, decisions, readImpact, remember } from '../../src/impact.ts';

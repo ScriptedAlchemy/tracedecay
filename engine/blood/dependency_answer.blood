@@ -1,0 +1,285 @@
+namespace engine
+
+// The files that one file imports from or that import from it, with what they
+// declare and their import statements. A call or use across two files counts
+// like an import.
+
+priv struct DependencyAsk {
+    path: Vec<u8>
+    // The files that depend on `path`, or else the ones it depends on.
+    incoming: bool
+    limit: u64
+    identity: bool
+    frame: Option<AnswerFrame>
+}
+
+// A specifier can name a file without its ending, or the folder of an index
+// file.
+priv fn module_names(path: str) -> Vec<str> {
+    let names: Vec<str> = [path.clone()]
+    let start = after_last(path, "/")
+    let .Some(dot) = std.bytes.rfind_byte(path[start..], '.') else { return names }
+    if dot == 0 || path[start..] == ".." { return names }
+    let stem = path[0..start + dot]
+    names.push(stem.clone())
+    if stem.ends_with("/index") { names.push(stem[0..stem.len() - 6].clone()) }
+    names
+}
+
+// Every module name with the files it can mean.
+priv fn module_index(view: SealedView, listed: PageFiles) -> Map<str, Vec<u64>> {
+    let index = Map.new<str, Vec<u64>>()
+    for file in 0..view.files.len() {
+        if !listed.admitted[file] { continue }
+        let path = Shared.with(view.records[file_record(view, file)], { row => stored_word(row, row.path) })
+        for name in module_names(path) { index.push_entry(name.clone(), file) }
+    }
+    index
+}
+
+// The path that a relative specifier spells below the folder of `path`. None
+// leaves the repository or names a folder, and no file has such a path.
+priv fn relative_module(path: str, specifier: str) -> Option<str> {
+    if !specifier.starts_with("./") && !specifier.starts_with("../") || specifier.ends_with("/") { return .None }
+    let depth = path.split("/").len() - 1
+    for part in specifier.split("/") {
+        if part == ".." {
+            if depth == 0 { return .None }
+            depth -= 1
+        } else if part != "." && !part.is_empty() { depth += 1 }
+    }
+    let target = module_join(module_parent(path), specifier)
+    if target.is_empty() { .None } else { .Some(move target) }
+}
+
+// The one file that an import without a resolver can only mean.
+priv fn guessed_module(view: SealedView, ordinal: u64, index: Map<str, Vec<u64>>) -> Option<u64> {
+    let row = import_row(view, ordinal)
+    let target = Shared.with(view.records[view.imports[ordinal].file.to_u64()], { file =>
+        relative_module(stored_word(file, file.path), stored_word(file, row.specifier))
+    })
+    let .Some(name) = target else { return .None }
+    let .Some(files) = index.get_view(name) else { return .None }
+    if files.len() == 1 { .Some(files[0]) } else { .None }
+}
+
+// Imports retain each statement. Calls and uses retain the earliest site of
+// their kind between the same files, in the slot where that relation first appeared.
+@derive(Copy, Eq, Hash)
+priv struct DependencyKey { from: u64, to: u64, kind: u64, statement: u64 }
+
+@derive(Copy)
+priv struct DependencySite { from: u64, to: u64, kind: u64, start: u64, ordinal: u64 }
+
+priv struct DependencyLinks {
+    files: Map<u64, Vec<u64>>
+    slots: Map<DependencyKey, u64>
+    sites: Vec<DependencySite>
+}
+
+priv fn dependency_links() -> DependencyLinks {
+    DependencyLinks { files: [], slots: [], sites: [] }
+}
+
+priv fn remember_dependency(site: DependencySite, subject: u64, incoming: bool, mut links: DependencyLinks) {
+    if site.from == site.to || (if incoming { site.to } else { site.from }) != subject { return }
+    let other = if incoming { site.from } else { site.to }
+    let statement = if site.kind == IMPORT_KIND { site.start } else { 0u64 }
+    let key = DependencyKey { from: site.from, to: site.to, kind: site.kind, statement }
+    if links.slots.lookup(key) is .Some(slot) {
+        if site.start < links.sites[slot].start { links.sites[slot] = site }
+        return
+    }
+    let slot = links.sites.len()
+    links.slots.insert(key, slot)
+    links.files.push_entry(other, slot)
+    links.sites.push(site)
+}
+
+// Whether an import of a listed file leads to no file.
+priv fn open_import(view: SealedView, targets: [ImportTarget], listed: PageFiles) -> bool {
+    for i in 0..targets.len() {
+        if targets[i].file.is_none() && listed.admitted[view.places[view.imports[i].file.to_u64()].to_u64()] { return true }
+    }
+    false
+}
+
+// Imports establish file order before cross-file calls and uses do.
+priv fn related_links(view: SealedView, targets: [ImportTarget], listed: PageFiles, subject: u64, incoming: bool,
+                     check: () -> bool) -> Option<DependencyLinks> {
+    let links = dependency_links()
+    let index = module_index(view, listed)
+    for i in 0..view.imports.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let from = view.places[view.imports[i].file.to_u64()].to_u64()
+        if !listed.admitted[from] || (!incoming && from != subject) { continue }
+        let to: Option<u64> = .None
+        if targets[i].file is .Some(record) { to = .Some(view.places[record.to_u64()].to_u64()) }
+        else if !targets[i].checked { to = guessed_module(view, i, index) }
+        let .Some(file) = to else { continue }
+        if !listed.admitted[file] || (incoming && file != subject) { continue }
+        let start = import_row(view, i).start
+        if import_shown(view, i, targets[i]) is .Some(span) { start = span.start }
+        remember_dependency(DependencySite { from, to: file, kind: IMPORT_KIND, start, ordinal: i }, subject, incoming, mut links)
+    }
+    for i in 0..view.edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let edge = view.edges[i]
+        if !proven(edge) || (edge.kind != RELATION_CALLS && edge.kind != RELATION_USES) { continue }
+        let from = view.anchors[edge.from.to_u64()].file.to_u64()
+        let to = view.anchors[edge.to.to_u64()].file.to_u64()
+        if !listed.admitted[from] || !listed.admitted[to] { continue }
+        remember_dependency(DependencySite { from, to, kind: edge.kind, start: edge.start, ordinal: i }, subject, incoming, mut links)
+    }
+    .Some(move links)
+}
+
+// One statement that a related file imports with. The first binding names it.
+@derive(Copy)
+priv struct ImportStatement { file: u64, start: u64, end: u64, ordinal: u64 }
+
+priv fn related_statements(view: SealedView, targets: [ImportTarget], related: Map<u64, Vec<u64>>, check: () -> bool) -> Option<Vec<ImportStatement>> {
+    let rows = Vec.new<ImportStatement>()
+    let seen = Set.new<FileUse>()
+    for i in 0..view.imports.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let file = view.places[view.imports[i].file.to_u64()].to_u64()
+        if !related.contains(file) { continue }
+        let .Some(span) = import_shown(view, i, targets[i]) else { continue }
+        if seen.insert(FileUse { file, target: span.start }) { rows.push(ImportStatement { file, start: span.start, end: span.end, ordinal: i }) }
+    }
+    .Some(move rows)
+}
+
+// A statement is named by the module that it spells. One without a name that
+// can be shown cuts the page.
+priv fn page_statement(view: SealedView, sources: [Shared<SourceFile>], row: ImportStatement, mut out: Page) {
+    let specifier = import_row(view, row.ordinal).specifier
+    let record = view.imports[row.ordinal].file.to_u64()
+    let shown = specifier.len > 0 && Shared.with(view.records[record], { file => units_fit(fact_bytes(file.text, specifier), NAME_UNITS) })
+    if !shown {
+        out.cut = true
+        return
+    }
+    if !admits(mut out) { return }
+    let start = editor_place(sources, row.file, row.start, mut out.w)
+    let end = editor_place(sources, row.file, row.end, mut out.w)
+    let path = path_cell(view, row.file, mut out.w)
+    let language = language_cell(view, row.file, mut out.w)
+    let from = out.w.tape.text.len()
+    let _prefix = text_cell(mut out.w.tape, "import:")
+    let _path = file_path_cell(mut out.w.tape, view, row.file)
+    let _place = text_cell(mut out.w.tape, ":${row.start}")
+    let id = text_span(from, out.w.tape.text.len() - from)
+    let name = record_cell(mut out.w.tape, view, record, .Some(specifier))
+    put_record(mut out.nodes, SHAPE_IMPORT_NODE, [id, text_cell(mut out.w.tape, "import"), name, name, path, language,
+        number_cell(start.line), number_cell(start.column), number_cell(end.line), number_cell(end.column), CELL_NULL, flag_cell(false)])
+}
+
+// The name belongs to the module specifier or to the target declaration.
+priv fn dependency_edge(view: SealedView, sources: [Shared<SourceFile>], site: DependencySite, none: u64, mut edges: TapeList, mut w: RowWriter) {
+    let source = node_cell(view, site.from * 2 + 1, mut w)
+    let target = node_cell(view, site.to * 2 + 1, mut w)
+    let (authority, record, text) = if site.kind == IMPORT_KIND {
+        (2u32, view.imports[site.ordinal].file.to_u64(), import_row(view, site.ordinal).specifier)
+    } else {
+        let edge = view.edges[site.ordinal]
+        let at = view.symbols[edge.to.to_u64()]
+        let record = at.file.to_u64()
+        (edge.authority, record, Shared.with(view.records[record], { file => file.symbols[at.row.to_u64()].name }))
+    }
+    let name = Shared.with(view.records[record], { file =>
+        let bytes = fact_bytes(file.text, text)
+        if units_fit(bytes, NAME_UNITS) { text_cell(mut w.tape, bytes) } else { CELL_NULL }
+    })
+    let at = placed_site(sources, site.from, site.start, name, mut w)
+    let kind = text_cell(mut w.tape, map_kind(site.kind))
+    let grade = text_cell(mut w.tape, "static-candidate")
+    put_record(mut edges, SHAPE_EDGE, [source, target, kind, CELL_NULL, authority_cell(w.words, authority), CELL_NULL,
+        grade, at.line, at.column, at.name, none])
+}
+
+priv struct Dependencies {
+    subject: u64
+    links: DependencyLinks
+    statements: Vec<ImportStatement>
+}
+
+// Keep one edge for each admitted neighbor before showing extra sites.
+priv fn dependency_edges(view: SealedView, sources: [Shared<SourceFile>], links: DependencyLinks, file_limit: u64, mut out: Page) -> TapeList {
+    let edges = new_list()
+    let none = list_cell(mut out.w.tape, new_list())
+    let groups = links.files.values_view()[0..file_limit]
+    for slots in groups {
+        dependency_edge(view, sources, links.sites[slots[0]], none, mut edges, mut out.w)
+    }
+    for slots in groups {
+        for slot in slots[1..] {
+            if edges.count >= out.limit {
+                out.cut = true
+                return edges
+            }
+            dependency_edge(view, sources, links.sites[slot], none, mut edges, mut out.w)
+        }
+    }
+    edges
+}
+
+// A joined neighbor gets its node, a connecting edge and its citation before
+// the page spends space on any other rows.
+priv fn dependency_rows(view: SealedView, sources: [Shared<SourceFile>], found: Dependencies, limit: u64, file_limit: u64,
+                        identity: bool) -> (Tape, Vec<u64>) {
+    let out = new_page(limit)
+    let form = NodeForm { identity, signature: .Whole }
+    let shown = found.links.files.keys_view()[0..file_limit]
+    out.cut = found.links.files.len() > file_limit
+    let _subject = out.files.insert(found.subject)
+    if found.links.files.len() > 0 { put_file_node(view, sources, found.subject, mut out.nodes, mut out.w) }
+    for file in shown {
+        let _cited = out.files.insert(file)
+        put_file_node(view, sources, file, mut out.nodes, mut out.w)
+    }
+    let edges = dependency_edges(view, sources, found.links, file_limit, mut out)
+    for row in view.declarations {
+        let file = row.file.to_u64()
+        if file != found.subject && out.files.contains(file) { let _fits = page_symbol(view, sources, row.id.to_u64(), form, mut out) }
+    }
+    for row in found.statements {
+        if out.files.contains(row.file) { page_statement(view, sources, row, mut out) }
+    }
+    out.edges = .Some(move edges)
+    page_rows(view, move out, .None)
+}
+
+priv const RELATED_FILES: u64 = 199
+
+priv fn fit_dependencies(view: SealedView, sources: [Shared<SourceFile>], found: Dependencies, ask: DependencyAsk) -> (Tape, Vec<u64>) {
+    let limit = ask.limit
+    let files = std.num.min(found.links.files.len(), std.num.min(std.u64.saturating_sub(limit, 1), RELATED_FILES))
+    while true {
+        let (tape, rows) = dependency_rows(view, sources, found, limit, files, ask.identity)
+        let .Some(frame) = ask.frame else { return (move tape, move rows) }
+        let size = framed_size(frame, tape, rows)
+        if size <= frame.bytes { return (move tape, move rows) }
+        // First fit the answer without declarations, statements and extra edges.
+        if limit > files {
+            let next = limit * frame.bytes / size
+            limit = if next <= files + 1 { 0 } else { next }
+        } else if files > 0 { files = files * frame.bytes / size }
+        else { return (new_tape(), []) }
+    }
+    (new_tape(), [])
+}
+
+priv fn answer_dependencies(view: SealedView, sources: [Shared<SourceFile>], ask: DependencyAsk, check: () -> bool) -> Option<Tape> {
+    let targets = view_targets(view, check)?
+    let listed = page_files(view, targets, check)?
+    let open = PageNotes { open_import: open_import(view, targets, listed), withheld: false }
+    let subject = shown_file(view, ask.path)
+    if subject.is_none() || !listed.admitted[(subject ?? 0).to_u64()] { return .Some(page_tape(view, listed.left, open, new_tape(), [])) }
+    let place = (subject ?? 0).to_u64()
+    let links = related_links(view, targets, listed, place, ask.incoming, check)?
+    let statements = related_statements(view, targets, links.files, check)?
+    let (tape, rows) = fit_dependencies(view, sources, Dependencies { subject: place, links: move links, statements: move statements }, ask)
+    .Some(page_tape(view, listed.left, open, move tape, rows))
+}

@@ -1,0 +1,282 @@
+namespace engine
+
+// Scripts that import each other. Only relative paths between the files at
+// hand lead anywhere. Everything else is outside of what these rooms know.
+
+@derive(Copy, Eq, Hash)
+priv struct ScriptRef { file: u64, node: u64 }
+
+// A symbol of one file. The whole module of a file is a symbol of its own.
+@derive(Copy, Eq, Hash)
+priv enum ScriptName { Symbol { file: u64, symbol: u64 }, Whole(u64) }
+
+priv struct ScriptFile {
+    path: str
+    tree: ScriptTree
+    scopes: ScriptScopes
+    // The room of each function that has a body.
+    rooms: Map<u64, u64>
+    ids: Vec<str>
+    broken: bool
+}
+
+priv struct ScriptWorld {
+    files: Vec<ScriptFile>
+    paths: Map<str, u64>
+    // The names that every file sees: those of files that are no modules, and
+    // those that a module declares for all.
+    globals: Map<str, Vec<ScriptName>>
+}
+
+// The endings that a missing extension stands for, in the order in which the
+// compiler tries them. It looks for types everywhere before it takes plain
+// JavaScript.
+priv fn script_endings(extension: str, typed: bool) -> Vec<str> {
+    match extension {
+        ".mjs" | ".mts" => if typed { [".mts"] } else { [".mjs"] },
+        ".cjs" | ".cts" => if typed { [".cts"] } else { [".cjs"] },
+        ".jsx" | ".tsx" => if typed { [".tsx", ".ts"] } else { [".jsx", ".js"] },
+        _ => if typed { [".ts", ".tsx"] } else { [".js", ".jsx"] },
+    }
+}
+
+priv fn script_extension(path: str) -> str {
+    for extension in [".mjs", ".mts", ".cjs", ".cts", ".jsx", ".tsx", ".js", ".ts"] {
+        if path.ends_with(extension) { return extension.clone() }
+    }
+    ""
+}
+
+priv fn script_path_file(paths: Map<str, u64>, stem: str, extension: str, typed: bool) -> Option<u64> {
+    for ending in script_endings(extension, typed) { if paths.lookup("$stem$ending") is .Some(file) { return .Some(file) } }
+    .None
+}
+
+// Joins a relative specifier to the folder of `from`. One that leaves the
+// project leads nowhere.
+priv fn script_target_path(from: str, specifier: str) -> Option<str> {
+    let parts = from.split("/")
+    let _ = parts.try_pop()
+    for part in specifier.split("/") {
+        if part == ".." { let _ = parts.try_pop()? } else if part != "." && part != "" { parts.push(part.clone()) }
+    }
+    .Some(std.text.join(parts, "/"))
+}
+
+// A path that ends in a slash, `.` or `..` has never led anywhere here, and the
+// addresses of the calls behind it say so.
+priv fn script_resolve(paths: Map<str, u64>, from: str, specifier: str) -> Option<u64> {
+    if !specifier.starts_with("./") && !specifier.starts_with("../") { return .None }
+    for ending in ["/", "/.", "/.."] { if specifier.ends_with(ending) { return .None } }
+    let path = script_target_path(from, specifier)?
+    let extension = script_extension(path)
+    let stem = path[0..path.len() - extension.len()].clone()
+    let folder = if path.is_empty() { "index" } else { "$path/index" }
+    for typed in [true, false] {
+        // `./a.js` first means the file with that extension replaced, and then a file whose name goes on.
+        if !extension.is_empty() && script_path_file(paths, stem, extension, typed) is .Some(file) { return .Some(file) }
+        if script_path_file(paths, path, "", typed) is .Some(file) { return .Some(file) }
+        if script_path_file(paths, folder, "", typed) is .Some(file) { return .Some(file) }
+    }
+    .None
+}
+
+// The module that a specifier in the file leads to.
+priv fn script_module_at(w: ScriptWorld, file: u64, specifier: u64) -> Option<u64> {
+    let found = script_resolve(w.paths, w.files[file].path, script_value(w.files[file].tree, specifier))?
+    if w.files[found].scopes.module { .Some(found) } else { .None }
+}
+
+priv fn global_scopes(own: ScriptFile) -> Vec<u64> {
+    if !own.scopes.module && !own.scopes.external { return [0] }
+    let found: Vec<u64> = []
+    for scope in 1..own.scopes.scopes.len() {
+        let node = own.scopes.scopes[scope].node
+        if script_kind(own.tree, node) != TS_MODULE_DECLARATION { continue }
+        if script_child(own.tree, node, .Name) is .Some(name) && std.bytes.eq(script_text(own.tree, name), "global") { found.push(scope) }
+    }
+    found
+}
+
+priv fn script_globals(files: [ScriptFile]) -> Map<str, Vec<ScriptName>> {
+    let globals = Map.new<str, Vec<ScriptName>>()
+    for file in 0..files.len() {
+        for scope in global_scopes(files[file]) {
+            files[file].scopes.scopes[scope].names.for_each({ name, symbol => globals.push_entry(name.clone(), .Symbol { file, symbol }) })
+        }
+        files[file].scopes.extended.for_each({ name, symbol => globals.push_entry(name.clone(), .Symbol { file, symbol }) })
+    }
+    globals
+}
+
+// Whether a name can be declared only once, so that a second one is an error.
+priv fn declared_once(w: ScriptWorld, name: ScriptName) -> bool {
+    let .Symbol { file, symbol } = name else { return true }
+    let own = script_symbol(w, file, symbol)
+    let t = w.files[file].tree
+    let .Some(node) = own.value else { return false }
+    match script_kind(t, node) {
+        TS_CLASS_DECLARATION => true,
+        TS_VARIABLE_DECLARATION => script_parent(t, node) is .Some(list) && t.nodes[list].detail != TS_VAR_KEYWORD,
+        _ => false,
+    }
+}
+
+// Every symbol that a name means where it stands. Only a global one can have
+// parts in several files.
+priv fn script_find(w: ScriptWorld, file: u64, node: u64, name: str, typed: bool) -> Vec<ScriptName> {
+    if script_lookup(w.files[file].scopes, node, name, typed) is .Some(symbol) { return [ScriptName.Symbol { file, symbol }] }
+    let .Some(shared) = w.globals.get_view(name) else { return [] }
+    let found = [part for part in shared if typed || script_has_value(w, part)]
+    if found.len() > 1 && declared_once(w, found[0]) { [found[0]] } else { found }
+}
+
+priv fn script_has_value(w: ScriptWorld, name: ScriptName) -> bool {
+    if name is .Symbol { file, symbol } { script_symbol(w, file, symbol).value.is_some() } else { true }
+}
+
+priv fn script_first(w: ScriptWorld, file: u64, node: u64, name: str, typed: bool) -> Option<ScriptName> {
+    script_find(w, file, node, name, typed).get_cloned(0)
+}
+
+priv fn script_symbol(w: ScriptWorld, file: u64, symbol: u64) -> view ScriptSymbol { w.files[file].scopes.symbols[symbol] }
+
+// The symbol that a module exports under a name. Its own come first, and then
+// those behind each star in turn.
+priv fn script_exported(w: ScriptWorld, file: u64, name: str) -> Option<ScriptName> {
+    let open = [file].to_vec()
+    let seen = Set.new<u64>()
+    while open.try_pop() is .Some(module) {
+        if !seen.insert(module) { continue }
+        let own = w.files[module].scopes
+        if own.exports.lookup(name) is .Some(symbol) { return .Some(.Symbol { file: module, symbol }) }
+        if name == "default" || name == "export=" { return .None }
+        for i in 0..own.stars.len() { if script_module_at(w, module, own.stars[own.stars.len() - 1 - i]) is .Some(next) { open.push(next) } }
+    }
+    .None
+}
+
+// A module as one value: what it assigns to `module.exports`, or all it exports.
+priv fn script_whole(w: ScriptWorld, module: u64) -> ScriptName {
+    if w.files[module].scopes.exports.lookup("export=") is .Some(symbol) { .Symbol { file: module, symbol } } else { .Whole(module) }
+}
+
+// What one alias stands for. None leaves the files at hand.
+priv fn script_alias_step(w: ScriptWorld, file: u64, alias: ScriptAlias, mut asked: Vec<ScriptName>) -> Option<ScriptName> {
+    let own = w.files[file]
+    match alias {
+        .Imported { specifier, name, whole } => {
+            let module = script_module_at(w, file, specifier)?
+            if whole { return .Some(script_whole(w, module)) }
+            let wanted = if name is .Some(node) { script_value(own.tree, node) } else { "default" }
+            let found = script_exported(w, module, wanted)
+            // A module of the older kind is its own default.
+            if found.is_none() && wanted == "default" && (w.files[module].scopes.common || w.files[module].scopes.exports.contains("export=")) {
+                return .Some(script_whole(w, module))
+            }
+            found
+        },
+        .Local(node) => script_first(w, file, node, script_value(own.tree, node), true),
+        .Entity(node) => script_entity_name(w, file, node, mut asked),
+    }
+}
+
+// The symbol that a path of names leads to through modules and namespaces.
+priv fn script_entity_name(w: ScriptWorld, file: u64, node: u64, mut asked: Vec<ScriptName>) -> Option<ScriptName> {
+    let t = w.files[file].tree
+    let kind = script_kind(t, node)
+    if kind == TS_IDENTIFIER { return script_first(w, file, node, script_value(t, node), true) }
+    let left = either(script_child(t, node, .Expression), script_child(t, node, .Left))?
+    let right = either(script_child(t, node, .Name), script_child(t, node, .Right))?
+    let outer = script_entity_name(w, file, left, mut asked)?
+    let base = script_meaning(w, outer, mut asked)?
+    script_member_name(w, base, script_value(t, right))
+}
+
+// A member of a module or a namespace.
+priv fn script_member_name(w: ScriptWorld, base: ScriptName, name: str) -> Option<ScriptName> {
+    match base {
+        .Whole(module) => script_exported(w, module, name),
+        .Symbol { file, symbol } => {
+            let own = w.files[file]
+            for declaration in own.scopes.symbols[symbol].declarations {
+                if script_kind(own.tree, declaration) != TS_MODULE_DECLARATION { continue }
+                for scope in own.scopes.scopes {
+                    if scope.node == declaration && scope.names.lookup(name) is .Some(found) { return .Some(.Symbol { file, symbol: found }) }
+                }
+            }
+            .None
+        },
+    }
+}
+
+// The symbol behind all aliases. None is one outside the files at hand.
+priv fn script_canonical(w: ScriptWorld, name: ScriptName) -> Option<ScriptName> {
+    let asked: Vec<ScriptName> = []
+    script_meaning(w, name, mut asked)
+}
+
+// An alias that needs itself means nothing. `asked` holds those whose meaning
+// waits for this one.
+priv fn script_meaning(w: ScriptWorld, name: ScriptName, mut asked: Vec<ScriptName>) -> Option<ScriptName> {
+    let at = name
+    let before = asked.len()
+    let found = loop {
+        let .Symbol { file, symbol } = at else { break .Some(at) }
+        let .Some(alias) = script_symbol(w, file, symbol).alias else { break .Some(at) }
+        if asked.contains(at) || asked.len() > ALIAS_STEPS { break .None }
+        asked.push(at)
+        let .Some(next) = script_alias_step(w, file, alias, mut asked) else { break .None }
+        at = next
+    }
+    asked.truncate(before)
+    found
+}
+
+priv const ALIAS_STEPS: u64 = 64
+
+// Whether a name is only known as a type somewhere on the way to its meaning.
+priv fn script_through_types(w: ScriptWorld, name: ScriptName) -> bool {
+    let at = name
+    let asked: Vec<ScriptName> = []
+    for _ in 0..ALIAS_STEPS {
+        let .Symbol { file, symbol } = at else { return false }
+        let own = script_symbol(w, file, symbol)
+        let .Some(alias) = own.alias else { return false }
+        if own.declarations.any({ node => script_type_only(w.files[file].tree, node) }) { return true }
+        at = script_alias_step(w, file, alias, mut asked) ?? return false
+    }
+    false
+}
+
+// Whether the import or export around a name says `type`.
+priv fn script_type_only(t: ScriptTree, node: u64) -> bool {
+    let at = node
+    loop {
+        match script_kind(t, at) {
+            TS_IMPORT_SPECIFIER | TS_EXPORT_SPECIFIER | TS_IMPORT_CLAUSE | TS_NAMESPACE_IMPORT | TS_NAMESPACE_EXPORT |
+            TS_NAMED_IMPORTS | TS_NAMED_EXPORTS | TS_EXPORT_DECLARATION | TS_IMPORT_EQUALS_DECLARATION => {
+                if t.nodes[at].detail == TS_TYPE_KEYWORD { return true }
+            },
+            _ => return false,
+        }
+        at = script_parent(t, at) ?? return false
+    }
+}
+
+// The import that brings in the first name of an expression from a module that
+// is not at hand, as it is spelled.
+priv fn script_outside(w: ScriptWorld, file: u64, expression: u64) -> str {
+    let own = w.files[file]
+    let root = script_unwrap(own.tree, expression)
+    while script_kind(own.tree, root) == TS_PROPERTY_ACCESS_EXPRESSION || script_kind(own.tree, root) == TS_ELEMENT_ACCESS_EXPRESSION {
+        root = script_unwrap(own.tree, script_child(own.tree, root, .Expression) ?? return "")
+    }
+    if script_kind(own.tree, root) != TS_IDENTIFIER { return "" }
+    let .Some(symbol) = script_lookup(own.scopes, root, script_value(own.tree, root), false) else { return "" }
+    let at: Option<u64> = .Some(own.scopes.symbols[symbol].declarations[0])
+    while at is .Some(node) && script_kind(own.tree, node) != TS_IMPORT_DECLARATION { at = script_parent(own.tree, node) }
+    let .Some(import) = at else { return "" }
+    let .Some(specifier) = script_child(own.tree, import, .Module) else { return "" }
+    if script_module_at(w, file, specifier).is_some() { "" } else { script_value(own.tree, specifier) }
+}

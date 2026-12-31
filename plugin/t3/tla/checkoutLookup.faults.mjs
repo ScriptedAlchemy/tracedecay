@@ -1,7 +1,7 @@
 export default [
   {
     name: 'a replaced checkout at the same path counts as the bound one',
-    file: '../src/core/checkoutIdentity.mjs',
+    file: '../src/core/checkoutIdentity.ts',
     find: 'a.checkoutId === b?.checkoutId',
     replace: 'a.root === b?.root',
     breaks: 'aReplacedCheckoutIsNeverShown',

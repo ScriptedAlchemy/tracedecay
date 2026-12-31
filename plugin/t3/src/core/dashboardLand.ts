@@ -14,7 +14,7 @@ import { decisionTable, historyFileIdentity, historySql as sql, landProject, ope
 import { ConversationError } from '../lcm/standaloneConversation.ts';
 import { sha256Hex } from './hex.ts';
 import { claimIn, claimOver } from './landFormat.ts';
-import { broughtMap, MapRefused, packMap, unpackMap, type LastingMap } from './lastingMap.mjs';
+import { broughtMap, MapRefused, packMap, unpackMap, type LastingMap } from './lastingMap.ts';
 
 // The map of a standalone dashboard. The map file belongs to the user account.
 // An operator's --history file also gets a complete copy. Where the two

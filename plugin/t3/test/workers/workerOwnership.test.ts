@@ -10,10 +10,12 @@ import { setImmediate as immediate } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
-import { createWorker } from '../../engine.mjs';
+import * as Schema from 'effect/Schema';
+import { createWorker } from '../../engine.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
+import { isQueryFailure } from '../../src/core/queryFailure.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { NativeEngine } from '../nativeFixture.ts';
-import type { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 
 const addon = createRequire(import.meta.url)(nativeAddon);
 type IndexFile = Parameters<NativeEngine['index']>[0][number];
@@ -22,6 +24,7 @@ type Engine = NativeEngine & {
 };
 const { CodeEngine }: { CodeEngine: { prototype: Engine } } = addon;
 const input = { projectCode: { operation: 'symbols', filePath: 'lib.rs' } };
+const decodeCode = Schema.decodeUnknownSync(ProjectCodeQueryResult);
 const names = (result: Pick<typeof ProjectCodeQueryResult.Type, 'nodes'>) => result.nodes.map(row => row.name);
 
 async function fixture(t: TestContext) {
@@ -90,18 +93,19 @@ test('a burst through every route to one checkout runs one indexer per generatio
       writeFile(join(root, 'untracked.rs'), 'pub fn extra_' + round + '() {}\n'),
     ]);
     const burst = await Promise.all([...routes, ...routes].map(route => worker.query({ ...route, input })));
-    const answered = burst.filter(result => result.state !== 'unavailable');
+    const answered = burst.filter(result => !isQueryFailure(result));
     assert.equal(answered.length, 1, 'only the admitted read may answer');
-    assert.deepEqual(names(answered[0]), [name]);
+    const answer = decodeCode(answered[0]);
+    assert.deepEqual(names(answer), [name]);
     assert.equal(jobs.started, round + 1, 'refused reads must not index');
     // Each refused route succeeds on retry from the generation already built.
     for (const route of routes) {
-      const retry = await worker.query({ ...route, input });
-      assert.deepEqual(retry.index, answered[0].index);
+      const retry = decodeCode(await worker.query({ ...route, input }));
+      assert.deepEqual(retry.index, answer.index);
       assert.deepEqual(names(retry), [name]);
     }
     assert.equal(jobs.started, round + 1);
-    generations.add(answered[0].index.generation);
+    generations.add(answer.index.generation);
   }
   assert.equal(generations.size, 4);
   assert.equal(jobs.peak, 1);
@@ -126,7 +130,7 @@ test('a fresh query cannot start a second indexer until the cancelled one settle
     release.resolve();
     await interrupted;
   }
-  assert.deepEqual(names(await worker.query({ input })), ['target']);
+  assert.deepEqual(names(decodeCode(await worker.query({ input }))), ['target']);
   assert.deepEqual(jobs.events, ['start', 'settled', 'close', 'start', 'settled']);
   assert.equal(jobs.peak, 1);
 });
@@ -152,10 +156,10 @@ test('freshness sees a promotion even if the first caller leaves before settleme
     await interrupted;
   }
   assert.ok(Exit.hasInterrupts(await Effect.runPromise(Fiber.await(reading))));
-  const fresh = await worker.query({ input: { projectCode: { operation: 'freshness' } } });
+  const fresh = decodeCode(await worker.query({ input: { projectCode: { operation: 'freshness' } } }));
   assert.equal(fresh.index.state, 'partial');
   assert.equal(fresh.index.changedFiles, 0);
-  const retry = await worker.query({ input });
+  const retry = decodeCode(await worker.query({ input }));
   assert.deepEqual(names(retry), ['target']);
   assert.equal(retry.index.generation, fresh.index.generation);
   assert.equal(calls.mock.calls.length, 1);
@@ -164,7 +168,7 @@ test('freshness sees a promotion even if the first caller leaves before settleme
 test('an interrupted refresh leaves the last generation readable and the edit still pending', async t => {
   const { root, worker } = await fixture(t);
   const jobs = indexing();
-  const first = await worker.query({ input });
+  const first = decodeCode(await worker.query({ input }));
   assert.deepEqual(names(first), ['target']);
   // Enough to parse that the cancellation always reaches a running job.
   await writeFile(join(root, 'lib.rs'), 'pub fn edited() {\n' + 'let _ = 1;\n'.repeat(8000) + '}\n');
@@ -178,11 +182,11 @@ test('an interrupted refresh leaves the last generation readable and the edit st
   release.resolve();
   await interrupted;
   const freshness = { projectCode: { operation: 'freshness' } };
-  const stale = await worker.query({ input: freshness });
+  const stale = decodeCode(await worker.query({ input: freshness }));
   assert.equal(stale.index.state, 'stale');
   assert.equal(stale.index.generation, first.index.generation);
   assert.deepEqual(stale.index.changedPaths, ['lib.rs']);
-  const refreshed = await worker.query({ input });
+  const refreshed = decodeCode(await worker.query({ input }));
   assert.deepEqual(names(refreshed), ['edited']);
   assert.equal(refreshed.index.generation, first.index.generation + 1);
   assert.deepEqual(jobs.events, ['start', 'settled', 'start', 'settled', 'start', 'settled'], 'no engine was closed');

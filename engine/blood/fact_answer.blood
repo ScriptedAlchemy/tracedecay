@@ -20,7 +20,7 @@ priv fn symbol_fits(view: SealedView, w: FactWriter, id: u32) -> bool {
 priv fn write_files(view: SealedView, mut w: FactWriter) -> (u64, u64) {
     let kept = new_list()
     let left = new_list()
-    let reason = text_cell(mut w.tape, "its facts did not fit the 8 MiB transfer budget")
+    let reason = text_cell(mut w.tape, BUDGET_REASON)
     for file in 0..view.files.len() {
         if !file_shown(view.files, file) { continue }
         let path = file_path_cell(mut w.tape, view, file)

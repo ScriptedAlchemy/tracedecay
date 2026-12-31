@@ -1,0 +1,222 @@
+namespace engine
+
+// Subjects: find_users, method_owner, ends_in_module, declaration_marks
+
+// The files that can use a declaration, in checkouts that the model answers for
+// like a host. The oracle follows names from file to file by itself. A search
+// may name a file too many, and never one too few.
+
+priv struct UsersFile { path: str, text: str }
+
+priv fn users_file(path: str, text: str) -> UsersFile { UsersFile { path: path.clone(), text: text.clone() } }
+
+priv fn users_wanted(path: str, name: str, kind: str, visibility: str, qualified: str) -> Vec<str> {
+    ["wanted", path.clone(), name.clone(), kind.clone(), visibility.clone(), qualified.clone()]
+}
+
+// As the word index has it. No file of these models passes on a namespace.
+priv fn users_holds(text: str, word: str) -> bool {
+    if word == STAR_EXPORT { return text.contains(word) }
+    if word.starts_with(WHOLE_MODULE) { return false }
+    if word.starts_with(PACKAGE_TEXT) { return spells_name(text, longest_word(base_name(word))) }
+    spells_name(text, word)
+}
+
+// Runs the search until it has all it asks for. `.None` when it asks for
+// nothing, for something twice or without an end.
+priv fn users_search(files: [UsersFile], move rows: Vec<Vec<str>>) -> Option<FoundUsers> {
+    let asked = Set.new<str>()
+    for _ in 0..40 {
+        let wanted = Vec.new<WantedName>()
+        let q = read_inquiry(rows, mut wanted)
+        if (try find_users(wanted, mut q)).ok() is .Some(found) {
+            return .Some(FoundUsers { files: found.files.clone(), direct: found.direct.clone(), support: found.support.clone() })
+        }
+        let size = rows.len()
+        for path in q.asked.paths {
+            if !asked.insert("path $path") { return .None }
+            rows.push(if std.slice.any(files, { file => file.path == path }) { ["path", path.clone(), "listed"] } else { ["path", path.clone()] })
+        }
+        for word in q.asked.words {
+            if !asked.insert("word $word") { return .None }
+            let row: Vec<str> = ["word", word.clone()]
+            for file in files { if users_holds(file.text, word) { row.push(file.path.clone()) } }
+            rows.push(move row)
+        }
+        for path in q.asked.files {
+            if !asked.insert("file $path") { return .None }
+            let text = ""
+            for file in files { if file.path == path { text = file.text.clone() } }
+            rows.push(["leads", path.clone(), lead_text(file_leads(path, text, []))])
+        }
+        if rows.len() == size { return .None }
+    }
+    .None
+}
+
+priv fn users_reach(found: FoundUsers, path: str) -> bool { found.files.contains(path) || found.support.contains(path) }
+
+// Three files, each with one of five statements about the declaration's file or
+// one of the other two, or none. A name is a bit: 1 is `a` and 2 is `b`.
+priv fn users_chains(code: u64, mutant: u64) -> bool {
+    let paths = ["src/d.ts", "src/e.ts", "src/f.ts", "lib/g.ts"]
+    let kinds = [0u64; 4]
+    let targets = [0u64; 4]
+    let files: Vec<UsersFile> = [users_file("src/d.ts", "export function a() {}\n")]
+    for i in 1..4u64 {
+        let choice = code / [1u64, 16, 256][i - 1] % 16
+        if choice > 0 {
+            kinds[i] = 1 + (choice - 1) % 5
+            let others = [other for other in 0..4u64 if other != i]
+            targets[i] = others[(choice - 1) / 5]
+        }
+        let module = if i == 3 { "../src/${["d", "e", "f", ""][targets[i]]}" } else if targets[i] == 3 { "../lib/g" } else { "./${["d", "e", "f"][targets[i]]}" }
+        files.push(users_file(paths[i], ["\n", "import { a } from '$module';\na();\n", "import { b } from '$module';\nb();\n", "export { a as b } from '$module';\n",
+            "export { b as a } from '$module';\n", "export * from '$module';\n"][kinds[i]]))
+    }
+    let given: [u64; 4] = [1, 0, 0, 0]
+    for _ in 0..4 {
+        for i in 1..4 {
+            let from = given[targets[i]]
+            let passed = match kinds[i] { 3 => (from & 1) * 2, 4 => from >> 1, 5 => from, _ => 0 }
+            given[i] = given[i] | passed
+        }
+    }
+    let .Some(found) = users_search(files, [users_wanted("src/d.ts", "a", "function", "public", "src/d.ts::a")]) else { return false }
+    for i in 1..4 {
+        let from = given[targets[i]]
+        let uses = (kinds[i] == 1 && (from & 1 == 1 || mutant == 1)) || (kinds[i] == 2 && from & 2 == 2)
+        if uses && !users_reach(found, paths[i]) { return false }
+        if given[i] > 0 && !found.support.contains(paths[i]) { return false }
+        // What the search names leads somewhere.
+        if users_reach(found, paths[i]) && targets[i] != 0 && !found.support.contains(paths[targets[i]]) { return false }
+    }
+    true
+}
+
+// Subjects: find_users
+test "a declaration is followed through every chain of names and files" {
+    verify_resolution(4096, users_chains, ["an import of anything counts"])
+}
+
+// One way to export a declaration, one place for its file and one way to use
+// it. A default export goes by any name.
+priv fn users_exports(code: u64, mutant: u64) -> bool {
+    let form = code % 7
+    let place = code / 7 % 4
+    let way = code / 28
+    let home = ["src/d.ts", "src/d/index.ts", "src/d.vue", "packages/d/src/d.ts"][place]
+    let (text, exported) = [("export function a() {}", "a"), ("function a() {}\nexport { a };", "a"), ("function a() {}\nexport {\n  // short\n  a as b,\n};", "b"),
+        ("function a() {}\nexport default a;", "default"), ("function a() {}\nmodule.exports = {\n  a,\n};", "a"), ("function a() {}\nexports.b = a;", "b"), ("function a() {}", "")][form]
+    let module = ["./d", if place == 1 { "./d/" } else { "./d" }, "./d.vue", "@scope/d"][place]
+    let (use, needed) = [("import { a } from '$module';\na();", "a"), ("const { a } = require('$module');\na();", "a"), ("import {\n  b,\n} from /* ' */ '$module';\nb();", "b"),
+        ("import any, * as all from '$module';\nany(all.a);", "default"), ("import { default as a } from '$module';\na();", "default"), ("// a\n", "none")][way]
+    let files = [users_file(home, text), users_file("src/use.ts", use), users_file("packages/d/package.json", "{\n  \"name\": \"@scope/d\"\n}\n"),
+        users_file("package.json", "{\n  \"private\": true\n}\n")]
+    let public = form == 0
+    let .Some(found) = users_search(files, [users_wanted(home, "a", "function", if public { "public" } else { "private" }, "$home::a")]) else { return false }
+    if form == 6 { return found.files.is_empty() && found.support.is_empty() }
+    let uses = exported == needed || (mutant == 1 && needed == "none")
+    !uses || found.files.contains("src/use.ts")
+}
+
+// Subjects: find_users
+test "each way to export a declaration reaches each way to use it" {
+    verify_resolution(7 * 4 * 6, users_exports, ["a comment uses it"])
+}
+
+// A Rust function or method, public or private, and one file that holds its
+// name from four places. The file can also hold the type, name the crate or take
+// over what stands above it.
+priv fn users_rust(code: u64, mutant: u64) -> bool {
+    let on = [code >> at & 1 == 1 for at in 0..5u64]
+    let place = code / 32
+    let path = ["one/src/a/b.rs", "one/src/c.rs", "two/src/lib.rs", "one/src/a/b/c.rs"][place]
+    let text = "${if on[4] { "use super::*;\n" } else { "" }}fn user() { run(); ${if on[2] { "Own::new();" } else { "" }} ${if on[3] { "one_x::go();" } else { "" }} }\n"
+    let files = [users_file("one/Cargo.toml", "[package]\nname = \"one-x\"\n"), users_file("two/Cargo.toml", "[package]\nname = \"two\"\n"),
+        users_file("one/src/lib.rs", "mod a;\n"), users_file("one/src/a.rs", "mod b;\nfn run() {}\n"), users_file("one/src/a/b/mod.rs", ""), users_file(path, text)]
+    let (kind, qualified) = if on[0] { ("method", "one/src/a.rs::<Own<u8> as Run<T>>::run") } else { ("function", "one/src/a.rs::run") }
+    let .Some(found) = users_search(files, [users_wanted("one/src/a.rs", "run", kind, if on[1] { "private" } else { "public" }, qualified)]) else { return false }
+    let named = !on[0] || on[2]
+    let near = if on[1] && mutant != 1 { place == 0 || place == 3 } else { place != 2 || on[3] }
+    if found.files.contains(path) != (named && near) { return false }
+    let above = ["one/src/a.rs", "one/src/lib.rs", "", "one/src/a/b/mod.rs"][place]
+    // The file of the declaration itself is known without a search.
+    let around = named && near && on[4] && (place == 1 || place == 3)
+    place == 2 || found.support.contains(above) == around
+}
+
+// Subjects: find_users
+test "a Rust item is used below its module, in its crate or by a crate that names it" {
+    verify_resolution(128, users_rust, ["a private item is used anywhere"])
+}
+
+// The owner in up to six pieces of a qualified name. The oracle looks for the
+// first word that only one pair of brackets and one more separate from the name.
+priv fn users_owner(code: u64, mutant: u64) -> bool {
+    let text = text_short(code, ["Own", "<", ">", "::", " "])
+    let qualified = "$text::run"
+    let expected = ""
+    for start in 0..=text.len() {
+        for end in start + 1..=text.len() {
+            let word = text[start..end]
+            if !expected.is_empty() || !std.bytes.starts_with(word, "O") || word.contains("<") || word.contains(">") || word.contains(":") || word.contains(" ") { continue }
+            if start > 0 && text.byte(start - 1) == 'n' { continue }
+            if end < text.len() && text.byte(end) == 'O' { continue }
+            let rest = text[end..text.len()]
+            let inner = rest.len() > 1 && rest.starts_with("<") && rest.ends_with(">") && !rest.contains(":")
+            if rest.is_empty() || (rest == ">" && mutant != 1) || inner { expected = word.clone() }
+        }
+    }
+    let wanted = WantedName { path: "a.rs", name: "run", kind: "method", visibility: "public", qualified: move qualified }
+    (method_owner(wanted) ?? "") == expected
+}
+
+// Subjects: method_owner
+test "a method belongs to the word in front of its brackets" {
+    verify_resolution(19531, users_owner, ["a trait has no methods"])
+}
+
+// Paths of modules before an ending, against every way to put one together.
+priv fn users_module_end(code: u64, mutant: u64) -> bool {
+    let text = text_short(code, ["shop", "/", ".", "/index", "é"])
+    let expected = false
+    for front in 0..=text.len() {
+        if !text.is_char_boundary(front) || (front > 0 && !(text.byte(front - 1) is '/' | '.')) { continue }
+        for folder in ["", "/index"] {
+            let rest = text[front..text.len()]
+            if !rest.starts_with("shop$folder") { continue }
+            let tail = rest[4 + folder.len()..rest.len()]
+            let ending = tail.len() > 1 && tail.starts_with(".") && !tail[1..tail.len()].contains(".") && !tail.contains("/") && !tail.contains("é")
+            if tail.is_empty() || (ending && mutant != 1) { expected = true }
+        }
+    }
+    ends_in_module(text, "shop") == expected
+}
+
+// Subjects: ends_in_module
+test "an import loads a module when its path ends there" {
+    verify_resolution(3906, users_module_end, ["an ending hides the module"])
+}
+
+// One line with a mark in one of five languages, or none.
+priv fn users_mark(code: u64, mutant: u64) -> bool {
+    let lines = [("@app.route('/x')", "@app.route"), ("@", ""), ("#[test]", "#[test]"), ("#![ tokio::main(a)]", "#![ tokio::main]"), ("#[cfg(test)]", ""),
+        ("#[cfg_attr(a, b)]", "#[cfg_attr]"), ("#[doc = \"@x\"]", ""), ("[Fact]", "[Fact]"), ("[ Obsolete (1)]", "[ Obsolete]"), ("[fact]", ""), ("//go:embed x", "//go:embed"),
+        ("//export Name", "//export Name"), ("// @x", ""), ("#[::ctor]", "#[::ctor]"), ("", "")]
+    let (line, mark) = lines[code % 15]
+    let gap = ["", "arg,", "return x", "}", ""][code / 15 % 5]
+    let front = ["", "\u{a0} ", "\u{feff}\t"][code / 75]
+    // The declaration stands on the third line, and a mark can stand before it.
+    let text = "$front$line\r\n$gap\n@seen def run():\n@later\n"
+    let marks = declaration_marks(text, "run", 3)
+    let reaches = code / 15 % 5 == 1 || mutant == 1
+    let expected: Vec<str> = ["@seen"]
+    if reaches && !mark.is_empty() { expected.push(mark.clone()) }
+    marks == expected
+}
+
+// Subjects: declaration_marks
+test "marks count above a declaration until another statement or an empty line" {
+    verify_resolution(225, users_mark, ["marks count over an empty line"])
+}

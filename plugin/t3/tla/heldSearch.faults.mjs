@@ -1,4 +1,4 @@
-const stamps = '../src/core/heldStamps.mjs';
+const stamps = '../src/core/heldStamps.ts';
 export default [
   {
     name: 'the stamp is taken after T3 searched',

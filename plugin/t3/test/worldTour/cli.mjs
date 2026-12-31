@@ -60,9 +60,9 @@ async function install() {
   const t3 = resolve(values.t3), addon = resolve(values.addon), root = resolve(values.install), env = { T3_ROOT: t3 };
   const pin = file => createHash('sha256').update(readFileSync(file)).digest('hex');
   await mkdir(root, { recursive: true });
-  await apart(join(source, 'build.mjs'), [t3, '--engine', '--dist', join(root, 'dist'), '--addon', addon, '--addon-sha256', pin(addon)], env);
-  await apart(join(source, 'package.mjs'), [t3, join(root, 'seed'), '--dist', join(root, 'dist')], env);
-  await apart(join(source, 'distribution.mjs'), ['install', t3, join(root, 'installed'), pin(join(root, 'seed/federation-artifacts.json')), join(root, 'seed')], env);
+  await apart(join(source, 'build.ts'), [t3, '--engine', '--dist', join(root, 'dist'), '--addon', addon, '--addon-sha256', pin(addon)], env);
+  await apart(join(source, 'package.ts'), [t3, join(root, 'seed'), '--dist', join(root, 'dist')], env);
+  await apart(join(source, 'distribution.ts'), ['install', t3, join(root, 'installed'), pin(join(root, 'seed/federation-artifacts.json')), join(root, 'seed')], env);
 }
 
 async function report() {

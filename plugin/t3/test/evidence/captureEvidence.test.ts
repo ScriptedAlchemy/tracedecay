@@ -13,14 +13,14 @@ import * as Schema from 'effect/Schema';
 import type * as Scope from 'effect/Scope';
 import { captureHook } from '../../src/core/providerHook.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
-import { readStdin } from '../../src/core/stdinFrame.mjs';
+import { readStdin } from '../../src/core/stdinFrame.ts';
 import { conversationFrameBytes, conversationHistory } from '../../src/standaloneHistory.ts';
 
 // A killed hook leaves locks that the next one waits out, so these tests set no deadline of their own.
 rs.setConfig({ maxConcurrency: 8 });
 
 // Every message is synthetic.
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 const gitEnv = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const init = (root: string) => execFileSync('git', ['init', '-q', '--template=', root], { env: gitEnv });
 const run = <A, E>(effect: Effect.Effect<A, E, Scope.Scope>) => Effect.runPromise(Effect.scoped(effect));

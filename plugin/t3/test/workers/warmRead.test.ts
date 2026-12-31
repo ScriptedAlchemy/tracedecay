@@ -7,9 +7,10 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, test, rs, type TestContext } from '@rstest/core';
-import { createReader } from '../../engine.mjs';
-import type { ProjectCodeQuery } from '../../src/core/projectCode.ts';
-import type { ProjectCodeAnswer } from '../nativeFixture.ts';
+import * as Schema from 'effect/Schema';
+import { createReader } from '../../engine.ts';
+import { ProjectCodeQueryResult, type ProjectCodeQuery } from '../../src/core/projectCode.ts';
+import { isQueryFailure } from '../../src/core/queryFailure.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 const opened: string[] = [];
@@ -45,6 +46,7 @@ const definition = 'export function greet() { return 1; }\n';
 const caller = 'import { greet } from "./defs";\nexport function caller() { return greet(); }\n';
 const symbol = { name: 'greet', filePath: 'defs.ts' };
 const query = { operation: 'callers', symbol, limit: 2 } as const;
+const isCodeResult = Schema.is(ProjectCodeQueryResult);
 
 async function fixture(t: TestContext, extra: Record<string, string> = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-warm-read-')));
@@ -56,14 +58,19 @@ async function fixture(t: TestContext, extra: Record<string, string> = {}) {
   await Promise.all(Object.entries(files).map(([path, source]) => writeFile(join(root, path), source)));
   const reader = createReader({ projectId: 'warm-read', workspaceRoot: root }, nativeAddon);
   t.onTestFinished(() => reader.close());
-  const run = (projectCode: typeof ProjectCodeQuery.Type = query): Promise<ProjectCodeAnswer & { state?: 'unavailable' }> => reader.query(null, { projectCode });
+  const read = (projectCode: typeof ProjectCodeQuery.Type = query) => reader.query(null, { projectCode });
+  const run = async (projectCode?: typeof ProjectCodeQuery.Type) => {
+    const answer = await read(projectCode);
+    assert.ok(isCodeResult(answer), 'Expected a project code result');
+    return answer;
+  };
   const opens = async <A>(work: () => Promise<A>) => {
     opened.length = 0;
     const result = await work();
     const paths = opened.filter(path => path.startsWith(root));
     return { result, paths, byPath: paths.reduce((all, path) => all.set(path, (all.get(path) ?? 0) + 1), new Map<string, number>()) };
   };
-  return { root, run, opens, files: Object.keys(files) };
+  return { root, read, run, opens, files: Object.keys(files) };
 }
 
 test('a warm unchanged query opens each admitted source once, for the final verified read', async t => {
@@ -103,7 +110,7 @@ test('a different question about an unchanged checkout opens each source once', 
 });
 
 test('warm sampling still notices an equal-size edit with restored mtime and a swapped symlink', async t => {
-  const { root, run } = await fixture(t);
+  const { root, read, run } = await fixture(t);
   const baseline = await run();
   const use = join(root, 'use.ts');
   const edit = caller.replace('greet();', '    42 ;');
@@ -120,13 +127,13 @@ test('warm sampling still notices an equal-size edit with restored mtime and a s
   await writeFile(join(root, 'target.txt'), edit);
   await rm(use);
   await symlink(join(root, 'target.txt'), use);
-  const linked = await run();
-  assert.ok(linked.state === 'unavailable' || !(linked.sourceDigests ?? []).some(row => row.path === 'use.ts'));
-  assert.deepEqual(linked.edges ?? [], []);
+  const linked = await read();
+  assert.ok(isQueryFailure(linked) || (isCodeResult(linked) && !linked.sourceDigests.some(row => row.path === 'use.ts')));
+  assert.deepEqual('edges' in linked ? linked.edges : [], []);
 });
 
 test.for([query, { operation: 'freshness' }] as const)('a save after an earlier file was read invalidates a warm response ($operation)', async (input, t) => {
-  const { root, run } = await fixture(t);
+  const { root, read, run } = await fixture(t);
   const baseline = await run();
   assert.equal(baseline.edges.length, 1);
   const use = join(root, 'use.ts');
@@ -149,7 +156,7 @@ test.for([query, { operation: 'freshness' }] as const)('a save after an earlier 
   opened.length = 0;
   let result;
   try {
-    result = await run(input);
+    result = await read(input);
   } finally {
     afterOpen = undefined;
   }
@@ -163,7 +170,7 @@ test.for([query, { operation: 'freshness' }] as const)('a save after an earlier 
 });
 
 test.for([query, { operation: 'freshness' }] as const)('a dirty save during checkout confirmation cannot publish an old graph or clean freshness ($operation)', async (input, t) => {
-  const { root, run } = await fixture(t);
+  const { root, read, run } = await fixture(t);
   git(root, 'add', '-A');
   git(root, 'commit', '-qm', 'before');
   const baseline = await run();
@@ -179,7 +186,7 @@ test.for([query, { operation: 'freshness' }] as const)('a dirty save during chec
     saved = true;
   };
   try {
-    assert.deepEqual(await run(input), { state: 'unavailable', cause: 'stale', retryable: true });
+    assert.deepEqual(await read(input), { state: 'unavailable', cause: 'stale', retryable: true });
   } finally {
     duringCheckout = undefined;
   }
@@ -192,16 +199,17 @@ test.for([query, { operation: 'freshness' }] as const)('a dirty save during chec
 });
 
 test('warm sampling rejects a sampled directory swapped for a symlink to the same inodes', async t => {
-  const { root, run } = await fixture(t);
-  const baseline = await run();
+  const { root, read } = await fixture(t);
+  const baseline = await read();
   await rename(join(root, 'pkg'), join(root, 'real'));
   await symlink(join(root, 'real'), join(root, 'pkg'));
-  const swapped = await run();
+  const swapped = await read();
   // The directory is no longer a canonical source path, so no row may cite it.
-  assert.ok(swapped.state === 'unavailable' ||
-    (swapped.sourceDigests.length > 0 && !swapped.sourceDigests.some(row => row.path.startsWith('pkg/'))));
-  assert.ok(!JSON.stringify(swapped.nodes ?? []).includes('idle'));
-  assert.notEqual(baseline.state, 'unavailable');
+  assert.ok(isQueryFailure(swapped) ||
+    (isCodeResult(swapped) && swapped.sourceDigests.length > 0 &&
+      !swapped.sourceDigests.some(row => row.path.startsWith('pkg/'))));
+  assert.ok(!JSON.stringify('nodes' in swapped ? swapped.nodes : []).includes('idle'));
+  assert.ok(isCodeResult(baseline));
 });
 
 test('a checkout HEAD change invalidates the warm generation', async t => {
