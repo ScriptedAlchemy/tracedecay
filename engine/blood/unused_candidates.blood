@@ -1,14 +1,14 @@
 namespace engine
 
 // Private functions that no relation, import or open reference of a sample
-// uses. That alone is weak evidence. The host counts how often the checkout
-// spells each name, and only one whose declaration is the single mention stays.
+// uses, for the review of a map. That alone is weak evidence. The host counts
+// how often the checkout spells each name, and only one whose declaration is
+// the single mention stays.
 
 priv const REVIEW_LIMIT: u64 = 200
 priv const REVIEW_NAME: u64 = 128
 
-// A review of one file or of the whole sample. It is withheld when a file that
-// matters was not read completely.
+// It is withheld when a file that matters was not read completely.
 priv struct UnusedReview {
     ids: Vec<u64>
     // Some declarations were not looked at.
@@ -48,14 +48,17 @@ priv fn reviewed_method(name: [u8], signature: [u8]) -> bool {
     holds_word(signature, "private") && std.bytes.find_byte_opt(signature, '@').is_none() && !holds_word(signature, "native")
 }
 
+// A private function by the words of its facts. Without a signature it is empty.
+priv fn reviewed_function(language: [u8], kind: [u8], visibility: [u8], name: [u8], signature: [u8]) -> bool {
+    let callable = std.bytes.eq(kind, "function") || std.bytes.eq(kind, "arrow_function") ||
+        (std.bytes.eq(kind, "method") && std.bytes.eq(language, "java") && reviewed_method(name, signature))
+    callable && std.bytes.eq(visibility, "private") && reviewed_name(name)
+}
+
 priv fn reviewed_symbol(file: StoredFile, row: StoredSymbol) -> bool {
-    let kind = fact_bytes(file.text, row.kind)
-    let name = fact_bytes(file.text, row.name)
-    let callable = std.bytes.eq(kind, "function") || std.bytes.eq(kind, "arrow_function")
-    if !callable && std.bytes.eq(kind, "method") && std.bytes.eq(fact_bytes(file.text, file.language), "java") {
-        if row.signature is .Some(span) { callable = reviewed_method(name, fact_bytes(file.text, span)) }
-    }
-    callable && std.bytes.eq(fact_bytes(file.text, row.visibility), "private") && reviewed_name(name)
+    let signature = row.signature ?? FactText { at: 0, len: 0 }
+    reviewed_function(fact_bytes(file.text, file.language), fact_bytes(file.text, row.kind), fact_bytes(file.text, row.visibility),
+        fact_bytes(file.text, row.name), fact_bytes(file.text, signature))
 }
 
 // The part of a spelled reference after its last `::` or dot.
@@ -94,29 +97,28 @@ priv struct ReviewGaps {
     partial: Set<u64>
 }
 
-priv fn review_gaps(view: SealedView, report: GenerationReport, listed: PageFiles) -> ReviewGaps {
+priv fn review_gaps(view: SealedView, targets: [ImportTarget], report: GenerationReport, check: () -> bool) -> Option<ReviewGaps> {
+    let listed = page_files(view, targets, check)?
     let partial = Set.new<u64>()
     for file in 0..view.files.len() {
         if file_shown(view.files, file) && Shared.with(view.records[file_record(view, file)], { row => row.outcome == FILE_PARTIAL }) { partial.insert(file) }
     }
-    ReviewGaps { unread: !report.paths.is_empty() || !listed.left.is_empty(), partial: move partial }
+    .Some(ReviewGaps { unread: !report.paths.is_empty() || !listed.left.is_empty(), partial: move partial })
 }
 
 priv fn withheld_review() -> UnusedReview { UnusedReview { ids: [], limited: false, withheld: true } }
 
-// The first candidates in the order of their offsets. `file` is ANY_FILE for the
-// whole sample. A test and what a test reaches is no candidate.
-priv fn review_candidates(view: SealedView, targets: [ImportTarget], file: u32, gaps: ReviewGaps, check: () -> bool) -> Option<UnusedReview> {
-    let whole = file == ANY_FILE
-    let covered = if whole { gaps.partial.len() < view.files.len() } else { !gaps.partial.contains(file.to_u64()) }
-    if gaps.unread || !covered { return .Some(withheld_review()) }
+// The first candidates in the order of their offsets. A test and what a test
+// reaches is no candidate.
+priv fn review_candidates(view: SealedView, targets: [ImportTarget], gaps: ReviewGaps, check: () -> bool) -> Option<UnusedReview> {
+    if gaps.unread || gaps.partial.len() >= view.files.len() { return .Some(withheld_review()) }
     let used = used_symbols(view, targets, check)?
     let names = open_names(view, check)?
     let found = Vec.new<Positioned>()
     for i in 0..view.symbols.len() {
         if i % 1024 == 0 && !check() { return .None }
         let place = view.anchors[i].file
-        if (!whole && place != file) || gaps.partial.contains(place.to_u64()) || attributed(view.tests, i * 2) || used.contains(i.to_u32()) { continue }
+        if gaps.partial.contains(place.to_u64()) || attributed(view.tests, i * 2) || used.contains(i.to_u32()) { continue }
         let at = view.symbols[i]
         Shared.with(view.records[at.file.to_u64()], { held =>
             let row = held.symbols[at.row.to_u64()]
@@ -128,5 +130,5 @@ priv fn review_candidates(view: SealedView, targets: [ImportTarget], file: u32, 
     order_declarations(mut found)
     let kept = std.num.min(found.len(), REVIEW_LIMIT)
     .Some(UnusedReview { ids: [row.row.id.to_u64() for row in found[0..kept]],
-        limited: found.len() > kept || (whole && !gaps.partial.is_empty()), withheld: false })
+        limited: found.len() > kept || !gaps.partial.is_empty(), withheld: false })
 }

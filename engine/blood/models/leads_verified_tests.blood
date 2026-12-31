@@ -199,8 +199,8 @@ priv fn leads_text(code: u64, mutant: u64) -> bool {
     let parts = ["", "a b", "é/\r\u{2028}"]
     let leads = Vec.new<Lead>()
     for i in 0..2 {
-        let at = code / [1u64, 11 * 9][i] % 99
-        leads.push(Lead { kind: LEAD_KINDS[at % 11].1, module: parts[at / 11 % 3].clone(), name: parts[at / 33].clone(), other: parts[(at + i) % 3].clone() })
+        let at = code / [1u64, 13 * 9][i] % 117
+        leads.push(Lead { kind: LEAD_KINDS[at % 13].1, module: parts[at / 13 % 3].clone(), name: parts[at / 39].clone(), other: parts[(at + i) % 3].clone() })
     }
     let kept = read_leads(lead_text(leads))
     if mutant == 1 { kept.reverse() }
@@ -212,5 +212,5 @@ priv fn leads_text(code: u64, mutant: u64) -> bool {
 }
 
 test "leads come back from their text as they were" {
-    verify_resolution(99 * 99, leads_text, ["the order is lost"])
+    verify_resolution(117 * 117, leads_text, ["the order is lost"])
 }

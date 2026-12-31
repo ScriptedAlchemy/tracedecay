@@ -1,0 +1,121 @@
+namespace engine
+
+priv struct ReviewText { path: str, text: str }
+
+priv fn review_text(path: str, text: str) -> ReviewText { ReviewText { path: path.clone(), text: text.clone() } }
+
+priv fn review_holds(text: str, word: str) -> bool {
+    if word == STAR_EXPORT { return text.contains(word) }
+    if word.starts_with(WHOLE_MODULE) { return false }
+    spells_name(text, if word.starts_with(PACKAGE_TEXT) { longest_word(base_name(word)) } else { word.clone() })
+}
+
+// Answers a review like a host until each export is settled, and gives its
+// words behind the path and the name.
+priv fn reviewed(files: [ReviewText], path: str, names: [str]) -> Vec<str> {
+    let rows = Vec.new<Vec<str>>()
+    for name in names { rows.push(["wanted", path.clone(), name.clone(), "", "public", ""]) }
+    for _ in 0..30 {
+        let wanted = Vec.new<WantedName>()
+        let q = read_inquiry(rows, mut wanted)
+        let .Some(settled) = settle_exports(wanted, mut q, { => true }) else { return ["stopped"] }
+        if settled.len() == wanted.len() { return [std.text.join(row[2..row.len()].to_vec(), " ") for row in settled] }
+        for wants in once_each(q.asked.paths) {
+            let known = std.slice.any(files, { file => file.path == wants })
+            rows.push(if known { ["path", wants.clone(), "listed"] } else { ["path", wants.clone()] })
+        }
+        for word in once_each(q.asked.words) {
+            let row: Vec<str> = ["word", word.clone()]
+            for file in files { if review_holds(file.text, word) { row.push(file.path.clone()) } }
+            rows.push(move row)
+        }
+        for wants in once_each(q.asked.files) {
+            for file in files { if file.path == wants { rows.push(["leads", wants.clone(), lead_text(review_leads(wants, file.text))]) } }
+        }
+    }
+    ["never settled"]
+}
+
+// What a review says about `a` in `src/m.ts` when `src/use.ts` has this text.
+priv fn reviewed_script(text: str) -> str {
+    reviewed([review_text("src/m.ts", "export function a() {}\nexport default function b() {}\n"), review_text("src/use.ts", text)], "src/m.ts", ["a"])[0].clone()
+}
+
+test "an export is unused when no file that leads to it spells its name" {
+    for text in ["import { a } from './m'; a()", "import { a as c } from './m'; c()", "import * as m from './m'; m.a()", "export { a as c } from './m'",
+                 "import * as m from './m'; Object.values(m)", "export * from './m'", "const { a } = await import('./m')"] {
+        assert reviewed_script(text) == "kept"
+    }
+    assert reviewed_script("import b from './m'; b()") == "unused"
+    assert reviewed_script("import './m'") == "unused"
+    for text in ["", "function a() {}", "import { a } from './n'"] { assert reviewed_script(text) == "alone" }
+}
+
+test "a namesake elsewhere comes with the hint, and other code keeps the export" {
+    let m = review_text("src/m.ts", "export function a() {}\nexport default function b() {}\n")
+    let use = review_text("src/use.ts", "import './m'")
+    assert reviewed([m.clone(), use.clone(), review_text("lib/n.ts", "const a = 1")], "src/m.ts", ["a", "b"]) == ["unused lib/n.ts", "kept"]
+    assert reviewed([m.clone(), use.clone(), review_text("lib/n.py", "a = 1")], "src/m.ts", ["a"]) == ["kept"]
+    assert reviewed([m.clone(), review_text("src/m.test.ts", "import './m'")], "src/m.ts", ["a"]) == ["alone"]
+}
+
+test "a barrel passes a use on, and one that nothing imports gives everything away" {
+    let files = [review_text("src/m.ts", "export function a() {}"), review_text("src/all.ts", "export * from './m'"),
+        review_text("src/use.ts", "import { a } from './all'; a()")]
+    assert reviewed(files, "src/m.ts", ["a"]) == ["kept"]
+    let quiet = review_text("src/use.ts", "import { c } from './all'")
+    assert reviewed([files[0].clone(), files[1].clone(), quiet.clone()], "src/m.ts", ["a"]) == ["unused"]
+    assert reviewed([files[0].clone(), files[1].clone()], "src/m.ts", ["a"]) == ["kept"]
+    let open = review_text("src/use.ts", "import * as all from './all'; f(all)")
+    assert reviewed([files[0].clone(), files[1].clone(), open.clone()], "src/m.ts", ["a"]) == ["kept"]
+}
+
+test "an import finds a script through an alias or its package, and an index file through its folder" {
+    let manifest = review_text("one/package.json", "{\n  \"name\": \"@x/one\"\n}\n")
+    for text in ["import '@x/one/sub/m'", "import '~/sub/m.js'", "import '@/sub/m'"] {
+        assert reviewed([manifest.clone(), review_text("one/src/sub/m.ts", "export const a = 1"), review_text("two/use.ts", text)], "one/src/sub/m.ts", ["a"]) == ["unused"]
+    }
+    for text in ["import 'm'", "import 'sub/x'", "import '@x/one'", "import 'lodash/m'"] {
+        assert reviewed([manifest.clone(), review_text("one/src/sub/m.ts", "export const a = 1"), review_text("two/use.ts", text)], "one/src/sub/m.ts", ["a"]) == ["alone"]
+    }
+    let index = review_text("one/src/index.ts", "export const a = 1\nexport const c = 1")
+    assert reviewed([manifest.clone(), index.clone(), review_text("two/use.ts", "import '@x/one'")], "one/src/index.ts", ["a"]) == ["kept"]
+    assert reviewed([manifest.clone(), index.clone(), review_text("one/src/use.ts", "import { c } from '.'; c")], "one/src/index.ts", ["a", "c"]) == ["alone", "kept"]
+}
+
+test "Python, Go and Rust exports follow their own imports" {
+    let stock = review_text("py/shop/stock.py", "def a(): pass\ndef c(): pass\n")
+    assert reviewed([stock.clone(), review_text("py/run.py", "from shop.stock import c\nc()\n")], "py/shop/stock.py", ["a", "c"]) == ["unused", "kept"]
+    assert reviewed([stock.clone(), review_text("py/run.py", "from shop import stock\nvars(stock)\n")], "py/shop/stock.py", ["a"]) == ["kept"]
+    assert reviewed([stock.clone(), review_text("other/run.py", "import stock\n")], "py/shop/stock.py", ["a"]) == ["alone"]
+    assert reviewed([stock.clone(), review_text("py/shop/__init__.py", "from .stock import *\n")], "py/shop/stock.py", ["a"]) == ["kept"]
+
+    let mod = review_text("go/go.mod", "module x.y/shop\n")
+    let sold = review_text("go/stock/s.go", "package stock\nfunc A() {}\nfunc C() {}\n")
+    assert reviewed([mod.clone(), sold.clone(), review_text("go/main.go", "package main\nimport \"x.y/shop/stock\"\nfunc main() { stock.C() }\n")], "go/stock/s.go", ["A", "C"]) == ["unused", "kept"]
+    assert reviewed([mod.clone(), sold.clone(), review_text("go/main.go", "package main\nimport \"z/stock\"\n")], "go/stock/s.go", ["A"]) == ["alone"]
+
+    let cargo = review_text("Cargo.toml", "[package]\nname = \"shop\"\n")
+    let shelf = review_text("src/shelf.rs", "pub fn a() {}\npub fn c() {}\n")
+    assert reviewed([cargo.clone(), shelf.clone(), review_text("src/lib.rs", "mod shelf;\nfn r() { shelf::c() }\n")], "src/shelf.rs", ["a", "c"]) == ["unused", "kept"]
+    for text in ["pub mod shelf;\n", "mod shelf;\npub use shelf::*;\n"] { assert reviewed([cargo.clone(), shelf.clone(), review_text("src/lib.rs", text)], "src/shelf.rs", ["a"]) == ["kept"] }
+    assert reviewed([cargo.clone(), shelf.clone()], "src/shelf.rs", ["a"]) == ["alone"]
+}
+
+test "what a package offers stays, however the checkout uses it" {
+    let entry = review_text("one/src/index.ts", "export * from './m'\nexport const own = 1\n")
+    let m = review_text("one/src/m.ts", "export function a() {}\n")
+    let use = review_text("one/src/use.ts", "import './index'\nimport './m'\n")
+    let public = review_text("one/package.json", "{ \"name\": \"one\" }\n".replace("{ ", "{\n").replace(" }", "\n}"))
+    let private = review_text("one/package.json", "{\n  \"name\": \"one\",\n  \"private\": true,\n  \"exports\": { \"./*\": \"./src/*.ts\" }\n}\n")
+    let mapped = review_text("one/package.json", "{\n  \"name\": \"one\",\n  \"exports\": { \"./*\": \"./src/*.ts\" }\n}\n")
+    assert reviewed([entry.clone(), m.clone(), use.clone(), public.clone()], "one/src/index.ts", ["own"]) == ["kept"]
+    assert reviewed([entry.clone(), m.clone(), use.clone(), public.clone()], "one/src/m.ts", ["a"]) == ["kept"]
+    assert reviewed([m.clone(), use.clone(), public.clone()], "one/src/m.ts", ["a"]) == ["unused"]
+    assert reviewed([m.clone(), use.clone(), mapped.clone()], "one/src/m.ts", ["a"]) == ["kept"]
+    assert reviewed([entry.clone(), m.clone(), use.clone(), private.clone()], "one/src/m.ts", ["a"]) == ["unused"]
+    // Importing a module runs the package around it and takes nothing from it.
+    let package = review_text("py/shop/__init__.py", "from .open import *\n")
+    let open = review_text("py/shop/open.py", "def a(): pass\n")
+    assert reviewed([package.clone(), open.clone(), review_text("py/run.py", "from shop.stock import c\n")], "py/shop/open.py", ["a"]) == ["kept"]
+}

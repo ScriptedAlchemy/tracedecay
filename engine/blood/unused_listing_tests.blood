@@ -1,0 +1,21 @@
+namespace engine
+
+test "a name counts once only when the whole text spells it once" {
+    let places = Map.new<str, u64>()
+    for (i, name) in [(0u64, "one"), (1, "two"), (2, "none")] { let _ = places.insert(name.clone(), i) }
+    let found = Vec.filled(3, Spelling { at: 0, again: false, seen: false })
+    note_spellings("one two$$two onetwo two_ // one2", places, mut found)
+    assert found[0].seen && !found[0].again && found[0].at == 0
+    assert found[1].seen && found[1].again && found[1].at == 4
+    assert !found[2].seen
+}
+
+test "a name behind an equals sign is a value" {
+    assert assigned_from("const { a } =\n  b;", 16) && !assigned_from("const b = 1", 6) && !assigned_from("b", 0)
+}
+
+test "exports are reviewed where a review can follow imports" {
+    for path in ["a.ts", "a.vue", "a.mjs", "a.py", "a.go", "a.rs"] { assert follows_imports(path) }
+    for path in ["A.java", "a.c", "a.rb", "a"] { assert !follows_imports(path) }
+    assert declaration_file("a.d.ts") && declaration_file("a.D.MTS") && !declaration_file("d.ts")
+}

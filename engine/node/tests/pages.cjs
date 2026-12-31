@@ -64,24 +64,51 @@ test('a page that has to share a frame is cut until all of it fits', async t => 
   assert.equal((await fits(host)).rows, undefined);
 });
 
-test('a review names what the host has to count and shows what is mentioned once', async t => {
+test('a review names what the host has to count and shows the hints that nothing uses unseen', async t => {
   const engine = open(t);
-  await engine.index(files({
-    'a.py': '@app.route("/")\ndef _index(): pass\ndef _spare(): pass\ndef _used(): pass\n_used()\n',
+  const contents = files({
+    'a.py': '@app.route("/")\ndef _index(): pass\ndef _spare(): pass\ndef _used(): pass\n_used()\n@app.task\nclass Job: pass\ndef open_task(): pass\n',
     'b.c': '__attribute__ ( (constructor) ) static void boot(void) {}\nstatic void idle(void) {}\n',
-    'c.js': 'function online() {}\nonl\\u0069ne();\nfunction rest() {}\nfunction main() {}\n',
-  }));
+    'c.js': 'function online() {}\nonl\\u0069ne();\nfunction rest() {}\nfunction main() {}\nexport function shown() {}\n',
+    'd.rs': '#[no_mangle]\npub fn called() {}\n#[derive(Debug)]\npub struct Shelf;\n#[test]\nfn checks() {}\n',
+  });
+  await engine.index(contents);
   const { names: counted, withheld } = await engine.unusedCandidates();
   assert.deepEqual([withheld, counted.toSorted()], [false, ['_index', '_spare', 'boot', 'idle', 'online', 'rest']]);
-  assert.deepEqual((await engine.unusedCandidates('c.js')).names, ['online', 'rest']);
-  for (const [path, left] of [['a.py', ['_spare']], ['b.c', ['idle']], ['c.js', ['rest']]]) {
-    assert.deepEqual(names(await engine.unused(path, counted, 50)), left, path);
-    assert.deepEqual(names(await engine.unused(path, [], 50)), [], path);
+  for (const [path, hints, left] of [['a.py', ['_index', '_spare', 'Job', 'open_task'], ['_spare', 'open_task']], ['b.c', ['boot', 'idle'], ['idle']],
+    ['c.js', ['online', 'rest', 'shown'], ['rest', 'shown']], ['d.rs', ['called', 'Shelf', 'checks'], ['Shelf']]]) {
+    const page = await engine.unused(hints.map(name => [path, name]), 50);
+    assert.deepEqual(names(page), left, path);
+    assert.deepEqual([page.rows.files, page.rows.resultLimitReached], [[{ path }], false]);
   }
+  // A hint names one file. Its namesakes elsewhere are other declarations.
+  assert.deepEqual(names(await engine.unused([['a.py', 'rest'], ['none.js', 'rest'], ['c.js']], 50)), []);
+  const cut = await engine.unused([['b.c', 'idle'], ['c.js', 'rest'], ['c.js', 'shown']], 2, { identity: true });
+  assert.deepEqual([names(cut), cut.rows.resultLimitReached, 'identity' in cut.rows.nodes[0]], [['idle', 'rest'], true, true]);
   await engine.index(files({ 'c.js': 'function rest() {}\n', 'deep.swift': '/*'.repeat(5000) }));
-  assert.deepEqual(await engine.unusedCandidates('c.js'), { names: [], withheld: true });
-  const review = await engine.unused('c.js', ['rest'], 50);
-  assert.deepEqual([review.withheld, names(review)], [true, []]);
+  assert.deepEqual(await engine.unusedCandidates(), { names: [], withheld: true });
+});
+
+test('a listing for a review holds what each file spells once and what it says about others', async t => {
+  const engine = open(t);
+  const rows = await engine.declarationNames(files({
+    'src/a.ts': "import { x } from './b';\nfunction once() {}\nfunction twice() {}\ntwice();\nexport function shown() {}\nexport type Kind = string;\n" +
+      'export class Shop { sell() {} }\nexport const { part } = x;\nexport namespace Inner { export const deep = 1; }\n',
+    'src/a.test.ts': 'function idle() {}\n',
+    'src/types.d.ts': 'export interface Ambient { a: string }\n',
+    'src/broken.ts': 'function ( {\nexport function odd() {}\n',
+    'Shop.java': 'public class Shop { private void spare() {} public void sell() {} }\n',
+    'notes.txt': 'function no() {}\n',
+  }), true);
+  const at = Object.fromEntries(rows.map(row => [row.path, row]));
+  assert.deepEqual([at['src/a.ts'].functions, at['src/a.ts'].exports], [['once'], ['shown', 'Kind', 'Shop']]);
+  assert.equal(at['src/a.ts'].leads, (await engine.leads([['src/a.ts', "import { x } from './b';\n"]]))[0]);
+  assert.deepEqual(['functions', 'exports', 'test'].map(key => at['src/a.test.ts'][key]), [[], [], true]);
+  assert.deepEqual(at['src/types.d.ts'].exports, []);
+  assert.deepEqual([at['src/broken.ts'].partial, at['src/broken.ts'].functions, at['src/broken.ts'].exports], [true, [], []]);
+  assert.deepEqual([at['Shop.java'].functions, at['Shop.java'].exports], [['spare'], []]);
+  assert.ok(!('functions' in at['notes.txt']));
+  assert.ok(!('functions' in (await engine.declarationNames(files({ 'a.ts': 'function a() {}' })))[0]));
 });
 
 test('a map connects files first, names its edges by the sample and makes room for a review', async t => {

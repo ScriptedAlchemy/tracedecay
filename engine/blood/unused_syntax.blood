@@ -183,6 +183,21 @@ needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
     true
 }
 
+// Marks that change how a type is made or stored and register nothing.
+priv const TYPE_MARKS: [str; 3] = ["#[derive]", "#[repr]", "#[non_exhaustive]"]
+
+// Drops the exports of a file with a mark through which other code can use
+// them. A private function has its rules above.
+priv fn drop_marked(view: SealedView, source: SourceFile, place: u64, mut ids: Vec<u64>) {
+    if !std.slice.any(ids, { id => view.anchors[id].file.to_u64() == place }) { return }
+    let text = std.text.from_utf8_lossy(source.text)
+    drop_candidates(view, .Some(place), mut ids, { file, row =>
+        if std.bytes.eq(fact_bytes(file.text, row.visibility), "private") { return false }
+        let marks = declaration_marks(text, std.text.from_utf8_lossy(fact_bytes(file.text, row.name)), row.start_line.to_u64() + 1)
+        std.slice.any(marks, { mark => !std.slice.any(TYPE_MARKS, { known => known == mark }) })
+    })
+}
+
 // The candidates without those that a file uses implicitly, or a withheld
 // review when a file that matters cannot be read.
 priv fn explicit_review(view: SealedView, sources: [Shared<SourceFile>], move review: UnusedReview, job: u64) -> Result<UnusedReview, str>
@@ -193,6 +208,7 @@ needs { std.Unsafe, GrammarTable, ParseHost } {
     for place in 0..sources.len() {
         if !file_shown(view.files, place) { continue }
         let whole = Shared.with(sources[place], { source =>
+            drop_marked(view, source, place, mut review.ids)
             match try drop_implicit(view, source, place, scripts, job, mut review.ids) {
                 .Ok(read) => Result<bool, str>.Ok(read),
                 .Err(refusal) => Result<bool, str>.Err(refusal_text(std.text.from_utf8_slice(source.language) ?? "", refusal)),

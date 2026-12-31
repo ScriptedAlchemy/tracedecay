@@ -1,0 +1,322 @@
+namespace engine
+
+// Which exports nothing can use, for any number of them in one search. An
+// export stays unless everything speaks against a use: something imports its
+// file, no file that can reach it spells its name, no package gives it away
+// and no code holds its whole module. Where a review cannot tell, it keeps the
+// export, because a wrong hint costs more than a missing one.
+
+@derive(Copy, Eq)
+priv enum Standing {
+    // A file that is no test imports it.
+    Imported
+    // It can be imported in a way that no path shows: its package is imported by
+    // name, or the package offers the file to code outside.
+    Unsure
+    // Nothing imports it, like a page, a command or a setting.
+    Alone
+}
+
+// What one run found out about each file. `.None` waits for the host.
+priv struct ExportReview {
+    standings: Map<str, Option<Standing>>
+    packages: Map<str, Manifest>
+}
+
+// What a manifest says. `entries` are the files that others may import.
+priv struct Manifest { name: Option<str>, private: bool, folder: str, entries: Vec<str> }
+
+// How other files name this one.
+priv struct ModuleNames {
+    path: str
+    // Paths without an ending. An index file also goes by its folder.
+    modules: Vec<str>
+    package: Option<str>
+    // Whether code outside the checkout can import it.
+    offered: bool
+    // The import path of a Go package.
+    imported: Option<str>
+}
+
+priv fn go_source(path: str) -> bool { path.ends_with(".go") }
+
+priv fn file_modules(path: str) -> Vec<str> {
+    if lead_family(path) == .Script { return own_modules(path) }
+    [if go_source(path) { module_parent(path) } else { module_home(path) }]
+}
+
+priv fn read_manifest(mut q: Inquiry, path: str, folder: str) -> Manifest fails { Gap } {
+    know_leads(mut q, [path.clone()])?
+    let found = Manifest { name: .None, private: false, folder: folder.clone(), entries: [] }
+    each_lead(q, path) { lead =>
+        if lead.kind == .Package { found.name = .Some(lead.name.clone()); found.private = lead.other == "private" }
+        if lead.kind == .Entry { found.entries.push(lead.module[2..lead.module.len()].clone()) }
+    }
+    found
+}
+
+// A package offers its index file and those that its manifest names. A star
+// stands for any name.
+priv fn offers(manifest: Manifest, modules: [str]) -> bool {
+    if manifest.name.is_none() || manifest.private { return false }
+    let home = manifest.folder
+    if modules.len() > 1 && std.slice.any(["", "src/", "lib/"], { folder => modules[0] == "$home${folder}index" }) { return true }
+    std.slice.any(manifest.entries, { entry =>
+        let star = std.bytes.find_byte(entry, 0, entry.len(), '*')
+        if star == entry.len() { return std.slice.any(modules, { module => module == entry }) }
+        modules[0].len() + 1 >= entry.len() && modules[0].starts_with(entry[0..star]) && modules[0].ends_with(entry[star + 1..entry.len()])
+    })
+}
+
+priv fn names_of(mut q: Inquiry, mut review: ExportReview, path: str) -> ModuleNames fails { Gap } {
+    let names = ModuleNames { path: path.clone(), modules: file_modules(path), package: .None, offered: base_name(path) == "__init__.py", imported: .None }
+    let manifest = if go_source(path) { "go.mod" } else { "package.json" }
+    if !go_source(path) && lead_family(path) != .Script { return names }
+    know_nearest(mut q, [path.clone()], manifest)?
+    let .Some(folder) = nearest_folder(q, path, manifest) else { return names }
+    let file = "$folder$manifest"
+    if !review.packages.contains(file) {
+        let read = read_manifest(mut q, file, folder)?
+        let _ = review.packages.insert(file.clone(), move read)
+    }
+    let .Some(known) = review.packages.lookup(file) else { return names }
+    if !go_source(path) {
+        names.package = known.name.clone()
+        names.offered = offers(known, names.modules)
+        return names
+    }
+    if known.name is .Some(module) {
+        let inner = names.modules[0][std.num.min(folder.len(), names.modules[0].len())..names.modules[0].len()].clone()
+        names.imported = .Some(if inner.is_empty() { module.clone() } else { "$module/$inner" })
+    }
+    names
+}
+
+// Whether `module` ends in `rest`. One name alone has to stand where a project
+// keeps its sources, because many folders can hold a file of that name.
+priv fn ends_in_path(module: str, rest: str) -> bool {
+    if module == rest { return true }
+    if rest.is_empty() || !module.ends_with("/$rest") { return false }
+    rest.contains("/") || base_name(module[0..module.len() - rest.len() - 1]) is "src" | "app" | "lib"
+}
+
+// Whether a path that is not relative names this script: through its package,
+// an alias such as `~/shop` or from the root of the sources.
+priv fn names_script(names: ModuleNames, text: str) -> bool {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '/' { end -= 1 }
+    let plain = without_script_ending(text[0..end].clone())
+    let slash = std.bytes.find_byte(plain, 0, plain.len(), '/')
+    if slash == plain.len() { return false }
+    let rest = plain[slash + 1..plain.len()].clone()
+    let alias = plain.byte(0) is '@' | '~' | '#' | '$'
+    std.slice.any(names.modules, { module =>
+        if names.package is .Some(package) && plain.starts_with("$package/") {
+            return ends_in_path(module, plain[package.len() + 1..plain.len()])
+        }
+        ends_in_path(module, if alias { rest } else { plain })
+    })
+}
+
+// Python looks for a module below the folder that the program starts in.
+priv fn names_python(modules: [str], from: str, text: str) -> bool {
+    std.slice.any(modules, { module =>
+        if module == text { return true }
+        if !module.ends_with("/$text") { return false }
+        let root = module[0..module.len() - text.len()]
+        from.starts_with(root) || base_name(root[0..root.len() - 1]) is "src" | "lib" | "python"
+    })
+}
+
+// Whether what `from` says about a module means this file and no other one.
+priv fn means_file(names: ModuleNames, from: str, module: str) -> bool {
+    if names.imported is .Some(path) { return module == path }
+    if module.starts_with("./") { return names.modules.contains(module[2..module.len()]) }
+    match lead_family(names.path) {
+        .Script => names_script(names, module),
+        .Python => names_python(names.modules, from, module),
+        .Rust => base_name(names.modules[0]) == module,
+        _ => false,
+    }
+}
+
+priv fn imports_file(q: Inquiry, names: ModuleNames, from: str) -> bool {
+    let found = false
+    each_lead(q, from) { lead =>
+        if lead.kind is .Module | .Forward | .Passed && lead.other != AROUND && means_file(names, from, lead.module) { found = true }
+    }
+    found
+}
+
+// Files of the same language that hold this word, without `path` itself.
+priv fn peers(q: Inquiry, word: str, path: str) -> Vec<str> {
+    [other.clone() for other in holders_of(q, word) if other != path && same_language(path, other)]
+}
+
+priv fn is_test(path: str) -> bool { test_file(std.bytes.of_str(path)) }
+
+// Files that can name this one.
+priv fn near_files(mut q: Inquiry, names: ModuleNames) -> Vec<str> fails { Gap } {
+    let words = Vec.new<str>()
+    for module in names.modules { words.push(longest_word(base_name(module))) }
+    if names.imported is .Some(path) { words = [longest_word(base_name(path))] }
+    if names.modules.len() > 1 && names.package is .Some(package) { words.push("$PACKAGE_TEXT$package") }
+    words.retain { word => !word.is_empty() }
+    know_words(mut q, words)?
+    let files = Set.new<str>()
+    for word in words { for path in peers(q, word, names.path) { let _new = files.insert(path.clone()) } }
+    know_leads(mut q, files.items_view())?
+    files.items_view().to_vec()
+}
+
+priv fn find_standing(mut q: Inquiry, mut review: ExportReview, path: str) -> Standing fails { Gap } {
+    let names = names_of(mut q, mut review, path)?
+    let near = near_files(mut q, names)?
+    let unsure = false
+    for from in near {
+        if is_test(from) { continue }
+        if imports_file(q, names, from) { return if names.offered { .Unsure } else { .Imported } }
+        each_lead(q, from) { lead =>
+            let whole = names.modules.len() > 1 && names.package is .Some(package) && lead.module == package
+            if lead.kind is .Module | .Forward | .Passed && (whole || (lead.other == AROUND && means_file(names, from, lead.module))) { unsure = true }
+        }
+    }
+    if unsure { .Unsure } else { .Alone }
+}
+
+priv fn standing_of(mut q: Inquiry, mut review: ExportReview, path: str) -> Standing fails { Gap } {
+    if review.standings.lookup(path) is .Some(known) { return known ?? fail .Unknown }
+    let found = (try find_standing(mut q, mut review, path)).ok()
+    let _ = review.standings.insert(path.clone(), found)
+    found ?? fail .Unknown
+}
+
+// Whether a file that nothing imports passes on all of this one, directly or
+// through others. That is how a package gives something away.
+priv fn given_away(mut q: Inquiry, mut review: ExportReview, path: str) -> bool fails { Gap } {
+    let pending: Vec<str> = [path.clone()]
+    let seen = Set.new<str>()
+    let at = 0u64
+    while at < pending.len() {
+        let names = names_of(mut q, mut review, pending[at])?
+        at += 1
+        for from in near_files(mut q, names)? {
+            let passes = false
+            each_lead(q, from) { lead => if lead.kind == .Forward && means_file(names, from, lead.module) { passes = true } }
+            if !passes || !seen.insert(from.clone()) { continue }
+            if standing_of(mut q, mut review, from)? != .Imported { return true }
+            pending.push(from.clone())
+        }
+    }
+    false
+}
+
+// Whether code holds this whole module, where it can use any member unnamed.
+priv fn held_open(mut q: Inquiry, mut review: ExportReview, path: str) -> bool fails { Gap } {
+    let names = names_of(mut q, mut review, path)?
+    let to = no_destinations()
+    let script = lead_family(path) == .Script
+    if script { add_destination(mut to, path, names.package) }
+    let found = false
+    for from in near_files(mut q, names)? {
+        each_lead(q, from) { lead =>
+            if lead.kind != .Open { return }
+            if if script { leads_to(to, lead.module) > 0 } else { base_name(lead.module) == base_name(names.modules[0]) } { found = true }
+        }
+    }
+    found
+}
+
+priv fn exports_as_default(q: Inquiry, wanted: WantedName) -> bool {
+    let found = false
+    each_lead(q, wanted.path) { lead => if lead.kind == .Own && lead.name == wanted.name && lead.other == "default" { found = true } }
+    found
+}
+
+// Whether something uses the export or can use it unseen.
+priv fn keeps_export(mut q: Inquiry, mut review: ExportReview, wanted: WantedName, names: ModuleNames) -> bool fails { Gap } {
+    // Any file that imports the module can give a default export its own name.
+    if exports_as_default(q, wanted) { return true }
+    let holders = peers(q, wanted.name, wanted.path)
+    let family = lead_family(wanted.path)
+    // No import shows how code in another language gets here.
+    if holders_of(q, wanted.name).len() > holders.len() + (if held_by(q, wanted.name, wanted.path) { 1u64 } else { 0 }) { return true }
+    if !(family is .Script | .Rust) && !holders.is_empty() { return true }
+    // Most exports end here, before a search for every way around.
+    if std.slice.any(holders, { from => imports_file(q, names, from) }) { return true }
+    let around = Vec.new<str>()
+    if family is .Script | .Rust {
+        let found = find_users([wanted.clone()], mut q)?
+        if std.slice.any(holders, { from => found.files.contains(from) || found.support.contains(from) }) { return true }
+        if family == .Script { around = found.support.items_view().to_vec() }
+    }
+    for from in around {
+        if standing_of(mut q, mut review, from)? != .Imported || held_open(mut q, mut review, from)? { return true }
+    }
+    if family != .Script && given_away(mut q, mut review, wanted.path)? { return true }
+    held_open(mut q, mut review, wanted.path)?
+}
+
+// One settled export: its file, its name and `unused`, `kept` or `alone`. An
+// unused one comes with the files that spell its name and cannot reach it.
+priv fn settle_export(mut q: Inquiry, mut review: ExportReview, wanted: WantedName) -> Vec<str> fails { Gap } {
+    // The host answers all of these at once.
+    let named = (try know_words(mut q, [wanted.name.clone()])).is_ok()
+    let own = (try know_leads(mut q, [wanted.path.clone()])).is_ok()
+    let standing = (try standing_of(mut q, mut review, wanted.path)).ok()
+    if named { let _read = try know_leads(mut q, peers(q, wanted.name, wanted.path)) }
+    if !named || !own { fail .Unknown }
+    let stands = standing ?? fail .Unknown
+    let holders = peers(q, wanted.name, wanted.path)
+    know_leads(mut q, holders)?
+    let names = names_of(mut q, mut review, wanted.path)?
+    // `import { a } from '.'` spells the export and not its folder.
+    if stands != .Imported && std.slice.any(holders, { from => !is_test(from) && imports_file(q, names, from) }) { stands = if names.offered { .Unsure } else { .Imported } }
+    let word = match stands {
+        .Alone => "alone",
+        .Unsure => "kept",
+        .Imported => if keeps_export(mut q, mut review, wanted, names)? { "kept" } else { "unused" },
+    }
+    let row: Vec<str> = [wanted.path.clone(), wanted.name.clone(), word.clone()]
+    if word == "unused" { row.append_move(move holders) }
+    row
+}
+
+// None when the job stops, because thousands of exports take seconds.
+priv fn settle_exports(wanted: [WantedName], mut q: Inquiry, check: () -> bool) -> Option<Vec<Vec<str>>> {
+    let review = ExportReview { standings: Map.new(), packages: Map.new() }
+    let settled = Vec.new<Vec<str>>()
+    for row in wanted {
+        if !check() { return .None }
+        if (try settle_export(mut q, mut review, row)).ok() is .Some(done) { settled.push(done.clone()) }
+    }
+    .Some(move settled)
+}
+
+// Several exports ask for the same things.
+priv fn once_each(texts: [str]) -> Vec<str> {
+    let seen = Set.new<str>()
+    for text in texts { let _new = seen.insert(text.clone()) }
+    seen.items_view().to_vec()
+}
+
+priv fn exports_tape(settled: [Vec<str>], asked: Asked, open: bool) -> Tape {
+    let tape = new_tape()
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_EXPORTS << 3)]
+    if open { push_asked(mut tape, asked, mut root) } else { root.push(CELL_ABSENT) }
+    let rows = new_list()
+    for row in settled { put_cell(mut rows, put_paths(mut tape, row)) }
+    root.push(list_cell(mut tape, move rows))
+    tape.root = move root
+    tape
+}
+
+@export("td_job_exports")
+pub fn job_exports(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, JobCell } {
+        let wanted = Vec.new<WantedName>()
+        let inquiry = lent_inquiry(request, mut wanted)
+        let .Some(settled) = settle_exports(wanted, mut inquiry, { => job_running(grant.control) }) else { return leave_answer(.None, QUERY_FAULT, grant.control, mut answer) }
+        leave_answer(.Some(exports_tape(settled, inquiry.asked, settled.len() < wanted.len())), QUERY_FAULT, grant.control, mut answer)
+    }
+}

@@ -23,18 +23,22 @@ priv fn declaration_dialect(language: ParserLanguage) -> u32 {
 }
 
 // What a file declares, for choosing which files to read in full. The names
-// carry no positions and no relations.
-priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool }
+// carry no positions and no relations. Only a review asks for the rest.
+priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool, review: Option<FileReview> }
 
 // `.None` when no parser takes the path. A file that cannot be parsed has no
 // names and is partial.
-priv fn declared_names(path: str, source: [u8], telemetry: u64) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
+priv fn declared_names(path: str, source: [u8], review: bool, telemetry: u64) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
     let .Some(language) = language_for_path(path) else { return .None }
     let id = language.id.clone()
     let .Some(read) = (try read_document(language, declaration_dialect(language), path, source, 0, telemetry)).ok() else {
-        return .Some(DeclaredNames { language: id, names: [], partial: true })
+        return .Some(DeclaredNames { language: id, names: [], partial: true, review: if review { .Some(unread_review(path, source)) } else { .None } })
     }
-    .Some(DeclaredNames { language: id, names: fact_names(read.facts), partial: !read.facts.errors.is_empty() })
+    // A review also has to know of text that the parser gave up on.
+    let partial = !read.facts.errors.is_empty() || (review && read.lost.is_some())
+    let found: Option<FileReview> = .None
+    if review { found = .Some(if partial { unread_review(path, source) } else { review_file(path, id, source, read.facts) }) }
+    .Some(DeclaredNames { language: id, names: fact_names(read.facts), partial, review: move found })
 }
 
 priv fn fact_names(f: FileFacts) -> Vec<str> {
