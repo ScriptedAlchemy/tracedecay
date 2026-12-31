@@ -7,8 +7,10 @@ import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:f
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { test } from '@rstest/core';
+import { rs, test } from '@rstest/core';
+import * as Effect from 'effect/Effect';
 import { createWorker } from '../../engine.ts';
+import { openStandaloneQueries } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 import { frame } from './replies.ts';
@@ -462,3 +464,16 @@ test('a review reads more text than one search for declarations', async () => {
     assert.deepEqual(rows, ['src/shop.ts hit'], notes);
   }
 }, 120_000);
+
+test('a review that uses up the work budget of the engine does not blame Git', async () => {
+  await using shop = await checkout({ 'shop.ts': text, 'anchor.ts': anchor });
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const mock = rs.spyOn(CodeEngine.prototype, 'unusedExports').mockRejectedValue(new Error('code engine job exceeded its 30 second work budget'));
+  try {
+    const failure = await Effect.runPromise(Effect.scoped(Effect.flatMap(openStandaloneQueries!({ root: shop.root }),
+      queries => Effect.flip(queries.projectCode({ operation: 'dead-code' }))))) as unknown as { diagnostic: { cause: string; retryable: boolean; recovery: string } };
+    assert.deepEqual([failure.diagnostic.cause, failure.diagnostic.retryable], ['engine-timeout', true]);
+    assert.match(failure.diagnostic.recovery, /^The code engine used up its 30 second work budget/);
+    assert.doesNotMatch(failure.diagnostic.recovery, /Git/);
+  } finally { mock.mockRestore(); }
+});
