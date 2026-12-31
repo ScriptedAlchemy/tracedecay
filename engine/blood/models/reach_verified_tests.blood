@@ -1,6 +1,6 @@
 namespace engine
 
-// Subjects: answer_impact, impact_tape, traverse, test_roots
+// Subjects: answer_impact, test_roots, traverse, impact_tape
 
 // Check caller and test lists on every three-node call graph and test subset.
 // Check depth and budget cuts on four nodes with every non-self edge choice.
@@ -163,6 +163,7 @@ priv fn resolution_direct_tests(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: answer_impact, test_roots
 test "resolution tests include every resolved caller in a test file, module code too" {
     verify_resolution(512 * 27, resolution_direct_tests, ["module code is no test", "drop direct test callers"])
 }

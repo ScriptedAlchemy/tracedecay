@@ -381,11 +381,8 @@ test('dependencies join each related file to the queried one', async t => {
   const file = (path: string) => 'file:' + path;
   const joined = (answer: Answer) => answer.edges.map(edge => [edge.source, edge.target, edge.kind, edge.line, edge.referenceName]);
   const outgoing = await run({ operation: 'dependencies', filePath: use, direction: 'imports' });
-  // One edge per statement, from the file that imports to the file it names, and one for the calls between them.
-  assert.deepEqual(joined(outgoing), [
-    [file(use), file(symbol.filePath), 'imports', 1, './defs'], [file(use), file(symbol.filePath), 'imports', 2, './defs'],
-    [file(use), file(symbol.filePath), 'calls', 3, 'greet'],
-  ]);
+  // One edge per related file, from the file that imports to the file it names, at its first import statement.
+  assert.deepEqual(joined(outgoing), [[file(use), file(symbol.filePath), 'imports', 1, './defs']]);
   const incoming = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
   assert.deepEqual(joined(incoming), joined(outgoing));
   for (const answer of [outgoing, incoming]) {
@@ -402,13 +399,14 @@ test('dependencies join each related file to the queried one', async t => {
   assert.deepEqual(joined(await run({ operation: 'dependencies', filePath: 'b.go', direction: 'imported-by' })), [call]);
   assert.deepEqual((await run({ operation: 'dependencies', filePath: 'b.go', direction: 'imports' })).edges, []);
 
-  // A list that is cut still joins every file it shows.
+  // A list that is cut joins every related file it shows. Declarations come first, so a small limit can show none.
   await Promise.all(Array.from({ length: 12 }, (_, i) => writeFile(join(root, 'src/many' + i + '.ts'), 'import { greet } from "./defs";\ngreet();\n')));
-  const cut = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit: 5 });
-  assert.equal(cut.coverage.resultLimitReached, true);
-  const shown = cut.nodes.filter(node => node.kind === 'file' && node.path !== symbol.filePath).map(node => node.path);
-  assert.ok(shown.length > 0);
-  assert.deepEqual([...new Set(cut.edges.map(edge => edge.source))].sort(), shown.map(file).sort());
+  for (const limit of [5, 40]) {
+    const cut = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit });
+    assert.equal(cut.coverage.resultLimitReached, true);
+    const shown = cut.nodes.filter(node => node.kind === 'file' && node.path !== symbol.filePath).map(node => node.path);
+    assert.deepEqual([...new Set(cut.edges.map(edge => edge.source))].sort(), shown.map(file).sort());
+  }
 });
 
 test('a literal dynamic import links files without claiming a call and disappears on edit', async t => {

@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: json_cell_size, push_record, place_at, score_name, order_hits, related_files, relative_module, review_candidates, fit_search, search_rows
+
 // Pages of declarations: the bytes of their JSON, the places of their rows, the
 // order of a search, the neighbors of a file, the candidates of a review and
 // the cut to one frame. Each oracle writes the rule down in another form.
@@ -59,6 +61,7 @@ priv fn pages_json(code: u64, mutant: u64) -> bool {
     json_cell_size(tape, root, mut at) == json.len() && at == 4
 }
 
+// Subjects: json_cell_size, push_record
 test "the size of a record is the length of its JSON" {
     verify_resolution(4096, pages_json, ["absent values are written"])
 }
@@ -81,6 +84,7 @@ priv fn pages_places(code: u64, mutant: u64) -> bool {
     place_at(text, lines, at) == place
 }
 
+// Subjects: place_at
 test "places count UTF-16 units behind the signature" {
     verify_resolution(2 * 1555, pages_places, ["the signature takes a column"])
 }
@@ -114,6 +118,7 @@ priv fn pages_score(code: u64, mutant: u64) -> bool {
     found == NameScore { score, covered } && alone == NameScore { score: one, covered: 1 }
 }
 
+// Subjects: score_name
 test "a search takes the best rule that holds for a name" {
     verify_resolution(36 * 40 * 13, pages_score, ["the weakest rule wins"])
 }
@@ -140,6 +145,7 @@ priv fn pages_order(code: u64, mutant: u64) -> bool {
     seen == 15
 }
 
+// Subjects: order_hits
 test "hits are ordered by score, coverage, tier and test, and then stay in place" {
     verify_resolution(65536, pages_order, ["fewer words rank first"])
 }
@@ -241,6 +247,7 @@ priv fn pages_link(link: Option<FileLink>, file: u64, incoming: bool, imported: 
     near == 0 && far == file && imported.lookup(file) == .Some(found.import)
 }
 
+// Subjects: related_files
 test "the neighbors of a file are what it shares a proven link with" {
     verify_resolution(4096 * 2 * 4, pages_neighbors, ["a guess counts as a link"])
 }
@@ -271,6 +278,7 @@ priv fn pages_modules(code: u64, mutant: u64) -> bool {
     found == .Some(std.text.join(stack, "/"))
 }
 
+// Subjects: relative_module
 test "a relative specifier names a path inside the repository or none" {
     verify_resolution(3 * 625 * 4, pages_modules, ["leaving the root is ignored"])
 }
@@ -307,6 +315,7 @@ priv fn pages_review(code: u64, mutant: u64) -> bool {
     right
 }
 
+// Subjects: review_candidates
 test "a candidate is private, plainly named, unused and read completely" {
     verify_resolution(7 * 512, pages_review, ["a guessed use is no use"])
 }
@@ -359,6 +368,7 @@ priv fn pages_frames(code: u64, mutant: u64) -> bool {
     found.0 == expected.0 && found.1 == expected.1
 }
 
+// Subjects: fit_search, search_rows
 test "a search shortens signatures before it drops a match, and always fits" {
     verify_resolution(3 * 500, pages_frames, ["a page that fits is cut as well"])
 }
