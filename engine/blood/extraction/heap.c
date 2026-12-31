@@ -16,6 +16,19 @@ int32_t blood_last_trap_code(void);
 void ts_set_allocator(void *(*malloc)(size_t), void *(*calloc)(size_t, size_t), void *(*realloc)(void *, size_t),
                       void (*free)(void *));
 
+#ifdef TEST_GRAMMAR_REFUSAL
+// Exercise installation failure with a real, parseable grammar. Only the
+// test executable intercepts this call. Normal reads still use Tree-sitter.
+typedef struct TSParser TSParser;
+typedef struct TSLanguage TSLanguage;
+static bool refuse_install;
+bool __real_ts_parser_set_language(TSParser *, const TSLanguage *);
+bool __wrap_ts_parser_set_language(TSParser *parser, const TSLanguage *language) {
+    if (refuse_install && language) return false;
+    return __real_ts_parser_set_language(parser, language);
+}
+#endif
+
 static size_t live, allocations, cancel_at = SIZE_MAX;
 // The running job's control cell. Its first byte is the state, where 1 is cancelled.
 static uint64_t job;
@@ -157,6 +170,15 @@ int main(void) {
         { "markdown", "inline.md", "# Title\n\n[ref](a.rs) text\n" },
     };
     size_t base = live;
+#ifdef TEST_GRAMMAR_REFUSAL
+    refuse_install = true;
+    Answer refused = read_file(&files[0], false, SIZE_MAX);
+    refuse_install = false;
+    check(strstr(refused.json, "Incompatible language version") != NULL,
+          "a refused parseable grammar reports its ABI version", files[0].path, SIZE_MAX);
+    free(refused.json);
+    check(live == base, "failed installation releases the parser", files[0].path, SIZE_MAX);
+#endif
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
         // A small file is checked only at its start.
         bool long_file = files[i].source == items || files[i].source == deep;
