@@ -80,7 +80,7 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
     let folder = folder_of(path)
     let from: Vec<str> = [module_parent(path)]
     for above in folders_above(path) { if g.listed.contains("${above}package.json") { from.push(joined_path("", above)); break } }
-    for alias in g.aliases { if alias.key.is_empty() && alias.folder == folder { from.append_cloned([base.replace("*", "") for base in alias.paths]) } }
+    for alias in g.aliases.get_cloned("") ?? [] { if alias.folder == folder { from.append_cloned([base.replace("*", "") for base in alias.paths]) } }
     let word = ""
     let before = 0u8
     let at = 0u64
@@ -109,7 +109,8 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
             // `replacement:` can stand on either side of `find:`.
             let start = if value { closed + 1 } else if before == ':' { (std.bytes.rfind_byte(text[0..at], '{') ?? 0) + 1 } else { at }
             let paths = named_paths(g, from.clone(), entry_texts(text, start, !value), script_file(path))
-            if !paths.is_empty() { g.aliases.push(ModuleAlias { folder: folder.clone(), key: if base { "" } else { key.clone() }, paths }) }
+            if base { key = "" }
+            if !paths.is_empty() { g.aliases.push_entry(first_part(key), ModuleAlias { folder: folder.clone(), key: key.clone(), paths }) }
         }
         before = text[at - 1]
     }
@@ -120,7 +121,9 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
 priv fn alias_paths(g: ModuleGraph, from: str, import: str, above: bool) -> Vec<str> {
     let text = plain_import(import)
     let found = Vec.new<str>()
-    for alias in g.aliases {
+    let known = g.aliases.get_cloned(first_part(text)) ?? []
+    known.append_move(g.aliases.get_cloned("") ?? [])
+    for alias in known {
         if above && !from.starts_with(alias.folder) { continue }
         let start = if alias.key.is_empty() { "" } else { "${alias.key}/" }
         if text != alias.key && !text.starts_with(start) { continue }

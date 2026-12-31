@@ -143,18 +143,14 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   const text = !hosted || lone.length || exports.length ? yield* uses.everyWord(yield* left(sample.wordMs)) : words;
   const waiting = Math.max(unread, words.pending, text.pending);
   // A file that is not read yet can import any module and use every export of it.
-  const settle = (settings: readonly (readonly string[])[]) => waiting || !exports.length ? Effect.succeed([]) : native(engine => engine.unusedExports([
-    ['listed', ...uses.listed], ...settings,
-    ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]),
-    ...exports.map(({ path, name }, at) => ['wanted', path, name, ...holders[functions.length + at]!.keys()])]));
-  let settled = yield* settle([]);
-  const sought = settled[0]?.slice(1) ?? [];
-  if (sought.length) {
-    const words = [...new Set([...sought.map(longestWord).filter(Boolean), ...aliasWords])];
-    const files = [...new Set((yield* text.find(words)).flatMap(files => [...files.keys()]))].filter(path => setting(path) && tier(path) < 2);
-    yield* uses.prepare(files);
-    settled = yield* settle(yield* Effect.forEach(files, path => Effect.map(uses.read(path), text => ['setting', path, text ?? ''])));
-  }
+  const settle = (rows: readonly (readonly string[])[]) => waiting || !exports.length ? Effect.succeed([]) : native(engine => engine.unusedExports([
+    ['listed', ...uses.listed], ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]), ...rows]));
+  const sought = (yield* settle([]))[0]?.slice(1) ?? [];
+  const settings = [...new Set((sought.length ? yield* text.find([...sought.map(longestWord).filter(Boolean), ...aliasWords]) : []).flatMap(files => [...files.keys()]))]
+    .filter(path => setting(path) && tier(path) < 2);
+  yield* uses.prepare(settings);
+  const settled = yield* settle([...yield* Effect.forEach(settings, path => Effect.map(uses.read(path), text => ['setting', path, text ?? ''])),
+    ...exports.map(({ path, name }, at) => ['wanted', path, name, ...holders[functions.length + at]!.keys()])]);
   const unplaced = Map.groupBy(settled.slice(1).filter(row => row[0] === ''), row => row[2]!);
   const alone = new Set<string>(), apart = new Map<string, { harmless: ReadonlySet<string>; ways: readonly string[] }>(), hints = [...lone];
   for (const [path, name, state, ...files] of settled.filter(row => row[0])) {

@@ -48,7 +48,8 @@ priv fn add_mentions(mut r: LeadReader, text: [u8], start: u64, end: u64, broken
     for at in start..end {
         if r.known.contains(at) { continue }
         let .Some((module, _)) = quoted_text(text[0..end], at) else { continue }
-        if !module.contains(" ") && (broken || (relative_text(module) && !(module.ends_with("/") || module.ends_with(".")))) { add_lead(mut r, .Open, module, EXACT) }
+        let loads = broken && std.slice.any(["from", "import", "import(", "require("], { mark => std.bytes.ends_with(text[0..token_trim_end(text, 0, at)], mark) })
+        if !module.contains(" ") && (loads || (relative_text(module) && !(module.ends_with("/") || module.ends_with(".")))) { add_lead(mut r, .Open, module, EXACT) }
     }
 }
 

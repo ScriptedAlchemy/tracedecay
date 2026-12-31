@@ -24,13 +24,13 @@ priv struct ModuleGraph {
     imported: Set<str>
     passed: Map<str, Vec<str>>
     open: Set<str>
-    // Files with an import that nobody can place.
+    // Files with an import that nobody can place, and what `pub use` names.
     unsure: Set<str>
-    // What `pub use` names.
     given: Set<str>
-    // Packages from outside that a manifest names.
+    // Packages from outside that a manifest names, and aliases by the first part
+    // of their names.
     outside: Set<str>
-    aliases: Vec<ModuleAlias>
+    aliases: Map<str, Vec<ModuleAlias>>
     folders: Set<str>
     // Whole imports that nobody can place, with how many files they keep.
     unplaced: Vec<Vec<str>>
@@ -285,7 +285,7 @@ priv fn offer_package(mut g: ModuleGraph, manifest: str) {
 priv fn read_graph(rows: [Vec<str>]) -> ModuleGraph {
     let g = ModuleGraph { listed: Set.new(), leads: Map.new(), modules: Map.new(), names: Map.new(), packages: Map.new(), pairs: Set.new(), imported: Set.new(),
         passed: Map.new(), open: Set.new(), unsure: Set.new(), given: Set.new(),
-        outside: Set.new(), aliases: [], folders: Set.new(), unplaced: [] }
+        outside: Set.new(), aliases: Map.new(), folders: Set.new(), unplaced: [] }
     for row in rows {
         if row[0] == "listed" {
             for path in row[1..row.len()] {
@@ -302,7 +302,7 @@ priv fn read_graph(rows: [Vec<str>]) -> ModuleGraph {
     // The first round finds the base folders for the paths of the second one.
     for _ in 0..2 { for row in rows { if row[0] == "setting" && row.len() == 3 { read_setting(mut g, row[1], row[2], names) } } }
     // SvelteKit has this alias without a setting.
-    for path in files { if base_name(path) == "package.json" && g.folders.contains("${folder_of(path)}src/lib") { g.aliases.push(ModuleAlias { folder: folder_of(path), key: "$$lib", paths: ["${folder_of(path)}src/lib"] }) } }
+    for path in files { if base_name(path) == "package.json" && g.folders.contains("${folder_of(path)}src/lib") { g.aliases.push_entry("$$lib", ModuleAlias { folder: folder_of(path), key: "$$lib", paths: ["${folder_of(path)}src/lib"] }) } }
     // Nuxt imports by itself what a file names.
     let nuxt = [folder_of(path) for path in g.listed.items_view() if base_name(path).starts_with("nuxt.config.")]
     for path in files {
