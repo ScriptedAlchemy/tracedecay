@@ -10,6 +10,9 @@ priv fn review_lead(kind: LeadKind, module: str, name: str) -> Lead { Lead { kin
 
 // An open lead that only counts when a file has exactly this path.
 priv const EXACT: str = "exact"
+// The same for a text in code that no parser could read, which can also be an
+// alias.
+priv const QUOTED: str = "quoted"
 // An open lead to every module whose path starts like this.
 priv const START: str = "start"
 // An open lead for a module without a default export, which stands for all of
@@ -19,72 +22,120 @@ priv const DEFAULT: str = "default"
 // Like `imported_module`, with whatever the import adds to the path of a file.
 priv fn spelled_module(path: str, text: str) -> str { if relative_text(text) { "./${joined_path(module_parent(path), text)}" } else { text.clone() } }
 
-// Where the path of a module stands that `import` or `export` takes names from.
-@derive(Copy)
-priv struct TakenNames { at: u64, main: bool }
+priv struct LeadReader {
+    path: str
+    leads: Vec<Lead>
+    // Where the texts start that a known form has read.
+    known: Set<u64>
+    // The last words and marks of Rust code, the nearest first.
+    before: Vec<str>
+    // Whether they stand in a `pub use`.
+    given: bool
+}
 
-// `main, { a, b as c } from 'module'`, and `'module'` alone.
-priv fn taken_names(text: [u8], from: u64) -> Option<TakenNames> {
-    let at = past_gaps(text, from)
-    if quoted_text(text, at).is_some() { return .Some(TakenNames { at, main: false }) }
-    let word = code_word(text, at)
-    if std.bytes.eq(word, "type") {
-        let next = past_gaps(text, at + 4)
-        if grammar_at(text, next) != ',' && !std.bytes.eq(code_word(text, next), "from") { at = next; word = code_word(text, at) }
+priv fn lead_reader(path: str) -> LeadReader { LeadReader { path: path.clone(), leads: [], known: Set.new(), before: [], given: false } }
+
+priv fn add_lead(mut r: LeadReader, kind: LeadKind, module: str, name: str) { r.leads.push(review_lead(kind, spelled_module(r.path, module), name)) }
+
+priv fn literal_text(text: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    if quoted_text(text, cpp_start(node)) is .Some((given, _)) { given } else { "" }
+}
+
+// Something else can load a file by a path that stands in a text or a comment.
+priv fn add_mentions(mut r: LeadReader, text: [u8], start: u64, end: u64, name: str) {
+    for at in start..end {
+        if r.known.contains(at) { continue }
+        let .Some((module, _)) = quoted_text(text[0..end], at) else { continue }
+        if name != EXACT || (relative_text(module) && !(module.ends_with("/") || module.ends_with("."))) { add_lead(mut r, .Open, module, name) }
     }
-    let main = !word.is_empty()
-    at = past_gaps(text, at + word.len())
-    if main && grammar_at(text, at) == ',' { at = past_gaps(text, at + 1) }
-    if grammar_at(text, at) == '{' {
-        let (pairs, end) = braced_names(text, at)?
-        if std.slice.any(pairs, { pair => pair.name == DEFAULT }) { main = true }
-        at = past_gaps(text, end)
-    } else if !main { return .None }
-    if !std.bytes.eq(code_word(text, at), "from") { return .None }
-    at = past_gaps(text, at + 4)
-    if quoted_text(text, at).is_some() { .Some(TakenNames { at, main }) } else { .None }
 }
 
-priv fn spells(text: [u8], token: CodeToken, word: str) -> bool { std.bytes.eq(text[token.start..token.end], word) }
-
-// Keeps the last four tokens, the nearest first.
-priv fn note_token(mut before: Vec<CodeToken>, token: CodeToken) {
-    let nearest: Vec<CodeToken> = [token]
-    for earlier in before { if nearest.len() < 4 { nearest.push(earlier) } }
-    before = move nearest
-}
-
-priv fn mark_before(text: [u8], before: [CodeToken], at: u64) -> u8 { if at < before.len() { text[before[at].start] } else { 0 } }
-
-// Whether `.name` stands here. `import('./a').then` takes a function that gets
-// the whole module.
-priv fn names_member(text: [u8], dot: u64) -> bool {
-    let name = code_word(text, past_gaps(text, std.num.min(dot + 1, text.len())))
-    grammar_at(text, dot) == '.' && !name.is_empty() && !std.slice.any(["then", "catch", "finally"], { word => std.bytes.eq(name, word) })
-}
-
-// Whether a call that loads a module takes only members that it spells. The
-// call ends at `close`, and `before` are the last tokens in front of it, the
-// nearest first.
-priv fn takes_members(text: [u8], close: u64, before: [CodeToken]) -> bool {
-    let next = past_gaps(text, close)
-    if grammar_at(text, next) == '.' { return names_member(text, next) }
-    let from = if !before.is_empty() && spells(text, before[0], "await") { 1u64 } else { 0 }
-    // `(await import('./a')).b`, unless the parentheses are those of a call.
-    if from == 1 && mark_before(text, before, 1) == '(' && grammar_at(text, next) == ')' {
-        let free = before.len() == 2 || spells(text, before[2], "return") || (!before[2].word && !(mark_before(text, before, 2) is ')' | ']' | '>')) || (mark_before(text, before, 2) == '>' && mark_before(text, before, 3) == '=')
-        return free && names_member(text, past_gaps(text, next + 1))
+// `import`, `export` with its default or a path, and what they take.
+priv fn read_statement(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWalkTree } {
+    let clause = item_named_child(node, ["import_clause", "import_require_clause", "export_clause", "namespace_export"])
+    let source = cpp_field(node, "source")
+    if source.id == 0 { source = cpp_field(clause, "source") }
+    let main = false
+    let whole = recovery_kind(clause, "import_require_clause") || recovery_kind(clause, "namespace_export")
+    let names = if recovery_kind(clause, "export_clause") { clause } else { item_named_child(clause, ["named_imports"]) }
+    for i in 0..cpp_named_count(clause) {
+        let part = cpp_named(clause, i)
+        if recovery_kind(part, "identifier") { main = true }
+        if recovery_kind(part, "namespace_import") { whole = true }
     }
-    // `const { a, b: c } = require('./a')`, which ends there.
-    if mark_before(text, before, from) != '=' || mark_before(text, before, from + 1) != '}' { return false }
-    let end = before[from + 1].start
-    let open = end
-    while open > 0 && !(text[open - 1] is '{' | '}' | '[' | '.') { open -= 1 }
-    if open == 0 || text[open - 1] != '{' { return false }
-    let start = token_trim_end(text, 0, open - 1)
-    let line = std.text.from_utf8_lossy(text[recovery_line_start(text, start)..start])
-    if !(line.ends_with("const") || line.ends_with("let") || line.ends_with("var")) { return false }
-    grammar_at(text, next) is 0 | ';' | ',' | ')' | '}' || (std.bytes.find_byte(text, close, next, '\n') < next && !code_word(text, next).is_empty())
+    for i in 0..cpp_named_count(names) {
+        let name = cpp_text(text, cpp_field(cpp_named(names, i), "name")).trim_matches("\"'")
+        let other = cpp_text(text, cpp_field(cpp_named(names, i), "alias"))
+        if name == DEFAULT { main = true }
+        if recovery_kind(clause, "export_clause") && (if other.is_empty() { name } else { other }) == DEFAULT { r.leads.push(review_lead(.Own, "", name)) }
+    }
+    if source.id == 0 {
+        if item_child(node, DEFAULT).id != 0 {
+            let value = cpp_field(cpp_field(node, "declaration"), "name")
+            r.leads.push(review_lead(.Own, "", cpp_text(text, if value.id == 0 { cpp_field(node, "value") } else { value })))
+        }
+        return
+    }
+    let _new = r.known.insert(cpp_start(source))
+    let module = literal_text(text, source)
+    if clause.id == 0 && item_child(node, "*").id != 0 { add_lead(mut r, .Forward, module, "") }
+    else if whole { add_lead(mut r, .Open, module, "") }
+    else {
+        add_lead(mut r, .Module, module, "")
+        if main { add_lead(mut r, .Open, module, DEFAULT) }
+    }
+}
+
+// `{ a, b: c }`, which takes nothing that it does not spell.
+priv fn spelled_pattern(pattern: TSNode) -> bool needs { SyntaxWalkTree } {
+    if !recovery_kind(pattern, "object_pattern") { return false }
+    for i in 0..cpp_named_count(pattern) {
+        let part = cpp_named(pattern, i)
+        if recovery_kind(part, "rest_pattern") || recovery_kind(cpp_field(part, "key"), "computed_property_name") { return false }
+    }
+    true
+}
+
+// Whether a call that loads a module takes only members that it spells.
+// `import('./a').then` takes a function that gets the whole module.
+priv fn takes_members(text: [u8], call: TSNode) -> bool needs { SyntaxWalkTree } {
+    let value = call
+    let around = cpp_parent(call)
+    while recovery_kind(around, "await_expression") || recovery_kind(around, "parenthesized_expression") { value = around; around = cpp_parent(around) }
+    match complexity_child_kind(around) {
+        "expression_statement" => true,
+        "member_expression" => !(cpp_text(text, cpp_field(around, "property")) is "then" | "catch" | "finally"),
+        "variable_declarator" => cpp_field(around, "value").id == value.id && spelled_pattern(cpp_field(around, "name")),
+        _ => false,
+    }
+}
+
+priv fn read_call(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWalkTree } {
+    let function = cpp_field(node, "function")
+    let object = cpp_field(function, "object")
+    let name = cpp_text(text, if object.id == 0 { function } else { cpp_field(function, "property") })
+    let given = cpp_field(node, "arguments")
+    let first = cpp_named(given, 0)
+    while recovery_kind(first, "comment") { first = SyntaxWalkTree.node_next_named(first) }
+    if first.id == 0 { return }
+    // A mock only replaces what it names.
+    if std.text.ascii_lower_str(name).ends_with("mock") { let _new = r.known.insert(cpp_start(first)); return }
+    let loads = object.id == 0 && name is "import" | "require"
+    if loads && quoted_text(text, cpp_start(first)) is .Some((module, end)) && end == cpp_end(first) {
+        let _new = r.known.insert(cpp_start(first))
+        add_lead(mut r, if takes_members(text, node) { .Module } else { .Open }, module, "")
+        return
+    }
+    if !loads && !(name is "glob" | "globEager" | "context" | "webpackContext" && cpp_text(text, object) is "import.meta" | "require") { return }
+    let list = if recovery_kind(first, "array") { first } else { given }
+    for i in 0..cpp_named_count(list) {
+        let start = cpp_start(cpp_named(list, i))
+        let begun = begun_path(text, start) ?? ""
+        if begun.is_empty() || !r.known.insert(start) { continue }
+        let module = spelled_module(r.path, begun)
+        // `./a/` keeps its slash, so it does not start `./ab`.
+        r.leads.push(review_lead(.Open, if begun.ends_with("/") && relative_text(begun) && module != "./" { "$module/" } else { module }, START))
+    }
 }
 
 // The first part of a path that a pattern or a value completes.
@@ -96,272 +147,124 @@ priv fn begun_path(text: [u8], from: u64) -> Option<str> {
     .Some(std.text.from_utf8_lossy(text[from + 1..at]))
 }
 
-// What `export` gives away: `* from 'module'`, a default, or a list with one.
-priv fn read_given(path: str, text: [u8], from: u64, mut known: Set<u64>, mut leads: Vec<Lead>) {
-    let at = if std.bytes.eq(code_word(text, from), "type") { past_gaps(text, from + 4) } else { from }
-    if grammar_at(text, at) == '*' {
-        let next = past_gaps(text, at + 1)
-        let .Some(module) = from_module(text, next) else { return }
-        let _new = known.insert(past_gaps(text, next + 4))
-        leads.push(review_lead(.Forward, spelled_module(path, module), ""))
-    } else if braced_names(text, at) is .Some((pairs, _)) {
-        for pair in pairs { if pair.other == DEFAULT { leads.push(review_lead(.Own, "", pair.name)) } }
-    } else if std.bytes.eq(code_word(text, at), DEFAULT) {
-        at = past_gaps(text, at + 7)
-        while std.slice.any(["async", "function", "abstract", "class", "interface"], { word => std.bytes.eq(code_word(text, at), word) }) {
-            at = past_gaps(text, at + code_word(text, at).len())
-            if grammar_at(text, at) == '*' { at = past_gaps(text, at + 1) }
-        }
-        leads.push(review_lead(.Own, "", std.text.from_utf8_lossy(code_word(text, at))))
+priv fn read_script_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
+    match kind {
+        "import_statement" | "export_statement" => read_statement(mut r, text, node),
+        "call_expression" => read_call(mut r, text, node),
+        "comment" => add_mentions(mut r, text, cpp_start(node), cpp_end(node), EXACT),
+        // With the quotes around it, or the ends of the code in a template.
+        "string_fragment" => add_mentions(mut r, text, cpp_start(node) - 1, std.num.min(cpp_end(node) + 1, text.len()), EXACT),
+        _ => {},
     }
 }
 
-// Whether an `import` or `export` can start a statement here. Anywhere else it
-// is a word of a text, a member or a comment. `@import` stands in a comment.
-priv fn starts_statement(text: [u8], token: CodeToken, before: [CodeToken]) -> bool {
-    if past_space(text, recovery_line_start(text, token.start)) == token.start || before.is_empty() { return true }
-    let mark = text[before[0].start]
-    mark is ';' | '{' | '}' | ')' | '@' || (mark == '/' && grammar_at(text, before[0].start - 1) == '*')
-}
-
-// The path behind `* as name from`, `default from` and other clauses that do
-// not say what they take.
-priv fn whole_clause(text: [u8], from: u64) -> Option<u64> {
-    let at = from
-    let star = false
-    while next_token(text, mut at) is .Some(token) {
-        if spells(text, token, "from") && quoted_text(text, past_gaps(text, token.end)).is_some() { return .Some(past_gaps(text, token.end)) }
-        if text[token.start] == '*' && !star { star = true; continue }
-        if !(token.word || text[token.start] is ',' | '{' | '}') { return .None }
-    }
-    .None
-}
-
-priv fn review_script(path: str, text: [u8]) -> Vec<Lead> {
-    let leads = Vec.new<Lead>()
-    // Where the paths stand that a known form has read.
-    let known = Set.new<u64>()
-    let before = Vec.new<CodeToken>()
-    let at = 0u64
-    while next_token(text, mut at) is .Some(token) {
-        let word = std.text.from_utf8_lossy(text[token.start..token.end])
-        let next = past_gaps(text, token.end)
-        let member = mark_before(text, before, 0) == '.'
-        let loads = (word is "import" | "require" && !(mark_before(text, before, 0) is '.' | '@')) ||
-            (member && ((word is "glob" | "globEager" && before.len() > 1 && spells(text, before[1], "meta")) || (word is "context" | "webpackContext" && before.len() > 1 && (spells(text, before[1], "require") || spells(text, before[1], "meta")))))
-        if loads && grammar_at(text, next) == '(' {
-            let start = past_gaps(text, next + 1)
-            if grammar_at(text, start) == '[' { start = past_gaps(text, start + 1) }
-            let whole = quoted_text(text, start)
-            if whole is .Some((module, end)) && !member && !module.contains("$${") && grammar_at(text, past_gaps(text, end)) is ')' | ',' {
-                let _new = known.insert(start)
-                let close = std.bytes.find_byte(text, end, text.len(), ')')
-                leads.push(review_lead(if takes_members(text, std.num.min(close + 1, text.len()), before) { .Module } else { .Open }, spelled_module(path, module), ""))
-            } else if begun_path(text, start) is .Some(begun) && !begun.is_empty() {
-                let _new = known.insert(start)
-                // `./a/` keeps its slash, so it does not start `./ab`.
-                let folder = if begun.ends_with("/") && relative_text(begun) && spelled_module(path, begun) != "./" { "/" } else { "" }
-                leads.push(review_lead(.Open, "${spelled_module(path, begun)}$folder", START))
-            }
-        } else if word is "import" | "export" && starts_statement(text, token, before) {
-            if taken_names(text, token.end) is .Some(taken) && quoted_text(text, taken.at) is .Some((module, _)) {
-                let _new = known.insert(taken.at)
-                leads.push(review_lead(.Module, spelled_module(path, module), ""))
-                if taken.main { leads.push(review_lead(.Open, spelled_module(path, module), DEFAULT)) }
-            }
-            if word == "export" { read_given(path, text, next, mut known, mut leads) }
-            if whole_clause(text, token.end) is .Some(start) && known.insert(start) && quoted_text(text, start) is .Some((module, _)) {
-                leads.push(review_lead(.Open, spelled_module(path, module), ""))
-            }
-        } else if text[token.start] is '"' | '\'' | '`' && !known.contains(token.start) && quoted_text(text, token.start) is .Some((module, _)) {
-            // Something else can load a file by its path. A mock only replaces it.
-            let mocks = before.len() > 1 && std.text.ascii_lower_str(std.text.from_utf8_lossy(text[before[1].start..before[1].end])).ends_with("mock")
-            if !mocks && relative_text(module) && !(module.ends_with("/") || module.ends_with(".")) { leads.push(review_lead(.Open, spelled_module(path, module), EXACT)) }
-        }
-        note_token(mut before, token)
-    }
-    leads
-}
-
-// `a.b` or `..a.b` as a path, and where it ends. A dot more goes a folder up.
-priv fn spelled_python_module(path: str, text: [u8], from: u64) -> (str, u64) {
-    let at = past_space(text, from)
+// `a.b` or `..a.b` as a path. A dot more goes a folder up.
+priv fn dotted_module(path: str, text: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let spelled = cpp_text(text, node).replace(" ", "")
     let steps = 0u64
-    while grammar_at(text, at) == '.' { steps += 1; at = past_space(text, at + 1) }
-    let parts = Vec.new<str>()
-    loop {
-        let word = code_word(text, at)
-        if word.is_empty() || std.bytes.eq(word, "import") { break }
-        parts.push(std.text.from_utf8_lossy(word))
-        at += word.len()
-        if grammar_at(text, at) != '.' { break }
-        at += 1
-    }
-    let module = std.text.join(parts, "/")
-    if steps > 0 { module = "./${joined_path(module_parent(path), "${"../".repeat(steps - 1)}$module")}" }
-    (move module, at)
+    while steps < spelled.len() && spelled.byte(steps) == '.' { steps += 1 }
+    let module = spelled[steps..spelled.len()].clone().replace(".", "/")
+    if steps == 0 { module } else { "./${joined_path(module_parent(path), "${"../".repeat(steps - 1)}$module")}" }
 }
 
-// The first word of each name that `from module import` takes, or its star.
-priv fn python_names(text: [u8], from: u64) -> Vec<str> {
-    let grouped = grammar_at(text, past_space(text, from)) == '('
-    let names = Vec.new<str>()
-    let fresh = true
-    let last = from
-    let at = from
-    while next_token(text, mut at) is .Some(token) {
-        let line = std.bytes.find_byte(text, last, token.start, '\n')
-        if !grouped && line < token.start && !(line > 0 && text[line - 1] == '\\') { break }
-        last = token.end
-        if token.word || text[token.start] == '*' {
-            if fresh { names.push(std.text.from_utf8_lossy(text[token.start..token.end])) }
-            fresh = false
-            continue
-        }
-        match text[token.start] {
-            '#' => { at = grammar_line_end(text, at); if !grouped { break } },
-            ')' | ';' => break,
-            ',' => fresh = true,
-            _ => {},
-        }
+// A text can name a module for a loader or for a star import.
+priv fn read_python_text(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWalkTree } {
+    let loads = r.known.contains(cpp_start(node))
+    for at in cpp_start(node)..cpp_end(node) {
+        let begun = begun_path(text[0..cpp_end(node)], at) ?? ""
+        let end = 0u64
+        while end < begun.len() && (word_byte(begun.byte(end)) || begun.byte(end) == '.') { end += 1 }
+        let module = begun[0..end].clone().trim_matches(".").replace(".", "/")
+        if module.is_empty() { continue }
+        if end < begun.len() { if loads { r.leads.push(review_lead(.Open, "$module/", START)) }; continue }
+        if loads || module.contains("/") { r.leads.push(review_lead(.Open, module, EXACT)) }
+        if base_name(r.path) == "__init__.py" { r.leads.push(review_lead(.Open, "./${joined_path(module_parent(r.path), module)}", EXACT)) }
     }
-    names
 }
 
 // `import a.b as c, d` gives each module to its code, and `import a.b` all of
-// `a`. A text can name a module for a loader or for a star import.
-priv fn review_python(path: str, text: [u8]) -> Vec<Lead> {
-    let leads = Vec.new<Lead>()
-    let at = 0u64
-    let before = Vec.new<CodeToken>()
-    while next_token(text, mut at) is .Some(token) {
-        let word = text[token.start..token.end]
-        let first = past_space(text, recovery_line_start(text, token.start)) == token.start || (!before.is_empty() && text[before[0].start] is ';' | ':')
-        if first && std.bytes.eq(word, "from") {
-            let (module, next) = spelled_python_module(path, text, token.end)
-            let start = past_space(text, next)
-            if std.bytes.eq(code_word(text, start), "import") {
-                leads.push(review_lead(.Module, module, ""))
-                for name in python_names(text, start + 6) {
-                    // The name can be a module of that package.
-                    if name == "*" { leads.push(review_lead(.Forward, module, "")) }
-                    else { leads.push(review_lead(.Open, if module.ends_with("/") { "$module$name" } else { "$module/$name" }, EXACT)) }
-                }
-                at = start + 6
+// `a`.
+priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
+    match kind {
+        "import_from_statement" => {
+            let from = cpp_field(node, "module_name")
+            let module = dotted_module(r.path, text, from)
+            r.leads.push(review_lead(.Module, module, ""))
+            for i in 0..cpp_named_count(node) {
+                let part = cpp_named(node, i)
+                if part.id == from.id { continue }
+                if recovery_kind(part, "wildcard_import") { r.leads.push(review_lead(.Forward, module, "")); continue }
+                let name = cpp_text(text, if recovery_kind(part, "aliased_import") { cpp_field(part, "name") } else { part })
+                // The name can be a module of that package.
+                if !recovery_kind(part, "comment") { r.leads.push(review_lead(.Open, if module.ends_with("/") { "$module$name" } else { "$module/$name" }, EXACT)) }
             }
-        } else if first && std.bytes.eq(word, "import") {
-            let next = token.end
-            loop {
-                let (module, end) = spelled_python_module(path, text, next)
-                let rest = past_space(text, end)
-                let renamed = std.bytes.eq(code_word(text, rest), "as")
-                if renamed { rest = past_space(text, rest + 2); rest = past_space(text, rest + code_word(text, rest).len()) }
-                if module.is_empty() { break }
-                leads.push(review_lead(.Open, module, ""))
-                let top = module[0..std.bytes.find_byte(module, 0, module.len(), '/')].clone()
-                if !renamed { leads.push(review_lead(.Open, "$top/", START)) }
-                if grammar_at(text, rest) != ',' { break }
-                next = rest + 1
-            }
-        } else if text[token.start] is '"' | '\'' && begun_path(text, token.start) is .Some(begun) {
-            let end = 0u64
-            while end < begun.len() && (word_byte(begun.byte(end)) || begun.byte(end) == '.') { end += 1 }
-            let module = begun[0..end].clone().trim_matches(".").replace(".", "/")
-            let loads = std.slice.any(before, { token => spells(text, token, "import_module") || spells(text, token, "__import__") })
-            if loads && end < begun.len() { leads.push(review_lead(.Open, "$module/", START)) }
-            else if !module.is_empty() && end == begun.len() {
-                if loads || module.contains("/") { leads.push(review_lead(.Open, module, EXACT)) }
-                if base_name(path) == "__init__.py" { leads.push(review_lead(.Open, "./${joined_path(module_parent(path), module)}", EXACT)) }
-            }
-        }
-        note_token(mut before, token)
+        },
+        "import_statement" => for i in 0..cpp_named_count(node) {
+            let part = cpp_named(node, i)
+            let renamed = recovery_kind(part, "aliased_import")
+            let module = dotted_module(r.path, text, if renamed { cpp_field(part, "name") } else { part })
+            r.leads.push(review_lead(.Open, module, ""))
+            if !renamed { r.leads.push(review_lead(.Open, "${module[0..std.bytes.find_byte(module, 0, module.len(), '/')]}/", START)) }
+        },
+        "call" => {
+            let function = cpp_field(node, "function")
+            let member = cpp_field(function, "attribute")
+            let loader = cpp_text(text, if member.id == 0 { function } else { member })
+            if loader is "import_module" | "__import__" { let _new = r.known.insert(cpp_start(cpp_named(cpp_field(node, "arguments"), 0))) }
+        },
+        "string" | "comment" => read_python_text(mut r, text, node),
+        _ => {},
     }
-    leads
-}
-
-// Rust code without its comments and texts.
-priv fn rust_code(text: [u8]) -> Vec<u8> {
-    let code = std.slice.to_vec(text)
-    let at = 0u64
-    while at < text.len() {
-        let start = at
-        let next = grammar_at(text, at + 1)
-        if text[at] == '/' && next == '/' { at = grammar_line_end(text, at) }
-        else if text[at] == '/' && next == '*' {
-            let depth = 1u64
-            at += 2
-            while at < text.len() && depth > 0 {
-                let pair = text[at..std.num.min(at + 2, text.len())]
-                if std.bytes.eq(pair, "*/") { depth -= 1; at += 2 } else if std.bytes.eq(pair, "/*") { depth += 1; at += 2 } else { at += 1 }
-            }
-        } else if text[at] == '"' {
-            let hashes = at
-            while hashes > 0 && text[hashes - 1] == '#' { hashes -= 1 }
-            if hashes > 0 && text[hashes - 1] == 'r' {
-                let end = "\"${"#".repeat(at - hashes)}"
-                at = std.num.min(std.bytes.find(text, at + 1, text.len(), end) + end.len(), text.len())
-            } else {
-                at += 1
-                while at < text.len() && text[at] != '"' { at += if text[at] == '\\' { 2 } else { 1 } }
-                at = std.num.min(at + 1, text.len())
-            }
-        } else {
-            // `'"'` is a character.
-            at += if text[at] == '\'' && next == '"' { 3 } else if text[at] == '\'' && next == '\\' { 4 } else { 1 }
-            continue
-        }
-        grammar_blank(mut code, start, at)
-    }
-    code
 }
 
 // `mod a;` makes a file part of the crate, and `pub mod a;` gives away what is
 // public there. So does a `pub use` for every module that it names, where a star
-// behind `self`, `super` or `crate` names them all.
-priv fn review_rust(path: str, source: [u8]) -> Vec<Lead> {
-    let text = rust_code(source)
-    let leads = Vec.new<Lead>()
-    let at = 0u64
-    let last = ""
-    let given = false
-    while next_token(text, mut at) is .Some(token) {
-        let word = std.text.from_utf8_lossy(text[token.start..token.end])
-        if word == "mod" {
-            let start = past_space(text, token.end)
-            let name = std.text.from_utf8_lossy(code_word(text, start))
-            if !name.is_empty() && grammar_at(text, past_space(text, start + name.len())) == ';' {
-                leads.push(review_lead(if last == "pub" { .Forward } else { .Module }, "./${module_folder(path)}$name", ""))
-            }
-        } else if word == "use" { given = last == "pub" } else if word == ";" { given = false }
-        else if given && (token.word || word == "*") {
-            let around = last is "self" | "super" | "crate"
-            if word != "*" || around { leads.push(review_lead(.Passed, word, "")) }
+// behind `self`, `super` or `crate` names them all. A macro can hold them too,
+// where the tree has only words and marks.
+priv fn read_rust_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
+    if cpp_count(node) > 0 || kind is "string_content" | "char_literal" | "line_comment" | "block_comment" | "doc_comment" { return }
+    let word = cpp_text(text, node)
+    if word is "::" | "{" { return }
+    let last = r.before.get_cloned(0) ?? ""
+    if word == ";" {
+        if r.before.len() > 1 && r.before[1] == "mod" {
+            let public = r.before.len() > 2 && r.before[2] == "pub"
+            r.leads.push(review_lead(if public { .Forward } else { .Module }, "./${module_folder(r.path)}$last", ""))
         }
-        if word != ":" && word != "{" { last = move word }
-    }
-    leads
+        r.given = false
+    } else if word == "use" { r.given = last == "pub" }
+    else if r.given && (if word == "*" { last is "self" | "super" | "crate" } else { !word.is_empty() && word_byte(word.byte(0)) }) { r.leads.push(review_lead(.Passed, word, "")) }
+    let before: Vec<str> = [word]
+    for earlier in r.before { if before.len() < 3 { before.push(earlier.clone()) } }
+    r.before = move before
 }
 
-priv fn review_go(text: [u8]) -> Vec<Lead> {
-    let leads = Vec.new<Lead>()
-    let at = 0u64
-    while next_token(text, mut at) is .Some(token) {
-        if !std.bytes.eq(text[token.start..token.end], "import") || recovery_line_start(text, token.start) != token.start { continue }
-        let next = past_gaps(text, token.end)
-        let grouped = grammar_at(text, next) == '('
-        if grouped { next = past_gaps(text, next + 1) }
-        loop {
-            // A package can get another name, a dot or a blank one here.
-            next = past_gaps(text, next + code_word(text, next).len())
-            if grammar_at(text, next) == '.' { next = past_gaps(text, next + 1) }
-            let .Some((module, end)) = quoted_text(text, next) else { break }
-            leads.push(review_lead(.Module, module, ""))
-            next = past_gaps(text, end)
-            if !grouped { break }
+priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree) -> Vec<Lead> needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let walk = open_walk(tree)?
+    defer close_walk(move walk)
+    let r = lead_reader(path)
+    let family = lead_family(path)
+    if family == .Other && !path.ends_with(".go") { return [] }
+    loop {
+        let node = SyntaxWalkTree.current_node(walk.cursor)
+        let kind = complexity_child_kind(node)
+        match family {
+            .Script => read_script_node(mut r, text, node, kind),
+            .Python => read_python_node(mut r, text, node, kind),
+            .Rust => read_rust_node(mut r, text, node, kind),
+            _ => if kind == "import_spec" { r.leads.push(review_lead(.Module, literal_text(text, cpp_field(node, "path")), "")) },
         }
-        at = std.num.max(at, next)
+        if !recovery_step(walk.cursor, true) { break }
     }
-    leads
+    std.mem.take(mut r.leads)
+}
+
+// A part of a script that its parser gave up on can import whatever it quotes.
+priv fn quoted_leads(path: str, text: [u8]) -> Vec<Lead> {
+    if lead_family(path) != .Script { return [] }
+    let r = lead_reader(path)
+    add_mentions(mut r, text, 0, text.len(), QUOTED)
+    std.mem.take(mut r.leads)
 }
 
 priv fn go_module(text: [u8]) -> Vec<Lead> {
@@ -445,17 +348,12 @@ priv fn package_leads(path: str, source: [u8]) -> Vec<Lead> {
     leads
 }
 
-priv fn review_leads(path: str, text: [u8]) -> Vec<Lead> {
+// What a manifest says of its package, or none for any other file.
+priv fn manifest_leads(path: str, text: [u8]) -> Option<Vec<Lead>> {
     match base_name(path) {
-        "package.json" => return package_leads(path, text),
-        "Cargo.toml" => return crate_leads(text),
-        "go.mod" => return go_module(text),
-        _ => {},
-    }
-    match lead_family(path) {
-        .Script => review_script(path, text),
-        .Python => review_python(path, text),
-        .Rust => review_rust(path, text),
-        _ => if path.ends_with(".go") { review_go(text) } else { [] },
+        "package.json" => .Some(package_leads(path, text)),
+        "Cargo.toml" => .Some(crate_leads(text)),
+        "go.mod" => .Some(go_module(text)),
+        _ => .None,
     }
 }

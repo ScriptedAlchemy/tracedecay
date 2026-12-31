@@ -54,14 +54,15 @@ priv fn assigned_from(source: [u8], at: u64) -> bool {
     end > 0 && source[end - 1] == '='
 }
 
-// A file without a whole tree still says what it imports.
-priv fn unread_review(path: str, source: [u8]) -> FileReview {
-    FileReview { functions: [], exports: [], leads: lead_text(review_leads(path, source)), tests: runner_file(path) }
+// A file without a whole tree still says what it can import.
+priv fn unread_review(path: str, source: [u8], move leads: Vec<Lead>) -> FileReview {
+    if manifest_leads(path, source) is .Some(own) { leads = own } else { leads.append_move(quoted_leads(path, source)) }
+    FileReview { functions: [], exports: [], leads: lead_text(leads), tests: runner_file(path) }
 }
 
 // A test is run by its runner, so it has no candidates.
-priv fn review_file(path: str, language: str, source: [u8], f: FileFacts) -> FileReview {
-    let review = unread_review(path, source)
+priv fn review_file(path: str, language: str, source: [u8], f: FileFacts, leads: [Lead]) -> FileReview {
+    let review = FileReview { functions: [], exports: [], leads: lead_text(manifest_leads(path, source) ?? leads.to_vec()), tests: runner_file(path) }
     if review.tests { return review }
     let exported = follows_imports(path) && !declaration_file(path)
     let places = Map.new<str, u64>()

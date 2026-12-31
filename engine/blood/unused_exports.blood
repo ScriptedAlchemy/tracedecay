@@ -214,7 +214,7 @@ priv fn follow_open(mut g: ModuleGraph, from: str, lead: Lead) {
         if lead.module.starts_with("./") || from.ends_with(".py") { files = files_below(g, lead.module, from) }
         else if script_files(g, from, lead.module).is_none() { files = possible_files(g, from, lead.module) }
     } else if imported_files(g, from, lead.module) is .Some(found) { files = found }
-    else if lead.name != EXACT { files = possible_files(g, from, lead.module); unplaced = true }
+    else if lead.name != EXACT && lead.name != QUOTED { files = possible_files(g, from, lead.module); unplaced = true }
     let kept = Set.new<str>()
     for file in files {
         if !runner_file(from) { let _new = g.imported.insert(file.clone()) }
