@@ -2,9 +2,9 @@
 // way that is easy to miss and must never be reported. Its twin is the same checkout without that use, or with one that
 // spells what it takes. There `hit` is really dead, so a rule that keeps everything fails.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { rs, test } from '@rstest/core';
@@ -275,6 +275,11 @@ const table: readonly Row[] = [
   ['dead twin: other paths in JSON', { 'package.json': '{"private":true,"scripts":{"go":"node src/shops.js other/shop.css"},"files":["src/shop.ts"]}', 'texts.json': '{"shop":"shop","a":"/shop/all","b":"@x/shop","c":"other/shop"}', 'src/shop.ts': text, 'src/anchor.ts': anchor }, ['src/shop.ts hit']],
   script('a path from the root of the project in a text', "run('./x', 'src/lib/more.ts');\n", { 'src/lib/more.ts': text, 'src/lib/late.ts': "import { anchor } from './more';\nanchor();\n", 'shop.ts': 'export function anchor() {}\n' }),
 
+  // Git takes only ASCII letters, digits and `_` for a word.
+  ...['über hit', 'hit漢', 'überühitü', 'a.hit$b', '(hit)'].map(words => script(`a name in the text \`${words}\``, '', { 'notes.md': words + '\n' })),
+  dead(script('a name in a text', '', { 'notes.md': 'hits _hit hit_ hit2 übhit hitü2x Hit\n'.replace('hitü2x', 'xhitü2x') })),
+  ['names that begin alike', { 'shop.ts': text + 'export const hi = 1;\nexport const hits = 1;\nexport const hit_2 = 1;\n', 'anchor.ts': anchor, 'notes.md': 'hits\n' }, ['shop.ts hit', 'shop.ts hi', 'shop.ts hit_2']],
+
   // An alias whose target stands behind a value.
   ...(["path.join(where, 'shop')", '`${where}/shop`', 'where', "where('./shop')"]).flatMap(target => ["import * as s from 'store';\ns[name]();\n", "import { hit } from 'store';\nhit();\n"].map((use, at) =>
     script(`an alias for \`${target}\` ${at}`, use, { 'vite.config.ts': `export default { resolve: { alias: { store: ${target} } } };\n` }))),
@@ -464,6 +469,32 @@ test('a review reads more text than one search for declarations', async () => {
     assert.deepEqual(rows, ['src/shop.ts hit'], notes);
   }
 }, 120_000);
+
+test('a review asks Git once about files of any size, and only for names that can still be unused', async () => {
+  const large = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`data/${i}.txt`, 'word '.repeat(220_000) + (i === 8 ? 'late' : '')]));
+  await using shop = await checkout({ ...large, 'shop.ts': `${text}export const late = 1;\nexport const told = 1;\n`, 'anchor.ts': anchor, 'notes.md': 'told\n' });
+  const asked: string[] = [], { execFile } = childProcess;
+  const mock = rs.spyOn(childProcess, 'execFile').mockImplementation(((file: string, args: string[], ...rest: unknown[]) => {
+    const child = (execFile as (...args: unknown[]) => childProcess.ChildProcess)(file, args, ...rest);
+    if (args.includes('grep')) {
+      const end = child.stdin!.end.bind(child.stdin) as (input: string) => childProcess.ChildProcess['stdin'];
+      child.stdin!.end = ((input: string) => { asked.push(input); return end(input); }) as never;
+    }
+    return child;
+  }) as never);
+  syncBuiltinESMExports();
+  try {
+    const { rows, notes } = await shop.review();
+    assert.deepEqual(rows, ['shop.ts hit'], notes);
+    assert.match(notes, /2 exports had no import [^\n]*late[^\n]*told/);
+    // One for the files of the index and one for all of the others.
+    assert.equal(asked.length, 2);
+    assert.ok(asked.every(pattern => pattern.includes('late') && !pattern.includes('told')), 'the index has ruled this name out');
+  } finally {
+    mock.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
 
 test('a review that uses up the work budget of the engine does not blame Git', async () => {
   await using shop = await checkout({ 'shop.ts': text, 'anchor.ts': anchor });

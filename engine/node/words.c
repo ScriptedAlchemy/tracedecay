@@ -388,6 +388,7 @@ bool words_host_register(napi_env env, napi_value exports) {
                                              METHOD("holdingParts", query, 1),
                                              METHOD("leftOut", property, 1),
                                              METHOD("links", property, 3),
+                                             METHOD("mentions", query, 3),
                                              METHOD("rank", query, 0),
                                              METHOD("sizes", property, 0),
                                              GET("changed", 4),
