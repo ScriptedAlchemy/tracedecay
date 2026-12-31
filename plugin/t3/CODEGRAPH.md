@@ -504,8 +504,9 @@ Use the same requests with T3's `code-query`, the standalone MCP tool
 `code-repositories` to get the optional `repository` ID for a registered
 folder. The optional `limit` is 1–200 and defaults to 50. Read the hints in
 `nodes`, by path and line, and `isExported` to tell exports from private
-functions. `coverage.resultLimitReached` says that there are more hints than
-the answer holds.
+functions. An answer holds 64 KiB. When there are more hints than it or the
+`limit` allows, `coverage.resultLimitReached` is set and a note counts the others
+and names the files with most of them. Ask for one of those with `filePath`.
 
 A hint is a declaration that its own file spells once. Names must start with an
 ASCII letter or underscore and contain at most 128 ASCII letters, digits or
@@ -592,7 +593,8 @@ An export stays out of the answer unless all of this holds:
   C++ constructor attributes and Java methods with annotations, native code or
   serialization hooks.
 
-A name in any text that is not followed keeps an export, and the answer lists it.
+A name in any text that is not followed keeps an export, and the answer lists it
+with the file that holds the text.
 That is documentation, a setting, a page, a vendored copy, a file with syntax errors
 or a string. A file with syntax errors also keeps the modules that it quotes
 outside an import that could be read. A name that another source language spells drops it without a
@@ -603,6 +605,13 @@ EDIT.` at their start, are read as possible users and are reviewed only when
 The value of a reported constant or class can do something when its module loads,
 like `export const hit = register(shop)`, a static block or a Go `var`. Removing the
 declaration also removes that.
+
+Two more notes explain an answer. One counts the exports that nothing uses by name
+and that only stay because something takes, loads or offers their whole module, with
+the files that do so. Each export counts for the first such file, so another one can
+follow once that is gone. The other names the packages of reported exports that are
+not private and have no `exports`: code outside the checkout can import any of their
+files.
 
 Until every file is read, the answer has no exports. In T3 one question can end
 before that. Ask again to go on. The size of the checkout sets no limit. Results are kept for 15 minutes, for one

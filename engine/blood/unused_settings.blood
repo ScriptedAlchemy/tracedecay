@@ -117,7 +117,7 @@ priv const LOADED_KEYS: str = " schema schemas entities migrations subscribers m
 priv const LISTING_KEYS: [str; 9] = ["inputs", "outputs", "include", "exclude", "ignore", "ignores", "env", "dependsOn", "coverage"]
 
 // Keeps what a loaded key names.
-priv fn keep_loaded(mut g: ModuleGraph, from: Vec<str>, entry: SettingEntry) {
+priv fn keep_loaded(mut g: ModuleGraph, setting: str, from: Vec<str>, entry: SettingEntry) {
     let texts = Vec.new<str>()
     for i in 0..entry.texts.len() { if !std.slice.any(LISTING_KEYS, { key => entry.keys[i].contains(" $key ") }) { for path in glob_paths(entry.texts[i]) { if !path.starts_with("!") { texts.push(path.clone()) } } } }
     let paths = named_paths(g, from.clone(), texts, false)
@@ -126,7 +126,7 @@ priv fn keep_loaded(mut g: ModuleGraph, from: Vec<str>, entry: SettingEntry) {
         if path.is_empty() { continue }
         let files = files_of(g.modules, without_script_ending(path), "a.ts")
         files.append_move(if path.contains("*") { matching_files(g, path, "a.ts", true) } else { files_below(g, "./$path/", "a.ts") })
-        for file in files { offer_file(mut g, file) }
+        for file in files { offer_file(mut g, file, setting) }
     }
 }
 
@@ -161,7 +161,7 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
         let closed = if before == '[' && grammar_at(text, next) == ']' { past_gaps(text, next + 1) } else { next }
         let value = grammar_at(text, closed) is ':' | '='
         let base = value && (key is "modules" | "modulePaths" | "moduleDirectories" | "root" || (key is "*" | "baseUrl" && base_name(path).contains("sconfig")))
-        if value && LOADED_KEYS.contains(" $key ") { keep_loaded(mut g, from, read_entry(text, closed + 1, false)) }
+        if value && LOADED_KEYS.contains(" $key ") { keep_loaded(mut g, path, from, read_entry(text, closed + 1, false)) }
         if (base || names.contains(key)) && (value || (before is '[' | '(' && grammar_at(text, next) == ',') || (before == ':' && word == "find")) {
             // `replacement:` can stand on either side of `find:`.
             let start = if value { closed + 1 } else if before == ':' { (std.bytes.rfind_byte(text[0..at], '{') ?? 0) + 1 } else { at }

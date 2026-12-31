@@ -36,7 +36,7 @@ import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git, worktreeList } from './src/core/git.ts';
 import { readFileChange, readProposal } from './src/core/fileChange.ts';
 import { openMentions } from './src/core/mentions.ts';
-import { reviewLimitations, reviewUnused, spelledOnce } from './src/core/unusedCode.ts';
+import { reviewLimitations, reviewUnused, shownNotes, spelledOnce } from './src/core/unusedCode.ts';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.ts';
 import { CitedPaths } from './src/core/impact.ts';
@@ -1596,12 +1596,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       indexedLanguages: review.languages,
       indexed: { headCommit: uses.head, partialPaths: [], coverage: { filesListed: report.listed, filesIndexed: review.indexed, filesPartial: 0 } },
     });
-    answer.coverage.limitations.unshift(...review.notes);
-    answer.coverage.limitations.push(...reviewLimitations);
+    const always = [...answer.coverage.limitations, ...reviewLimitations];
     // The last rows give way when the answer is larger than a frame.
     const { rows } = review, cited = (nodes: typeof rows.nodes) => new Set([...nodes.map(row => row.path), ...filePath === undefined ? [] : [filePath]]);
     for (let left = rows.nodes.length; ; left--) {
       const nodes = rows.nodes.slice(0, left), paths = cited(nodes);
+      // The notes that say what is missing come first.
+      answer.coverage.limitations = [...review.notes, ...shownNotes(review, nodes, filePath), ...always].slice(0, mostNotes);
       const result = withRows(answer, { nodes, files: rows.files.filter(row => paths.has(row.path)), sourceDigests: rows.sourceDigests.filter(row => paths.has(row.path)),
         resultLimitReached: rows.resultLimitReached || left < rows.nodes.length });
       if (!left || Buffer.byteLength(JSON.stringify(result)) <= resultBytes) return result;

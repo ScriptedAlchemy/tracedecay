@@ -67,8 +67,9 @@ priv fn paths_like(o: PathOrder, pattern: str) -> Vec<str> {
 }
 
 // The files that one question means, and how many of them have no default
-// export. `kept` says for which kind of import they were kept already, and
-// `user` which file was the first to import them.
+// export. `kept` says for which kinds of import they were kept already: any,
+// one that takes only a default export, and the same two without a cause. `user`
+// is the file that was the first to import them.
 priv struct ReviewSpan { files: Set<str>, plain: u64, kept: Vec<bool>, user: Option<str> }
 
 // Questions by their text, and the answers in the order of the questions.
@@ -80,7 +81,7 @@ priv fn new_spans() -> ReviewSpans { ReviewSpans { asked: Map.new(), spans: [], 
 priv fn span_question(kind: str, text: str, from: str) -> str { "$kind\n${if script_file(from) { ".ts" } else { file_ending(from) }}\n$text" }
 
 priv fn add_span(mut g: ModuleGraph, question: str, files: [str]) -> u64 {
-    let span = ReviewSpan { files: Set.new(), plain: 0, kept: [false, false], user: .None }
+    let span = ReviewSpan { files: Set.new(), plain: 0, kept: [false, false, false, false], user: .None }
     for file in files { if span.files.insert(file.clone()) && !g.defaults.contains(file) { span.plain += 1 } }
     let at = g.spans.spans.len()
     g.spans.spans.push(move span)
@@ -129,10 +130,14 @@ priv fn count_spans(mut g: ModuleGraph, spans: [u64], plain: bool) -> u64 {
 
 // Keeps every export of these files, or only of those without a default export
 // when `plain`. With a `user` that file imports them.
-priv fn keep_span(mut g: ModuleGraph, at: u64, plain: bool, user: Option<str>) {
-    if !g.spans.spans[at].kept[0] && !g.spans.spans[at].kept[if plain { 1u64 } else { 0 }] {
-        for file in g.spans.spans[at].files.items_view() { if !(plain && g.defaults.contains(file)) { let _new = g.open.insert(file.clone()) } }
-        g.spans.spans[at].kept[if plain { 1u64 } else { 0 }] = true
+priv fn keep_span(mut g: ModuleGraph, at: u64, plain: bool, cause: str, user: Option<str>) {
+    let kind = (if plain { 1u64 } else { 0 }) + (if cause.is_empty() { 2 } else { 0 })
+    // Any import without a condition did what this one does.
+    let done = std.slice.any([0u64, 1, 2, 3], { other => g.spans.spans[at].kept[other] && (other & kind) == other })
+    if !done {
+        let files = g.spans.spans[at].files.items_view().to_vec()
+        for file in files { if !(plain && g.defaults.contains(file)) { open_file(mut g, file, cause) } }
+        g.spans.spans[at].kept[kind] = true
     }
     let .Some(from) = user else { return }
     // No file imports itself. The first one to ask is imported by the next.

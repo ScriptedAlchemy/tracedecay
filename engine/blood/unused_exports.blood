@@ -26,10 +26,11 @@ priv struct ModuleGraph {
     pairs: Set<str>
     // Files that something other than a test or story imports or a package
     // offers, the files that pass on all of each file, and files that keep every
-    // export.
+    // export, with the file that does so. That is empty for an import that nobody
+    // can place.
     imported: Set<str>
     passed: Map<str, Vec<str>>
-    open: Set<str>
+    open: Map<str, str>
     // Files that can reach a module in a way that nobody can place, and what
     // `pub use` names.
     unsure: Set<str>
@@ -274,11 +275,12 @@ priv fn follow_open(mut g: ModuleGraph, from: str, lead: Lead) {
     let user: Option<str> = if placed && !runner_file(from) { .Some(from.clone()) } else { .None }
     // A module with a default export gives only that.
     let plain = lead.name == DEFAULT
+    let cause = if placed || lead.name == COMPUTED { from } else { "" }
     for file in files {
         if user.is_some() && file != from { let _new = g.imported.insert(file.clone()) }
-        if !(plain && g.defaults.contains(file)) { let _new = g.open.insert(file.clone()) }
+        if !(plain && g.defaults.contains(file)) { open_file(mut g, file, cause) }
     }
-    for at in spans { keep_span(mut g, at, plain, user) }
+    for at in spans { keep_span(mut g, at, plain, cause, user) }
     if placed || spans.is_empty() || lead.name == COMPUTED { return }
     let kept = count_spans(mut g, spans, plain)
     if kept > 0 { g.unplaced.push([UNPLACED.clone(), from.clone(), lead.module.clone(), "$kept"]) }
@@ -310,12 +312,22 @@ priv fn add_file(mut g: ModuleGraph, path: str) {
     }
     if manifest { return }
     // `__init__.py` is what its package offers.
-    if base_name(path) == "__init__.py" { offer_file(mut g, path) }
+    if base_name(path) == "__init__.py" { offer_file(mut g, path, OFFERED) }
     add_modules(mut g, path, path)
 }
 
-priv fn offer_file(mut g: ModuleGraph, path: str) {
-    let _open = g.open.insert(path.clone())
+// Stands for a package that offers a file, which no path is.
+priv const OFFERED: str = "."
+
+// The first file that keeps a module counts. An import that nobody can place is
+// listed by itself, and what a package offers is kept whatever else there is.
+priv fn open_file(mut g: ModuleGraph, path: str, cause: str) {
+    let known = g.open.lookup(path)
+    if known.is_none() || known == .Some("") || cause == OFFERED { let _ = g.open.insert(path.clone(), cause.clone()) }
+}
+
+priv fn offer_file(mut g: ModuleGraph, path: str, cause: str) {
+    open_file(mut g, path, cause)
     let _used = g.imported.insert(path.clone())
 }
 
@@ -370,13 +382,13 @@ priv fn offer_package(mut g: ModuleGraph, manifest: str) {
         if entry_files(g, manifest, lead.module) is .Some(files) { offered.append_cloned(files) } else { unknown = true }
     }
     if unknown { offered = files_below(g, folder_of(manifest), "a.ts") }
-    for file in offered { offer_file(mut g, file) }
+    for file in offered { offer_file(mut g, file, OFFERED) }
 }
 
 // None when the job stops.
 priv fn read_graph(rows: [Vec<str>], check: () -> bool) -> Option<ModuleGraph> {
     let g = ModuleGraph { listed: Set.new(), leads: Map.new(), modules: Map.new(), names: Map.new(), order: path_order([]), places: path_order([]), defaults: Set.new(), packages: Map.new(), pairs: Set.new(), imported: Set.new(),
-        passed: Map.new(), open: Set.new(), unsure: Set.new(), given: Set.new(),
+        passed: Map.new(), open: Map.new(), unsure: Set.new(), given: Set.new(),
         outside: Set.new(), aliases: Map.new(), folders: Set.new(), unplaced: [], spans: new_spans() }
     for row in rows {
         if !check() { return .None }
@@ -428,22 +440,30 @@ priv fn read_graph(rows: [Vec<str>], check: () -> bool) -> Option<ModuleGraph> {
 }
 
 // Every file through which others can take an export of this one: itself, its
-// other forms and whatever passes it on. None when one of them keeps them all.
-priv fn ways_to(g: ModuleGraph, path: str) -> Option<Vec<str>> {
+// other forms and whatever passes it on. One of them can keep them all, and
+// `cause` is what made it do so.
+priv struct ExportWays { files: Vec<str>, kept: bool, cause: str }
+
+priv fn ways_to(g: ModuleGraph, path: str) -> ExportWays {
     let ways: Vec<str> = [path.clone()]
     let file = file_modules(path)[0].clone()
     if plain_form(base_name(file)) is .Some(plain) { ways.append_move(files_of(g.modules, "${folder_of(file)}$plain", path)) }
     let forms = ways.len()
+    let kept = false
+    let cause = ""
     let at = 0u64
     while at < ways.len() {
         let way = ways[at].clone()
-        if g.open.contains(way) { return .None }
+        if g.open.lookup(way) is .Some(from) {
+            kept = true
+            if cause.is_empty() { cause = move from }
+        }
         // Nobody knows who takes something from a file that nothing imports.
-        if at >= forms && !g.imported.contains(way) { return .None }
+        if at >= forms && !g.imported.contains(way) { kept = true }
         if g.passed.get_view(way) is .Some(files) { for file in files { if !ways.contains(file) { ways.push(file.clone()) } } }
         at += 1
     }
-    .Some(move ways)
+    ExportWays { files: move ways, kept, cause }
 }
 
 // What a framework reads from a file by its name. That counts below a manifest
@@ -513,46 +533,54 @@ priv fn given_away(g: ModuleGraph, path: str) -> bool {
 }
 
 // `unused`, `kept` or `alone` for the export `name` of `path`, which the files
-// in `holders` spell.
-priv fn export_state(g: ModuleGraph, ways: Option<Vec<str>>, path: str, name: str, holders: [str]) -> str {
+// in `holders` spell. Behind `whole` nothing else keeps it than an import of its
+// whole module.
+priv fn export_state(g: ModuleGraph, ways: ExportWays, path: str, name: str, holders: [str]) -> str {
     if !g.imported.contains(path) { return "alone" }
-    let .Some(files) = ways else { return "kept" }
+    if ways.kept && ways.cause.is_empty() { return "kept" }
     let family = lead_family(path)
     if family == .Script && framework_reads(g, path, name) { return "kept" }
     if family == .Rust && given_away(g, path) { return "kept" }
     // Whoever imports a default export names it.
     if g.leads.get_view(path) is .Some(leads) && std.slice.any(leads.view_of(), { lead => lead.kind == .Own && lead.name == name }) { return "kept" }
-    if std.slice.any(holders, { from => from != path && can_use(g, files, path, from) }) { "kept" } else { "unused" }
+    if std.slice.any(holders, { from => from != path && can_use(g, ways.files, path, from) }) { return "kept" }
+    if ways.kept { WHOLE } else { "unused" }
 }
 
 // Rows that are no export start with an empty path.
 priv const UNPLACED: str = ""
 
-// Each wanted export as its path, its name and its state. An unused one goes on
-// with the files through which others can reach it, an empty text and the files
-// that spell its name and cannot. In front stand the names that only a setting
-// can place, and the imports that nobody can. None when the job stops.
+// An export that only a whole import keeps.
+priv const WHOLE: str = "whole"
+
+// Each wanted export as its path, its name and its state. A `whole` one goes on
+// with the file that takes or loads its module, or a dot for a package. An
+// `unused` one goes on with the files through which others can reach it, an empty
+// text and the files that spell its name and cannot. In front stand the names
+// that only a setting can place, and the imports that nobody can. None when the
+// job stops.
 priv fn settle_exports(rows: [Vec<str>], check: () -> bool) -> Option<Vec<Vec<str>>> {
     let g = read_graph(rows, check)?
     let names: Vec<str> = [UNPLACED.clone()]
     for name in aliased_names(g, check)?.items_view() { if !name.contains("/") { names.push(name.clone()) } }
     let settled: Vec<Vec<str>> = [move names]
     settled.append_cloned(g.unplaced)
-    let known = Map.new<str, Option<Vec<str>>>()
+    let known = Map.new<str, ExportWays>()
     for row in rows {
         if row[0] != "wanted" || row.len() < 3 { continue }
         if !check() { return .None }
         let (path, name) = (row[1].clone(), row[2].clone())
         if !known.contains(path) { let _ = known.insert(path.clone(), ways_to(g, path)) }
-        let ways = known.lookup(path) ?? .None
+        let .Some(ways) = known.get_view(path) else { continue }
         let holders = row[3..row.len()]
         let state = export_state(g, ways, path, name, holders)
         let done: Vec<str> = [path.clone(), name.clone(), state.clone()]
         if state == "unused" {
-            done.append_move(ways ?? [])
+            done.append_cloned(ways.files)
             done.push("")
             done.append_move(holders.to_vec())
         }
+        if state == WHOLE { done.push(ways.cause.clone()) }
         settled.push(move done)
     }
     .Some(move settled)
