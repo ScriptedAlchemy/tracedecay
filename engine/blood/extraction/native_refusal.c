@@ -3,8 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-// The test binary has an empty grammar registry, as in a minimal build.
-const size_t __wrap_td_grammar_count = 0;
 bool td_unbundled_sites(void);
 bool td_register_refresh(uint64_t *head, uint64_t ticket, uint64_t cell);
 void td_retire_refresh(uint64_t *head, uint64_t cell);
@@ -12,9 +10,6 @@ bool td_word_alloc_pool(void);
 bool td_word_alloc_vocabulary(uint64_t size);
 bool td_word_alloc_module(void);
 int32_t blood_last_trap_code(void);
-
-void *__real_calloc(size_t count, size_t size);
-void *__real_realloc(void *address, size_t size);
 
 enum Allocator { NONE, CALLOC, REALLOC };
 static struct {
@@ -53,20 +48,20 @@ bool td_word_alloc_fired(void) {
     return fired;
 }
 
-void *__wrap_calloc(size_t count, size_t size) {
+void *td_test_calloc(size_t count, size_t size) {
     if (fault.allocator == CALLOC && fault.count == count && fault.size == size && !fault.fired) {
         fault.fired = true;
         return NULL;
     }
-    return __real_calloc(count, size);
+    return calloc(count, size);
 }
 
-void *__wrap_realloc(void *address, size_t size) {
+void *td_test_realloc(void *address, size_t size) {
     if (fault.allocator == REALLOC && fault.address == address && fault.size == size && !fault.fired) {
         fault.fired = true;
         return NULL;
     }
-    return __real_realloc(address, size);
+    return realloc(address, size);
 }
 
 uint64_t td_word_alloc_pin(uint64_t address, uint64_t count) {
@@ -74,7 +69,7 @@ uint64_t td_word_alloc_pin(uint64_t address, uint64_t count) {
     return address;
 }
 
-int main(void) {
+void check_native_refusals(void) {
     check(td_unbundled_sites(), "leaving source sites unparsed without the selected grammar");
     uint64_t head = 0;
     check(td_register_refresh(&head, 1, 1) && head != 0, "registering the first ticket");
@@ -92,5 +87,4 @@ int main(void) {
     check(td_word_alloc_vocabulary(8), "refusing and retrying vocabulary text growth");
     check(td_word_alloc_vocabulary(32), "refusing and retrying vocabulary end-offset growth");
     check(td_word_alloc_module(), "propagating and retrying a module-label allocation refusal");
-    return 0;
 }
