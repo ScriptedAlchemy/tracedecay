@@ -579,9 +579,9 @@ explains each difference using the numbered rules below.
    the file's own top level depends on the declaration. When a function in that
    file uses it, only what reaches that function depends on it. CodeGraph follows
    every file import.
-7. **Joined files.** `dependencies` returns the queried file as a node and one
-   edge to each related file, at the first import, call or use that joins them.
-   CodeGraph lists the related files and leaves how they relate to the reader.
+7. **Joined files.** `dependencies` returns the queried file as a node and an edge
+   for each way that it and a related file are joined. CodeGraph lists the
+   related files and leaves how they relate to the reader.
 
 ## Preserved evidence
 
@@ -598,9 +598,11 @@ explains each difference using the numbered rules below.
   Containment and annotations do not propagate impact.
 - `dependencies` includes the queried and related file nodes, the related
   file's declarations, and one node per top-level import statement. The
-  statement span covers all its bindings. One edge runs from the importing
-  file node to the imported one, at its first import statement, or at its
-  first call or use when no import links the two.
+  statement span covers all its bindings. Edges join the file nodes, from the
+  importing or using file: one per import statement, and one for the calls and
+  one for the other uses between two files, at their first site. Each shown file
+  gets its first edge before any file gets a further one. A `limit` also caps the
+  edges and never drops a shown file's first edge.
 - Module-level code in a test file counts as a test of what it calls.
 - In JavaScript and TypeScript, a call through a name taken from
   `await import("./module")` binds in the scope of that `const`, as it would
