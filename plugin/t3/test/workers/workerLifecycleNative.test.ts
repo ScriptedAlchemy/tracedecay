@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHook } from 'node:async_hooks';
 import childProcess, { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -327,10 +328,22 @@ test('a failed or cancelled native update leaves the portable reader able to ref
   type Update = Parameters<Engine['indexRetained']>;
   const invalidDigest = (engine: Engine, changed: Update[0], retained: Update[1], head?: string) => indexRetained.call(engine, changed,
     retained.map(row => ({ ...row, digest: 'sha256:' + '0'.repeat(64) })), head);
+  let cancellationAccepted: boolean | undefined;
   const cancelIndex = (engine: Engine, ...args: Update) => {
-    const pending = indexRetained.apply(engine, args);
-    assert.equal(engine.cancel(), true);
-    return pending;
+    const hook = createHook({
+      init(_, type) {
+        if (type !== 'PROMISE') return;
+        hook.disable();
+        // The addon creates this promise after admission and before queueing the update.
+        cancellationAccepted = engine.cancel();
+      },
+    });
+    hook.enable();
+    try {
+      return indexRetained.apply(engine, args);
+    } finally {
+      hook.disable();
+    }
   };
   for (const [fail, error] of [[invalidDigest, /do not match the active generation/], [cancelIndex, { code: 'Cancelled' }]] as const) {
     const update = rs.spyOn(addon.CodeEngine.prototype, 'indexRetained').mockImplementationOnce(function (this: Engine, ...args: Update) {
@@ -345,6 +358,7 @@ test('a failed or cancelled native update leaves the portable reader able to ref
     assert.equal(stale.index.generation, first.index.generation);
     assert.deepEqual(stale.index.changedPaths, ['lib.rs']);
   }
+  assert.equal(cancellationAccepted, true);
   const refreshedReply = await ask();
   const refreshed = decodeCode(refreshedReply);
   assert.equal(refreshed.nodes[0]?.name, 'edited');
