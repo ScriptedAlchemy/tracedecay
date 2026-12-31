@@ -59,6 +59,19 @@ async function surveyFixture(t: TestContext, { gitRoot = true } = {}) {
   return { temp, root, git, environmentId, reader, query, read };
 }
 
+test('count holds the files beneath a directory and total the entries to page', async (t) => {
+  const { root, git, read } = await surveyFixture(t);
+  await mkdir(join(root, 'src'));
+  for (const name of ['a.ts', 'b.ts', 'c.ts']) await writeFile(join(root, 'src', name), 'export {};\n');
+  await writeFile(join(root, 'README.md'), '# Fixture\n');
+  git('add', '.');
+  git('commit', '-qm', 'fixture');
+  const page = await read();
+  assert.deepEqual([page.count, page.total, page.entries.length], [4, 2, 2]);
+  const files = await read({ filesOnly: true });
+  assert.deepEqual([files.count, files.total], [4, 4]);
+});
+
 test('a registered folder has visible doors without Git history, source or graph access', async (t) => {
   const { temp, root, reader, read, query, environmentId } = await surveyFixture(t, { gitRoot: false });
   await mkdir(join(root, 'garden'));

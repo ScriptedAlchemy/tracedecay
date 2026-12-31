@@ -90,6 +90,8 @@ test('worktree discovery pages host IDs and a withdrawn selection never reaches 
     assert.ok(Buffer.byteLength(JSON.stringify(page)) < 65536);
     const listed = Schema.decodeUnknownSync(readRepositories.output)(page);
     assert.equal(listed.partial, true);
+    // Registered folders are listed by `{}`. An empty list here would claim the checkout has none.
+    assert.equal('repositories' in listed, false);
     assert.equal(listed.nextOffset, offset === 480 ? null : offset + 32);
     ids.push(...listed.worktrees!.map(row => row.id));
   }
@@ -258,6 +260,7 @@ test('direct and delegated reads list every authorized repository within the hos
   ) as Effect.Effect<unknown, unknown>);
   const listed = Schema.decodeUnknownSync(readRepositories.output)(direct, { onExcessProperty: 'error' });
   assert.equal(listed.partial, false);
+  assert.ok(listed.repositories, "a registered-folder listing includes repositories");
   assert.deepEqual(listed.repositories.map(row => row.id), folders.map(row => row.id));
   assert.doesNotMatch(JSON.stringify(listed), /private/);
   const reply = Schema.decodeUnknownSync(PluginOperationJson)(listed);
