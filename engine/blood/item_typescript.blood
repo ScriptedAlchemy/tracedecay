@@ -41,10 +41,16 @@ priv fn ts_has(s: ItemSink, node: TSNode, kind: str) -> bool needs { SyntaxWalkT
 // to the file root and cannot identify a TypeScript call owner.
 priv fn ts_decl(s: ItemSink, kind: u32, flags: u32, sites: [TSNode], name: str, signature: str, mut ctx: TsState) -> u32
 needs { SyntaxWalkTree } {
+    ts_decl_at(s, kind, flags, sites, name, signature, "", mut ctx)
+}
+
+// `path` qualifies the declaration in place of its name when it is not empty.
+priv fn ts_decl_at(s: ItemSink, kind: u32, flags: u32, sites: [TSNode], name: str, signature: str, path: str,
+                   mut ctx: TsState) -> u32 needs { SyntaxWalkTree } {
     if ctx.depth == 0 && (kind == IT_FUNCTION || kind == IT_ARROW_FUNCTION) {
         let _ = ctx.values.insert(name.clone())
     }
-    if !item_send(s, kind, flags, 0, sites, name, signature, "", "", []) { return 0 }
+    if !item_send(s, kind, flags, 0, sites, name, signature, "", path, []) { return 0 }
     s.graph.with_mutex<ItemGraph, u32> { mut g => g.latest }
 }
 
@@ -99,6 +105,44 @@ priv fn ts_assignment_name(source: [u8], assignment: TSNode) -> Option<str> need
     .None
 }
 
+// The object and the function of `O.P = function` or `O.prototype.P = function`.
+// A chain such as `O.P = O.Q = function` is named by its first target. The
+// module's own `exports` and `module` keep their CommonJS rows.
+@derive(Copy)
+priv struct TsMemberTarget { object: TSNode, property: TSNode, function: TSNode }
+
+priv fn ts_member_target(source: [u8], assignment: TSNode) -> Option<TsMemberTarget> needs { SyntaxWalkTree } {
+    if !recovery_kind(assignment, "assignment_expression") { return .None }
+    let left = cpp_field(assignment, "left")
+    if !recovery_kind(left, "member_expression") || cpp_field(left, "optional_chain").id != 0 { return .None }
+    let property = cpp_field(left, "property")
+    if !recovery_kind(property, "property_identifier") { return .None }
+    let object = cpp_field(left, "object")
+    if recovery_kind(object, "member_expression") {
+        let through = cpp_field(object, "property")
+        if !recovery_kind(through, "property_identifier") || cpp_text(source, through) != "prototype" { return .None }
+        object = cpp_field(object, "object")
+    }
+    if !recovery_kind(object, "identifier") { return .None }
+    let owner = cpp_text(source, object)
+    if owner == "exports" || owner == "module" { return .None }
+    let function = cpp_field(assignment, "right")
+    while recovery_kind(function, "assignment_expression") &&
+          recovery_kind(cpp_field(function, "left"), "member_expression") {
+        function = cpp_field(function, "right")
+    }
+    if !recovery_kind(function, "function_expression") && !recovery_kind(function, "generator_function") {
+        return .None
+    }
+    .Some(TsMemberTarget { object, property, function })
+}
+
+// The statement that assigns a member function at the top of a module.
+priv fn ts_module_member(s: ItemSink, source: [u8], node: TSNode) -> Option<TsMemberTarget> needs { SyntaxWalkTree } {
+    if !recovery_kind(node, "expression_statement") || !recovery_kind(cpp_parent(node), "program") { return .None }
+    ts_member_target(source, ts_statement(s, node))
+}
+
 // The part of an expression statement that can declare something.
 priv fn ts_statement(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     item_find_child(s, node, ["internal_module", "call_expression", "assignment_expression"])
@@ -118,7 +162,7 @@ priv fn ts_unowned(s: ItemSink, source: [u8], node: TSNode) -> bool needs { Synt
         "expression_statement" => {
             let inner = ts_statement(s, node)
             !recovery_kind(inner, "internal_module") && !ts_test_call(source, inner) &&
-                ts_assignment_name(source, inner).is_none()
+                ts_assignment_name(source, inner).is_none() && ts_module_member(s, source, node).is_none()
         },
         "export_statement" => cpp_field(node, "declaration").id == 0,
         "import_statement" | "comment" | "internal_module" | "module" => false,
@@ -186,6 +230,11 @@ needs { SyntaxWalkTree } {
             let inner = ts_statement(s, node)
             if recovery_kind(inner, "internal_module") { return ts_namespace(s, source, inner, mut ctx) }
             if ts_test_call(source, inner) { return ts_test(s, source, inner, mut ctx) }
+            if ts_module_member(s, source, node) is .Some(member) {
+                let object = cpp_text(source, member.object)
+                let name = cpp_text(source, member.property)
+                return ts_function(s, source, inner, member.function, IT_METHOD, name, 0, "$object::$name", mut ctx)
+            }
             let .Some(name) = ts_assignment_name(source, inner) else { return true }
             let owner = ts_decl(s, IT_CONST, IT_SIGNATURE, [inner], name, item_text(source, inner), mut ctx)
             owner != 0 && ts_calls(s, source, inner, owner, .Some(inner), mut ctx) &&
