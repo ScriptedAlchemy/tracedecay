@@ -33,7 +33,7 @@ function results(value: unknown): PluginScreenItem[] {
     ? 'The checkout changed during the search. Try again.' : 'The search timed out. Try again.')];
   const result = decodeResult(value);
   if (Result.isFailure(result) || result.success.operation !== 'search') return [unavailable];
-  const { matches, coverage } = result.success;
+  const { matches, coverage, index } = result.success;
   if (coverage.state === 'unavailable' || coverage.state === 'stale') return [unavailable];
   const items: PluginScreenItem[] = matches.slice(0, limit).map(({ symbol }) => {
     const location = `${symbol.path}:${symbol.startLine}`;
@@ -44,6 +44,8 @@ function results(value: unknown): PluginScreenItem[] {
   });
   if (coverage.resultLimitReached || matches.length > limit)
     items.push({ kind: 'text', tone: 'muted', text: 'Some matches were omitted. Try a more specific name.' });
+  else if (index?.state === 'indexing')
+    items.push({ kind: 'text', tone: 'muted', text: 'Still reading this checkout. Search again for more matches.' });
   else if (!items.length)
     items.push({ kind: 'text', text: 'No matches in the indexed files.' });
   else if (coverage.state === 'partial')
