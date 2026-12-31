@@ -339,7 +339,7 @@ test('dead-code answers when one of its functions is named like a common word', 
   const put = (path: string, text: string) => writeFile(join(workspace.cwd, path), text);
   const filePath = 'file.ts', spare = Array.from({ length: 29 }, (_, i) => 'spare' + i);
   await put(filePath, ['run', ...spare].map(name => `function ${name}() {}`).join('\n'));
-  // Searched once for each name, this file alone takes longer than a query may.
+  // With a separate Git pattern for each name, this file alone takes longer than a query may.
   await put('history.txt', 'run this line and nothing else in the file\n'.repeat(40_000));
   const hints = await read({ operation: 'dead-code', filePath });
   assert.deepEqual(hints.nodes.map(row => row.name), spare);
@@ -349,7 +349,6 @@ test('dead-code counts whole words, whatever stands beside them', async t => {
   const { read, workspace } = await fixture(t);
   const put = (path: string, text: string | Buffer) => writeFile(join(workspace.cwd, path), text);
   const filePath = 'file.ts';
-  // A name can begin with another one.
   const used = ['take', 'take_all', 'take_all_now', 'accented', 'quoted', 'latin'], spare = ['spare', 'spare_all'];
   await put(filePath, [...used, ...spare].map(name => `function ${name}() {}`).join('\n'));
   await put('used.txt', 'take take_all\r\ntake_all_now\n\u00e9accented $quoted\nxspare spare_ spare_all2 Spare');
