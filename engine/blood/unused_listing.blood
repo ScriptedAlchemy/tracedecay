@@ -7,8 +7,7 @@ namespace engine
 // `leads` is the text that the host keeps of the file.
 priv struct FileReview { functions: Vec<str>, exports: Vec<str>, leads: str, tests: bool }
 
-// Languages whose imports a review follows. In any other one nothing shows
-// which files can use an export.
+// In any other language nothing shows which files can use an export.
 priv fn follows_imports(path: str) -> bool { lead_family(path) is .Script | .Rust | .Python || path.ends_with(".go") }
 
 // A `.d.ts` file only describes code in another file.
@@ -25,65 +24,48 @@ priv fn reviewed_kind(kind: u32) -> bool {
     }
 }
 
-// A qualified name of only the path and the name is at the top level.
+// A qualified name of only the path and the name is at the top level. The
+// extractor names `const { a } = b` after `b`, which that does not declare.
 priv fn reviewed_export(path: str, f: FileFacts, row: DeclarationFact) -> bool {
-    row.visibility == 0 && reviewed_kind(row.kind) && row.qualified.len == path.len() + 2 + row.name.len && reviewed_name(fact_bytes(f.text, row.name))
+    !(grammar_at(fact_bytes(f.text, row.signature), 0) is '{' | '[') && row.visibility == 0 && reviewed_kind(row.kind) && row.qualified.len == path.len() + 2 + row.name.len && reviewed_name(fact_bytes(f.text, row.name))
 }
 
-// Where a word stands, and whether it stands somewhere else too.
-@derive(Copy)
-priv struct Spelling { at: u64, again: bool, seen: bool }
-
-// `places` numbers the names in `found`.
-priv fn note_spellings(source: [u8], places: Map<str, u64>, mut found: Vec<Spelling>) {
+// Those of these names that the text spells once.
+priv fn spelled_once(source: [u8], names: [str]) -> Vec<str> {
+    let counts = Map.new<str, u64>()
+    for name in names { let _ = counts.insert(name.clone(), 0) }
     let at = 0u64
     while at < source.len() {
-        if !word_byte(source[at]) { at += 1; continue }
         let start = at
         while at < source.len() && word_byte(source[at]) { at += 1 }
-        if places.lookup_bytes(source[start..at]) is .Some(place) {
-            found[place] = Spelling { at: if found[place].seen { found[place].at } else { start }, again: found[place].seen, seen: true }
-        }
+        if counts.lookup_bytes(source[start..at]) is .Some(count) { let _ = counts.insert(std.text.from_utf8_lossy(source[start..at]), count + 1) }
+        if at == start { at += 1 }
     }
-}
-
-// `const { a } = b` declares no `b`, but the extractor names it so.
-priv fn assigned_from(source: [u8], at: u64) -> bool {
-    let end = at
-    while end > 0 && std.bytes.is_space(source[end - 1]) { end -= 1 }
-    end > 0 && source[end - 1] == '='
+    [name.clone() for name in names if counts.lookup(name) == .Some(1)]
 }
 
 // A file without a whole tree still says what it can import.
-priv fn unread_review(path: str, source: [u8], move leads: Vec<Lead>) -> FileReview {
-    if manifest_leads(path, source) is .Some(own) { leads = own } else { leads.append_move(quoted_leads(path, source)) }
-    FileReview { functions: [], exports: [], leads: lead_text(leads), tests: runner_file(path) }
+priv fn unread_review(path: str, source: [u8], leads: [Lead]) -> FileReview {
+    FileReview { functions: [], exports: [], leads: lead_text(manifest_leads(path, source) ?? leads.to_vec()), tests: runner_file(path) }
 }
 
 // A test is run by its runner, so it has no candidates.
 priv fn review_file(path: str, language: str, source: [u8], f: FileFacts, leads: [Lead]) -> FileReview {
-    let review = FileReview { functions: [], exports: [], leads: lead_text(manifest_leads(path, source) ?? leads.to_vec()), tests: runner_file(path) }
+    let review = unread_review(path, source, leads)
     if review.tests { return review }
     let exported = follows_imports(path) && !declaration_file(path)
-    let places = Map.new<str, u64>()
-    let names = Vec.new<(str, bool)>()
+    // Each name with whether it is that of a private function.
+    let names = Map.new<str, bool>()
     for ordinal in f.order {
         let row = f.declarations[ordinal.to_u64()]
         let name = fact_bytes(f.text, row.name)
         let own = reviewed_function(language, fact_kind(row.kind), visibility_word(row.visibility), name, fact_bytes(f.text, row.signature))
         if !own && !(exported && reviewed_export(path, f, row)) { continue }
         let text = std.text.from_utf8_lossy(name)
-        if places.contains(text) { continue }
-        let _ = places.insert(text.clone(), names.len())
-        names.push((move text, own))
+        if !names.contains(text) { let _ = names.insert(move text, own) }
     }
-    let found = Vec.filled(names.len(), Spelling { at: 0, again: false, seen: false })
-    note_spellings(source, places, mut found)
-    for i in 0..names.len() {
-        if !found[i].seen || found[i].again { continue }
-        let (name, own) = names[i]
-        if own { review.functions.push(name.clone()) }
-        else if lead_family(path) != .Script || !assigned_from(source, found[i].at) { review.exports.push(name.clone()) }
+    for name in spelled_once(source, names.keys_view()) {
+        if names.lookup(name) == .Some(true) { review.functions.push(name.clone()) } else { review.exports.push(name.clone()) }
     }
     review
 }

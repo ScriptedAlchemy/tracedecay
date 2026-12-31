@@ -10,9 +10,6 @@ priv fn review_lead(kind: LeadKind, module: str, name: str) -> Lead { Lead { kin
 
 // An open lead that only counts when a file has exactly this path.
 priv const EXACT: str = "exact"
-// The same for a text in code that no parser could read, which can also be an
-// alias.
-priv const QUOTED: str = "quoted"
 // An open lead to every module whose path starts like this.
 priv const START: str = "start"
 // An open lead for a module without a default export, which stands for all of
@@ -25,15 +22,19 @@ priv fn spelled_module(path: str, text: str) -> str { if relative_text(text) { "
 priv struct LeadReader {
     path: str
     leads: Vec<Lead>
-    // Where the texts start that a known form has read.
+    // Where the texts start that a known form has read, and each `a` of an `a.b`.
     known: Set<u64>
+    // The modules that a name stands for, and every name that is used without a
+    // member behind it.
+    spaces: Vec<(str, str)>
+    values: Set<str>
     // The last words and marks of Rust code, the nearest first.
     before: Vec<str>
     // Whether they stand in a `pub use`.
     given: bool
 }
 
-priv fn lead_reader(path: str) -> LeadReader { LeadReader { path: path.clone(), leads: [], known: Set.new(), before: [], given: false } }
+priv fn lead_reader(path: str) -> LeadReader { LeadReader { path: path.clone(), leads: [], known: Set.new(), spaces: [], values: Set.new(), before: [], given: false } }
 
 priv fn add_lead(mut r: LeadReader, kind: LeadKind, module: str, name: str) { r.leads.push(review_lead(kind, spelled_module(r.path, module), name)) }
 
@@ -42,11 +43,12 @@ priv fn literal_text(text: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
 }
 
 // Something else can load a file by a path that stands in a text or a comment.
-priv fn add_mentions(mut r: LeadReader, text: [u8], start: u64, end: u64, name: str) {
+// In `broken` code it can be an alias as well.
+priv fn add_mentions(mut r: LeadReader, text: [u8], start: u64, end: u64, broken: bool) {
     for at in start..end {
         if r.known.contains(at) { continue }
         let .Some((module, _)) = quoted_text(text[0..end], at) else { continue }
-        if name != EXACT || (relative_text(module) && !(module.ends_with("/") || module.ends_with("."))) { add_lead(mut r, .Open, module, name) }
+        if !module.contains(" ") && (broken || (relative_text(module) && !(module.ends_with("/") || module.ends_with(".")))) { add_lead(mut r, .Open, module, EXACT) }
     }
 }
 
@@ -55,29 +57,24 @@ priv fn read_statement(mut r: LeadReader, text: [u8], node: TSNode) needs { Synt
     let clause = item_named_child(node, ["import_clause", "import_require_clause", "export_clause", "namespace_export"])
     let source = cpp_field(node, "source")
     if source.id == 0 { source = cpp_field(clause, "source") }
-    let main = false
+    let main = holds_word(cpp_text(text, clause), DEFAULT)
+    let space = ""
     let whole = recovery_kind(clause, "import_require_clause") || recovery_kind(clause, "namespace_export")
-    let names = if recovery_kind(clause, "export_clause") { clause } else { item_named_child(clause, ["named_imports"]) }
     for i in 0..cpp_named_count(clause) {
         let part = cpp_named(clause, i)
         if recovery_kind(part, "identifier") { main = true }
-        if recovery_kind(part, "namespace_import") { whole = true }
-    }
-    for i in 0..cpp_named_count(names) {
-        let name = cpp_text(text, cpp_field(cpp_named(names, i), "name")).trim_matches("\"'")
-        let other = cpp_text(text, cpp_field(cpp_named(names, i), "alias"))
-        if name == DEFAULT { main = true }
-        if recovery_kind(clause, "export_clause") && (if other.is_empty() { name } else { other }) == DEFAULT { r.leads.push(review_lead(.Own, "", name)) }
-    }
-    if source.id == 0 {
-        if item_child(node, DEFAULT).id != 0 {
-            let value = cpp_field(cpp_field(node, "declaration"), "name")
-            r.leads.push(review_lead(.Own, "", cpp_text(text, if value.id == 0 { cpp_field(node, "value") } else { value })))
+        if recovery_kind(part, "namespace_import") {
+            let _new = r.known.insert(cpp_start(cpp_named(part, 0)))
+            space = cpp_text(text, cpp_named(part, 0))
         }
-        return
     }
+    if item_child(node, DEFAULT).id != 0 || (main && recovery_kind(clause, "export_clause")) {
+        r.leads.push(review_lead(.Own, "", cpp_text(text, cpp_field(cpp_field(node, "declaration"), "name"))))
+    }
+    if source.id == 0 { return }
     let _new = r.known.insert(cpp_start(source))
     let module = literal_text(text, source)
+    if !space.is_empty() { r.spaces.push((move space, spelled_module(r.path, module))) }
     if clause.id == 0 && item_child(node, "*").id != 0 { add_lead(mut r, .Forward, module, "") }
     else if whole { add_lead(mut r, .Open, module, "") }
     else {
@@ -87,25 +84,25 @@ priv fn read_statement(mut r: LeadReader, text: [u8], node: TSNode) needs { Synt
 }
 
 // `{ a, b: c }`, which takes nothing that it does not spell.
-priv fn spelled_pattern(pattern: TSNode) -> bool needs { SyntaxWalkTree } {
+priv fn spelled_pattern(text: [u8], pattern: TSNode) -> bool needs { SyntaxWalkTree } {
     if !recovery_kind(pattern, "object_pattern") { return false }
     for i in 0..cpp_named_count(pattern) {
         let part = cpp_named(pattern, i)
-        if recovery_kind(part, "rest_pattern") || recovery_kind(cpp_field(part, "key"), "computed_property_name") { return false }
+        if recovery_kind(part, "rest_pattern") || recovery_kind(cpp_field(part, "key"), "computed_property_name") || cpp_text(text, cpp_field(part, "key")) == DEFAULT { return false }
     }
     true
 }
 
-// Whether a call that loads a module takes only members that it spells.
-// `import('./a').then` takes a function that gets the whole module.
+// Whether a call that loads a module takes only members that it spells. `then`
+// hands on the whole module, and so does `default` if a module has none.
 priv fn takes_members(text: [u8], call: TSNode) -> bool needs { SyntaxWalkTree } {
     let value = call
     let around = cpp_parent(call)
     while recovery_kind(around, "await_expression") || recovery_kind(around, "parenthesized_expression") { value = around; around = cpp_parent(around) }
     match complexity_child_kind(around) {
         "expression_statement" => true,
-        "member_expression" => !(cpp_text(text, cpp_field(around, "property")) is "then" | "catch" | "finally"),
-        "variable_declarator" => cpp_field(around, "value").id == value.id && spelled_pattern(cpp_field(around, "name")),
+        "member_expression" => !(cpp_text(text, cpp_field(around, "property")) is "then" | "catch" | "finally" | "default"),
+        "variable_declarator" => cpp_field(around, "value").id == value.id && spelled_pattern(text, cpp_field(around, "name")),
         _ => false,
     }
 }
@@ -147,13 +144,24 @@ priv fn begun_path(text: [u8], from: u64) -> Option<str> {
     .Some(std.text.from_utf8_lossy(text[from + 1..at]))
 }
 
+// `a.b` spells what it takes of `a`, in a value, a type and a tag.
+priv fn read_member(mut r: LeadReader, text: [u8], node: TSNode, owner: str, member: str) needs { SyntaxWalkTree } {
+    let _own = r.known.insert(cpp_start(cpp_field(node, member)))
+    let first = cpp_field(node, owner)
+    if recovery_kind(first, "identifier") && cpp_text(text, cpp_field(node, member)) != DEFAULT { let _new = r.known.insert(cpp_start(first)) }
+}
+
 priv fn read_script_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
     match kind {
-        "import_statement" | "export_statement" => read_statement(mut r, text, node),
-        "call_expression" => read_call(mut r, text, node),
-        "comment" => add_mentions(mut r, text, cpp_start(node), cpp_end(node), EXACT),
+        "import_statement" | "export_statement" => if !cpp_damaged(node) { read_statement(mut r, text, node) },
+        "call_expression" => if !cpp_damaged(node) { read_call(mut r, text, node) },
+        "member_expression" | "nested_identifier" => read_member(mut r, text, node, "object", "property"),
+        "nested_type_identifier" => read_member(mut r, text, node, "module", "name"),
+        "identifier" | "type_identifier" | "shorthand_property_identifier" | "shorthand_property_identifier_pattern" =>
+            if !r.known.contains(cpp_start(node)) { let _new = r.values.insert(cpp_text(text, node)) },
+        "comment" => add_mentions(mut r, text, cpp_start(node), cpp_end(node), false),
         // With the quotes around it, or the ends of the code in a template.
-        "string_fragment" => add_mentions(mut r, text, cpp_start(node) - 1, std.num.min(cpp_end(node) + 1, text.len()), EXACT),
+        "string_fragment" => add_mentions(mut r, text, cpp_start(node) - 1, std.num.min(cpp_end(node) + 1, text.len()), false),
         _ => {},
     }
 }
@@ -182,8 +190,7 @@ priv fn read_python_text(mut r: LeadReader, text: [u8], node: TSNode) needs { Sy
     }
 }
 
-// `import a.b as c, d` gives each module to its code, and `import a.b` all of
-// `a`.
+// `import a.b as c` gives a module to its code, and `import a.b` all of `a`.
 priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
     match kind {
         "import_from_statement" => {
@@ -217,10 +224,9 @@ priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
     }
 }
 
-// `mod a;` makes a file part of the crate, and `pub mod a;` gives away what is
-// public there. So does a `pub use` for every module that it names, where a star
-// behind `self`, `super` or `crate` names them all. A macro can hold them too,
-// where the tree has only words and marks.
+// `pub mod a;` gives away what is public there, and so does a `pub use` for every
+// module that it names. A star behind `self`, `super` or `crate` names them all.
+// In a macro the tree has only words and marks, so this reads those.
 priv fn read_rust_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
     if cpp_count(node) > 0 || kind is "string_content" | "char_literal" | "line_comment" | "block_comment" | "doc_comment" { return }
     let word = cpp_text(text, node)
@@ -239,7 +245,7 @@ priv fn read_rust_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) n
     r.before = move before
 }
 
-priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree) -> Vec<Lead> needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree, broken: bool) -> Vec<Lead> needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     let walk = open_walk(tree)?
     defer close_walk(move walk)
     let r = lead_reader(path)
@@ -256,53 +262,47 @@ priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree) -> Vec<Lead> needs {
         }
         if !recovery_step(walk.cursor, true) { break }
     }
-    std.mem.take(mut r.leads)
+    // The markup of a component can use a name in ways that its script does not.
+    let hidden = broken || path.ends_with(".svelte") || path.ends_with(".astro")
+    for (name, module) in r.spaces { r.leads.push(review_lead(if hidden || r.values.contains(name) { .Open } else { .Module }, module, "")) }
+    if broken { broken_leads(move r, text) } else { std.mem.take(mut r.leads) }
 }
 
-// A part of a script that its parser gave up on can import whatever it quotes.
-priv fn quoted_leads(path: str, text: [u8]) -> Vec<Lead> {
-    if lead_family(path) != .Script { return [] }
-    let r = lead_reader(path)
-    add_mentions(mut r, text, 0, text.len(), QUOTED)
+// Those of a script that its parser gave up on. It can import whatever it quotes
+// besides, but an alias that nobody can place keeps nothing here.
+priv fn broken_leads(move r: LeadReader, text: [u8]) -> Vec<Lead> {
+    if lead_family(r.path) == .Script {
+        for lead in mut r.leads { if lead.kind == .Open && lead.name != START && !lead.module.starts_with("./") { lead.name = EXACT.clone() } }
+        add_mentions(mut r, text, 0, text.len(), true)
+    }
     std.mem.take(mut r.leads)
 }
 
 priv fn go_module(text: [u8]) -> Vec<Lead> {
-    for row in std.text.from_utf8_lossy(text).lines() {
-        let line = row.trim()
-        if line.starts_with("module ") { return [review_lead(.Package, "", line[7..std.bytes.find(line, 0, line.len(), "//")].clone().replace("\"", "").trim().clone())] }
-    }
-    []
+    [review_lead(.Package, "", line[6..std.bytes.find(line, 0, line.len(), "//")].clone().replace("\"", "").trim().clone()) for line in std.text.from_utf8_lossy(text).lines() if line.starts_with("module ")]
 }
 
 // Every word of a crate's manifest, because one of them can be another crate.
+// Code spells a crate with underscores.
 priv fn crate_leads(text: [u8]) -> Vec<Lead> {
-    let words = std.text.from_utf8_lossy(text)
+    let words = std.text.from_utf8_lossy(text).replace("-", "_")
     let leads = Vec.new<Lead>()
     // A library can have a name of its own.
     for line in words.lines() { if named_value(line.trim()) is .Some(name) { leads.push(review_lead(.Package, "", name)) } }
-    let start = 0u64
-    for at in 0..=words.len() {
-        if at < words.len() && (word_byte(words.byte(at)) || words.byte(at) == '-') { continue }
-        if at > start { leads.push(review_lead(.Module, words[start..at].clone(), "")) }
-        start = at + 1
-    }
+    let at = 0u64
+    while next_token(words, mut at) is .Some(token) { if token.word { leads.push(review_lead(.Module, words[token.start..token.end].clone(), "")) } }
     leads
 }
 
-priv const ENTRY_KEYS: [str; 9] = ["main", "module", "types", "typings", "browser", "react-native", "source", "bin", "exports"]
-
-priv fn add_entry(name: str, value: std.json.DocNode, mut leads: Vec<Lead>) {
-    let texts = Vec.new<str>()
-    manifest_strings(value, mut texts)
-    for text in texts { leads.push(review_lead(.Entry, text, name)) }
-}
-
 priv fn entry_leads(manifest: std.json.DocNode, mut leads: Vec<Lead>) {
-    for key in ENTRY_KEYS {
+    for key in ["main", "module", "types", "typings", "browser", "react-native", "source", "bin", "exports"] {
         let .Some(value) = manifest.get(key) else { continue }
-        if key == "exports" && ts_subpaths(value) { for row in manifest_members(value) { add_entry(row.0, row.1, mut leads) } }
-        else { add_entry(".", value, mut leads) }
+        let rows: Vec<(str, std.json.DocNode)> = if key == "exports" && ts_subpaths(value) { manifest_members(value) } else { [(".", value)] }
+        for row in rows {
+            let texts = Vec.new<str>()
+            manifest_strings(row.1, mut texts)
+            for text in texts { leads.push(review_lead(.Entry, text, row.0)) }
+        }
     }
 }
 
@@ -321,9 +321,6 @@ priv fn local_package(path: str, name: str, version: str) -> Option<str> {
     .Some("${joined_path(module_parent(path), if linked { rest } else { version.clone() })}/package.json")
 }
 
-// What a `package.json` calls its package, the files that it offers to others
-// and the packages that it takes from a registry. `private` says that nobody
-// outside gets it.
 priv fn package_leads(path: str, source: [u8]) -> Vec<Lead> {
     let text = std.slice.to_vec(source)
     json_blank_comments(mut text)
@@ -348,7 +345,6 @@ priv fn package_leads(path: str, source: [u8]) -> Vec<Lead> {
     leads
 }
 
-// What a manifest says of its package, or none for any other file.
 priv fn manifest_leads(path: str, text: [u8]) -> Option<Vec<Lead>> {
     match base_name(path) {
         "package.json" => .Some(package_leads(path, text)),

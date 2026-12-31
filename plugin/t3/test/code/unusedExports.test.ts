@@ -81,6 +81,65 @@ const table: readonly Row[] = [
   script('an alias in a webpack setting', "import * as s from '@store';\ns[name]();\n", { 'webpack.config.js': "module.exports = { resolve: { alias: { '@store': './shop.ts' } } };\n" }),
   ...["import * as s from 'store';\ns[name]();\n", "import { hit } from 'store';\nhit();\n"].map((use, at) =>
     script(`an alias that could be a package ${at}`, use, { 'vite.config.ts': "export default { resolve: { alias: { store: './shop.ts' } } };\n" })),
+  // A namespace takes what stands behind it.
+  dead(script('a namespace that is used by its members', "import * as S from './shop';\nlet a: S.anchor, b: S.anchor.more<typeof S.anchor>;\nuse(S.anchor(), <S.anchor.Part x={S?.anchor}/>);\nclass C extends S.anchor implements S.anchor {}\n".replace('<S.anchor.Part x={S?.anchor}/>', 'S?.anchor'))),
+  ...['s[name]()', 'use({ s })', 'use(s)', 'type A = keyof typeof s', 'export { s }', 'export default s', 'const t = s', 'const { ...t } = s', 'for (const t in s) use(t)', 'use(s!)', "s['hi' + 't']()", 'let t; ({ t = s } = {})', 'use(s.default)', 'use(s.default.more)']
+    .map(use => script(`a namespace in \`${use}\``, `import * as s from './shop';\ns.anchor();\n${use};\n`)),
+  script('a member of a namespace', "import * as s from './shop';\ns.hit();\n"), script('a type of a namespace', "import * as s from './shop';\nlet a: s.hit;\n"),
+  ['a tag of a namespace', { 'shop.ts': text, 'anchor.ts': anchor, 'use.tsx': "import * as s from './shop';\nuse(<s.hit/>);\n" }, []],
+  ['a namespace in markup', { 'shop.ts': text, 'anchor.ts': anchor, 'use.svelte': "<script>\nimport * as s from './shop';\ns.anchor();\n</script>\n{s[name]}\n" }, []],
+  ['a loaded CommonJS module by its default', { 'shop.cjs': 'exports.anchor = () => {};\nexports.hit = () => {};\n', 'use.mjs': "const s = (await import('./shop.cjs')).default;\ns[name]();\n" }, []],
+  // An import that stands in a text is none, and one in the code of a template is.
+  ...[['@store', '{"compilerOptions":{"paths":{"@store":["./shop.ts"]}}}'], ['store', '{}']].flatMap(([name, setting]) => {
+    const code = `import * as s from '${name}'; s[name]();`, files = { 'tsconfig.json': setting! };
+    return [['a string', `const a = "${code}";\n`], ['a template', `const a = \`${code}\`;\n`], ['a comment', `// ${code}\n`], ['JSDoc', `/** @type {import('${name}').hit} */\nconst a = 1;\n`]]
+      .map(([where, use]) => dead(script(`\`${name}\` in ${where}`, use!, files)));
+  }),
+  script('code in a template', "const a = `x ${use(require('./shop'))} y`;\n"), dead(script('code in a template', "const a = `x ${require('./shop').anchor} y`;\n")),
+  script('a path in a template', "const a = `x ${y} import('./shop') z`;\n"),
+  // An alias leads where its setting says.
+  ...([['tsconfig.json', (to: string) => `{"compilerOptions":{"paths":{"store":["./${to}.ts"]}}}`], ['tsconfig.json', (to: string) => `{"compilerOptions":{"baseUrl":"src","paths":{"store":["../${to}"],"x":["y"]}}}`],
+    ['vite.config.ts', (to: string) => `export default { resolve: { alias: [{ find: 'store', replacement: path.resolve('${to}.ts') }, { find: 'x', replacement: 'y' }] } };\n`],
+    ['vite.config.ts', (to: string) => `export default { resolve: { alias: [{ find: /^store$/, replacement: path.join(here, '${to}') }] } };\n`],
+    ['webpack.config.js', (to: string) => `const path = require('path'), here = __dirname;\nmodule.exports = { resolve: { alias: { store$: path.resolve(here, '${to}'), x: 'y' } } };\n`],
+    ['babel.config.js', (to: string) => `const here = __dirname;\nmodule.exports = { alias: { '^store/(.*)$': \`\${here}/$1\`, '^store$': \`\${here}/${to}\` } };\n`],
+    ['webpack.config.js', (to: string) => `config.resolve.alias.set('store', path.join(here, '${to}'));\n`],
+    ['metro.config.js', (to: string) => `module.exports = { resolver: { extraNodeModules: { 'store': path.join(__dirname, '${to}.ts') } } };\n`],
+    ['babel.config.js', (to: string) => `module.exports = { plugins: [['module-resolver', { alias: [['store', '${to}.ts']] }]] };\n`],
+    ['vite.config.ts', (to: string) => `export default { resolve: { alias: [{\n  replacement: path.resolve('${to}.ts'),\n  customResolver: null,\n  find: 'store',\n}] } };\n`],
+    ['webpack.config.js', (to: string) => `config.resolve.alias['store'] = path.resolve(here, '${to}');\n`],
+  ] as const).flatMap(([file, setting], at): Row[] => {
+    const use = "import * as s from 'store';\ns[name]();\n", other = 'export const other = 1;\n';
+    return [script(`an alias with a target in ${file} ${at}`, use, { [file]: setting('shop'), 'src/x.ts': '' }),
+      dead(script(`an alias to another module in ${file} ${at}`, use, { [file]: setting('other'), 'other.ts': other, 'src/x.ts': '' }))];
+  }),
+  ['an alias for a folder in separate texts', { 'src/lib/shop.ts': text, 'src/lib/anchor.ts': anchor, 'use.ts': "import * as s from 'store/shop';\ns[name]();\n",
+    'webpack.config.js': "module.exports = { resolve: { alias: { store: path.resolve(__dirname, 'src', 'lib') } } };\n" }, []],
+  ['an alias that only another project has', { 'one/tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}', 'one/src/shop.ts': text, 'one/src/anchor.ts': anchor, 'one/src/use.ts': "import { anchor } from '@/shop';\nanchor();\n",
+    'two/src/shop.ts': text, 'two/src/anchor.ts': anchor, 'two/src/use.ts': "import * as s from '@/shop';\ns[name]();\n" }, []],
+  ['dead twin: the same alias in two projects', { 'two/tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}', 'one/tsconfig.json': '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}', 'one/src/shop.ts': text, 'one/src/anchor.ts': anchor, 'one/src/use.ts': "import { anchor } from '@/shop';\nanchor();\n",
+    'two/src/shop.ts': text, 'two/src/anchor.ts': anchor, 'two/src/use.ts': "import * as s from '@/shop';\ns[name]();\n" }, ['one/src/shop.ts hit']],
+  ['an alias for a folder behind a variable', { 'src/lib/shop.ts': text, 'src/lib/anchor.ts': anchor, 'use.ts': "import * as s from 'store/shop';\ns[name]();\n",
+    'vite.config.ts': "const src = process.cwd() + '/src';\nexport default { resolve: { alias: { 'store/*': `${src}/lib/*` } } };\n" }, []],
+  ['a base folder', { 'src/lib/shop.ts': text, 'src/lib/anchor.ts': anchor, 'use.ts': "import { anchor } from 'lib/shop';\nimport * as r from 'react';\nanchor(r);\n", 'tsconfig.json': '{"compilerOptions":{"baseUrl":"./src"}}' }, ['src/lib/shop.ts hit']],
+  ...[['webpack.config.js', "module.exports = { resolve: { modules: [path.resolve(__dirname, 'src'), 'node_modules'] } };\n"], ['package.json', '{"private":true,"jest":{"modulePaths":["<rootDir>/src"]}}']].map(([file, setting]): Row =>
+    [`a folder of modules in ${file}`, { 'src/shop.ts': text, 'src/anchor.ts': anchor, 'use.ts': "import * as s from 'shop';\ns[name]();\n", [file!]: setting! }, []]),
+  ['an alias in a tsconfig elsewhere', { 'app/shop.ts': text, 'app/anchor.ts': anchor, 'app/use.ts': "import * as s from 'store';\ns[name]();\n", 'app/tsconfig.json': '{"extends":"../tools/tsconfig.base.json"}',
+    'tools/tsconfig.base.json': '{"compilerOptions":{"paths":{"store":["../app/shop.ts"]}}}' }, []],
+  ['an alias for a package', { 'kit/package.json': '{"main":"./lib/shop.ts"}', 'kit/lib/shop.ts': text, 'kit/lib/anchor.ts': anchor, 'use.ts': "import * as s from 'store';\ns[name]();\n",
+    'vite.config.ts': "export default { resolve: { alias: { store: path.resolve(__dirname, 'kit') } } };\n" }, []],
+  ['an alias of a scope', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': "import * as s from '@app/shop';\ns[name]();\n", 'tsconfig.json': '{"compilerOptions":{"paths":{"@app/*":["lib/*"]}}}' }, []],
+  ['a mapping for every name', { 'src/shop.ts': text, 'src/anchor.ts': anchor, 'use.ts': "import * as s from 'shop';\ns[name]();\n", 'tsconfig.json': '{"compilerOptions":{"paths":{"*":["./src/*"]}}}' }, []],
+  ['$lib without a setting', { 'package.json': '{"private":true}', 'src/lib/shop.ts': text, 'src/lib/anchor.ts': anchor, 'src/more.ts': text, 'src/late.ts': "import { anchor } from './more';\nanchor();\n",
+    'src/use.ts': "import * as s from '$lib/shop';\ns[name]();\n" }, ['src/more.ts hit']],
+  dead(script('a setting that names a package without a target', "import * as s from 'store';\ns[name]();\n",
+    { 'vite.config.ts': "export default { optimizeDeps: { include: ['store'] }, build: { external: ['store', 'x'] } };\n", 'texts/en.json': '{"store":"The store", "more":"./shop"}' })),
+  dead(script('a dependency of another folder', "import * as s from 'store';\ns[name]();\n", { 'app/package.json': '{"dependencies":{"store":"^1"}}', 'tsconfig.json': '{"compilerOptions":{"baseUrl":"."}}', 'store/more.md': '' })),
+  dead(script('a base folder that no setting names', "import * as s from 'store';\ns[name]();\n", { 'store/more.md': '' })),
+  // A file that nobody can read whole keeps what it can import, and nothing else.
+  script('a broken file with a path', "import * as s from './shop';\nconst = ;\ns[name]();\n"), script('a broken file with an alias', "import * as s from '@store';\nconst = ;\ns[name]();\n", { 'tsconfig.json': '{"compilerOptions":{"paths":{"@store":["./shop.ts"]}}}' }),
+  dead(script('a broken file that spells what it takes', "import { anchor as a } from './shop';\nconst = ;\na();\n")),
+  dead(script('a broken file about something else', "import * as s from '$lib';\nconst = ;\ns[name]();\n")),
   ['a folder by the base folder', { 'src/store/index.ts': text, 'src/store/anchor.ts': "import { anchor } from './index';\nanchor();\n", 'src/app/use.ts': "import * as s from 'store';\ns[name]();\n",
     'tsconfig.json': '{"compilerOptions":{"baseUrl":"src"}}' }, []],
   dead(script('a package that no manifest names', "import * as THREE from 'three';\nimport { Mesh } from 'three';\nconst hit = Mesh;\nuse(THREE, hit);\n",
@@ -114,6 +173,8 @@ const table: readonly Row[] = [
   dead(script('a page about something else', '', { 'page.html': '<p>nothing</p>\n', 'page.vue': "<script>import { other } from './other'</script>\n" })),
   script('a barrel named in a page', '', { 'all.ts': "export * from './shop';\n", 'late.ts': "import { anchor } from './all';\nanchor();\n", 'page.mdx': "import * as s from './all'\n" }),
 
+  ...[{}, { exports: { './src/*': './src/*' } }].map(manifest => workspace('dead twin: a file of a package that is no module', manifest, "import url from '@w/ui/src/a.wasm?inline';\nuse(url);\n", { 'ui/src/a.wasm': 'x' }, ['ui/src/main.ts hit'])),
+
   // What a package gives to others.
   offered('main without a folder', { name: 'store', main: 'src/shop.ts' }), offered('an entry without an ending', { name: 'store', exports: { './shop': './src/shop' } }),
   offered('an entry with a star', { name: 'store', exports: { './*': './src/*' } }), offered('a built entry', { name: 'store', exports: { './shop': { import: './dist/shop.js' } } }),
@@ -126,6 +187,7 @@ const table: readonly Row[] = [
   crate('pub use of a module', 'pub use shop::api;'), crate('pub use of a list', 'pub use shop::{api::{*}};'), crate('pub use behind a string', 'const A: &str = "src/*";\npub use shop::api::*;'),
   crate('pub use of a parent', 'pub use shop::*;'), crate('pub use of the crate', 'pub use crate::*;'),
   crate('dead twin: pub use in a string and of something else', 'const A: &str = "pub use shop::api::*;"; // pub use shop::api;\npub use std::fmt;', ['src/shop/api.rs hit']),
+  crate('pub use in a macro', 'cfg_if! { if #[cfg(unix)] { pub use shop::api::*; } }'),
   ['Rust marks', { 'Cargo.toml': '[package]\nname = "store"\n', 'src/lib.rs': 'mod api;\npub fn run() { api::anchor() }\n',
     'src/api.rs': '#[no_mangle]\npub fn hit() {}\n#[used]\npub static HIT: u8 = 1;\npub fn anchor() {}\npub fn really_dead() {}\n' }, ['src/api.rs really_dead']],
   ['a renamed crate of a workspace', { 'Cargo.toml': '[workspace]\nmembers = ["one", "two"]\n', 'one/Cargo.toml': '[package]\nname = "one"\n', 'one/src/lib.rs': 'mod api;\npub fn run() { api::anchor() }\n',
@@ -140,6 +202,7 @@ const table: readonly Row[] = [
   module('a module by a computed path', "import importlib\nimportlib.import_module(f'pkg.{n}')\n"),
   module('__all__ that names a module', '', { 'pkg/__init__.py': "from . import mod\n__all__ = ['mod']\n" }), module('__all__ that names a name', '', { 'pkg/more.py': "__all__ = ['hit']\n" }),
   module('a relative import', '', { 'pkg/more.py': 'from .mod import hit\nhit()\n' }), module('an import for types', 'from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from pkg.mod import hit\n'),
+  module('a broken file', 'import pkg.mod\ndef (:\ngetattr(pkg.mod, n)\n'), module('dead twin: a broken file', 'def (:\n', {}, ['pkg/mod.py hit']),
   module('dead twin: names from a module', 'import os, json\nfrom pkg.mod import (\n    anchor as a,  # one\n)\na(os, json)\n', {}, ['pkg/mod.py hit']),
 
   // Go.

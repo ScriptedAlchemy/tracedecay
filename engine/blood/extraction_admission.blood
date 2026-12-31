@@ -192,7 +192,7 @@ priv fn read_parsed(language: ParserLanguage, path: str, source: [u8], job: u64,
 needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     let parsed = source_prefix(source)
     let text = source[0..parsed]
-    let document = read_document(language, language.dialect, path, text, false, job, telemetry) catch {
+    let document = read_document(language, language.dialect, path, text, job, telemetry) catch {
         ParseRefusal.Stopped => return .None,
         // A file that its parser gives up on is listed as not read. Every other
         // refusal ends the work that asked for it.

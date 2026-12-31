@@ -522,21 +522,27 @@ An export stays out of the answer unless all of this holds:
 
 - **Every import of the module spells what it takes**, like `import { a }`,
   `export { a } from`, `const { a } = require('./m')`, `(await import('./m')).a`
-  or `from m import a`. `import * as`, a whole `require` or `import()`, a default
-  import of a module without a default export, `import m` in Python and a module
-  path in a string can use any member, so they keep all of them. An `export *` is
-  followed to the files that import it.
+  or `from m import a`. So does `import * as m` in a file that only ever writes
+  `m.a`. Any other use of `m`, a whole `require` or `import()`, a default import of
+  a module without a default export, `import m` in Python, and a string or comment
+  that quotes the path of a module keep all its members. An `export *` is followed
+  to the files that import it. Imports come from the syntax tree, so code in a
+  string or a comment is none, and code in the `${}` of a template is.
 - **No file that spells the name can reach the module.** Namesakes are allowed
   for JavaScript, TypeScript and Rust only. In Python and Go another file with
   the name keeps the export. So does a script with an import that nobody can
   place.
 - **Each import can be placed.** It leads to a listed file, or to a package from
-  outside. `$lib`, `#db`, `~/shop` and `@store` are aliases and are not followed.
-  Any other name is a package from outside, unless a settings file spells it, a
-  base folder has it or a manifest gives it to a package of this checkout. An
-  import that nobody can place and that does not spell what it takes keeps the
-  modules with its last name, or else everything below its nearest manifest. The
-  answer lists such imports with how many files they keep.
+  outside. A name that any manifest has as a dependency is outside. For any other
+  one the review reads the settings that spell it: JSON, YAML and TOML files, and
+  scripts with `config`, `alias` or `rc` in their name. If a quoted path behind the
+  name leads to a listed file or folder, so does the import. A setting only counts
+  for files below its folder. `baseUrl` and a `"*"` mapping place names below their
+  folder, and `$lib` is `src/lib` without a setting. A name without a path is a
+  package from outside. `$lib`, `#db`, `~/shop`, `@/shop` and `@store` can be no
+  package. If nothing places one of those and it does not spell what it takes, it
+  keeps the modules with its last name, or else everything below its nearest
+  manifest. The answer lists such imports with how many files they keep.
 - **Something that is no test or story imports the file.** Nothing imports a page,
   a command or a setting. The answer names such files.
 - **No package offers it.** What the entries of a `package.json` without
@@ -554,7 +560,8 @@ An export stays out of the answer unless all of this holds:
   serialization hooks.
 
 A name in a setting, a page or a file with syntax errors keeps an export, and the
-answer lists it. A name that another source language spells drops it without a
+answer lists it. A file with syntax errors also keeps the modules that it quotes
+outside an import that could be read. A name that another source language spells drops it without a
 note. Generated files are read as possible users and are not reviewed. Copies of
 other projects are only searched for names.
 
@@ -567,7 +574,7 @@ and the tracked files and submodules that the checkout does not hold.
 
 Comments, strings, namesakes and functions that call themselves can hide unused
 code. Reflection, a path that code computes in full, an alias that no settings
-file spells, classes that register themselves through their base, and edits
+file spells with a quoted path, an alias for a declared dependency, classes that register themselves through their base, and edits
 during the request can still cause mistakes. Escaped JavaScript identifiers are
 checked only in files with a hint. An empty answer cannot establish that
 everything is used. If a scan fails, the query is unavailable.

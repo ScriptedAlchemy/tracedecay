@@ -452,11 +452,11 @@ bitmap then names potential tests, which select no route.
   JSON, places with a walk over the characters, scores with a list of rules and
   every small frame with arithmetic.
 - A review of unused code starts without an index. A
-  [listing](unused_listing.blood) reads each file alone and keeps what it spells
-  once, along with [its imports](unused_leads.blood) and whether each of them
-  spells what it takes. The [rule](unused_exports.blood) then reads the imports of
-  all files at once and settles each export as unused, kept or in a file that
-  nothing imports. An import that nobody can place keeps whatever it could mean.
+  [listing](unused_listing.blood) keeps what each file spells once, and reads from
+  its syntax tree [what it imports](unused_leads.blood) and whether that spells
+  what it takes. The [rule](unused_exports.blood) settles each export of all files
+  as unused, kept or in a file that nothing imports. [Settings](unused_settings.blood)
+  place an alias. An import that nobody can place keeps whatever it could mean.
   The host indexes only the files with a hint, and the
   [answer](unused_answer.blood) [parses](unused_syntax.blood) one again only
   where a decorator, an attribute or an escaped spelling could use it.

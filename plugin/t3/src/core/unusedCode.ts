@@ -40,18 +40,13 @@ const unparsed = /\.(?:vue|astro|svelte|mdx|html?|ipynb)$/i;
 /** These can give a module another name. */
 const setting = (path: string) => /\.(?:jsonc?|ya?ml|toml)$|(?:^|[/._-])(?:configs?|alias(?:es)?|rc)[._-][^/]*$|(?:^|\/)\.\w+rc\b[^/]*$/i.test(path) &&
   !/(?:[-.]lock|shrinkwrap)\.[^/]+$/i.test(path);
+/** What a setting spells that gives names to modules. A name such as `@/` has no word to look for. */
+const aliasWords = ['paths', 'baseUrl', 'alias', 'imports', 'moduleNameMapper', 'modules', 'modulePaths', 'moduleDirectories', 'root'];
 /** What an import calls the module of a file. */
 const moduleName = (path: string) => posix.basename(path.replace(/\.[^./]+$/, '').replace(/\.(?:ios|android|native|web)$/, '').replace(/\/(?:index|__init__|mod)$/, ''));
 /** Whether a page has a path that ends in this module, or a notebook its name. */
 const spellsModule = (name: string, text: string, path: string) => new RegExp(path.endsWith('.ipynb') ? `\\b${RegExp.escape(name)}\\b` :
   `[/"'\`=]${RegExp.escape(name)}(?:\\.\\w+)*["'\`?#\\s>]`).test(text);
-/** Whether a text has this name as a key, or in quotes alone or in front of a path. A translation can hold it as a word, and a name with a version is a package. */
-const spellsPackage = (name: string, text: string) => {
-  const escaped = RegExp.escape(name);
-  const version = `(?!["']?\\s*[:=]\\s*["']?(?:[\\d^~<>=*]|catalog:|npm:|(?:latest|true|false)\\b))`;
-  return new RegExp(`(?:["'\`]${escaped}(?=["'\`/$*])|(?:^|[{,])\\s*${escaped}(?=\\s*[:=]))${version}`, 'm').test(text);
-};
-
 /** How often each file spells each of these names as a whole word, in all text that Git shows or only in `batches` of files. */
 const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, paths: readonly string[], names: readonly string[], batches?: readonly (readonly string[])[]) {
   const found = new Map(names.map(name => [name, new Map<string, number>()]));
@@ -60,8 +55,8 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
     git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options, '--threads=4', '--no-color', '--no-line-number', '--no-column',
       '-I', '-z', '-o', ...match, '-f', '-', '--', ...paths], { patterns });
   // At each match, Git searches the rest of the file again for every other pattern. One pattern reads a file once.
-  // `-w` would drop a word that begins with another name, so the pattern has its own edges. Candidates are ASCII words.
-  const word = `(?<![A-Za-z0-9_])(?:${[...found.keys()].join('|')})(?![A-Za-z0-9_])`;
+  // `-w` would drop a word that begins with another name. Names with one first letter stand together, or every word would be compared with them all.
+  const word = `(?<![A-Za-z0-9_])(?:${[...Map.groupBy(found.keys(), name => name[0])].map(([first, names]) => `${first}(?:${names.map(name => name.slice(1)).join('|')})`).join('|')})(?![A-Za-z0-9_])`;
   const count = (options: readonly string[], paths: readonly string[] = []) => grep(['-P'], [word], options, paths).pipe(
     // Git can be built without these patterns.
     Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], [...found.keys()], options, paths)),
@@ -148,24 +143,18 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   const text = !hosted || lone.length || exports.length ? yield* uses.everyWord(yield* left(sample.wordMs)) : words;
   const waiting = Math.max(unread, words.pending, text.pending);
   // A file that is not read yet can import any module and use every export of it.
-  const settle = (settings: readonly string[]) => waiting || !exports.length ? Effect.succeed([]) : native(engine => engine.unusedExports([
-    ['listed', ...uses.listed], ['settings', ...settings],
+  const settle = (settings: readonly (readonly string[])[]) => waiting || !exports.length ? Effect.succeed([]) : native(engine => engine.unusedExports([
+    ['listed', ...uses.listed], ...settings,
     ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]),
     ...exports.map(({ path, name }, at) => ['wanted', path, name, ...holders[functions.length + at]!.keys()])]));
-  /** Which of these names stand in one of the files that `where` admits, as `spells` reads them. */
-  const mentioned = Effect.fnUntraced(function* (names: readonly string[], where: (path: string) => boolean, spells: (name: string, text: string, path: string) => boolean) {
-    const found = new Set<string>();
-    for (const [at, files] of (names.length ? yield* text.find(names.map(longestWord)) : []).entries()) {
-      const paths = [...files.keys()].filter(path => where(path) && tier(path) < 2);
-      yield* uses.prepare(paths);
-      for (const path of paths) if (spells(names[at]!, (yield* uses.read(path)) ?? '', path)) { found.add(names[at]!); break; }
-    }
-    return found;
-  });
   let settled = yield* settle([]);
-  // A setting can make an alias of a package that no manifest names.
-  const aliases = yield* mentioned(settled[0]?.slice(1) ?? [], setting, spellsPackage);
-  if (aliases.size) settled = yield* settle([...aliases]);
+  const sought = settled[0]?.slice(1) ?? [];
+  if (sought.length) {
+    const words = [...new Set([...sought.map(longestWord).filter(Boolean), ...aliasWords])];
+    const files = [...new Set((yield* text.find(words)).flatMap(files => [...files.keys()]))].filter(path => setting(path) && tier(path) < 2);
+    yield* uses.prepare(files);
+    settled = yield* settle(yield* Effect.forEach(files, path => Effect.map(uses.read(path), text => ['setting', path, text ?? ''])));
+  }
   const unplaced = Map.groupBy(settled.slice(1).filter(row => row[0] === ''), row => row[2]!);
   const alone = new Set<string>(), apart = new Map<string, { harmless: ReadonlySet<string>; ways: readonly string[] }>(), hints = [...lone];
   for (const [path, name, state, ...files] of settled.filter(row => row[0])) {
@@ -184,8 +173,16 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     [...chunks(within, mostSearched.indexed).flatMap(argumentBatches), ...chunks(text.leftOut, mostSearched.large)]);
   // Nobody parses the imports of a page, a notebook or a source that the index left out. One that never spells a module
   // cannot import it, but `.` in a page beside an index file can.
-  const modules = [...new Set([...apart.values()].flatMap(({ ways }) => ways.map(moduleName)))], large = text.leftOut.filter(name => (source(name) || unparsed.test(name)) && tier(name) < 2);
-  const inPages = yield* mentioned(waiting ? [] : modules, name => unparsed.test(name), spellsModule);
+  const modules = [...new Set([...apart.values()].flatMap(({ ways }) => ways.map(moduleName)))];
+  // A broken script still says what it quotes. Python, Rust and Go do not quote what they import.
+  const large = [...known.values().filter(file => file.partial && /\.(?:py|rs|go)$/.test(file.path)).map(file => file.path),
+    ...text.leftOut.filter(name => /\.(?:[cm]?[jt]sx?|py|rs|go)$/.test(name) || unparsed.test(name))].filter(name => tier(name) < 2);
+  const inPages = new Set<string>();
+  for (const [at, files] of (waiting || !modules.length ? [] : yield* text.find(modules.map(longestWord))).entries()) {
+    const paths = [...files.keys()].filter(path => unparsed.test(path) && tier(path) < 2);
+    yield* uses.prepare(paths);
+    for (const path of paths) if (spellsModule(modules[at]!, (yield* uses.read(path)) ?? '', path)) { inPages.add(modules[at]!); break; }
+  }
   const inLarge = large.length ? yield* spellings(root, [], [...new Set(modules.map(longestWord))].filter(name => /^\w+$/.test(name)), chunks(large, mostSearched.large)) : undefined;
   const hidden = (path: string) => inPages.has(moduleName(path)) || (!!inLarge && inLarge.get(longestWord(moduleName(path)))?.size !== 0) ||
     (/(?:^|\/)index\.[^/]+$/.test(path) && [...uses.listed].some(name => unparsed.test(name) && name.startsWith(path.slice(0, path.lastIndexOf('/') + 1))));
