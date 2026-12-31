@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import { checkCallRemoval, label, queries, sha256, writeCallGraph } from '../callRemoval.ts';

@@ -336,7 +336,7 @@ priv fn run_selection(query: CodeQuery, view: SealedView, mut out: Picked, check
     select_walk(op, seed, query.depth, view, mut out, check)?
     if supports_members(op) {
         out.namesakes = count_namesakes(seed, view, check)?
-        if out.namesakes.is_some() && query.member is .Some(pattern) { collect_members(view, pattern, mut out, check)? }
+        if query.member && member_pattern(view, seed, out.namesakes) is .Some(pattern) { collect_members(view, pattern, mut out, check)? }
     }
     collect_references(view, mut out, check)?
     .Matched

@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from '@rstest/core';
-import { openMap, partsOf, stampOf } from '../../src/core/lastingMap.mjs';
-import { memberKey } from '../../src/core/repositoryMark.mjs';
+import { openMap, partsOf, stampOf } from '../../src/core/lastingMap.ts';
+import { memberKey } from '../../src/core/repositoryMark.ts';
 
 type Lots = Record<string, string>;
 type Answer = { lots: Lots; ms: number; unkept?: string; error?: string; value?: unknown };
@@ -18,10 +18,6 @@ type Head = { salt: string };
 type Saved = { stamp: string; format?: number; coast?: unknown; claim: { land: object[] }; painted?: boolean };
 
 // T3's own storage, worker cache and project events. Every session is a server process.
-declare module '../../src/core/lastingMap.mjs' {
-  export function openMap(head: object, part: (stamp: string) => unknown): unknown;
-  export function stampOf(value: unknown): string;
-}
 
 const options = { timeout: 600_000 };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args],

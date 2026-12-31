@@ -25,7 +25,7 @@ const projectCode = 'tracedecay_project_code';
 const fileImpact = 'tracedecay_file_impact';
 const survey = 'tracedecay_survey';
 const symbol = { name: 'greet', filePath: 'src/a.ts', line: 1 };
-const recovery = 'Start the server in the intended checkout: standalone.mjs <checkout> --mcp';
+const recovery = 'Start the server in the intended checkout: standalone.ts <checkout> --mcp';
 
 async function fixture(t: TestContext, git = true) {
   const root = await mkdtemp(join(tmpdir(), 'tracedecay-mcp-'));

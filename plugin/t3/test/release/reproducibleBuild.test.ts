@@ -47,7 +47,7 @@ async function build(checkout: string) {
     await rename(join(plugin, `rslib.${target}.config.ts`), join(plugin, `rslib.${target}.original.ts`));
     await writeFile(join(plugin, `rslib.${target}.config.ts`), recorder(target));
   }
-  await run(process.execPath, [join(plugin, 'build.mjs'), await realpath(host)], { cwd: checkout });
+  await run(process.execPath, [join(plugin, 'build.ts'), await realpath(host)], { cwd: checkout });
   return { unminified: await files(join(plugin, 'unminified')), built: await files(join(plugin, 'dist')) };
 }
 

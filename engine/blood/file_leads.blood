@@ -1,0 +1,145 @@
+namespace engine
+
+// The leads of a file: what it says about other modules. A search for the
+// users of a declaration follows them from file to file. The host keeps them as
+// one text for each file, so no file is read twice for a question.
+
+@derive(Copy, Eq)
+priv enum LeadKind {
+    // Names a module, or passes on everything in it.
+    Module
+    Forward
+    // Passes on `name` of a module as `other`.
+    Passed
+    // Exports its own `name` as `other`.
+    Own
+    // Gives away `name` in some way.
+    Given
+    // Loads a whole module by the path that the source spells.
+    Whole
+    // Names a module or a member in a Python import.
+    Loaded
+    // Takes `name` from elsewhere and calls it `other`.
+    Alias
+    // Takes over what stands so many modules above, which `name` counts.
+    Outer
+    // What a manifest calls its package.
+    Package
+    // Spells the name that was asked for.
+    Spelled
+}
+
+// A module is the path of its file without an ending behind `./`, or the text
+// of an import that is not relative.
+priv struct Lead {
+    kind: LeadKind
+    module: str = ""
+    name: str = ""
+    other: str = ""
+}
+
+priv const LEAD_KINDS: [(str, LeadKind); 11] = [
+    ("module", .Module), ("forward", .Forward), ("passed", .Passed), ("own", .Own), ("given", .Given), ("whole", .Whole),
+    ("loaded", .Loaded), ("alias", .Alias), ("outer", .Outer), ("package", .Package), ("spelled", .Spelled),
+]
+
+// Four lines for each lead. No part of one can hold a line end.
+priv fn lead_text(leads: [Lead]) -> str {
+    let text = ""
+    for lead in leads {
+        for (word, kind) in LEAD_KINDS { if kind == lead.kind { text.push(word) } }
+        text.push("\n${lead.module}\n${lead.name}\n${lead.other}\n")
+    }
+    text
+}
+
+priv fn read_leads(text: str) -> Vec<Lead> {
+    let lines = text.split("\n")
+    let leads = Vec.with_capacity<Lead>(lines.len() / 4)
+    for at in 0..lines.len() / 4 {
+        for (word, kind) in LEAD_KINDS {
+            if lines[at * 4] == word {
+                leads.push(Lead { kind, module: lines[at * 4 + 1].clone(), name: lines[at * 4 + 2].clone(), other: lines[at * 4 + 3].clone() })
+            }
+        }
+    }
+    leads
+}
+
+@derive(Copy, Eq)
+priv enum LeadFamily { Script, Rust, Python, Manifest, Other }
+
+priv fn script_file(path: str) -> bool { without_script_ending(path).len() < path.len() }
+
+priv fn lead_family(path: str) -> LeadFamily {
+    if script_file(path) { return .Script }
+    match path[after_last(path, "/")..path.len()] {
+        "package.json" | "Cargo.toml" => .Manifest,
+        _ => if path.ends_with(".rs") { .Rust } else if path.ends_with(".py") { .Python } else { .Other },
+    }
+}
+
+// `path` without `.ts`, `.d.ts`, `.mjs`, `.vue` and the like in any case.
+priv fn without_script_ending(path: str) -> str {
+    let lower = std.text.ascii_lower_str(path)
+    for ending in [".vue", ".svelte", ".astro"] { if lower.ends_with(ending) { return path[0..path.len() - ending.len()].clone() } }
+    let at = lower.len()
+    if lower.ends_with("x") { at -= 1 }
+    if at < 3 || lower.byte(at - 1) != 's' || !(lower.byte(at - 2) is 'j' | 't') { return path.clone() }
+    at -= 2
+    if lower.byte(at - 1) is 'c' | 'm' { at -= 1 }
+    if at == 0 || lower.byte(at - 1) != '.' { return path.clone() }
+    at -= 1
+    if lower[0..at].ends_with(".d") { at -= 2 }
+    path[0..at].clone()
+}
+
+// `folder/relative` without `.` and `..`, which can lead out of the root.
+priv fn joined_path(folder: str, relative: str) -> str {
+    let parts = Vec.new<str>()
+    for part in "$folder/$relative".split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." && !parts.is_empty() && parts[parts.len() - 1] != ".." { parts.truncate(parts.len() - 1) }
+        else { parts.push(part.clone()) }
+    }
+    std.text.join(parts, "/")
+}
+
+priv fn relative_text(text: str) -> bool {
+    text == "." || text == ".." || text.starts_with("./") || text.starts_with("../")
+}
+
+// The module that an import of `path` names.
+priv fn imported_module(path: str, text: str) -> str {
+    if !relative_text(text) { return text.clone() }
+    let end = std.num.min(std.bytes.find_byte(text, 0, text.len(), '?'), std.bytes.find_byte(text, 0, text.len(), '#'))
+    let file = joined_path(module_parent(path), text[0..end])
+    if !text[0..end].ends_with("/") { file = without_script_ending(file) }
+    "./$file"
+}
+
+// The value behind `name` and a mark in one line of a manifest.
+priv fn named_value(line: str) -> Option<str> {
+    let at = if line.starts_with("\"name\"") { 6u64 } else if line.starts_with("name") { 4 } else { return .None }
+    at = past_space(line, at)
+    if !(grammar_at(line, at) is ':' | '=') { return .None }
+    let start = past_space(line, at + 1)
+    if grammar_at(line, start) != '"' { return .None }
+    let end = std.bytes.find_byte(line, start + 1, line.len(), '"')
+    if end == line.len() || end == start + 1 { .None } else { .Some(line[start + 1..end].clone()) }
+}
+
+// The package that a manifest names. Code calls a crate by its library, which
+// can have a name of its own.
+priv fn package_name(text: str) -> Option<str> {
+    let library = false
+    let found: Option<str> = .None
+    for row in text.lines() {
+        let line = row.trim()
+        if line.starts_with("[") { library = line == "[lib]"; continue }
+        let .Some(name) = named_value(line) else { continue }
+        if library { return .Some(name) }
+        if found.is_none() { found = .Some(name) }
+    }
+    found
+}

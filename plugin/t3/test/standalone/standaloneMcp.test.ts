@@ -8,11 +8,11 @@ import { createInterface } from 'node:readline';
 import { test, type TestContext } from '@rstest/core';
 import type { FileImpactResult, SourceResult, SurveyResult } from '../../../../sdks/typescript/src/standalone.d.ts';
 import type { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
-import { standaloneConversation } from '../../standalone.mjs';
+import { standaloneConversation } from '../../standalone.ts';
 
-// The real `standalone.mjs <checkout> --mcp` process: framing, notifications,
+// The real `standalone.ts <checkout> --mcp` process: framing, notifications,
 // tool dispatch to the native reader and checkout-bound errors.
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 const declaration = 'export function greet() { return 1; }\n';
 const caller = 'import { greet } from "./defs";\nexport function start() { return greet(); }\n';
 
@@ -404,6 +404,6 @@ test('a server bound to a non-checkout stays silent on notifications and names t
   assert.equal(error.checkoutPath, plain);
   assert.equal(error.reason, 'invalid-input');
   assert.equal(error.diagnostic.problem, 'not-git');
-  assert.match(error.recovery, /standalone\.mjs <checkout> --mcp/);
+  assert.match(error.recovery, /standalone\.ts <checkout> --mcp/);
   assert.deepEqual(mcp.frames.map(frame => frame.id).sort(), [1, 2]);
 });

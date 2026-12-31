@@ -150,6 +150,8 @@ priv struct StoredGeneration {
     edges: Vec<StoredEdge>
     imports: Vec<FileRow>
     abstentions: u64
+    // An outline has files and symbols only. Nothing in it was resolved.
+    outline: bool = false
 }
 
 priv fn release_generation(move generation: StoredGeneration) {

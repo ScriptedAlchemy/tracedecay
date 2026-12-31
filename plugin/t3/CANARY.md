@@ -10,8 +10,8 @@ Run from the TraceDecay root with `DOWNLOAD` set to the unzipped directory, `T3_
 (cd "$DOWNLOAD" && shasum -a 256 -c SHA256SUMS)
 trial=$(mktemp -d)
 npm install --prefix "$trial" --offline --ignore-scripts --no-audit --no-fund "$DOWNLOAD"/*.tgz
-node plugin/t3/build.mjs "$T3_ROOT" --prepare
-node plugin/t3/distribution.mjs install "$T3_ROOT" "$trial/verified" "$PIN" \
+node plugin/t3/build.ts "$T3_ROOT" --prepare
+node plugin/t3/distribution.ts install "$T3_ROOT" "$trial/verified" "$PIN" \
   "$trial/node_modules/@tracedecay/t3-darwin-arm64/store"
 T3_ROOT="$T3_ROOT" TD_QUALIFY_SHA256="$PIN" TD_INSTALLED_TEST_STATE="$trial/state" \
   T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$trial/verified/plugin-artifacts" \
@@ -22,7 +22,7 @@ The test creates a disposable project, activates the installed plugin and reques
 
 ## Building with a separate feature SDK
 
-The same workflow publishes the [portable feature SDK](DISTRIBUTION.md#portable-feature-sdk) for macOS arm64. Download the artifact named `t3-feature-sdk-darwin-arm64-<T3 revision>` or use the SDK URL in the run summary. Verify the SDK archive against its own SHA-256 in that summary. Extract it with `tar -xzf` into an empty directory to preserve the relative symlinks. Use the extracted `package` directory for the build and package commands. After building, run `node plugin/t3/build.mjs "$T3_ROOT" --prepare` before running the installed host tests. This connects the test harness to the host’s shared modules and leaves the built files unchanged.
+The same workflow publishes the [portable feature SDK](DISTRIBUTION.md#portable-feature-sdk) for macOS arm64. Download the artifact named `t3-feature-sdk-darwin-arm64-<T3 revision>` or use the SDK URL in the run summary. Verify the SDK archive against its own SHA-256 in that summary. Extract it with `tar -xzf` into an empty directory to preserve the relative symlinks. Use the extracted `package` directory for the build and package commands. After building, run `node plugin/t3/build.ts "$T3_ROOT" --prepare` before running the installed host tests. This connects the test harness to the host’s shared modules and leaves the built files unchanged.
 
 ## Rehearse the canary locally
 

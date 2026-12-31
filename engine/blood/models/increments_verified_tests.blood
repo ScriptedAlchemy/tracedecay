@@ -208,7 +208,7 @@ priv fn increments_inputs(units: [IncrementsUnit], permutation: u64, previous: [
             }
         }
     }
-    let inputs = open_inputs(n - retained, retained)?
+    let inputs = open_inputs(n - retained, retained, false)?
     for kind in [SourceKind.Fresh, SourceKind.Retained] {
         for row in requested {
             if row.kind != kind { continue }
@@ -216,7 +216,7 @@ priv fn increments_inputs(units: [IncrementsUnit], permutation: u64, previous: [
             if kind == .Retained {
                 retain_input(mut inputs, std.slice.to_vec(content_digest(row.text)))?
             } else {
-                if !charge_input(mut inputs, row.text.len())? { fail .OverBudget }
+                if !charge_input(mut inputs, row.text.len())? { fail .OverBudget { program: false } }
                 inputs.files[inputs.row].text = row.text.clone()
             }
         }
@@ -246,7 +246,7 @@ priv fn increments_build(parent: IncrementsBuild, language: IncrementsLanguage, 
     for file in roster.files.view_linear() { work.push_linear(file.share()) }
     increments_permute(mut work, permutation)
     let sources = work.view_linear()
-    let result = try build_generation_files(id, sources, old, width,
+    let result = try build_generation_files(id, sources, old, width, false,
         { jobs => increments_read(sources, jobs, units, catalog) }, { _ => true }, { => true })
     std.Vec.drain_with(move work, { move source => Shared.release(move source) })
     let generation = match move result {

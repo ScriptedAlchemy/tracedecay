@@ -8,7 +8,7 @@ const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
 const regularModes = new Set(['100644', '100755']);
 
-export function isProgramPath(path) {
+function isProgramPath(path) {
   return typeof path === 'string' && !/[\\:\x00-\x1f]/.test(path) &&
     path.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
 }
@@ -96,7 +96,7 @@ export async function readRepository(checkout) {
   }
   const { files, unrepresentable } = trackedFiles(root);
   // Avoid running repository clean filters. Compare staged entries with HEAD,
-  // then hash the exact bytes already read for the compiler as Git blobs.
+  // then hash the exact bytes already read for the rooms as Git blobs.
   let dirty = revision ?
     git(root, 'diff-index', '--cached', '--no-renames', '--name-only', '-z', revision, '--').length > 0 : null;
   let incomplete = unrepresentable > 0;

@@ -7,10 +7,12 @@ import { join } from 'node:path';
 import { afterEach, test, rs } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
+import * as Schema from 'effect/Schema';
 import * as TestClock from 'effect/testing/TestClock';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { DeadlineExceeded, InvocationDeadline, layerInvocationDeadline } from '../../src/core/deadline.ts';
-import { loadNativeEngine, type NativeEngine, type ProjectCodeAnswer } from '../nativeFixture.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
+import { loadNativeEngine, type NativeEngine } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 afterEach(() => { rs.restoreAllMocks(); });
@@ -40,7 +42,7 @@ test.skipIf(missingAddon)('a 1 ms deadline cancels and closes the native reader 
   let nativeIndex: ReturnType<NativeEngine['index']> | undefined;
   let cancelAccepted: boolean | undefined;
   let reader: ReturnType<typeof createReader> | undefined;
-  let pendingQuery: Promise<ProjectCodeAnswer> | undefined;
+  let pendingQuery: Promise<unknown> | undefined;
 
   const index = rs.spyOn(CodeEngine.prototype, 'index').mockImplementation(function (this: NativeEngine, ...args) {
     const job = originalIndex.apply(this, args);
@@ -66,7 +68,7 @@ test.skipIf(missingAddon)('a 1 ms deadline cancels and closes the native reader 
     yield* Effect.promise(() => current.ready);
     return yield* Effect.tryPromise(() => {
       reader = current;
-      pendingQuery = current.query(null, query) as Promise<ProjectCodeAnswer>;
+      pendingQuery = current.query(null, query);
       return pendingQuery;
     });
   }));
@@ -101,6 +103,7 @@ test.skipIf(missingAddon)('a 1 ms deadline cancels and closes the native reader 
   const result = await Effect.runPromise(invoke.pipe(Effect.provide(layerInvocationDeadline(10_000))), {
     signal: t.signal,
   });
-  assert.equal(result.index.state, 'partial');
-  assert.ok(result.nodes.some(node => node.name === 'deadlineTarget'));
+  const answer = Schema.decodeUnknownSync(ProjectCodeQueryResult)(result);
+  assert.equal(answer.index.state, 'partial');
+  assert.ok(answer.nodes.some(node => node.name === 'deadlineTarget'));
 });

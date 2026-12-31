@@ -2,6 +2,7 @@ import * as T from 'three';
 import { expect, it, vi } from 'vitest';
 import { districtPlaces, districtRoute, setback, streetStyle, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
+import { pavingRay } from './hillsideRay.testHelper.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
 import { avenueDistance } from './streetDistance.ts';
@@ -36,24 +37,26 @@ it('supports both sides of the approach and every turn to a mounted doorway acro
         expect(facade, site.label).toBeDefined();
         return { house, facade: facade!, bounds: new T.Box3().setFromObject(house) };
       });
-      const pavement: T.Object3D[] = [];
+      const pavement: T.Mesh[] = [];
       function refreshPaving() {
         scene.updateMatrixWorld(true);
         pavement.length = 0;
         scene.traverseVisible(part => {
           if (part instanceof T.Mesh && part.material === paving) pavement.push(part);
         });
+        return pavingRay(pavement);
       }
-      refreshPaving();
+      let castAt = refreshPaving();
       const down = new T.Raycaster(v(), v(0, -1, 0), 0, WALK_EYE_HEIGHT + .2);
       function support(at: T.Vector3) {
         down.ray.origin.set(at.x, at.y + WALK_EYE_HEIGHT + .16, at.z);
-        const surfaces = pavement.slice();
+        const surfaces: T.Object3D[] = pavement.slice();
         for (const { house, bounds } of buildings) {
           if (down.ray.intersectsBox(bounds)) surfaces.push(house);
         }
-        const hit = down.intersectObjects(surfaces)[0];
-        return hit && Math.abs(hit.point.y - at.y) < .002 && pavement.includes(hit.object) ? hit : undefined;
+        const hit = castAt(at.x, at.z, () => down.intersectObjects(surfaces)[0]);
+        return hit && hit.object instanceof T.Mesh && pavement.includes(hit.object) &&
+          Math.abs(hit.point.y - at.y) < .002 ? hit : undefined;
       }
 
       for (const [i, site] of sites.entries()) {
@@ -74,7 +77,7 @@ it('supports both sides of the approach and every turn to a mounted doorway acro
           // Use the production control limits, including the narrower gate.
           const pose = advance(route, { path: site.key, distance: d / 16, side, facing: 1 }, 0, 0, 0);
           const { at } = route.position(pose);
-          if (street.focus(at, site.key, map)) refreshPaving();
+          if (street.focus(at, site.key, map)) castAt = refreshPaving();
           expect(support(at), [page, site.label, side, d].join(' / ')).toBeDefined();
         }
         for (const side of [-1, 0, 1]) {

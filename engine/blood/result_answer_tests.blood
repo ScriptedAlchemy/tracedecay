@@ -3,22 +3,27 @@ namespace engine
 priv fn code_query(operation: Operation, path: str, name: str) -> CodeQuery {
     CodeQuery { operation, source: CodeSelector { path: if path.is_empty() { .None } else { .Some(std.bytes.of_str(path)) },
         name: if name.is_empty() { .None } else { .Some(std.bytes.of_str(name)) }, line: .None },
-        target: .None, restricted: false, ranges: [], member: .None, limit: 20, depth: 3 }
+        target: .None, restricted: false, ranges: [], member: false, limit: 20, depth: 3 }
 }
 
 priv const SELECTED_STATE: u64 = 7
-priv const SELECTED_NODES: u64 = 10
+priv const SELECTED_ROWS: u64 = 12
 
-// The state and the nodes of one selection. The summary record comes first.
-priv fn selected_nodes(view: SealedView, query: CodeQuery) -> str fails { Stop } {
-    let tape = answer_selection(query, view, { => true })?
+// The state and the declarations of one selection, and whether it was cut. The
+// summary record comes first.
+priv fn selected_nodes(view: SealedView, sources: [Shared<SourceFile>], query: CodeQuery) -> str fails { Stop } {
+    let tape = answer_selection(query, view, sources, false, .None, { => true })?
     if !tape_sound(tape) { return "unsound" }
     let out = std.text.from_utf8_slice(cell_text(tape.text, tape.root[SELECTED_STATE])) ?? "?"
-    let nodes = tape.lists[tape.root[SELECTED_NODES] >> 3]
-    for i in 0..nodes.count {
+    let rows = tape.root[SELECTED_ROWS..]
+    if rows[0] == CELL_ABSENT { return out }
+    for name in column_texts(tape, rows[1], 0).split(";") {
+        if name.is_empty() { continue }
         out.push(" ")
-        out.push(std.text.from_utf8_slice(cell_text(tape.text, nodes.cells[i])) ?? "?")
+        out.push(name)
     }
+    // The choice is a record of a state and a list.
+    if rows[9] == flag_cell(true) { out.push(" cut") }
     out
 }
 
@@ -35,15 +40,16 @@ test "a query answers by operation, file and name, and withholds files that no a
     defer release_sample(move sample)
     let index = seal_sample(sample, [0u32, 1, 2], { => true })?
     let view = sealed_view(sample.generation, index)
-    assert selected_nodes(view, code_query(.Status, "", ""))? == "not-required"
-    assert selected_nodes(view, code_query(.Symbols, "a.rs", ""))? == "not-required symbol:a.rs:leaf symbol:a.rs:twin"
-    assert selected_nodes(view, code_query(.Callers, "", "leaf"))? == "matched symbol:a.rs:leaf symbol:b.rs:root"
-    assert selected_nodes(view, code_query(.Callers, "", "twin"))? == "ambiguous"
-    assert selected_nodes(view, code_query(.Callers, "a.rs", "root"))? == "not-found"
-    for path in ["c.rs", "missing.rs"] { assert selected_nodes(view, code_query(.Symbols, path, ""))? == "unavailable" }
+    let sources = sample.sources.view_linear()
+    assert selected_nodes(view, sources, code_query(.Status, "", ""))? == "not-required"
+    assert selected_nodes(view, sources, code_query(.Symbols, "a.rs", ""))? == "not-required symbol:a.rs:leaf symbol:a.rs:twin"
+    assert selected_nodes(view, sources, code_query(.Callers, "", "leaf"))? == "matched symbol:a.rs:leaf symbol:b.rs:root"
+    assert selected_nodes(view, sources, code_query(.Callers, "", "twin"))? == "ambiguous"
+    assert selected_nodes(view, sources, code_query(.Callers, "a.rs", "root"))? == "not-found"
+    for path in ["c.rs", "missing.rs"] { assert selected_nodes(view, sources, code_query(.Symbols, path, ""))? == "unavailable" }
     let route = code_query(.Path, "", "root")
     route.target = .Some(CodeSelector { path: .None, name: .Some(b"leaf"), line: .None })
-    assert selected_nodes(view, route)? == "matched symbol:b.rs:root symbol:a.rs:leaf"
+    assert selected_nodes(view, sources, route)? == "matched symbol:b.rs:root symbol:a.rs:leaf"
 
     let reached = answer_reached(code_query(.Callers, "", "leaf"), view, { => true })?
     assert column_texts(reached, reached.root[0], 1) == "leaf;root;"

@@ -12,7 +12,7 @@ shared runner slots. The dashboard is on the tailnet only.
 | `pr-event.sh` | ubuntu-main | Event source for each path-filtered TraceDecay PR check |
 | `td-pr-checks.sh` | ubuntu-main | The test commands for those checks |
 | `ci-event.sh` | ubuntu-main | The protected-branch loader for the event `tdlinuxci` |
-| `linux-ci.sh` | ubuntu-main | Repository gates, Linux tests, Clippy, Dashboard, and package qualification |
+| `linux-ci.sh` | ubuntu-main | Repository gates, Linux tests, Dashboard, and package qualification |
 
 ## What runs
 

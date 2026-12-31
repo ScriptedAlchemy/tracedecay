@@ -13,7 +13,8 @@ import { FeatureProjectWorkerError } from '@t3tools/plugin-api/feature-project-w
 import { EnvironmentId, ProjectId, ThreadId, PluginOperationJson } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { createWorker } from '../../engine.mjs';
+import { createWorker } from '../../engine.ts';
+import { frame } from './replies.ts';
 import { codeQuery, codeSource, codeRepositories, readCode, readRepositories } from '../../src/codeQuery.ts';
 import { expandDelegation, readDelegation } from '../../src/delegation/expand.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -120,7 +121,7 @@ async function fixture(t: TestContext) {
     ) as Effect.Effect<ProjectCodeAnswer, unknown>);
   const read = (input: unknown) => invoke(input, (worker, resource, request) => {
     assert.deepEqual([worker, resource, request], ['project', 'engine', { projectCode: input }]);
-    return Effect.promise((): Promise<Json> => reader.query({ input: request }));
+    return Effect.promise((): Promise<Json> => reader.query({ input: request }).then(frame));
   });
   return { workspace, invoke, read };
 }
@@ -150,7 +151,7 @@ test('an explicit worktree uses its own caller graph and reports its head and in
     Effect.provideService(FeatureServiceInvocation, double<typeof FeatureServiceInvocation.Service>({
       queryProjectWorktree: (id, resource, input, selected) => {
         assert.deepEqual([id, resource, input, selected], ['project', 'engine', { projectCode: query }, worktreeId]);
-        return Effect.promise((): Promise<Json> => worker.query({ input }));
+        return Effect.promise((): Promise<Json> => worker.query({ input }).then(frame));
       },
     })),
   ) as Effect.Effect<ProjectCodeAnswer, unknown>);

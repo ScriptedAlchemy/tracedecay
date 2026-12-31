@@ -1,0 +1,127 @@
+namespace engine
+
+// Which Rust files can use a declaration. No import has to name its file: a
+// crate or a module leads there.
+
+// The folder whose files can see a private item of this module.
+priv fn module_folder(path: str) -> str {
+    match base_name(path) {
+        "mod.rs" | "lib.rs" | "main.rs" => path[0..after_last(path, "/")].clone(),
+        _ => "${path[0..path.len() - 3]}/",
+    }
+}
+
+// The type of `Owner<T>::method`, or the trait of `<Owner as Trait>::method`. The
+// engine binds such a call, and one through a value has no type to follow.
+priv fn method_owner(wanted: WantedName) -> Option<str> {
+    if wanted.kind != "method" { return .None }
+    let text = wanted.qualified
+    let end = std.bytes.rfind(text, "::")?
+    let at = 0u64
+    while at < end {
+        let start = at
+        while at < end && (std.text.is_ascii_alnum(text.byte(at)) || text.byte(at) == '_') { at += 1 }
+        while start < at && std.text.is_ascii_digit(text.byte(start)) { start += 1 }
+        if start == at { at += 1; continue }
+        let rest = text[at..end]
+        if rest.is_empty() || rest == ">" || (rest.starts_with("<") && rest.ends_with(">") && !rest.contains(":")) { return .Some(text[start..at].clone()) }
+    }
+    .None
+}
+
+priv struct RustTarget {
+    name: str
+    owner: Option<str>
+    // The folder of the crate and how other crates name it.
+    crate_folder: Option<str>
+    crate_name: Option<str>
+    // Only files below it can see a private item.
+    within: Option<str>
+}
+
+priv fn rust_target(q: Inquiry, packages: Map<str, str>, wanted: WantedName) -> RustTarget {
+    let folder = nearest_folder(q, wanted.path, "Cargo.toml")
+    let name: Option<str> = .None
+    if folder is .Some(at) {
+        let named = packages.lookup("${at}Cargo.toml") ?? base_name(at[0..at.len() - (if at.is_empty() { 0u64 } else { 1 })])
+        if !named.is_empty() { name = .Some(named.replace("-", "_")) }
+    }
+    RustTarget { name: wanted.name.clone(), owner: method_owner(wanted), crate_folder: folder, crate_name: name,
+        within: if wanted.visibility == "private" { .Some(module_folder(wanted.path)) } else { .None } }
+}
+
+// The files that a file takes names over from with `use super::*;`.
+priv fn enclosing_files(path: str, steps: u64) -> Vec<str> {
+    let folder = module_folder(path)
+    let dir = folder[0..folder.len() - (if folder.is_empty() { 0u64 } else { 1 })].clone()
+    for _ in 0..steps { dir = module_parent(dir) }
+    let inside = if dir.is_empty() { "" } else { "$dir/" }
+    let files = [ "$dir.rs", "${inside}mod.rs", "${inside}lib.rs", "${inside}main.rs"]
+    [file.clone() for file in files if file != path]
+}
+
+// Whether a file that holds the name can use the declaration.
+priv fn reaches_target(q: Inquiry, target: RustTarget, path: str) -> bool {
+    if !held_by(q, target.name, path) { return false }
+    if target.owner is .Some(owner) && !held_by(q, owner, path) { return false }
+    if target.within is .Some(folder) { return path.starts_with(folder) }
+    if nearest_folder(q, path, "Cargo.toml") == target.crate_folder { return true }
+    target.crate_name is .Some(name) && held_by(q, name, path)
+}
+
+priv fn rust_users(wanted: [WantedName], packages: Map<str, str>, mut q: Inquiry, mut found: FoundUsers) fails { Gap } {
+    know_nearest(mut q, [row.path.clone() for row in wanted], "Cargo.toml")?
+    let targets = [rust_target(q, packages, row) for row in wanted]
+    let words = Vec.new<str>()
+    for target in targets {
+        words.push(target.name.clone())
+        if target.owner is .Some(owner) { words.push(owner.clone()) }
+        if target.crate_name is .Some(name) { words.push(name.clone()) }
+    }
+    know_words(mut q, words)?
+    let homes = Set.new<str>()
+    for row in wanted { let _home = homes.insert(row.path.clone()) }
+    let holders = Set.new<str>()
+    for target in targets {
+        for path in holders_of(q, target.name) { if path.ends_with(".rs") && !homes.contains(path) { let _new = holders.insert(path.clone()) } }
+    }
+    know_nearest(mut q, holders.items_view(), "Cargo.toml")?
+    let nested = [path.clone() for path in holders.items_view() if std.slice.any(targets, { target => reaches_target(q, target, path) })]
+    for path in nested {
+        let _file = found.files.insert(path.clone())
+        let _direct = found.direct.insert(path.clone())
+    }
+
+    // A nested module can use the names of the modules around it, which are
+    // read in turn.
+    let support = Set.new<str>()
+    let from = 0u64
+    while from < nested.len() {
+        let group = nested[from..nested.len()].to_vec()
+        know_leads(mut q, group)?
+        let around = Vec.new<str>()
+        for path in group {
+            each_lead(q, path) { lead =>
+                if lead.kind == .Outer { around.append_move(enclosing_files(path, std.num.parse_u64(lead.name) ?? 1)) }
+            }
+        }
+        know_paths(mut q, around)?
+        for path in around { if listed(q, path) && !homes.contains(path) && support.insert(path.clone()) { nested.push(path.clone()) } }
+        from += group.len()
+    }
+
+    // A path is resolved one module at a time, from the root of the crate to
+    // the item.
+    let parents = Vec.new<str>()
+    for i in 0..wanted.len() {
+        let source = "${targets[i].crate_folder ?? ""}src/"
+        for folder in folders_above(wanted[i].path) {
+            if !folder.starts_with(source) { break }
+            parents.push("${folder}mod.rs")
+            parents.push("${folder[0..folder.len() - 1]}.rs")
+        }
+    }
+    know_paths(mut q, parents)?
+    for path in parents { if listed(q, path) && !homes.contains(path) { let _new = support.insert(path.clone()) } }
+    for path in support.items_view() { let _support = found.support.insert(path.clone()) }
+}

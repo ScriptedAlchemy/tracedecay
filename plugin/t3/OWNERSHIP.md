@@ -1,7 +1,7 @@
 # Who owns each workflow?
 
 TraceDecay runs one Effect v4 application in two environments. The
-[standalone entry point](standalone.mjs) resolves a physical Git checkout
+[standalone entry point](standalone.ts) resolves a physical Git checkout
 and opens files selected by the operator. [The T3 server](src/server.ts)
 takes scope, storage, evidence, and tasks from the host. Neither environment
 starts a TraceDecay daemon. The [caller matrix](CALLER-MATRIX.md) links each
@@ -51,8 +51,10 @@ T3 grant.
 | --- | --- | --- |
 | Parse supplied sources and publish a sealed generation | The shared reader sends changed source bodies and unchanged digests to `indexRetained`. Blood indexes them and publishes the resulting generation. It preserves the active generation until the replacement has passed validation, selector construction and memory admission. | [Addon conformance](../../engine/node/tests/conformance.cjs) extracts symbols across three grammar tiers, compares a retained update with a full rebuild, and reads the incumbent after a failed or cancelled update. |
 | Join graph edges and select bounded rows | File impact and the project reader share one native selector and one breadth-first walk. The reader asks the addon for status, symbols, callers, callees, references, impact, reaching tests, affected declarations or a call path from the retained generation. | [Native selector tests](test/code/nativeSelector.test.ts) use a 64-file, 498-node fixture. A caller query transfers two files, two symbols and one edge. Status transfers no graph rows. Repeated reads reuse the generation, and an equal-length edit sends one source body and 63 digests. [Graph selection tests](test/code/graphSelection.test.ts) check that these traversals copy no graph, that overlapping routes share edges, and that file impact and project queries name the same reaching tests. |
-| Name the declarations in candidate files | When a query needs names to choose its sample, [the reader](engine.mjs) sends bounded source batches to `declarationNames`. It uses the index's own extractors, so discovery and indexing cannot disagree about a declaration. It leaves the sealed graph alone. | [Addon conformance](../../engine/node/tests/conformance.cjs) checks discovery beside a sealed graph, its limits and its cancellation. |
-| Supply syntax for a file's rooms | Opening a file in Bramblewick reads `syntax` for the indexed file. The rows come from the parser that located its declarations. JavaScript matches the source digest, then arranges the operations. | [Interior tests](test/village/interiors.test.ts) |
+| Finish the rows of an answer | Searches, dependencies, unused functions, selections, repository maps and the rooms of a file leave the addon as their readers see them, with editor positions, in their final order and cut to the bytes of one frame. The reader adds what only it knows: Git state, coverage and notes. For a review of unused functions it counts with `git grep` how often the checkout spells the names that the addon proposes. | [Page tests](../../engine/node/tests/pages.cjs) check property order, positions and every frame around an answer. The [models](../../engine/blood/README.md#formal-models) compare each choice with an independent rule. |
+| Choose the files that can use a declaration | Before a walk indexes anything, `users` follows imports, exports and modules from file to file. The addon cannot read the checkout, so it asks the reader for paths, words and sources until it knows enough. | [Name uses](test/code/nameUses.test.ts) ask for callers with and without more files than one sample holds. [Addon tests](../../engine/node/tests/users.cjs) answer the search like a host. |
+| Name the declarations in candidate files | When a query needs names to choose its sample, [the reader](engine.ts) sends bounded source batches to `declarationNames`. It uses the index's own extractors, so discovery and indexing cannot disagree about a declaration. It leaves the sealed graph alone. | [Addon conformance](../../engine/node/tests/conformance.cjs) checks discovery beside a sealed graph, its limits and its cancellation. |
+| Supply syntax for a file's rooms | Blood builds room programs from verified source bytes. The reader checks the file digests before serving each slice. | [Interior tests](test/village/interiors.test.ts) |
 | Stop native work | Effect owns the decision to cancel. Interrupting a read calls `cancel()`, waits for the job to settle, then closes the engine. Blood provides the checkpoints and 30-second work budget. Blood commits only after a successful completion claim within that budget. Only the running job can stop its own parser safely. | [Addon conformance](../../engine/node/tests/conformance.cjs) cancels indexing and discovery. [Portable cancellation](test/release/portableCancellation.test.ts) interrupts T3 and the CLI while Git lists the checkout, before native work starts, then queries both again. |
 | Score project-memory candidates | [Decision search](src/decisionSearch.ts) selects candidates in Effect and sends batches of up to 32 to `rankBatch`. The addon computes MAP-C scores off the event loop and opens no store. | [Addon conformance](../../engine/node/tests/conformance.cjs) checks the score components, bounded admission, cancellation and event-loop progress during a full batch. |
 
@@ -149,3 +151,11 @@ agent profiles, sync Remote Brain, or expose daemon administration.
 Standalone decisions replace manual knowledge notes. Automatic extraction,
 reflection and scheduled skill writing have been retired. See
 [automation and recovery](AUTOMATION.md) for the jobs and providers that run.
+
+## Type checking
+
+The plugin checks its TypeScript sources, including the worker, search helpers,
+entry points and packaging scripts. JavaScript imports remain enabled for
+the dashboard index, test fixtures and repository scripts. The npm launcher is checked TypeScript that
+`package-npm.ts` ships as JavaScript, so it can explain the Node version
+requirement on a Node.js that cannot load TypeScript.

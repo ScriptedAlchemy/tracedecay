@@ -92,6 +92,7 @@ static struct {
   __typeof__(napi_close_handle_scope) *close;
   __typeof__(td_node_typed_array) *words;
   __typeof__(answer_failure) *failure;
+  __typeof__(napi_get_null) *null;
 } answers;
 
 const void *td_answer_values(void) { return &answers; }
@@ -111,6 +112,7 @@ static bool load_functions(void) {
   answers.close = td_node_api.napi_close_handle_scope;
   answers.words = td_node_typed_array;
   answers.failure = answer_failure;
+  answers.null = td_node_api.napi_get_null;
   return true;
 }
 

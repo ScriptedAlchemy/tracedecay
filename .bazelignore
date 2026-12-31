@@ -9,3 +9,4 @@ target
 .claude-worktrees
 .claude/worktrees
 vendor
+evals/agent_adoption/stock_oracle
