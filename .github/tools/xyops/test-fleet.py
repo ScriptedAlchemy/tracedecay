@@ -62,12 +62,13 @@ class FleetTests(TestCase):
         git(self.src, "add", ".")
         git(self.src, "commit", "-qm", "unpublished fixture")
 
-        # The worker's own folders, an install that only counts, and no toolchain downloads.
+        # Fixture jobs must never queue behind real CI jobs on the test machine.
+        self.admit = self.root / "ci-admit"
         self.installs = self.root / "installs"
         self.installs.touch()
         for name, value in {
             "ROOT": self.root / "fleet", "WORKSPACES": self.root / "fleet" / "workspaces", "MIN_FREE": 0,
-            "TRIM_BELOW": 0,
+            "TRIM_BELOW": 0, "ADMIT": str(self.admit),
             "toolchain": lambda *_: None,
             "JS_SETUPS": {"pnpm-lock.yaml": f"echo run >> {self.installs}; test ! -e fail && "
                                             "mkdir -p node_modules && cp pnpm-lock.yaml node_modules/lock"},
@@ -107,6 +108,13 @@ class FleetTests(TestCase):
 
     def workspaces(self):
         return [path / "src" for path in sorted(worker.WORKSPACES.iterdir())]
+
+    def test_worker_calls_the_local_admission_hook_once_per_job(self):
+        self.admit.write_text('#!/bin/sh\necho admitted >> "$0.log"\n')
+        self.admit.chmod(0o755)
+        code, log = self.run_fleet()
+        self.assertEqual(code, 0, log)
+        self.assertEqual((self.root / "ci-admit.log").read_text(), "admitted\n")
 
     def test_worker_gets_the_exact_checkout(self):
         (self.src / "tracked").write_text("staged\n")
