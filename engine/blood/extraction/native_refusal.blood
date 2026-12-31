@@ -1,0 +1,109 @@
+namespace engine
+
+extern service WordAllocFault {
+    priv fn calloc_next(count: u64, size: u64) = "td_word_alloc_fail_calloc";
+    priv fn realloc_next(address: u64, size: u64) = "td_word_alloc_fail_realloc";
+    priv fn fired() -> bool = "td_word_alloc_fired";
+    @c_symbol("td_word_alloc_pin") priv fn pin() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+}
+
+@export("td_word_alloc_pool")
+pub fn word_alloc_pool() -> bool {
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordPins, PoolPins, WordAllocFault } {
+            let pool = empty_pool()
+            let host = RefreshHost {
+                context: 0, cancelled: 0, expired: 0, read: 0, vocabulary: 0, list: 0,
+                create: WordAllocFault.pin().raw(), live: 0, retain: 0, release: 0,
+            }
+            let words = [8u32, 16, 24]
+            WordAllocFault.calloc_next(words.len(), 4)
+            let refused = share_words(mut pool, words, host)
+            let fired = WordAllocFault.fired()
+            let unchanged = pool.rows.is_empty() && pool.heads.len() == 0 && pool.used == 0
+            let .Some(pin) = share_words(mut pool, words, host) else { return false }
+            defer drop_words(pin)
+            fired && refused.is_none() && unchanged && pin != 0 && pool.used == words.len() &&
+                share_words(mut pool, words, host) == .Some(pin)
+        }
+    }
+}
+
+@export("td_word_alloc_vocabulary")
+pub fn word_alloc_vocabulary(size: u64) -> bool {
+    provide { std.Unsafe, IndexMemory, WordAllocFault } {
+        let lex = empty_lexicon()
+        let word = b"word"
+        WordAllocFault.realloc_next(0, size)
+        let refused = intern_word(mut lex, word)
+        let fired = WordAllocFault.fired()
+        let unchanged = lex.count == 0 && lex.bytes == 0 && lookup_word(lex, word, word_hash(word)).is_none()
+        let recovered = intern_word(mut lex, word) == 0 && lex.count == 1 &&
+            lookup_word(lex, word, word_hash(word)) == .Some(0)
+        release_lexicon(mut lex)
+        fired && refused == std.u32.MAX && unchanged && recovered
+    }
+}
+
+priv fn word_alloc_file() -> LaneFile {
+    LaneFile {
+        row: WordRow { key: 1, size: 0, stamp: 1, flags: 0 },
+        version: [], kept: true, words: Vec.new(),
+    }
+}
+
+@export("td_word_alloc_module")
+pub fn word_alloc_module() -> bool {
+    provide { std.Unsafe, IndexMemory, WordAllocFault } {
+        let path = b"a.ts"
+        let source = b"import * as util from './m'; export { util }"
+        let label = b"whole module m"
+        let full = empty_lane()
+        let file = word_alloc_file()
+        let scanned = scan_file(mut full, mut file, path, source)
+        let lane = empty_lane()
+        // Seed all ordinary spellings, then leave exactly enough capacity for
+        // those spellings so only the new label can ask to grow their buffer.
+        let seeded = spellings(full.lex, full.lex.count, { mut word =>
+            word == label || intern_word(mut lane.lex, word) != std.u32.MAX
+        })
+        let had_label = lookup_word(full.lex, label, word_hash(label)).is_some()
+        release_lexicon(mut full.lex)
+        if !scanned || !seeded || !had_label || lane.lex.bytes == 0 {
+            release_lexicon(mut lane.lex)
+            return false
+        }
+        let text = IndexMemory.resize(lane.lex.text, lane.lex.bytes)
+        if text == 0 {
+            release_lexicon(mut lane.lex)
+            return false
+        }
+        lane.lex.text = text
+        lane.lex.text_capacity = lane.lex.bytes
+        let size = next_capacity(lane.lex.text_capacity, lane.lex.bytes + label.len(), TEXT_LIMIT)
+        WordAllocFault.realloc_next(text, size)
+        let first = word_alloc_file()
+        let refused = !scan_file(mut lane, mut first, path, source)
+        let fired = WordAllocFault.fired()
+        let absent = lookup_word(lane.lex, label, word_hash(label)).is_none()
+        release_lexicon(mut lane.lex)
+        // A failed read stops this refresh. A retry owns a fresh lane.
+        let retry = empty_lane()
+        let next = word_alloc_file()
+        let recovered = scan_file(mut retry, mut next, path, source) &&
+            lookup_word(retry.lex, label, word_hash(label)).is_some()
+        release_lexicon(mut retry.lex)
+        refused && fired && absent && recovered
+    }
+}
+
+@export("td_unbundled_sites")
+pub fn unbundled_sites() -> bool {
+    provide { std.Unsafe } {
+        provide { HostTree, SiteParser } {
+            let .Some(lang) = language_for_path("a.ts") else { return false }
+            if !language_sites(lang.name) || grammar_entry(parser_grammar(lang.name, "a.ts")) != 0 { return false }
+            read_name_sites("a.ts", "work()", "work", [4u64], 0, 0) is .Some(.Unparsed)
+        }
+    }
+}
