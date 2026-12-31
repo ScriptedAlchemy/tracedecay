@@ -30,9 +30,9 @@ needs { SyntaxWalkTree } {
 // tree. Only a damaged tree within the nesting limit is repaired: finding a
 // node's parent recurses once per level above it.
 priv fn plan_repair(kind: GrammarKind, tree: SyntaxTree, source: [u8], mut candidate: Vec<u8>) -> Option<u64>
-needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
+needs { std.Unsafe, TreeSitter, SyntaxWalkTree } fails { ParseRefusal } {
     if !(kind is .C | .Cpp | .Fortran | .Rust | .TypeScript) { return .None }
-    let walk = open_walk(tree)
+    let walk = open_walk(tree)?
     defer close_walk(move walk)
     if !cpp_damaged(SyntaxWalkTree.current_node(walk.cursor)) { return .None }
     let probe = Vec.new<u8>()
@@ -45,8 +45,8 @@ needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
 
 // Whether the repaired tree replaces the damaged one.
 priv fn repair_helps(kind: GrammarKind, damaged: SyntaxTree, repaired: SyntaxTree, last_edit: u64) -> bool
-needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
-    let after = open_walk(repaired)
+needs { std.Unsafe, TreeSitter, SyntaxWalkTree } fails { ParseRefusal } {
+    let after = open_walk(repaired)?
     defer close_walk(move after)
     if !cpp_damaged(SyntaxWalkTree.current_node(after.cursor)) { return true }
 
@@ -54,7 +54,7 @@ needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
     // corrected prefix. Keep it only if all remaining damaged items
     // match the original suffix, so coverage stays partial.
     if kind != .Cpp { return false }
-    let before = open_walk(damaged)
+    let before = open_walk(damaged)?
     defer close_walk(move before)
     unchanged_damaged_suffix(before.cursor, after.cursor, last_edit)
 }
@@ -62,9 +62,9 @@ needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
 // What the parse of this file lost, or none. `facts` are the ordered facts of
 // the same tree before any budget cuts them, and empty when it had none.
 priv fn incomplete_reason(language: str, parsed: ParsedFile, facts: FileFacts) -> Option<str>
-needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
+needs { std.Unsafe, TreeSitter, SyntaxWalkTree } fails { ParseRefusal } {
     if !parsed.damaged && parsed.cut == .None { return .None }
-    let walk = open_walk(parsed.tree)
+    let walk = open_walk(parsed.tree)?
     defer close_walk(move walk)
     incomplete_text(language, parsed.damaged, parsed.cut, recovery_sites(walk.cursor), recovery_callables(facts))
 }

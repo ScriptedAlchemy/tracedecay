@@ -514,6 +514,8 @@ test('unsupported_cpp_expressions_are_reported', async () => {
     'void f() = !;\n',
     'void f() = *;\n',
     'void f() = delete, g();\n',
+    'void f() delete;\n',
+    'void f() = ;\n',
     'int g(int a, F(!b)) {}\n',
     'void f() { TEST(suite, enum) { run(); } }\nint g( ;\n',
   ]) await partial(source);

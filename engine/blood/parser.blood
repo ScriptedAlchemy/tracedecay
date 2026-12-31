@@ -115,6 +115,7 @@ priv enum ParseRefusal {
     Unusable
     NotInstalled
     NoTree
+    AllocationFailed
     Stopped
     WorkLimit
     DepthFailed
@@ -129,6 +130,7 @@ priv fn refusal_text(label: str, refusal: ParseRefusal) -> str {
         .Unusable => "Language cannot be used for parsing.",
         .NotInstalled => "Tree-sitter refused grammar installation",
         .NoTree => return "Tree-sitter did not produce a syntax tree",
+        .AllocationFailed => return "could not allocate parser state",
         .Stopped => return "Tree-sitter parsing was stopped",
         .WorkLimit => return "parser work limit exceeded",
         .DepthFailed => return "Blood syntax depth walk failed (status 9, trap 0)",
@@ -206,9 +208,9 @@ priv fn give_tree(move tree: SyntaxTree) -> u64 {
     address
 }
 
-priv fn open_walk(tree: SyntaxTree) -> TreeWalk needs { std.Unsafe, TreeSitter } {
+priv fn open_walk(tree: SyntaxTree) -> TreeWalk needs { std.Unsafe, TreeSitter } fails { ParseRefusal } {
     let cursor = TreeSitter.allocate(std.mem.size_of<TSTreeCursor>())
-    assert cursor != 0
+    if cursor == 0 { fail .AllocationFailed }
     std.ffi.MutPtr.from_raw<TSTreeCursor>(cursor).write(TreeSitter.walk(TreeSitter.root(tree.address)))
     TreeWalk { cursor }
 }

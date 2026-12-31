@@ -54,7 +54,12 @@ needs { std.Unsafe, HostTree } {
         .None => return,
     }
     defer close_tree(move tree)
-    let walk = open_walk(tree)
+    let walk = open_walk(tree) catch {
+        refusal => {
+            item_error(mut g.facts, refusal_text("markdown inline", refusal))
+            return
+        },
+    }
     defer close_walk(move walk)
     md_links(source, walk.cursor, mut doc)
 }
