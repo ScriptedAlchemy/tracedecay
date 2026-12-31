@@ -6,6 +6,7 @@
     "lib": ["ES2025", "DOM", "DOM.Iterable"],
     "jsx": "react-jsx",
     "strict": true,
+    "noUnusedLocals": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noEmit": true,
@@ -15,5 +16,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "react"]
   },
-  "include": ["src", "*.ts", "npm/*.ts", "test/*/*.test.ts", "test/benchmarks/*.bench.ts", "test/*.ts"]
+  "include": ["src", "*.ts", "npm/*.ts", "../../dashboard/scripts/bramblewick-index/*.ts", "test/*/*.test.ts", "test/benchmarks/*.bench.ts", "test/*.ts"]
 }

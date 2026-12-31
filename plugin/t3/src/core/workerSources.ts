@@ -2,7 +2,7 @@ import { basename, dirname, extname, posix } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import type { Generation, SampleFile } from './codeEngines.ts';
+import type { Generation } from './codeEngines.ts';
 import { listNames, type Listing } from './checkoutListing.ts';
 import { git, type ProcessError } from './git.ts';
 import { manifestsFor, usesOf, type RunNative, type UsesEngine } from './nameUses.ts';
@@ -29,7 +29,6 @@ export type Hint = (Omit<EditorFile, 'source'> | Omit<DiskFile, 'source' | 'byte
 type Own = <File extends { readonly path: string }>(files: readonly File[]) => Effect.Effect<File[], SourceFailure>;
 type Parse = (files: readonly { readonly path: string; readonly source: string | Buffer | undefined }[]) =>
   Effect.Effect<readonly { readonly path: string; readonly names: readonly string[]; readonly language?: string; readonly partial?: boolean }[], SourceFailure>;
-type Discovered = Effect.Success<ReturnType<typeof discover>>;
 /** What a question is about. Only a search has a `limit` that matters. */
 export type Terms = {
   readonly literals: readonly string[]; readonly identifiers: readonly string[]; readonly search?: boolean; readonly limit?: number;

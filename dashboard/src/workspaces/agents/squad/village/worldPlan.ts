@@ -1,4 +1,4 @@
-import { bandRows, type Hill } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { bandRows, type Hill } from '../../../../../scripts/bramblewick-index/districts.ts';
 import { retainAssignments } from '../layout.ts';
 import { avenueColumn, bandSpan, firstLane, laneSpacing } from './avenue.ts';
 import { estateEnd, nextRun, standingClaims, type Estate, type LandClaim } from './landClaims.ts';

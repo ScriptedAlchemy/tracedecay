@@ -1,4 +1,4 @@
-import { districtSurvey, inStreetOrder, neighbourhood } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, inStreetOrder, neighbourhood } from '../../../../../scripts/bramblewick-index/districts.ts';
 import type { RepositoryEntry, RepositorySurvey } from '../model.ts';
 import { surveySize } from './coastalDistrict.ts';
 

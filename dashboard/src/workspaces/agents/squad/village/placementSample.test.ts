@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { districtSurvey, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.ts';
 import { avenueOffset, avenuePitch, laneSpacing } from './avenue.ts';
 import { districtRoute, laneBend, regionStreet, setback, terraceBend } from './coastalDistrict.ts';
 import { landCoast, landRows, type LandClaim } from './landClaims.ts';

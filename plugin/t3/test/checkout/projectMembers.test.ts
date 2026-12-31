@@ -24,7 +24,7 @@ import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckou
 import { listMembers } from '../../src/projectMembers.ts';
 import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { QueryFailure } from '../../src/core/queryFailure.ts';
-import { MemberIdentity, Members, Places, RepositoryGraph, type StandaloneSurvey, Survey } from '../../src/core/survey.ts';
+import { MemberIdentity, Members, Places, RepositoryGraph, Survey } from '../../src/core/survey.ts';
 import { WorkerResult } from '../../src/lineage/definition.ts';
 import { checkoutSessions as openSessions } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -173,7 +173,7 @@ test('submodules are walked through the checkout that records them, or say why n
   const root = await repository(join(temp, 'host'), 'host');
   git(root, 'submodule', '--quiet', 'add', library, 'vendor/library');
   git(root, 'commit', '-qm', 'library');
-  const { walk, survey, surveyState } = open(t, root);
+  const { walk, surveyState } = open(t, root);
   const before = await walk();
   assert.ok(before.files.has('vendor/library/src/app.ts'));
   assert.deepEqual([...before.closed], [['vendor/library/deep/leaf', 'not-initialised']]);

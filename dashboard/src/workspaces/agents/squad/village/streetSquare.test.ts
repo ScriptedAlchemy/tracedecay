@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.ts';
 import type { RepositoryEntry } from '../model.ts';
 import { districtPlaces, districtRoute, laneBend, squareGround, streetHeight, type DistrictSite } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';

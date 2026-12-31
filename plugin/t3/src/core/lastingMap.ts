@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   districtSurvey, lotLimit, parcelLand, squareUnit, streetDoors, type DistrictStreet, type DistrictSurvey, type Hill, type SavedDistrictSurvey,
-} from '../../../../dashboard/scripts/bramblewick-index/districts.mjs';
+} from '../../../../dashboard/scripts/bramblewick-index/districts.ts';
 
 // The lots, streets and hills of one repository in one project. Every worktree
 // of that repository reads and extends this one map, so a branch and the
@@ -335,11 +335,10 @@ function landOf(lanes: ReadonlyMap<string, DistrictStreet>, freed: DistrictSurve
   };
   for (const [id, street] of lanes) {
     put(streets, id, without(street, isLand));
-    // A run is always its first row and the one past its last.
-    for (const [from, to] of (street.runs ?? []) as readonly Rows['freed'][]) add(from, 'runs', [from, to, id]);
+    for (const [from, to] of street.runs ?? []) add(from, 'runs', [from, to, id]);
     for (const parcel of street.free ?? []) add(rowOf(slotOf(parcel)), 'free', slotOf(parcel));
   }
-  for (const [from, to] of freed as readonly Rows['freed'][]) add(from, 'freed', [from, to]);
+  for (const [from, to] of freed) add(from, 'freed', [from, to]);
   for (const [id] of [...streets]) if (!lanes.has(id)) put(streets, id);
   for (const key of new Set([...blocks.keys(), ...Array.from(ground, ([key]) => key)])) {
     const block = { ...without(ground.get(key), isGround), ...blocks.get(key) };

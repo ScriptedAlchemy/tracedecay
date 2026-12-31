@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { extname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { districtSurvey, inStreetOrder } from '../../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, inStreetOrder } from '../../../dashboard/scripts/bramblewick-index/districts.ts';
 
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 

@@ -17,7 +17,7 @@ The run then adds a guard and a second call to measure and refreshes the file. I
 ## Counting a whole checkout
 
 ```sh
-node dashboard/scripts/bramblewick-index/coverage.mjs REPO report.json --addon ENGINE.node --jobs 4
+node dashboard/scripts/bramblewick-index/coverage.ts REPO report.json --addon ENGINE.node --jobs 4
 ```
 
 This surveys every street, opens every tracked file and builds each room with the code the game ships. The addon defaults to `TRACEDECAY_ENGINE_ADDON`. The report counts tracked files, destinations, enterable interiors, symbols and symbols with machinery, and names the first path in each gap category. It opens the checkout read only. Commit or pause edits first, because a changed HEAD stops the run. The report does not test walking or rendering.

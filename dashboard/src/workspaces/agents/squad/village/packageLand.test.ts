@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { bandRows, districtSurvey, inStreetOrder, neighbourhood, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { bandRows, districtSurvey, inStreetOrder, neighbourhood, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.ts';
 import { brush } from './paint.ts';
 
 const files = (folder: string, count: number, type = '.txt') =>
@@ -307,6 +307,15 @@ it('raises the new streets of a project that grew, and leaves the ground it stoo
   let previous = survey;
   for (let i = 0; i < 330; i++) previous = districtSurvey([...previous.parcels.keys(), 'p' + i + '/go.mod', ...files('p' + i, 260)].slice(-9000), { previous });
   expect(previous.hills.length).toBeLessThan(256);
+});
+
+it('leaves the survey that it extends as it was', () => {
+  const second = districtSurvey(['old/f0.txt', ...files('x', 9)], { previous: districtSurvey(files('old', 10)) });
+  const before = structuredClone(second);
+  // The folder leaves and, in the same survey, its nine files that left earlier give their lots back to it.
+  const third = districtSurvey(files('y', 10), { previous: second });
+  expect(third.closed.get('old/')?.free).toHaveLength(9);
+  expect(second).toEqual(before);
 });
 
 it('raises one hill under each large part of a codebase and never reshapes ground that is built on', () => {

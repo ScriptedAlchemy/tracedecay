@@ -1,4 +1,4 @@
-import { bandRows } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { bandRows } from '../../../../../scripts/bramblewick-index/districts.ts';
 import { avenuePitch, laneSpacing } from './avenue.ts';
 
 // Where each project stands. A claim names bands of the coast, never another
