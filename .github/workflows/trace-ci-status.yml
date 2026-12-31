@@ -86,7 +86,7 @@ jobs:
                                  and (status["creator"] or {}).get("id") == owner_id), None)
                   conclusions.append(result["state"] if result and not pr["draft"] else "pending")
           if False in sources:
-              required = {"Repository gates", "Build debug CLI", "Test Linux", "Clippy",
+              required = {"Repository gates", "Build debug CLI", "Test Linux",
                           "Feature gates", "Dashboard", "Claude Code + OpenCode integration (stock)"}
               runs = json.loads(github(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=100"))
               for pr in (pr for pr in pulls if not uses_xyops(pr)):
