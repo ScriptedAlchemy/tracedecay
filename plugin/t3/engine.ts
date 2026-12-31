@@ -1419,7 +1419,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: "leftOut" in snapshot ? snapshot.leftOut : undefined, walk };
     // A bare name was looked up in this same sample before. The engine still holds the walk that
     // followed from there, and indexing the sample again would only drop it.
-    if (!walk && code && followed.has(code.operation) && retained?.walk && retained.walk.key === walkKey && retained.walk.from === snapshot.fingerprint) {
+    if (!walk && (reach || (code && followed.has(code.operation))) && retained?.walk && retained.walk.key === walkKey && retained.walk.from === snapshot.fingerprint) {
       const held = resumed(retained.walk), sampled = yield* sampleWalk(held);
       if (sampled) {
         walk = held;
@@ -1440,7 +1440,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const answered = retained?.generation;
     const follower = code && follows(code) ? code : reach;
     const sampledGeneration = slot.current?.generation;
-    const following = follower && (walk || reach || (!graph && !path && snapshot.omitted > 0))
+    // A sample of the whole checkout holds every use already.
+    const following = follower && (walk || (!graph && (reach || !path) && snapshot.omitted > 0))
       ? followWalk({ code: follower, asked, key: walkKey!, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
         if (hosted && !(yield* confirmSample(next.snapshot.head, next.snapshot.files)))
           return yield* Effect.fail(Object.assign(new Error('Checkout changed before indexing'), { code: 'ESTALE' }));

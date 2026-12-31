@@ -6,14 +6,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { rs, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
 import { createReader } from '../../engine.ts';
 import { codeAnswer } from './replies.ts';
+import { Analysis } from '../../src/core/impact.ts';
 import type { ProjectCodeQuery } from '../../src/core/projectCode.ts';
 import { sample } from '../../src/core/workerSources.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
 type Query = typeof ProjectCodeQuery.Type;
+const decodeAnalysis = Schema.decodeUnknownSync(Analysis);
 type ParseDeclarations = {
   declarationNames(files: { path: string; source: string }[]): Promise<unknown>;
 };
@@ -70,6 +73,24 @@ test('a path found by bare names in the first sample leaves that sample fresh', 
   const repeated = await query(path);
   assert.equal(repeated.pathSearch?.found, true);
   assert.equal(repeated.index.generation, first.index.generation);
+});
+
+test('the impact tool goes on from its last walk in a checkout that is larger than one sample', async t => {
+  // The test is two calls away, so the first sample does not know that it belongs to the answer.
+  const { reader, query, write } = await checkout(t, { ...pair, ...pads, 'c.test.ts': caller('./b', 'use', 'test_use') });
+  const impact = async () => {
+    const answer = decodeAnalysis(await reader.query(null, { path: symbol.filePath, symbol: symbol.name }));
+    if (answer.state !== 'ready') return assert.fail(`impact was ${answer.state}`);
+    return { callers: answer.callers.map(row => row.name), tests: answer.tests.map(row => row.path) };
+  };
+  const generation = async () => (await query({ operation: 'freshness' })).index.generation;
+  const first = await impact(), indexed = await generation();
+  assert.deepEqual(first, { callers: ['use'], tests: ['c.test.ts'] });
+  assert.deepEqual(await impact(), first);
+  assert.equal(await generation(), indexed);
+  // An edit of a file that the walk read is still seen.
+  await write('b.ts', 'export function use() { return 2; }\n');
+  assert.deepEqual(await impact(), { callers: [], tests: [] });
 });
 
 test('freshness reports a deleted walk origin against the retained generation', async t => {
