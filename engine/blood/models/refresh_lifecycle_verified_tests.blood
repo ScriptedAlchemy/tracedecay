@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: word_refresh, publish_refresh, next_file_age, pool_drop, vocabulary_drop, checkout_drop
+
 // Publication prefixes and the shared-box lifecycle of one refresh through the
 // real publish_refresh, word_refresh, refresh_rows and pool_drop paths. Covers
 // prefixes 0-3, finished/stopped/refused/failed-lane paths and checkout age.
@@ -176,6 +178,7 @@ priv fn words_life_add_pin(mut created: Vec<u64>, pin: u64) {
 // populate three cached files first, then refresh only the prefix with new
 // versions. The host list callback receives the exact arrays C copies into a
 // view. A correct listing marks the unread suffix pending with zero pins.
+// Subjects: publish_refresh, pool_drop, checkout_drop
 test "words stopped refresh publishes only the checked prefix" {
     provide { std.Unsafe } {
         provide { WordHost, IndexMemory, WordPins, PoolPins, WordsCallbacks, WordsLifeCalls } {
@@ -253,6 +256,7 @@ test "words stopped refresh publishes only the checked prefix" {
 // Production word_refresh paths: finished, stopped after 32 files, list
 // refusal, and a failed lane read. available=1 keeps one lane per path so the
 // host callback can record that lane's handle without a test-side data race.
+// Subjects: word_refresh, pool_drop, vocabulary_drop, checkout_drop
 test "words refresh retires its lane and pool boxes on every path" {
     provide { std.Unsafe } {
         provide { IndexMemory, WordPins, PoolPins, WordsCallbacks, WordsLifeCalls } {
@@ -301,16 +305,17 @@ test "words refresh retires its lane and pool boxes on every path" {
     }
 }
 
-// Retiring a lane or pool shared box with try_box_into_inner returns its slot,
-// so the handle is stale rather than busy.
-test "words shared boxes return their slots when retired with try_box_into_inner" {
+// Retiring a lane box with try_box_into_inner, as a refresh does, or dropping
+// a pool returns its slot, so the handle is stale rather than busy.
+// Subjects: pool_drop
+test "words shared boxes return their slots when a refresh retires them" {
     let .Ok(lane) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
     assert words_life_lane_box(lane) == 0
     let .Some(_) = std.hot.try_box_into_inner<WordLane>(lane) else { assert false; return }
     assert words_life_lane_box(lane) == 1
-    let .Ok(pool) = std.hot.try_box_new_shared<WordPool>(empty_pool()) else { assert false; return }
+    let pool = pool_open()
     assert words_life_pool_box(pool) == 0
-    let .Some(_) = std.hot.try_box_into_inner<WordPool>(pool) else { assert false; return }
+    pool_drop(pool, 0)
     assert words_life_pool_box(pool) == 1
 }
 
@@ -329,6 +334,7 @@ impl verify.Model<u64, u64> for WordsCheckoutAgeModel {
     }
 }
 
+// Subjects: next_file_age
 test "words checkout rows expire after exactly 32 omissions" {
     let space = verify.spec<WordsCheckoutAgeModel, u64, u64>(WordsCheckoutAgeModel {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 33

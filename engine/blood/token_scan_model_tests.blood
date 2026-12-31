@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: token_scan, token_step
+
 // A state is a source of up to three fragments, one base-17 digit each. The
 // fragments open and close every construct the scanner keeps state for.
 @derive(Copy)
@@ -77,6 +79,7 @@ priv fn token_model_refusal(path: [u8], text: [u8], names: u64) -> bool {
     true
 }
 
+// Subjects: token_scan, token_step
 test "every short source advances, balances its blocks and stops on refusal" {
     let space = verify.spec<TokenSources, u64, u64>(TokenSources {}).explore(.{})
     assert space.is_exhausted()

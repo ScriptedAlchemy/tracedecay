@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: consume
+
 // Single-lane model: one consume loop owns `next`, so every successful claim
 // is a contiguous prefix and the concurrent `start >= files` branch is never
 // taken. Each state picks files (0..3), chunk (1 or 2), and three successive

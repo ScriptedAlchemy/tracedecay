@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: open_inputs, read_input, charge_input, capture_with, admit_facts, source_prefix, reason_prefix, file_facts
+
 // Check every split around 512 sources, three variable file sizes after six
 // full files, and all three costs around the per-file fact limit.
 // The model exercises admission and capture without parsing files.
@@ -36,8 +38,9 @@ priv fn text_inputs(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: open_inputs, read_input, charge_input
 test "text inputs charge only admitted sources and report every refusal" {
-    verify_text(.Inputs, 512, "exclude exact one MiB file")
+    verify_text(text_inputs, 512, "exclude exact one MiB file")
     for a in [0u64, 1, 511, 512, 513, 4294967295, 1u64 << 63, std.u64.MAX] {
         for b in [0u64, 1, 511, 512, 513, 4294967295, 1u64 << 63, std.u64.MAX] {
             let valid = a <= 512 && b <= 512 && a + b <= 512
@@ -60,6 +63,7 @@ test "text inputs charge only admitted sources and report every refusal" {
     }
 }
 
+// Subjects: open_inputs, capture_with
 test "text oversize report survives capture in path order without calling the reader" {
     let held = open_inputs(3, 0)?
     let calls = 0u64
@@ -119,10 +123,12 @@ priv fn text_facts(index: u64, mutant: bool) -> bool {
         kept.reason.contains("parse") == (!cut && reason.is_some()) && kept.reason.is_empty() != partial
 }
 
+// Subjects: admit_facts, file_facts
 test "text facts account for the final byte with parse loss and cancellation" {
-    verify_text(.Facts, 48, "cut the exactly full file")
+    verify_text(text_facts, 48, "cut the exactly full file")
 }
 
+// Subjects: source_prefix, reason_prefix
 test "text prefix stops on a scalar boundary at both display limits" {
     for scalar in ["x", "é", "界", "🌍"] {
         for distance in 0..=scalar.len() + 1 {

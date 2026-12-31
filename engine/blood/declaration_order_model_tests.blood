@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: order_declarations
+
 // Three rows in permuted id order. Nine bits independently give each row's
 // rank, start and offset a zero/one value, covering all 512 orderings.
 priv fn correct_declarations(state: u64) -> bool {

@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: go_satisfaction
+
 // Compare Go implementation edges with the shortest paths to each selector.
 // Cover all directed embeddings on three types without self edges and all
 // four-type DAGs up to numbering. Generic types and arbitrary signatures
