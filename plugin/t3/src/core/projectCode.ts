@@ -72,6 +72,10 @@ const index = ProjectCodeIndexInfo.mapFields(fields => ({
   ...fields, state: Schema.Literals(['partial', 'stale', 'unindexed']), indexedCommit: gitHead, headCommit: gitHead,
   indexedAt: Schema.NullOr(count), changedPaths: rows(relativePath, 20),
 }));
+/** T3 limits what one question reads, so a hosted search can answer before every file is read. */
+const hostedIndex = index.mapFields(fields => ({
+  ...fields, state: Schema.Literals(['partial', 'stale', 'unindexed', 'indexing']),
+}));
 
 /** The limitation on a `tests` answer that names the symbol but could not look for its tests. */
 export const untracedTests = 'Tests were not looked up. The tests in the files read for this query reach too much code to trace. ' +
@@ -84,7 +88,7 @@ export const HostedProjectCodeResult = T3ProjectCodeQueryResult.mapFields(fields
 })).check(queryResultSize);
 
 // The engine validates its own evidence before it reaches either transport.
-const codeResult = <S extends typeof hostedSymbol | typeof standaloneSymbol>(symbol: S) =>
+const codeResult = <S extends typeof hostedSymbol | typeof standaloneSymbol, I extends typeof hostedIndex | typeof index>(symbol: S, index: I) =>
   T3ProjectCodeQueryResult.mapFields(fields => ({
     ...fields,
     checkoutPath: fields.checkoutPath.check(Schema.isNonEmpty()),
@@ -101,16 +105,19 @@ const codeResult = <S extends typeof hostedSymbol | typeof standaloneSymbol>(sym
       ...fields, symbol: text, callers: rows(text), tests: rows(text),
     })), 20)),
     pathSearch: Schema.optionalKey(ProjectCodePathSearch.mapFields(fields => ({ ...fields, maxDepth: pathDepth }))),
-  })).check(queryResultSize, Schema.makeFilter(result => {
-    if ((result.operation === 'path') !== (result.pathSearch !== undefined))
-      return 'Path search details must appear exactly for a path operation.';
-    if (result.operation !== 'freshness' && result.index.state !== 'partial' &&
-        !(result.index.state === 'unindexed' && (result.operation === 'status' || result.coverage.filesUnsupported > 0)))
-      return 'Only freshness can report a stale generation, and only it, status and an unsupported file an unindexed one.';
-    if (result.coverage.state === 'complete' ? result.index.state !== 'partial' || result.coverage.resultLimitReached :
-        result.coverage.state !== (result.index.state === 'unindexed' ? 'unavailable' : result.index.state))
-      return 'Coverage state must agree with the index state.';
   }));
 
-export const ProjectCodeQueryResult = codeResult(standaloneSymbol);
-export const HostedEngineCodeResult = codeResult(hostedSymbol);
+const consistent = Schema.makeFilter((result: typeof T3ProjectCodeQueryResult.Type & { readonly index: typeof hostedIndex.Type }) => {
+  const reading = result.operation === 'search' && result.index.state === 'indexing', state = reading ? 'partial' : result.index.state;
+  if ((result.operation === 'path') !== (result.pathSearch !== undefined))
+    return 'Path search details must appear exactly for a path operation.';
+  if (result.operation !== 'freshness' && state !== 'partial' &&
+      !(state === 'unindexed' && (result.operation === 'status' || result.coverage.filesUnsupported > 0)))
+    return 'Only freshness can report a stale generation, and only it, status and an unsupported file an unindexed one.';
+  if (result.coverage.state === 'complete' ? state !== 'partial' || result.coverage.resultLimitReached :
+      result.coverage.state !== (state === 'unindexed' ? 'unavailable' : state))
+    return 'Coverage state must agree with the index state.';
+});
+
+export const ProjectCodeQueryResult = codeResult(standaloneSymbol, index).check(queryResultSize, consistent);
+export const HostedEngineCodeResult = codeResult(hostedSymbol, hostedIndex).check(queryResultSize, consistent);

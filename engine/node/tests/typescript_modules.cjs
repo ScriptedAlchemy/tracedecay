@@ -9,6 +9,22 @@ const importers = (graph, target) => tally(graph.callers(target, 'name_resolved'
 
 const openNames = graph => graph.unbound().map(row => row.name).sort();
 
+test('a child paths option replaces inherited aliases, even when empty', async t => {
+  const children = { inherit: undefined, replace: { app: ['./main'] }, clear: {}, missing: { ui: ['./absent'] } };
+  const graph = await publish(t, {
+    'shared/tsconfig.json': JSON.stringify({ compilerOptions: { paths: { ui: ['./ui'] } } }),
+    'shared/ui.ts': 'export function draw() {}',
+    ...Object.fromEntries(Object.entries(children).flatMap(([dir, paths]) => [
+      [dir + '/tsconfig.json', JSON.stringify({
+        extends: '../shared/tsconfig.json',
+        compilerOptions: { paths },
+      })],
+      [dir + '/main.ts', "import { draw } from 'ui'; function main() { draw() }"],
+    ])),
+  });
+  assert.deepEqual(importers(graph, 'shared/ui.ts::draw'), { 'inherit/main.ts::main': 1 });
+});
+
 test('every import form of a workspace binds every call site', async t => {
   const graph = await publish(t, fixture('typescript-monorepo'));
   const main = 'apps/web/src/main.ts::main';

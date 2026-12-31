@@ -19,8 +19,8 @@ priv fn python_roots(mut index: PythonIndex, packages: Set<str>, path: str, file
     index.candidates.push(PythonCandidate { path: path.clone(), file })
     let start = 0u64
     loop {
-        let end = if start == 0 { 0 } else { start - 1 }
-        if !packages.contains(path[0..end]) {
+        // A script keeps its checkout root on sys.path even when it contains __init__.py.
+        if start == 0 || !packages.contains(path[0..start - 1]) {
             index.modules.push_entry(path[start..path.len()].clone(), ordinal)
         }
         let slash = std.bytes.find(path, start, path.len(), "/")

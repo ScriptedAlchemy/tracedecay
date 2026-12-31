@@ -59,6 +59,8 @@ export const sample = Object.freeze({
   // The word index stops reading files a little after a walk stops growing, so a slow first question leaves less
   // to the next. T3 awaits the whole answer for 18 seconds.
   wordMs: 14_000,
+  // A person waits for a search in T3. It answers from the files read by then, and the next one reads on.
+  searchMs: 7000,
   opens: 512,
   concurrency: 4,
   discoveryFiles: 4096,
@@ -374,7 +376,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   // In a large checkout a walk only has to find where it starts. One sample of a small one is all it sees, so that
   // sample needs the manifests and the files that use the declaration under another name too.
   const only = terms?.only || (terms?.walks && paths.size > sample.context.files);
-  let words: Words | undefined, searched = false, waiting: { readonly count: number; readonly stuck: boolean } | undefined;
+  let words: Words | undefined, searched = false, waiting: { readonly own?: number; readonly count: number; readonly stuck: boolean } | undefined;
   if (terms?.literals?.length && !visiblePaths && paths.size > sample.context.files) {
     // A question that T3 cancels loses what it read. One that ends by itself keeps it.
     const by = wordsBy ?? (hosted && asked + sample.wordMs);
@@ -387,8 +389,17 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     const home = path && copiedPackage(path, listed), vendored = (name: string) => ![undefined, home].includes(copiedPackage(name, listed));
     const { true: last = [], false: first = [] }: { readonly true?: readonly string[]; readonly false?: Iterable<string> } =
       freeText && hosted ? Object.groupBy(holders, name => `${vendored(name)}`) : { false: holders };
-    words = yield* completeWords(api, root, first, editorDocuments, by);
-    if (last.length) {
+    if (terms.search && hosted) {
+      const wanted = terms.literals.map(word => word.toLowerCase());
+      const order = (name: string) => (wanted.some(word => name.toLowerCase().includes(word)) ? 0 : 2) + Number(testPath(name));
+      // Groups with number keys come out in the order of those numbers.
+      const own = Object.values(Object.groupBy(first, order)).flatMap(group => group ?? []);
+      words = yield* openWords(api, root, own, editorDocuments, yield* left(Math.min(by ?? Infinity, asked + sample.searchMs)));
+      // Without a single file there is nothing to answer from.
+      if (words.pending === own.length) yield* wholeIndex(words);
+      if (words.pending) waiting = { own: own.length, count: words.pending, stuck: words.stuck };
+    } else words = yield* completeWords(api, root, first, editorDocuments, by);
+    if (last.length && !waiting) {
       words = yield* openWords(api, root, [...first, ...last], editorDocuments, yield* left(Math.min(by ?? Infinity, asked + sample.scanMs)));
       waiting = { count: words.pending, stuck: words.stuck };
     }
@@ -617,7 +628,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     waiting,
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
     tier, relevant: { matched, omitted: relevantOmitted, generated: omittedTiers[1], vendored: omittedTiers[2],
-      full: Boolean(needed), named: Boolean(hints.bound) && !unread, seems: doubtful.some(name => uses.has(name)), timedOut },
+      full: Boolean(needed), named: Boolean(hints.bound) && !unread && !waiting?.own, seems: doubtful.some(name => uses.has(name)), timedOut,
+      unfinished: Boolean(waiting?.own) },
     leftOut: words?.leftOut.length, rustDeclarations: words?.rustDeclarations };
 });
 

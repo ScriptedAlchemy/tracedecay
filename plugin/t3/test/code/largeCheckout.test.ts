@@ -22,14 +22,60 @@ const padding = Array.from({ length: fileCount }, (_, i) => `src/part${i % folde
 /** A file that was just written can change again without a trace, so nothing about it is kept. */
 const settle = () => wait(2100);
 
-async function checkout(t: TestContext, files: Record<string, string>) {
+async function checkout(t: TestContext, files: Record<string, string>, names = padding) {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-large-')));
   t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
   const root = join(scratch, 'repository'), put = (path: string, text: string) => writeFileSync(join(root, path), text);
   for (let i = 0; i < folders; i++) mkdirSync(join(root, `src/part${i}`), { recursive: true });
-  for (const [i, path] of padding.entries()) put(path, `export const pad${i} = ${i};\n`);
+  for (const [i, path] of names.entries()) put(path, `export const pad${i} = ${i};\n`);
   for (const [path, text] of Object.entries(files)) put(path, text);
   return { scratch, root, put };
+}
+
+async function workers(scratch: string, root: string) {
+  const staged = await installStandalone(scratch), plugin = join(staged.root, 'plugin/t3');
+  await copyFile(checkoutAddon(staged.root), join(plugin, 'engine.node'));
+  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: scratch, NODE_NO_WARNINGS: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env });
+  /** A worker, and a T3 that may be able to search and hands over at most `perQuestion` files that it did not send before. */
+  const open = (offer: object, perQuestion = Infinity) => {
+    const child = spawn(process.execPath, [join(plugin, 'engine.mjs')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
+    send({ format: 1, project: { projectId: 'large', workspaceRoot: root } });
+    let id = 0;
+    const sent = new Set<string>();
+    const ask = async (projectCode: object) => {
+      const files = new Set<string>();
+      let reads = 0, searches = 0, given = 0;
+      const allowed = (path: string) => sent.has(path) || (++given <= perQuestion && Boolean(sent.add(path)));
+      send({ id: ++id, worktreePath: null, checkoutGit: 1, ...offer, input: { projectCode } });
+      for (;;) {
+        const { value: line, done } = await lines.next();
+        assert.ok(!done, 'the worker ended without an answer');
+        const { read, value } = JSON.parse(line);
+        if (!read) {
+          const { index, coverage: _coverage, stats: _stats, ...answer } = value;
+          return { answer, state: index?.state as string | undefined, notes: value.coverage?.limitations as string[], files, reads, searches };
+        }
+        if (read.checkoutSearch) searches++;
+        if (read.checkoutBytes) reads++;
+        for (const { path } of read.checkoutBytes?.files ?? []) files.add(path);
+        if (read.checkoutExclusions) send({ id, read: { state: 'ready', decisions: read.checkoutExclusions.paths.map(() => 'included') } });
+        else if (read.checkoutBytes) {
+          const wanted = read.checkoutBytes.files.map((file: { path: string }) => ({ file, sends: allowed(file.path) }));
+          const files = wanted.filter(({ sends }: { sends: boolean }) => sends).map(({ file }: { file: object }) => file);
+          for (const reply of hostReadFrames({ checkoutBytes: { ...read.checkoutBytes, files } }, root, env)) {
+            const { checkoutBytes } = reply as { checkoutBytes: { results?: object[] } }, results = checkoutBytes.results?.values();
+            send({ id, read: results ? { checkoutBytes: { state: 'ready', results: wanted.map(({ sends }: { sends: boolean }) =>
+              sends ? results.next().value : { state: 'oversized', size: 1, reason: 'budget' }) } } : reply });
+          }
+        }
+        else for (const reply of hostReadFrames(read, root, env)) send({ id, read: reply });
+      }
+    };
+    return { ask, close: () => { child.stdin.end(); return once(child, 'exit'); } };
+  };
+  return { open, git };
 }
 
 test('a question about a name reads only the files that can hold it', async t => {
@@ -44,10 +90,7 @@ test('a question about a name reads only the files that can hold it', async t =>
     'src/spread.ts': "export * from './one';\nimport * as deep from './deep';\nexport { deep };\n",
     'src/whole.ts': "import { deep } from './spread';\nexport const dug = () => deep.buried();\n",
   });
-  const staged = await installStandalone(scratch), plugin = join(staged.root, 'plugin/t3');
-  await copyFile(checkoutAddon(staged.root), join(plugin, 'engine.node'));
-  const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: scratch, NODE_NO_WARNINGS: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env });
+  const { open, git } = await workers(scratch, root);
   git('init', '-q');
   git('add', '-A');
   put('src/edited.ts', user('target'));
@@ -57,33 +100,6 @@ test('a question about a name reads only the files that can hold it', async t =>
   for (let i = 60; i < 66; i++) rmSync(join(root, `src/part${i}`), { recursive: true });
   await settle();
 
-  /** A worker, and a T3 that may be able to search. */
-  const open = (offer: object) => {
-    const child = spawn(process.execPath, [join(plugin, 'engine.mjs')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
-    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
-    send({ format: 1, project: { projectId: 'large', workspaceRoot: root } });
-    let id = 0;
-    const ask = async (projectCode: object) => {
-      const files = new Set<string>();
-      let reads = 0, searches = 0;
-      send({ id: ++id, worktreePath: null, checkoutGit: 1, ...offer, input: { projectCode } });
-      for (;;) {
-        const { value: line, done } = await lines.next();
-        assert.ok(!done, 'the worker ended without an answer');
-        const { read, value } = JSON.parse(line);
-        if (!read) {
-          const { index: _index, coverage: _coverage, stats: _stats, ...answer } = value;
-          return { answer, notes: value.coverage?.limitations as string[], files, reads, searches };
-        }
-        if (read.checkoutSearch) searches++;
-        if (read.checkoutBytes) reads++;
-        for (const { path } of read.checkoutBytes?.files ?? []) files.add(path);
-        if (read.checkoutExclusions) send({ id, read: { state: 'ready', decisions: read.checkoutExclusions.paths.map(() => 'included') } });
-        else for (const reply of hostReadFrames(read, root, env)) send({ id, read: reply });
-      }
-    };
-    return { ask, close: () => { child.stdin.end(); return once(child, 'exit'); } };
-  };
   const searching = open({ checkoutSearch: 1 }), older = open({});
   const callers = (name: string) => ({ operation: 'callers', symbol: { name } });
   const users = (answer: { nodes: { path: string }[] }) => [...new Set(answer.nodes.map(node => node.path))].sort();
@@ -127,11 +143,32 @@ test('a question about a name reads only the files that can hold it', async t =>
   assert.deepEqual(users(changed.answer), ['src/edited.ts', 'src/lib.ts', padding[7], 'src/untracked.ts'].sort());
 
   // Free text can be part of any name, so it needs every file once. The next search needs none of them again.
-  const text = await searching.ask({ operation: 'search', text: 'argetsiz' }), next = await searching.ask({ operation: 'search', text: 'pad39' });
+  let text = await searching.ask({ operation: 'search', text: 'argetsiz' }), textReads = text.reads;
+  // A slow machine needs more than one question to read them all.
+  while (text.state === 'indexing') { text = await searching.ask({ operation: 'search', text: 'argetsiz' }); textReads += text.reads; }
+  const next = await searching.ask({ operation: 'search', text: 'pad39' });
   assert.equal(text.answer.matches[0].symbol.name, 'targetSize');
-  assert.ok(text.reads >= (fileCount - 100) / 32);
+  assert.ok(textReads >= (fileCount - 100) / 32);
   assert.ok(next.answer.matches.length > 0 && next.reads < 40, `${next.reads} reads`);
   await Promise.all([searching.close(), older.close()]);
+});
+
+test('a search that cannot read every file answers from those it has, and the next one reads on', async t => {
+  const { scratch, root } = await checkout(t, { 'src/lib.ts': 'export function target() {}\nexport const targetSize = 2;\n' }, padding.slice(0, 400));
+  const { open, git } = await workers(scratch, root);
+  git('init', '-q');
+  git('add', '-A');
+  await settle();
+  const limited = open({}, 240), unread = (notes: string[] | undefined) => notes?.filter(note => note.includes('project files have not been searched yet'));
+  const early = await limited.ask({ operation: 'search', text: 'pad399' });
+  assert.deepEqual([early.answer.matches?.[0]?.symbol.name, early.state, unread(early.notes)?.length], ['pad399', 'indexing', 1], JSON.stringify(early.answer));
+  const late = await limited.ask({ operation: 'search', text: 'argetsiz' });
+  assert.deepEqual([late.answer.matches?.[0]?.symbol.name, late.state, unread(late.notes)], ['targetSize', 'partial', []]);
+  await limited.close();
+  // Without every file, a missing caller would look like no caller.
+  const strict = open({}, 240);
+  assert.equal((await strict.ask({ operation: 'callers', symbol: { name: 'target' } })).answer.cause, 'timeout');
+  await strict.close();
 });
 
 test('each question goes on where the last one stopped', async t => {
