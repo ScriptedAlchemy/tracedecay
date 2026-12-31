@@ -34,6 +34,8 @@ const mostSearched = { indexed: 500, large: 4 };
 /** An index takes 512 files and 8 MiB. */
 const mostIndexed = { files: 512, bytes: 8 * maxSourceBytes };
 const noteLength = 2048;
+/** Git refuses a pattern of more than 64 KiB, in which a letter takes two bytes and each name three more. */
+const patternBytes = 24 * 1024;
 /** What says which packages a file can import. */
 const manifest = /(?:^|\/)(?:package\.json|Cargo\.toml|go\.mod)$/;
 /** These can import a module in ways that no parser here follows. */
@@ -64,18 +66,26 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
       '-I', '-z', '-o', ...match, '-f', '-', '--', ...paths], { patterns });
   // At each match, Git searches the rest of the file again for every other pattern. One pattern reads a file once.
   // `-w` would drop a word that begins with another name. Names with one first letter stand together, or every word would be compared with them all.
-  const word = `${edges[0]}(?:${[...Map.groupBy(found.keys(), name => name[0]!)].map(([first, names]) =>
+  const parts: string[][] = [];
+  let size = Infinity;
+  for (const name of found.keys()) {
+    const more = 2 * Buffer.byteLength(name) + 3;
+    if (size + more > patternBytes) { parts.push([]); size = 0; }
+    parts.at(-1)!.push(name);
+    size += more;
+  }
+  const word = (names: readonly string[]) => `${edges[0]}(?:${[...Map.groupBy(names, name => name[0]!)].map(([first, names]) =>
     `${RegExp.escape(first)}(?:${names.map(name => RegExp.escape(name.slice(1))).join('|')})`).join('|')})${edges[1]}`;
-  const count = (options: readonly string[], paths: readonly string[] = []) => grep(['-P'], [word], options, paths).pipe(
+  const count = (options: readonly string[], paths: readonly string[] = []) => Effect.forEach(parts, names => grep(['-P'], [word(names)], options, paths).pipe(
     // Git can be built without these patterns.
-    Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], [...found.keys()], options, paths)),
+    Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], names, options, paths)),
     Effect.map(output => {
       for (const line of output.split('\n')) {
         const end = line.indexOf('\0'), files = found.get(line.slice(end + 1)), path = line.slice(0, end);
         files?.set(path, (files.get(path) ?? 0) + 1);
       }
     }),
-    Effect.catchIf(error => error.code === 1, () => Effect.void));
+    Effect.catchIf(error => error.code === 1, () => Effect.void)), { discard: true });
   const each = (batches: readonly (readonly string[])[]) => Effect.forEach(batches, batch => count(options, batch), { concurrency: 2, discard: true });
   if (batches) yield* each(batches);
   else if (yield* HostFiles) {

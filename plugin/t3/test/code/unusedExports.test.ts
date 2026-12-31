@@ -306,6 +306,13 @@ test('a review follows what changes between two requests and says what it could 
   assert.match(kept.notes, /could not be placed[^\n]*: `@store` in use\.ts \(\d files\)/);
 });
 
+test('a review looks for more names than one pattern of Git holds', async () => {
+  const names = Array.from({ length: 1500 }, (_, at) => `n${at}`.padEnd(100, 'x'));
+  await using shop = await checkout({ 'shop.ts': text + names.map(name => `export const ${name} = 1;\n`).join(''), 'anchor.ts': anchor });
+  const { rows, notes } = await shop.review();
+  assert.ok(rows.length > 100, notes);
+}, 60_000);
+
 test('a review looks into tracked files that a sparse checkout leaves out', async () => {
   const use = "import { hit } from './shop';\nhit();\n", whole = "import * as all from './shop';\nall[name]();\n";
   for (const [away, rows] of [[use, []], [whole, []], ["import { other } from './shops';\n", ['shop.ts hit']]] as const) {
