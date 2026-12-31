@@ -309,8 +309,8 @@ priv fn finish_items(mut g: ItemGraph, complete: bool) -> FileFacts {
 }
 
 priv fn walk_items(move g: ItemGraph, tree: SyntaxTree, document: TreeWalk, path: str, text: [u8], telemetry: u64) -> FileFacts
-needs { std.Unsafe, HostTree } {
-    let scratch = open_walk(tree)
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let scratch = open_walk(tree)?
     defer close_walk(move scratch)
     let dialect = g.dialect
     let s = ItemSink {
@@ -333,19 +333,19 @@ needs { std.Unsafe, HostTree } {
 // parsed from. A document that cannot be walked has no rows, and its last
 // error says why.
 priv fn extract_facts(tree: SyntaxTree, dialect: u32, path: str, text: [u8], telemetry: u64) -> FileFacts
-needs { std.Unsafe, HostTree } {
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     // Discovery of TypeScript names has only ever logged its walk.
-    if dialect == DIALECT_TS_DECLARATIONS { return tree_facts(tree, dialect, path, text, telemetry) }
-    timed(telemetry, "code_extraction.traverse_file", { => tree_facts(tree, dialect, path, text, telemetry) })
+    if dialect == DIALECT_TS_DECLARATIONS { return tree_facts(tree, dialect, path, text, telemetry)? }
+    timed(telemetry, "code_extraction.traverse_file", { => tree_facts(tree, dialect, path, text, telemetry)? })?
 }
 
 priv fn tree_facts(tree: SyntaxTree, dialect: u32, path: str, text: [u8], telemetry: u64) -> FileFacts
-needs { std.Unsafe, HostTree } {
-    let document = open_walk(tree)
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let document = open_walk(tree)?
     defer close_walk(move document)
     let g = item_graph(path, dialect, tree.address)
     if !item_file(mut g, TreeSitter.root(tree.address), text, path) { return finish_items(mut g, false) }
-    if dialect != DIALECT_MARKDOWN { return walk_items(move g, tree, document, path, text, telemetry) }
+    if dialect != DIALECT_MARKDOWN { return walk_items(move g, tree, document, path, text, telemetry)? }
     let complete = timed(telemetry, "code_extraction.query", { => md_document(mut g, document.cursor, text) })
     finish_items(mut g, complete)
 }

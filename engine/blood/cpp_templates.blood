@@ -31,11 +31,12 @@ needs { SyntaxWalkTree } {
     }
     let assign = cpp_child(node, 1)
     let value = cpp_child(node, 2)
-    if !recovery_kind(assign, "=") || !recovery_kind(value, "delete_expression") ||
-       cpp_count(value) != 2 || !cpp_missing(cpp_child(value, 1)) { return }
+    if !recovery_kind(value, "delete_expression") || cpp_count(value) != 2 ||
+       !cpp_missing(cpp_child(value, 1)) { return }
     let keyword = cpp_child(value, 0)
-    if !recovery_kind(keyword, "delete") || !recovery_kind(cpp_parent(node), "declaration") ||
-       !recovery_kind(cpp_next(node), ";") { return }
+    if !recovery_kind(cpp_parent(node), "declaration") || !recovery_kind(cpp_next(node), ";") {
+        return
+    }
     cpp_blank(assign, mut edits)
     cpp_blank(keyword, mut edits)
 }

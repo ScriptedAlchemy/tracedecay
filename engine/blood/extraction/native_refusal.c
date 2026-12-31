@@ -64,6 +64,33 @@ void *td_test_realloc(void *address, size_t size) {
     return realloc(address, size);
 }
 
+// These symbols replace only the parser's own allocator in the test archive.
+static size_t parser_allocations, parser_live, parser_fail_at = SIZE_MAX;
+
+void td_parser_alloc_begin(size_t fail_at) {
+    parser_allocations = 0;
+    parser_fail_at = fail_at;
+}
+
+size_t td_parser_alloc_end(void) {
+    parser_fail_at = SIZE_MAX;
+    return parser_allocations;
+}
+
+size_t td_parser_alloc_live(void) { return parser_live; }
+
+void *td_test_parser_malloc(size_t size) {
+    if (++parser_allocations == parser_fail_at) return NULL;
+    void *block = malloc(size);
+    if (block) parser_live++;
+    return block;
+}
+
+void td_test_parser_free(void *block) {
+    if (block) parser_live--;
+    free(block);
+}
+
 uint64_t td_word_alloc_pin(uint64_t address, uint64_t count) {
     check(!fault.fired && address != 0 && count == 3, "handing allocated words to the pin owner");
     return address;

@@ -13,8 +13,8 @@ needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     let parsed = parse_file(language.name, path, source, job, telemetry)?
     defer close_file(move parsed)
     let text = if parsed.script.is_empty() { source } else { parsed.script.view_of() }
-    let facts = extract_facts(parsed.tree, dialect, path, text, telemetry)
-    let lost = incomplete_reason(language.id, parsed, facts)
+    let facts = extract_facts(parsed.tree, dialect, path, text, telemetry)?
+    let lost = incomplete_reason(language.id, parsed, facts)?
     ReadDocument { facts, lost }
 }
 
