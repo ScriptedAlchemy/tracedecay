@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: lower_script, script_scopes, script_file_rooms, script_globals
+
 // The rules by which a script's rooms understand its source, each against a
 // second way to the same answer: how operators group whatever tree the parser
 // made of them, which declaration a name means and how sure a call through it
@@ -169,6 +171,7 @@ priv fn operators_agree(code: u64, mutant: bool) -> bool {
     script_child(tree, 1, .Expression) is .Some(expression) && grouped(tree, expression) == want
 }
 
+// Subjects: lower_script
 test "operators group as the language says, whatever tree they came in" {
     verify_script(.Operators, 11 * 11 * 11 * 9 * 6, "read the operators backwards")
 }
@@ -405,6 +408,7 @@ priv fn names_agree(code: u64, mutant: bool) -> bool {
     found == target && binding == .Some(want)
 }
 
+// Subjects: script_scopes, script_file_rooms
 test "a call through a name reaches what the reader of the source sees" {
     verify_script(.Names, 420, "trust a name that changes")
 }
@@ -482,6 +486,7 @@ priv fn exports_agree(code: u64, mutant: bool) -> bool {
     toy_answer(rooms[3]) == (target, .Some(if target.is_empty() { FlowBinding.Unresolved } else { .Resolved }))
 }
 
+// Subjects: script_globals, script_file_rooms
 test "a name that modules pass on leads to the function that declares it" {
     verify_script(.Exports, 1331, "follow one step")
 }
