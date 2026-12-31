@@ -460,7 +460,7 @@ test('multiline module statements and binding sites have separate verified UTF-1
   [
     ['file:src/use.ts', 'file:src/defs.ts', 'imports', 1, prefix.length, './defs.js'],
     ['file:src/use.ts', 'file:src/defs.ts', 'imports', 4, 0, './defs'],
-    ['file:src/use.ts', 'file:src/defs.ts', 'calls', 5, 'export function caller() { '.length, 'alias'],
+    ['file:src/use.ts', 'file:src/defs.ts', 'calls', 5, 'export function caller() { '.length, 'greet'],
   ]);
 });
 
