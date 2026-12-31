@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: ts_record_export, ts_module_export
+
 // Check which module export a call through a local name reaches, over every
 // history of up to three takes and every use. A take is one name in the object
 // pattern of one declaration: two names, two declarations and two exports. The
@@ -42,6 +44,7 @@ priv fn resolution_takes(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: ts_record_export, ts_module_export
 test "a call reaches a module export only through the one take of its own declaration" {
     verify_resolution(729, resolution_takes, ["use before the declaration", "last take wins", "another declaration"])
 }
