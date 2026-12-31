@@ -602,7 +602,8 @@ test('a file that ends in a grammar\'s unspelled terminator is indexed as damage
   const source = 'src/factory.rs::<Builder as From<fn() -> u8>>::from';
   const paths = ['a.go', 'go.mod'];
   const { coverage, partialPaths } = await engine.index(paths.map(path => ({ path, source })));
-  assert.deepEqual([coverage.filesIndexed, coverage.notRead, partialPaths], [2, [], paths]);
+  // A go.mod is read line by line, so the same damage loses nothing there.
+  assert.deepEqual([coverage.filesIndexed, coverage.notRead, partialPaths], [2, [], ['a.go']]);
 });
 
 test('syntax rows are preorder with nested spans, fields and operators', async t => {
@@ -2411,4 +2412,58 @@ test('references show the file only when there is no enclosing declaration', asy
     assert.deepEqual(parents(outer), [['contains', 'file_membership', 'file:a.ts']]);
     assert.deepEqual(parents(inner), [['contains', 'syntax_exact', outer.rows.nodes[0].id]]);
   }
+});
+
+test('a Go method call binds through a local of one stated type and stays open otherwise', async t => {
+  const engine = open(t);
+  const source = `package p
+
+import other "example.com/p/other"
+
+type Context struct{ Request int }
+
+func (c *Context) reset() {}
+
+type Resetter interface{ reset() }
+
+type Outer struct{ Context }
+
+type Pool interface{ Get() any }
+
+type Engine struct{ pool Pool }
+
+func (e *Engine) assert() { c := e.pool.Get().(*Context); c.reset() }
+
+func (e *Engine) checked() { c, ok := e.pool.Get().(*Context); _ = ok; c.reset() }
+
+func (e *Engine) field(n int) { c := e.pool.Get().(*Context); c.Request = n; c.reset() }
+
+func (e *Engine) param(c *Context) { c.reset() }
+
+func (e *Engine) literal() { c := &Context{}; c.reset() }
+
+func (e *Engine) declared() { var c Context; c.reset() }
+
+func (c *Context) self() { c.reset() }
+
+func (e *Engine) reassigned(o *Context) { c := e.pool.Get().(*Context); c = o; c.reset() }
+
+func (e *Engine) shadowed() { c := e.pool.Get().(*Context); { c := 1; _ = c }; c.reset() }
+
+func (e *Engine) iface(r Resetter) { r.reset() }
+
+func (e *Engine) promoted(o *Outer) { o.reset() }
+
+func (e *Engine) foreign() { c := e.pool.Get().(*other.Context); c.reset() }
+`;
+  const manifest = 'module example.com/p\n\ngo 1.26.0\n\nrequire (\n\tgithub.com/a/b v1.0.0\n\tgithub.com/c/d v0.1.0 // indirect\n)\n';
+  const index = await engine.index(files({ 'go.mod': manifest, 'p.go': source }));
+  // The module file is read line by line, so the Go grammar's errors in it lose nothing.
+  assert.deepEqual(index.partialPaths, []);
+  const result = await engine.selectProjectCodeV1('callers', 50, 1, 'p.go', 'reset', { line: 7 });
+  assert.equal(result.state, 'matched');
+  const { nodes, edges } = result.rows;
+  const names = new Map(nodes.map(row => [row.id, row.name]));
+  assert.deepEqual(edges.filter(edge => edge.kind === 'calls').map(edge => names.get(edge.source)).sort(),
+    ['assert', 'checked', 'declared', 'field', 'literal', 'param', 'self']);
 });
