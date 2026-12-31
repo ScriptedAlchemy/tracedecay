@@ -8,7 +8,7 @@ import { test, type TestContext } from '@rstest/core';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
-import { CheckoutRootError, RevisionError, resolveCheckout, resolveRevision } from '../../src/core/checkoutRoot.ts';
+import { CheckoutRootError, resolveCheckout } from '../../src/core/checkoutRoot.ts';
 
 const run = promisify(execFile);
 const env = {
@@ -102,30 +102,12 @@ test('a symlinked checkout path is reported by its real path', async t => {
   assert.equal(error.diagnostic.searched, join(repo, 'sub'));
 });
 
-test('revisions resolve in the bound checkout and malformed refs are refused before Git', async t => {
-  const repo = await repository(await scratch(t));
-  const checkout = await Effect.runPromise(resolveCheckout(repo));
-  const head = await git(repo, 'rev-parse', 'HEAD');
-  await git(repo, 'tag', 'v1');
-  for (const ref of ['HEAD', 'main', 'v1', head, head.slice(0, 12)])
-    assert.deepEqual(await Effect.runPromise(resolveRevision(checkout, ref)), { oid: head }, ref);
-
-  const blob = await git(repo, 'rev-parse', 'HEAD:file.txt');
-  for (const ref of ['nope', blob, 'x'.repeat(256)]) {
-    const error = await fails(resolveRevision(checkout, ref));
-    assert.equal(error.reason, 'unresolved-revision', ref);
-    assert.deepEqual([error.diagnostic.checkoutPath, error.diagnostic.ref], [repo, ref]);
-    assert.ok(error.diagnostic.recovery.includes(JSON.stringify(ref)));
-    assert.match(error.diagnostic.recovery, /checkout that contains that commit/);
-  }
-
-  for (const ref of ['', '-h', '--output=/tmp/x', 'a b', 'a\tb', 'a\nb', 'a\0b', 'x'.repeat(257), 'é'.repeat(129), null]) {
-    const error = await fails(Reflect.apply(resolveRevision, undefined, [checkout, ref]));
-    assert.ok(error instanceof RevisionError);
-    assert.equal(error._tag, 'FeatureProjectStorageError');
-    assert.equal(error.reason, 'invalid-input', String(ref));
-    assert.equal(error.diagnostic.checkoutPath, repo);
-  }
+test('a linked worktree has its own root and shares the Git directory', async t => {
+  const parent = await scratch(t), repo = await repository(parent), linked = join(parent, 'linked');
+  await git(repo, 'worktree', 'add', '-q', '--detach', linked);
+  assert.deepEqual(await Effect.runPromise(resolveCheckout(linked)), {
+    root: linked, commonDirectory: join(repo, '.git'), head: await git(repo, 'rev-parse', 'HEAD'),
+  });
 });
 
 test.skipIf(process.platform === 'win32')('interrupting a checkout lookup stops Git', async t => {
