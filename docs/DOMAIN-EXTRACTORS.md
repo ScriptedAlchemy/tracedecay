@@ -222,7 +222,7 @@ Add `NodeKind::DomainSymbol` to the existing enum. Domain symbol nodes store:
 | `line` | Line of the registration call |
 | `metadata` | JSON blob: `{ "layer": "elisp-primitive", "rule": "interp-define" }` |
 
-The proposed `domain_symbol` nodes would appear in the `search` and `symbols` results of `tracedecay_project_code`. Today, a request such as `{"operation":"dead-code","filePath":"src/init.rs"}` returns review hints for private functions and private Java methods in one checkout-relative file. [Review unused functions](../plugin/t3/CODEGRAPH.md#review-unused-functions) describes the limits of those hints.
+The proposed `domain_symbol` nodes would appear in the `search` and `symbols` results of `tracedecay_project_code`. Today, a request such as `{"operation":"dead-code","filePath":"src/init.rs"}` returns review hints for private functions, private Java methods and exports in one checkout-relative file, or in the whole checkout without a `filePath`. [Review unused code](../plugin/t3/CODEGRAPH.md#review-unused-code) describes the limits of those hints.
 
 ### EdgeKind: open-ended custom edges
 

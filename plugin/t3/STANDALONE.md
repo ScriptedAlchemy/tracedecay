@@ -414,6 +414,8 @@ node plugin/t3/standalone.ts "$CHECKOUT" --project-code \
 node plugin/t3/standalone.ts "$CHECKOUT" --project-code \
   '{"operation":"affected","filePath":"src/nested/defs.ts","lineRanges":[{"start":2,"end":4}]}'
 node plugin/t3/standalone.ts "$CHECKOUT" --project-code \
+  '{"operation":"dead-code"}'
+node plugin/t3/standalone.ts "$CHECKOUT" --project-code \
   '{"operation":"dead-code","filePath":"src/nested/defs.ts"}'
 node plugin/t3/standalone.ts "$CHECKOUT" --source \
   '{"symbol":{"name":"greet","filePath":"src/nested/defs.ts"}}'
@@ -458,9 +460,10 @@ File-only, search and branch pages omit that field.
   Operation `affected` groups callers and reaching tests for declarations
   overlapping the supplied line ranges. An import alone or an edge marked
   `heuristic-candidate` cannot establish test reachability.
-- `--project-code` operation `dead-code` returns review hints for one file.
-  Check the coverage and source digests before acting. See
-  [Review unused functions](CODEGRAPH.md#review-unused-functions).
+- `--project-code` operation `dead-code` returns review hints about private
+  functions and exports that nothing uses, for the whole checkout or one
+  `filePath`. Check the coverage and source digests before acting. See
+  [Review unused code](CODEGRAPH.md#review-unused-code).
 - Before a project-code answer is printed, every cited file is hashed again. A
   file saved or deleted after indexing withholds the answer as
   `{"state":"stale","changed":[...],"unverified":[...]}`.
@@ -505,7 +508,7 @@ source path and span.
 | `tracedecay_find_exact_symbol` and `tracedecay_source_body` | `--source`, or the MCP tool `tracedecay_code_source` |
 | `tracedecay_impact` | `--project-code` operation `impact`, or `tracedecay_project_code` |
 | `tracedecay_test_map` | `--project-code` operation `tests`, or `tracedecay_project_code` |
-| `tracedecay_dead_code` | `--project-code` operation `dead-code` with `filePath`, or the same request to `tracedecay_project_code` |
+| `tracedecay_dead_code` | `--project-code` operation `dead-code`, optionally with `filePath`, or the same request to `tracedecay_project_code` |
 | `tracedecay_pr_context` | None. Standalone pull request context was removed. Compare the branches with Git, then use `--project-code` operations `impact` and `tests` for each changed symbol. In T3, pass `linkedPullRequest` to the [impact tool](README.md) |
 
 The old names have no aliases.

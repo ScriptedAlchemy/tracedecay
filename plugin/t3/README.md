@@ -204,7 +204,7 @@ In a T3 conversation, open **Code impact and decisions** in the Agents panel. Su
 | Tool | Scope and limits |
 | --- | --- |
 | `impact` | Inspects a path and optional symbol in the admitted checkout. Reading source requires filesystem read permission. |
-| `code-query` | Runs a bounded code query through the native worker with filesystem read permission. Use `dead-code` with a file path for conservative [review hints](CODEGRAPH.md). |
+| `code-query` | Runs a bounded code query through the native worker with filesystem read permission. Use `dead-code` for conservative [review hints](CODEGRAPH.md#review-unused-code) about the whole checkout or one file. |
 | `code-repositories` | Use `{}` for registered folders or `{"worktrees":true}` for linked checkouts. Pass the selected ID to `code-query` as `repository` or `worktreeId`, respectively. |
 | `code-lineage` | Checks recorded tool edits against saved lines and declaration ranges for a file and optional symbol. |
 | `discover-delegation` | Finds local delegated threads. Follow `next` even when a path filter gives an empty page. |

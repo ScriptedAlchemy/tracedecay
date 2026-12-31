@@ -489,58 +489,77 @@ edges and digests as the last incremental answer. The job log has a
 `reader timings` line for each kind of read and a worker memory summary.
 The timings describe this small fixture on a shared runner.
 
-## Review unused functions
+## Review unused code
 
-Set `CHECKOUT` to the Git worktree root. Run `dead-code` for one
-checkout-relative file.
+Set `CHECKOUT` to the Git worktree root. `dead-code` reviews the whole
+checkout, or one file with a checkout-relative `filePath`.
 
 ```sh
+tracedecay "$CHECKOUT" --project-code '{"operation":"dead-code"}'
 tracedecay "$CHECKOUT" --project-code '{"operation":"dead-code","filePath":"src/check.ts"}'
 ```
 
-Use the same request with T3's `code-query`, the standalone MCP tool
+Use the same requests with T3's `code-query`, the standalone MCP tool
 `tracedecay_project_code`, or the SDK's `client.projectCode`. In T3, use
 `code-repositories` to get the optional `repository` ID for a registered
-folder. The optional `limit` is 1–200 and defaults to 50. The response may
-return fewer hints to fit its size limit. Read the hints in `nodes` and check
-`coverage.resultLimitReached` for truncation.
+folder. The optional `limit` is 1–200 and defaults to 50. Read the hints in
+`nodes`, by path and line, and `isExported` to tell exports from private
+functions. `coverage.resultLimitReached` says that there are more hints than
+the answer holds.
 
-The reader checks up to 200 eligible declarations in source order. The
-parser must recognize a private function or an explicitly private Java
-method. A language can support indexing without reporting private functions.
-Names must start with an ASCII letter or underscore and contain at most 128
-ASCII letters, digits or underscores. Longer names fall outside the review
-even when `coverage.resultLimitReached` is false.
+A hint is a declaration that its own file spells once. Names must start with an
+ASCII letter or underscore and contain at most 128 ASCII letters, digits or
+underscores. Both kinds of hint need more evidence than that:
 
-The review skips tests, `main`, `init`, names starting with `test_` and names
-wrapped in double underscores. It also skips decorated Python functions,
-C and C++ constructor and destructor attributes, and Java methods with
-annotations, native implementations or serialization hooks. Incoming uses
-and matching unresolved references exclude a declaration. A recognized
-callback reference counts as a use. Only invocations count as callers.
+- **A private function**, or an explicitly private Java method, has no other
+  whole-word match in any text that Git shows, including untracked files.
+- **An export** can have namesakes. Each file that spells the name must be
+  source of the same language that was read completely, and nothing in it may
+  lead to the module: no import, alias, barrel or namespace. The review covers
+  functions, classes, types and top-level constants of JavaScript, TypeScript,
+  Python, Go and Rust. It leaves out methods, fields, `pub(crate)` items and
+  whatever a `.d.ts` file declares.
 
-An explicit request runs one time-limited literal search over Git-visible
-text, including untracked files outside the graph sample. Only names with a
-single whole-word match survive. Comments, strings and other declarations
-with the same name can hide candidates. A recursive function or a cycle of
-functions can have incoming calls even when nothing else calls them.
-Escaped JavaScript identifiers are checked only in sampled code. Reflection,
-implicit framework entry points and edits outside the sample can still cause
-mistakes. If a scan fails, the query is unavailable. A partly parsed file
-cannot supply hints. If the parser cannot read a sampled file at all,
-coverage explains why hints were withheld for the sample. When computing which tests can
-reach each function exceeds the work budget, the reader still excludes
-every possible test root identified by file path or annotation. The
-separate test reachability query remains unavailable in that case. Inspect coverage and source digests before acting.
+When evidence is missing, the review keeps a declaration out of the answer:
 
-On the map, **Code warnings** applies the same 200-declaration budget
-across the sampled files. Read `coverage.limitations` for the review scope
-and `unused.limited` for omissions. An empty candidate list cannot establish
-that every function is reachable.
+- Nothing imports a page, a command or a setting. The answer names such files
+  and does not review their exports. A test does not count as an importer.
+- A package can offer an export to code outside. That holds for its index file,
+  for the files that a `package.json` without `"private": true` names, and for
+  everything that `export *`, `pub mod` or `from module import *` passes on in a
+  file that nothing imports.
+- Code that takes a whole module as one value can use every member, as in
+  `Object.values(all)`.
+- A default export can get any name from a file that imports the module.
+- A name that stands in a page, a setting, another language or a file with
+  syntax errors is withheld. The answer lists such exports.
+- Decorated Python functions, C and C++ constructor and destructor attributes,
+  Java methods with annotations, native code or serialization hooks, and
+  exports with a decorator or an attribute that can register them are skipped.
+  So are tests, `main`, `init`, names starting with `test_` and names wrapped in
+  double underscores.
 
-After an edit, rerun `dead-code` for the file. Before removing a candidate,
-check the source for callbacks, overrides, macro dispatch, and top-level calls
-that the graph may have missed.
+Generated files and copies of other projects are read as possible users and
+are not reviewed. Notes in `coverage.limitations` say how many files were
+reviewed, skipped or not read completely. In T3 one question can end before
+every file is read. The answer then covers what was read. Ask again to include
+the rest. What was read stays for the next request, which only reads files that
+changed.
+
+Comments, strings, namesakes and functions that call themselves can hide unused
+code. Reflection, modules that are found by a pattern or a computed path,
+classes that register themselves through their base, and edits during the
+request can still cause mistakes. Escaped JavaScript identifiers are checked
+only in files with a hint. An empty answer cannot establish that everything is
+used. If a scan fails, the query is unavailable.
+
+On the map, **Code warnings** reviews only private functions, up to 200 of them
+across the sampled files. Read `coverage.limitations` for the review scope and
+`unused.limited` for omissions.
+
+After an edit, run `dead-code` again. Before removing a hint, check the source
+for callbacks, overrides, macro dispatch and top-level calls that the review may
+have missed, and whether code outside the checkout uses an export.
 
 ## How to read the comparison
 
