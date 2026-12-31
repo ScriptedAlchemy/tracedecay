@@ -1,0 +1,581 @@
+namespace engine
+
+// What the nodes of the Rust grammar do, in evaluation order.
+
+// Items beside the statements of a body run nothing where they stand.
+priv fn flow_rs_item(kind: str) -> bool {
+    match kind {
+        "function_item" | "function_signature_item" | "struct_item" | "enum_item" | "union_item" | "impl_item" |
+        "trait_item" | "mod_item" | "use_declaration" | "type_item" | "const_item" | "static_item" |
+        "macro_definition" | "extern_crate_declaration" | "foreign_mod_item" | "associated_type" |
+        "attribute_item" | "inner_attribute_item" | "empty_statement" | "label" => true,
+        _ => false,
+    }
+}
+
+priv fn flow_rs_diverges(macro: str) -> bool {
+    match macro { "panic" | "unreachable" | "todo" | "unimplemented" => true, _ => false }
+}
+
+priv fn flow_rs_standard_macro(macro: str) -> bool {
+    match macro {
+        "format" | "format_args" | "print" | "println" | "eprint" | "eprintln" | "write" | "writeln" | "vec" |
+        "assert" | "assert_eq" | "assert_ne" | "debug_assert" | "debug_assert_eq" | "debug_assert_ne" | "matches" |
+        "dbg" | "concat" | "stringify" | "env" | "option_env" | "include_str" | "include_bytes" | "line" |
+        "column" | "file" | "module_path" | "cfg" => true,
+        _ => false,
+    }
+}
+
+// The names that a pattern binds. An uppercase one names a constant or variant
+// to compare with.
+priv fn flow_rs_pattern(t: FlowSyntax, node: Option<u64>, mut names: Vec<str>) {
+    let .Some(pattern) = node else { return }
+    flow_scan(t, pattern, { row =>
+        let field = flow_field(t, row)
+        match flow_kind(t, row) {
+            "identifier" | "shorthand_field_identifier" if row == pattern || (field != "type" && field != "condition") => {
+                if !std.text.is_ascii_upper(flow_text(t, row)[0]) { names.push(flow_word(t, row)) }
+                false
+            },
+            "scoped_identifier" | "field_identifier" => row == pattern,
+            _ => row == pattern || (field != "type" && field != "condition"),
+        }
+    })
+}
+
+priv fn flow_rs_last_part(path: str) -> str {
+    let parts = path.split("::")
+    parts[parts.len() - 1].clone()
+}
+
+priv fn flow_rs_first_parts(path: str) -> str {
+    let last = flow_rs_last_part(path)
+    if last.len() + 2 >= path.len() { path.clone() } else { path[0..path.len() - last.len() - 2].clone() }
+}
+
+priv fn flow_rs_joined(prefix: str, part: str) -> str { if prefix.is_empty() { part.clone() } else { "$prefix::$part" } }
+
+priv fn flow_rs_keep(name: str, path: str, mut found: Map<str, FlowImport>) {
+    found.insert(name.clone(), FlowImport { path: path.clone(), module: flow_rs_first_parts(path) })
+}
+
+// The names that a `use` binds, with the path behind each. A later one wins.
+priv fn flow_rs_use(t: FlowSyntax, node: Option<u64>, mut found: Map<str, FlowImport>) {
+    let .Some(root) = node else { return }
+    let open = [(root, "")].to_vec()
+    while open.try_pop() is .Some((tree, prefix)) {
+        let kind = flow_kind(t, tree)
+        match kind {
+            "identifier" | "self" | "crate" | "super" => {
+                let path = if kind == "self" && !prefix.is_empty() { prefix.clone() } else { flow_rs_joined(prefix, flow_word(t, tree)) }
+                flow_rs_keep(flow_rs_last_part(path), path, mut found)
+            },
+            "scoped_identifier" => if flow_child(t, tree, "name") is .Some(name) {
+                flow_rs_keep(flow_word(t, name), flow_rs_joined(prefix, flow_word(t, tree)), mut found)
+            },
+            "use_as_clause" => if flow_child(t, tree, "alias") is .Some(alias) && flow_child(t, tree, "path") is .Some(path) {
+                flow_rs_keep(flow_word(t, alias), flow_rs_joined(prefix, flow_word(t, path)), mut found)
+            },
+            "scoped_use_list" => if flow_child(t, tree, "list") is .Some(list) {
+                let inner = if flow_child(t, tree, "path") is .Some(path) { flow_rs_joined(prefix, flow_word(t, path)) } else { prefix.clone() }
+                open.push((list, move inner))
+            },
+            "use_list" => {
+                let parts = flow_children(t, tree)
+                parts.reverse()
+                for part in parts { open.push((part, prefix.clone())) }
+            },
+            _ => {},
+        }
+    }
+}
+
+priv fn flow_rs_imports(t: FlowSyntax) -> Map<str, FlowImport> {
+    let found = Map.new<str, FlowImport>()
+    for node in flow_children(t, 0) {
+        if flow_kind(t, node) == "use_declaration" { flow_rs_use(t, flow_child(t, node, "argument"), mut found) }
+    }
+    found
+}
+
+// Whether a path starts in this crate.
+priv fn flow_rs_inside(path: str) -> bool {
+    let end = 0u64
+    while end < path.len() && ascii_word(path.byte(end)) { end += 1 }
+    match path[0..end] { "crate" | "self" | "super" => true, _ => false }
+}
+
+// Only these crates are certain without an import.
+priv fn flow_rs_root(path: [str]) -> Option<FlowImport> {
+    if path.len() < 2 { return .None }
+    match path[0] { "std" | "core" | "alloc" | "tokio" => {}, _ => return .None }
+    let module = path[0].clone()
+    for part in path[1..path.len() - 1] { module = "$module::$part" }
+    .Some(FlowImport { path: "$module::${path[path.len() - 1]}", module: move module })
+}
+
+priv fn flow_rs_path(t: FlowSyntax, callee: u64) -> Option<Vec<str>> {
+    let node = if flow_kind(t, callee) == "generic_function" { flow_child(t, callee, "function")? } else { callee }
+    let kind = flow_kind(t, node)
+    if kind == "identifier" { return .Some([flow_word(t, node)]) }
+    if kind != "scoped_identifier" { return .None }
+    let text = flow_word(t, node)
+    for i in 0..text.len() { if !ascii_word(text.byte(i)) && text.byte(i) != ':' { return .None } }
+    .Some(text.split("::"))
+}
+
+priv fn ascii_word(byte: u8) -> bool { std.text.is_ascii_alpha(byte) || std.text.is_ascii_digit(byte) || byte == '_' }
+
+priv fn flow_rs_atomic(path: str) -> bool {
+    if !path.starts_with("std::sync::atomic::Atomic") || !path.ends_with("::new") { return false }
+    let name = path["std::sync::atomic::Atomic".len()..path.len() - "::new".len()]
+    if name.is_empty() { return false }
+    for i in 0..name.len() { if !ascii_word(name.byte(i)) { return false } }
+    true
+}
+
+priv fn flow_rs_holder(path: str) -> Option<FlowRole> {
+    let full = path.clone()
+    if full.starts_with("core::") { full = "std::${path[6..]}" } else if full.starts_with("alloc::") { full = "std::${path[7..]}" }
+    if flow_rs_atomic(full) { return .Some(.State) }
+    let role = flow_rs_type_role(full)
+    if role.is_some() { return role }
+    match flow_rs_last_part(full) {
+        "new" | "default" | "new_cyclic" | "const_new" | "from" | "with_capacity" => flow_rs_type_role(flow_rs_first_parts(full)),
+        _ => .None,
+    }
+}
+
+priv fn flow_rs_type_role(path: str) -> Option<FlowRole> {
+    match path {
+        "std::sync::Mutex" | "std::sync::RwLock" | "std::sync::Condvar" | "std::sync::Barrier" | "tokio::sync::Mutex" |
+        "tokio::sync::RwLock" | "tokio::sync::Semaphore" | "tokio::sync::Notify" | "parking_lot::Mutex" |
+        "parking_lot::RwLock" => .Some(.Lock),
+        "std::sync::mpsc::channel" | "std::sync::mpsc::sync_channel" | "tokio::sync::mpsc::channel" |
+        "tokio::sync::mpsc::unbounded_channel" | "tokio::sync::oneshot::channel" | "tokio::sync::broadcast::channel" |
+        "tokio::sync::watch::channel" | "crossbeam_channel::bounded" | "crossbeam_channel::unbounded" => .Some(.Channel),
+        "std::thread::spawn" | "std::thread::scope" | "tokio::spawn" | "tokio::task::spawn" |
+        "tokio::task::spawn_blocking" => .Some(.Task),
+        "std::sync::OnceLock" | "std::sync::LazyLock" | "std::cell::OnceCell" | "std::cell::LazyCell" => .Some(.Memo),
+        "std::cell::RefCell" | "std::cell::Cell" => .Some(.State),
+        _ => .None,
+    }
+}
+
+priv fn flow_rs_room(t: FlowSyntax, node: u64) -> Option<RoomSpec> {
+    let kind = flow_kind(t, node)
+    let name = flow_child(t, node, "name")
+    let body = flow_child(t, node, "body")
+    match kind {
+        "function_item" => .Some(RoomSpec { kind: "function", name: flow_word(t, name?), at: name, body: body?, closed: true }),
+        "closure_expression" => .Some(RoomSpec { kind: "closure", body: body ?? node }),
+        "async_block" | "gen_block" => {
+            .Some(RoomSpec { kind: if kind == "async_block" { "async block" } else { "gen block" }, body: flow_find(t, node, "block") ?? node })
+        },
+        // A macro among the items can declare or run anything, so it gets a room that says so.
+        "macro_invocation" => {
+            let holder = flow_parent(t, node)?
+            if flow_kind(t, holder) == "expression_statement" { holder = flow_parent(t, holder)? }
+            match flow_kind(t, holder) { "source_file" | "declaration_list" => {}, _ => return .None }
+            let macro = flow_child(t, node, "macro")?
+            .Some(RoomSpec { kind: kind.to_owned(), name: "${flow_word(t, macro)}!", at: .Some(macro), body: node, closed: true })
+        },
+        "const_item" | "static_item" => {
+            .Some(RoomSpec { kind: kind[0..kind.len() - 5].clone(), name: flow_word(t, name?), at: name,
+                body: flow_child(t, node, "value")?, closed: true })
+        },
+        _ => .None,
+    }
+}
+
+priv fn flow_rs_binds(t: FlowSyntax, node: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    match flow_kind(t, node) {
+        "let_declaration" | "let_condition" | "parameter" | "for_expression" | "match_arm" => {
+            flow_rs_pattern(t, flow_child(t, node, "pattern"), mut names)
+        },
+        "self_parameter" => names.push("self"),
+        "closure_parameters" => for child in flow_children(t, node) {
+            if flow_kind(t, child) != "parameter" { flow_rs_pattern(t, .Some(child), mut names) }
+        },
+        // An impl's or trait's items are reached through the type, never by their bare name.
+        "function_item" | "const_item" | "static_item" | "struct_item" | "enum_item" | "mod_item" | "type_item" |
+        "union_item" | "trait_item" => {
+            let around = flow_parent(t, node)
+            let holder: Option<u64> = if around is .Some(list) { flow_parent(t, list) } else { .None }
+            if !flow_is(t, holder, "impl_item") && !flow_is(t, holder, "trait_item") &&
+               flow_child(t, node, "name") is .Some(name) { names.push(flow_word(t, name)) }
+        },
+        "use_declaration" => if flow_is(t, flow_parent(t, node), "block") {
+            let found = Map.new<str, FlowImport>()
+            flow_rs_use(t, flow_child(t, node, "argument"), mut found)
+            for name in found.keys_view() { names.push(name.clone()) }
+        },
+        // Macros have a namespace of their own.
+        "macro_definition" => if flow_child(t, node, "name") is .Some(name) { names.push("${flow_word(t, name)}!") },
+        _ => {},
+    }
+    names
+}
+
+// How the last test of a condition is shown.
+@derive(Copy)
+priv struct RustFork { kind: StepKind, node: u64, end: u64 }
+
+// The branch that a condition takes, binding any pattern on the way in. The
+// last link of a chain stands for the whole chain, or for its loop.
+priv fn flow_rs_condition(f: FlowFile, mut d: FlowDraw, node: u64, at: Option<u64>, context: FlowContext,
+                          shown: Option<RustFork>) -> (Option<u64>, Option<u64>) fails { RoomLimit } {
+    let t = f.syntax
+    let kind = flow_kind(t, node)
+    let last = shown ?? RustFork { kind: .Branch, node, end: flow_end(t, node) }
+    if kind == "let_chain" {
+        let exits: Vec<Option<u64>> = []
+        let links = flow_children(t, node)
+        let here = at
+        for i in 0..links.len() {
+            let (yes, no) = flow_rs_condition(f, mut d, links[i], here, context, if i + 1 == links.len() { .Some(last) } else { .None })?
+            exits.push(no)
+            here = yes
+            if here.is_none() { break }
+        }
+        return (here, room_merge(mut d.g, exits)?)
+    }
+    let matched = kind == "let_condition"
+    let .Some(tested) = visit(f, mut d, if matched { flow_child(t, node, "value") } else { .Some(node) }, at, context)?
+        else { return (.None, .None) }
+    let (yes, no) = draw_fork(f, mut d, tested, last.kind, last.node, last.end)?
+    let entered: Option<u64> = if matched { flow_rs_bind(f, mut d, .Some(yes), flow_child(t, node, "pattern"))? } else { .Some(yes) }
+    (entered, .Some(no))
+}
+
+priv fn flow_rs_bind(f: FlowFile, mut d: FlowDraw, at: Option<u64>, pattern: Option<u64>) -> Option<u64> fails { RoomLimit } {
+    let .Some(node) = pattern else { return at }
+    let names: Vec<str> = []
+    flow_rs_pattern(f.syntax, pattern, mut names)
+    if names.is_empty() { return at }
+    draw_whole_write(f, mut d, at, node, pattern)?
+}
+
+// Draws a value. A `tail` is what a body or an arm hands back, returned where
+// it is produced.
+priv fn flow_rs_value(f: FlowFile, mut d: FlowDraw, node: Option<u64>, at: Option<u64>, context: FlowContext, tail: bool) -> Option<u64>
+fails { RoomLimit } {
+    if !tail { return visit(f, mut d, node, at, context)? }
+    let .Some(here) = at else { return .None }
+    let .Some(value) = node else { return at }
+    let room = f.opened.lookup(value)
+    if room.is_none() || room == .Some(d.frame) {
+        room_enter(mut d.g)?
+        let kind = flow_kind(f.syntax, value)
+        let nested = match kind {
+            "block" => flow_rs_block(f, mut d, value, here, context, true)?,
+            "unsafe_block" => flow_rs_value(f, mut d, flow_at(f.syntax, value, 0), at, context, true)?,
+            "if_expression" => flow_rs_if(f, mut d, value, here, context, true)?,
+            "match_expression" => flow_rs_match(f, mut d, value, here, context, true)?,
+            _ => {
+                let end = visit(f, mut d, node, at, context)?
+                // These loops yield their value at a break, or nothing at all.
+                let yields = match kind {
+                    "for_expression" | "while_expression" | "loop_expression" | "macro_invocation" => false,
+                    _ => true,
+                }
+                if yields && end is .Some(last) { draw_exit(f, mut d, last, value, .Return, context)? } else { end }
+            },
+        }
+        room_leave(mut d.g)
+        return nested
+    }
+    let .Some(end) = visit(f, mut d, node, at, context)? else { return .None }
+    draw_exit(f, mut d, end, value, .Return, context)?
+}
+
+priv fn flow_rs_block(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext, tail: bool) -> Option<u64>
+fails { RoomLimit } {
+    let t = f.syntax
+    let label = flow_find(t, node, "label")
+    let done = room_wait(mut d.g)
+    let inner = if label is .Some(name) { room_label(mut d.g, context, flow_word(t, name), done, 0) } else { context }
+    let body = flow_others(t, node, label)
+    let here: Option<u64> = .Some(at)
+    for i in 0..body.len() {
+        if here.is_none() { break }
+        let child = body[i]
+        let kind = flow_kind(t, child)
+        // The grammar wraps a trailing `if` or `match` like a statement. Only a semicolon makes it one.
+        let statement = kind == "expression_statement"
+        let wrapped = statement && !flow_text(t, child).ends_with(";")
+        let value = i + 1 == body.len() && (wrapped || !statement) && kind != "let_declaration" && !flow_rs_item(kind)
+        here = if value { flow_rs_value(f, mut d, if wrapped { flow_at(t, child, 0) } else { .Some(child) }, here, inner, tail)? }
+               else { visit(f, mut d, .Some(child), here, inner)? }
+    }
+    if label.is_some() { room_merge(mut d.g, [here, room_reached(d.g, done)])? } else { here }
+}
+
+priv fn flow_rs_if(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext, tail: bool) -> Option<u64>
+fails { RoomLimit } {
+    let t = f.syntax
+    let (yes, no) = flow_rs_condition(f, mut d, flow_child(t, node, "condition") ?? node, .Some(at), context, .None)?
+    let then = flow_rs_value(f, mut d, flow_child(t, node, "consequence"), yes, context, tail)?
+    let otherwise = no
+    if flow_child(t, node, "alternative") is .Some(clause) && flow_at(t, clause, 0) is .Some(other) {
+        otherwise = flow_rs_value(f, mut d, .Some(other), no, context, tail)?
+    }
+    room_merge(mut d.g, [then, otherwise])?
+}
+
+priv fn flow_rs_match(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext, tail: bool) -> Option<u64>
+fails { RoomLimit } {
+    let t = f.syntax
+    let next = visit(f, mut d, flow_child(t, node, "value"), .Some(at), context)?
+    if next.is_none() { return .None }
+    let body = flow_child(t, node, "body") ?? node
+    let arms = [child for child in flow_children(t, body) if flow_kind(t, child) == "match_arm"]
+    let ends: Vec<Option<u64>> = []
+    for i in 0..arms.len() {
+        let .Some(here) = next else { break }
+        let pattern = flow_child(t, arms[i], "pattern") ?? arms[i]
+        let guard = flow_child(t, pattern, "condition")
+        let shape = if guard.is_some() { flow_at(t, pattern, 0) ?? pattern } else { pattern }
+        draw_node(f, mut d, here, .Branch, shape)?
+        let entry = room_block(mut d.g)?
+        room_edge(mut d.g, here, entry, .True)
+        next = .None
+        // The compiler requires a match to be exhaustive, so its last arm has no other way out.
+        if i + 1 < arms.len() || guard.is_some() {
+            let other = room_block(mut d.g)?
+            room_edge(mut d.g, here, other, .False)
+            next = .Some(other)
+        }
+        let entered = flow_rs_bind(f, mut d, .Some(entry), .Some(shape))?
+        if guard is .Some(asked) {
+            let (yes, no) = flow_rs_condition(f, mut d, asked, entered, context, .None)?
+            entered = yes
+            if no is .Some(from) && next is .Some(to) { room_edge(mut d.g, from, to, .Next) }
+        }
+        ends.push(flow_rs_value(f, mut d, flow_child(t, arms[i], "value"), entered, context, tail)?)
+    }
+    ends.push(next)
+    room_merge(mut d.g, ends)?
+}
+
+priv fn flow_rs_macro(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let spelled = if flow_child(f.syntax, node, "macro") is .Some(macro) { flow_word(f.syntax, macro) } else { "" }
+    let name = if spelled.starts_with("std::") { spelled[5..].clone() }
+               else if spelled.starts_with("core::") { spelled[6..].clone() } else { move spelled }
+    let shadowed = name_declared(f, d, "$name!") || f.imports.contains(name)
+    if !shadowed && flow_rs_diverges(name) { return draw_exit(f, mut d, at, node, .Throw, context)? }
+    if shadowed || !flow_rs_standard_macro(name) {
+        return draw_unknown(f, mut d, at, node, "Macro expansion is an unresolved boundary.")?
+    }
+    room_limit(mut d.g, "Arguments of standard macros are shown as written. Calls and exits inside them are not expanded.")
+    draw_node(f, mut d, at, .Unknown, node)?
+    .Some(at)
+}
+
+priv fn flow_rs_loop(f: FlowFile, mut d: FlowDraw, node: u64, kind: str, at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let t = f.syntax
+    let body = flow_child(t, node, "body")
+    let end = if body is .Some(block) { flow_start(t, block) } else { flow_end(t, node) }
+    let each = kind == "for_expression"
+    let before: Option<u64> = .Some(at)
+    if each { before = visit(f, mut d, flow_child(t, node, "value"), before, context)? }
+    let .Some(start) = before else { return .None }
+    let l = open_loop(f, mut d, start, flow_find(t, node, "label"), false, context)?
+    let enter: Option<u64> = .None
+    let stop: Option<u64> = .None
+    if kind == "loop_expression" {
+        draw_until(f, mut d, l.head, .Loop, node, end)?
+        let inside = room_block(mut d.g)?
+        room_edge(mut d.g, l.head, inside, .Next)
+        enter = .Some(inside)
+    } else if each {
+        let (yes, no) = draw_fork(f, mut d, l.head, .Loop, node, end)?
+        enter = flow_rs_bind(f, mut d, .Some(yes), flow_child(t, node, "pattern"))?
+        stop = .Some(no)
+    } else if flow_child(t, node, "condition") is .Some(asked) {
+        let (yes, no) = flow_rs_condition(f, mut d, asked, .Some(l.head), context, .Some(RustFork { kind: .Loop, node, end }))?
+        enter = yes
+        stop = no
+    }
+    let last = visit(f, mut d, body, enter, l.inner)?
+    repeat_loop(mut d, l, last)
+    close_loop(mut d, l, stop)?
+}
+
+priv fn flow_rs_enter(f: FlowFile, mut d: FlowDraw, at: u64) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let node = f.frames[d.frame].node
+    let body = f.frames[d.frame].spec.body
+    match f.frames[d.frame].spec.kind {
+        "macro_invocation" => {
+            let _ = flow_rs_macro(f, mut d, node, at, FlowContext {})?
+            return .None
+        },
+        "const" | "static" => {
+            let end = visit(f, mut d, .Some(body), .Some(at), FlowContext {})?
+            let _ = draw_write(f, mut d, end, node, flow_child(t, node, "name"), until_value(t, node, .Some(body)))?
+            return .None
+        },
+        _ => {},
+    }
+    if flow_child(t, node, "parameters") is .Some(parameters) {
+        for parameter in flow_children(t, parameters) {
+            if flow_kind(t, parameter) != "attribute_item" { draw_node(f, mut d, at, .Input, parameter)? }
+        }
+    }
+    flow_rs_value(f, mut d, .Some(body), .Some(at), FlowContext {}, true)?
+}
+
+priv fn flow_rs_call(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let callee = flow_child(t, node, "function") ?? node
+    let inner = if flow_kind(t, callee) == "generic_function" { flow_child(t, callee, "function") ?? callee } else { callee }
+    let here: Option<u64> = .Some(at)
+    match flow_kind(t, inner) {
+        "field_expression" => here = visit(f, mut d, flow_child(t, inner, "value"), here, context)?,
+        "identifier" | "scoped_identifier" => {},
+        _ => here = visit(f, mut d, .Some(inner), here, context)?,
+    }
+    if flow_child(t, node, "arguments") is .Some(given) { here = visit_children(f, mut d, given, here, context)? }
+    if here.is_none() { return .None }
+    // The prelude's variants build a value. They run no body.
+    let word = flow_word(t, inner)
+    let builds = match word { "Ok" | "Err" | "Some" => !name_declared(f, d, word), _ => false }
+    if builds { whole(f, mut d, node, here)? } else { draw_call(f, mut d, here, node, .Some(callee), context, .None)? }
+}
+
+priv fn flow_rs_let(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let pattern = flow_child(t, node, "pattern")
+    let .Some(value) = flow_child(t, node, "value") else { return whole(f, mut d, node, .Some(at))? }
+    let .Some(here) = visit(f, mut d, .Some(value), .Some(at), context)? else { return .None }
+    let .Some(otherwise) = flow_child(t, node, "alternative") else {
+        return draw_write(f, mut d, .Some(here), node, pattern, until_value(t, node, .Some(value)))?
+    }
+    let (matched, not) = draw_fork(f, mut d, here, .Branch, node, flow_start(t, otherwise))?
+    let bound = draw_whole_write(f, mut d, .Some(matched), pattern ?? node, pattern)?
+    let other = visit(f, mut d, .Some(otherwise), .Some(not), context)?
+    room_merge(mut d.g, [bound, other])?
+}
+
+priv fn flow_rs_assignment(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let left = flow_child(t, node, "left")
+    let here = visit(f, mut d, flow_child(t, node, "right"), .Some(at), context)?
+    if left is .Some(target) {
+        match flow_kind(t, target) {
+            "field_expression" => here = visit(f, mut d, flow_child(t, target, "value"), here, context)?,
+            "index_expression" => here = visit_children(f, mut d, target, here, context)?,
+            _ => {},
+        }
+    }
+    draw_whole_write(f, mut d, here, node, left)?
+}
+
+// `?` goes on with the value or returns the failure.
+priv fn flow_rs_try(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let .Some(here) = visit(f, mut d, flow_at(f.syntax, node, 0), .Some(at), context)? else { return .None }
+    draw_node(f, mut d, here, .Branch, node)?
+    let next = room_block(mut d.g)?
+    room_edge(mut d.g, here, next, .Resolve)
+    let returned = room_returned(mut d.g, context)?
+    room_edge(mut d.g, here, returned, .Return)
+    .Some(next)
+}
+
+priv fn flow_rs_break(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let label = flow_find(f.syntax, node, "label")
+    let values = flow_others(f.syntax, node, label)
+    let .Some(here) = visit_all(f, mut d, values, .Some(at), context)? else { return .None }
+    draw_break(f, mut d, here, node, label, context)?
+}
+
+priv fn flow_rs_struct(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let values: Vec<Option<u64>> = []
+    if flow_child(t, node, "body") is .Some(body) {
+        for field in flow_children(t, body) {
+            values.push(if flow_kind(t, field) == "field_initializer" { flow_child(t, field, "value") }
+                        else { flow_first(t, field, { child => flow_named(t, child) && flow_kind(t, child) != "attribute_item" }) })
+        }
+    }
+    compose(f, mut d, node, values, at, context)?
+}
+
+priv fn flow_rs_step(f: FlowFile, mut d: FlowDraw, node: u64, kind: str, at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let t = f.syntax
+    let here: Option<u64> = .Some(at)
+    if flow_rs_item(kind) { return here }
+    match kind {
+        "expression_statement" | "parenthesized_expression" | "unsafe_block" | "const_block" => {
+            visit(f, mut d, flow_at(t, node, 0), here, context)?
+        },
+        "integer_literal" | "float_literal" | "string_literal" | "raw_string_literal" | "char_literal" |
+        "boolean_literal" | "unit_expression" => whole(f, mut d, node, here)?,
+        "identifier" | "self" | "scoped_identifier" | "generic_function" => read_whole(f, mut d, node, here)?,
+        "tuple_expression" | "array_expression" | "unary_expression" | "range_expression" | "arguments" => {
+            compose_children(f, mut d, node, at, context)?
+        },
+        "return_expression" => leave_with(f, mut d, node, .Return, at, context)?,
+        "for_expression" | "while_expression" | "loop_expression" => flow_rs_loop(f, mut d, node, kind, at, context)?,
+        "macro_invocation" => flow_rs_macro(f, mut d, node, at, context)?,
+        "block" => flow_rs_block(f, mut d, node, at, context, false)?,
+        "if_expression" => flow_rs_if(f, mut d, node, at, context, false)?,
+        "match_expression" => flow_rs_match(f, mut d, node, at, context, false)?,
+        "reference_expression" | "type_cast_expression" => {
+            compose(f, mut d, node, [flow_child(t, node, "value")], at, context)?
+        },
+        "index_expression" => {
+            let end = visit_children(f, mut d, node, here, context)?
+            read_whole(f, mut d, node, end)?
+        },
+        "field_expression" => {
+            let end = visit(f, mut d, flow_child(t, node, "value"), here, context)?
+            read_whole(f, mut d, node, end)?
+        },
+        "struct_expression" => flow_rs_struct(f, mut d, node, at, context)?,
+        "call_expression" => flow_rs_call(f, mut d, node, at, context)?,
+        "try_expression" => flow_rs_try(f, mut d, node, at, context)?,
+        "await_expression" => {
+            let .Some(end) = visit(f, mut d, flow_at(t, node, 0), here, context)? else { return .None }
+            .Some(draw_pause(f, mut d, end, node, .None)?)
+        },
+        "yield_expression" => {
+            let .Some(end) = visit_children(f, mut d, node, here, context)? else { return .None }
+            .Some(draw_pause(f, mut d, end, node, .None)?)
+        },
+        "binary_expression" => draw_binary(f, mut d, node, at, context)?,
+        "let_declaration" => flow_rs_let(f, mut d, node, at, context)?,
+        "assignment_expression" => flow_rs_assignment(f, mut d, node, at, context)?,
+        "compound_assignment_expr" => draw_update(f, mut d, node, at, context)?,
+        "break_expression" => flow_rs_break(f, mut d, node, at, context)?,
+        "continue_expression" => draw_continue(f, mut d, at, node, flow_find(t, node, "label"), context)?,
+        _ => draw_boundary(f, mut d, node, kind, at)?,
+    }
+}
+
+// Rust and Go spell their operators alike.
+priv fn draw_binary(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let operator = flow_child(t, node, "operator")
+    if operator is .Some(token) {
+        match flow_kind(t, token) {
+            "&&" => return short_circuit(f, mut d, node, true, at, context)?,
+            "||" => return short_circuit(f, mut d, node, false, at, context)?,
+            _ => {},
+        }
+    }
+    compose(f, mut d, node, [flow_child(t, node, "left"), flow_child(t, node, "right")], at, context)?
+}
+
+// An assignment that first reads its target.
+priv fn draw_update(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let left = flow_child(f.syntax, node, "left")
+    let read = visit(f, mut d, left, .Some(at), context)?
+    let here = visit(f, mut d, flow_child(f.syntax, node, "right"), read, context)?
+    draw_whole_write(f, mut d, here, node, left)?
+}

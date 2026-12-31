@@ -11,14 +11,14 @@ import * as Effect from 'effect/Effect';
 import type * as Scope from 'effect/Scope';
 import { readFileBytes, type ChangedSource } from '../../src/core/evidenceFreshness.ts';
 import { untracedTests } from '../../src/core/projectCode.ts';
-import { openStandaloneQueries as openQueries } from '../../standalone.mjs';
+import { openStandaloneQueries as openQueries } from '../../standalone.ts';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import { stageContracts } from '../standaloneFixture.mjs';
 
 // Caller-level checks for the standalone code reader: the CLI and the scoped
 // API bind one named Git root and withhold answers whose cited files changed.
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const definition = 'export function greet() { return 1; }\n';
 const caller = 'import { greet } from "./defs";\nexport function start() { return greet(); }\n';
@@ -143,7 +143,7 @@ test.skipIf(process.platform === 'win32')('a Git timeout gets retry advice inste
   const { repository, run } = await scratch(t);
   const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
   const missing = { operation: 'callers', symbol: { name: 'greet', filePath: 'missing.ts' } };
-  const pathAdvice = `Check that the requested path or symbol exists in "${root}", or run standalone.mjs with the checkout that contains it.`;
+  const pathAdvice = `Check that the requested path or symbol exists in "${root}", or run standalone.ts with the checkout that contains it.`;
   const timeoutAdvice = `Git did not finish reading "${root}" in time, so the request was not checked. ` +
     'Retry the query once other Git work in the checkout has finished.';
   const query = (request: unknown) => run(root, '--project-code', JSON.stringify(request));
@@ -265,7 +265,7 @@ test('a missing or broken code engine says how to get it, not to check the path 
   const engine = join(application, 'bazel-bin/engine/node');
   await mkdir(engine, { recursive: true });
   const run = (...args: string[]) => {
-    const { status, stdout, stderr } = spawnSync(process.execPath, [join(application, 'plugin/t3/standalone.mjs'), root, ...args],
+    const { status, stdout, stderr } = spawnSync(process.execPath, [join(application, 'plugin/t3/standalone.ts'), root, ...args],
       { cwd: directory, env, encoding: 'utf8', timeout: 30_000 });
     assert.ok(stdout, stderr);
     return { status, value: JSON.parse(stdout) };
@@ -304,7 +304,7 @@ test('the CLI binds one repository: another repository\'s file is not found and 
   assert.equal(missing.status, 1, missing.stderr);
   assert.deepEqual(missing.value, { state: 'unavailable', diagnostic: {
     cause: 'missing', retryable: false, checkoutPath: a, query: request,
-    recovery: `Check that the requested path or symbol exists in "${a}", or run standalone.mjs with the checkout that contains it.`,
+    recovery: `Check that the requested path or symbol exists in "${a}", or run standalone.ts with the checkout that contains it.`,
   } });
   // Without a path, B's symbol is simply not found in A.
   const unnamed = run(a, '--project-code', JSON.stringify({ operation: 'callers', symbol: { name: 'onlyB' } }));
@@ -319,7 +319,7 @@ test('the CLI binds one repository: another repository\'s file is not found and 
   assert.equal(refused.status, 1, refused.stderr);
   assert.deepEqual(refused.value, { state: 'invalid-input', diagnostic: {
     searched: inside, problem: 'inside-checkout', root: b,
-    recovery: `Run standalone.mjs "${b}" with the same arguments; "${inside}" is inside that checkout.`,
+    recovery: `Run standalone.ts "${b}" with the same arguments; "${inside}" is inside that checkout.`,
   } });
 
   // A plain directory is not a checkout.

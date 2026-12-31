@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { hostReader } from '../../src/core/hostFiles.mjs';
+import { hostReader } from '../../src/core/hostFiles.ts';
 import { HostedSourceResult, matchesSource, WorkerSourceQuery } from '../../src/core/hostedSource.ts';
 import { queryFailure } from '../../src/core/queryFailure.ts';
 import { readSourceRange } from '../../src/core/sourceRange.ts';
-import { checkSources } from '../../src/core/sourceReader.mjs';
+import { checkSources } from '../../src/core/sourceReader.ts';
 import { workerSource } from '../../src/core/workerSource.ts';
 import { hostReadFrames } from '../hostGitFixture.mjs';
 
@@ -66,7 +66,7 @@ test('range reads require current host bytes and refuse ignored files and links'
   let mode = 'read';
   const channel = hostReader(({ id, read }) => Effect.sync(() => {
     if (mode === 'deny') return channel.receive({ id, read: { checkoutBytes: { state: 'denied' } } });
-    if (mode === 'edit' && read.checkoutBytes.validateOnly) writeFileSync(file, 'changed');
+    if (mode === 'edit' && read.checkoutBytes?.validateOnly) writeFileSync(file, 'changed');
     for (const frame of hostReadFrames(read, root, env)) channel.receive({ id, read: frame });
   }));
   const request = (path: string) => workerSource(root, root, { ...range, path, maxBytes: 4 },

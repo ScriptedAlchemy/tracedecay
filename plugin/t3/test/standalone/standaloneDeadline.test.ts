@@ -7,7 +7,7 @@ import { test, type TestContext } from '@rstest/core';
 
 // The standalone code CLI shares one deadline across opening, indexing and
 // answering, and reports expiry as a typed state.
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 const query = JSON.stringify({ operation: 'symbols', filePath: 'src/defs.ts' });
 
 async function checkout(t: TestContext) {

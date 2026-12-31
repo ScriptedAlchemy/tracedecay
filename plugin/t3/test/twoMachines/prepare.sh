@@ -38,7 +38,7 @@ manager=$(node -p 'require("./t3/package.json").packageManager')
 npm install --silent --no-audit --no-fund --prefix pnpm-t3 "$manager"
 (cd t3 && ../pnpm-t3/node_modules/.bin/pnpm install --frozen-lockfile --store-dir "$W/store" --filter @t3tools/monorepo \
   --filter t3... --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...)
-node td/plugin/t3/build.mjs "$W/t3" --prepare
+node td/plugin/t3/build.ts "$W/t3" --prepare
 [[ $browser == no ]] || t3/apps/web/node_modules/.bin/playwright install --only-shell chromium
 REMOTE
 rsync -a --delete "$here/" "$ssh:$folder/td/plugin/t3/test/twoMachines/"

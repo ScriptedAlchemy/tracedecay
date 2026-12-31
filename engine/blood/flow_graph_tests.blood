@@ -1,0 +1,45 @@
+namespace engine
+
+// The digests come from the JavaScript that first wrote these addresses.
+// People keep notes under them, so they may never change.
+test "a step keeps the address that its text, binding and reference gave it" {
+    let c = canonical()
+    let read = StepFacts { reference: .Some(.Module), module: "m" }
+    assert step_anchor(mut c, "def-1", .Read, "a.\"b\"\n", read) == "f44de6f8f67bfb5ed0cbee744180ad19"
+    let outside = StepFacts { binding: .Some(.Unresolved), module: "m" }
+    assert step_anchor(mut c, "def-1", .Call, "f()", outside) == "3070ac49760e70a947e03e21619e5068"
+    let bound = StepFacts { binding: .Some(.Resolved), target: "def-2" }
+    assert step_anchor(mut c, "def-1", .Call, "f()", bound) == "015a1a79113b52f4bf9c877ef71c3aa3"
+}
+
+test "a body without a declaration keeps the address of its owner, kind, name and place" {
+    let c = canonical()
+    let ordinals = Map.new<str, u64>()
+    let spec = RoomSpec { kind: "closure", name: "<closure>", body: 0 }
+    let first = added_room("a.rs", "A.b", spec, mut ordinals, mut c)
+    let second = added_room("a.rs", "A.b", spec, mut ordinals, mut c)
+    assert second.id == "def-1550ecf685b2c3ed63c2ad60de019ada" && first.id != second.id
+}
+
+test "steps end where JavaScript trims a text" {
+    let text = "a \u{85} \u{a0}\u{2028}\u{feff}\t\n"
+    let bytes: [u8] = text
+    assert flow_trimmed(bytes, 0, bytes.len()) == 4
+    assert flow_trimmed("  ", 0, 2) == 0
+    assert flow_trimmed("é", 0, 2) == 2
+}
+
+test "lines count from one and an offset on a break belongs to the line before" {
+    let lines = line_starts("a\nb\n")
+    assert flow_line(lines, 0) == 1 && flow_line(lines, 1) == 1 && flow_line(lines, 2) == 2 && flow_line(lines, 4) == 3
+}
+
+test "a body that exceeds its limit says so and shows nothing" {
+    let g = flow_graph("def-1", 2)
+    let _ = try room_block(mut g)
+    let _ = try room_block(mut g)
+    let third = try room_block(mut g)
+    assert third is .Err(.Steps)
+    room_settle(mut g, .Err(.Steps))
+    assert g.blocks.is_empty() && g.limitations == ["This body exceeds 2 operations and blocks. None are shown."]
+}

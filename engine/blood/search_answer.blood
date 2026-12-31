@@ -1,0 +1,158 @@
+namespace engine
+
+// A search ranks every declaration of a generation by its name and shows the
+// best ones.
+
+// What one search asks for. `words` are in lower case.
+priv struct SearchAsk {
+    words: Vec<str>
+    limit: u64
+    // 1 for a generated file and 2 for a copy of another project, by file.
+    tiers: Vec<u32>
+    identity: bool
+    frame: Option<AnswerFrame>
+}
+
+@derive(Copy, Eq)
+priv struct NameScore { score: u32, covered: u32 }
+
+// The name without the spaces, hyphens and underscores between its words.
+priv fn joined_name(name: str) -> str {
+    let out = ""
+    let at = 0u64
+    while at < name.len() {
+        let next = std.text.decode_char(name, at)
+        at += next.len
+        if next.c != '_' && next.c != '-' && !script_space(next.c) { std.text.push_char(mut out, next.c) }
+    }
+    out
+}
+
+priv fn score_word(word: str, name: str, qualified: str) -> u32 {
+    if name == word { 4 } else if name.starts_with(word) { 3 } else if name.contains(word) { 2 }
+    else if qualified.contains(word) { 1 } else { 0 }
+}
+
+// With several words, a name that is exactly one of them ranks high only when
+// its qualified name has the rest. Names are in lower case.
+priv fn score_name(words: [str], name: str, qualified: str) -> NameScore {
+    if words.len() == 1 { return NameScore { score: score_word(words[0], name, qualified), covered: 1 } }
+    let joined = ""
+    let named = 0u32
+    let covered = 0u32
+    let exact = false
+    for word in words {
+        joined.push(word)
+        let inside = name.contains(word)
+        if inside { named += 1 }
+        if inside || qualified.contains(word) { covered += 1 }
+        if name == word { exact = true }
+    }
+    let every = covered.to_u64() == words.len()
+    let compact = joined_name(name)
+    let score = if compact == joined { 7u32 } else if every && exact { 6 } else if compact.starts_with(joined) { 5 }
+        else if named.to_u64() == words.len() { 4 } else if exact { 3 } else if named > 0 { 2 } else if covered > 0 { 1 } else { 0 }
+    NameScore { score, covered }
+}
+
+priv fn part_boundary(byte: u8) -> bool { byte == '/' || byte == '.' || byte == '_' || byte == '-' }
+
+// A folder or a part of a file name that says test or spec, as JavaScript's
+// `(?:^|[/._-])(?:__tests__|tests?|specs?)(?:[/._-]|$)` finds one in any case.
+priv fn names_test(path: [u8]) -> bool {
+    for start in 0..path.len() {
+        if start > 0 && !part_boundary(path[start - 1]) { continue }
+        for word in ["__tests__", "test", "tests", "spec", "specs"] {
+            let end = start + word.len()
+            if end <= path.len() && folds_to(path[start..end], word) && (end == path.len() || part_boundary(path[end])) { return true }
+        }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct SearchHit { id: u32, score: u32, covered: u32, tier: u32, checks: bool }
+
+// Better names first, then project files, then code that is no test. Equal rows
+// keep the order of the declarations.
+priv fn order_hits(mut hits: [SearchHit]) {
+    hits.sort_by { a, b =>
+        if a.score != b.score { b.score.cmp(a.score) }
+        else if a.covered != b.covered { b.covered.cmp(a.covered) }
+        else if a.tier != b.tier { a.tier.cmp(b.tier) }
+        else { a.checks.cmp(b.checks) }
+    }
+}
+
+priv fn search_hits(view: SealedView, listed: PageFiles, ask: SearchAsk, check: () -> bool) -> Option<Vec<SearchHit>> {
+    let hits = Vec.new<SearchHit>()
+    let tests = Vec.with_capacity<bool>(view.files.len())
+    for file in 0..view.files.len() {
+        tests.push(file_shown(view.files, file) && Shared.with(view.records[file_record(view, file)], { row => names_test(fact_bytes(row.text, row.path)) }))
+    }
+    for i in 0..view.declarations.len() {
+        if i % 256 == 0 && !check() { return .None }
+        let row = view.declarations[i]
+        let file = row.file.to_u64()
+        if !listed.admitted[file] { continue }
+        let id = row.id.to_u64()
+        let at = view.symbols[id]
+        let found = Shared.with(view.records[at.file.to_u64()], { held =>
+            let symbol = held.symbols[at.row.to_u64()]
+            score_name(ask.words, lowercase_text(stored_word(held, symbol.name)), lowercase_text(stored_word(held, symbol.qualified)))
+        })
+        if found.score == 0 { continue }
+        let checks = tests[file] || (attributed(view.tests, id * 2) && !view.limited)
+        hits.push(SearchHit { id: row.id, score: found.score, covered: found.covered, tier: ask.tiers[file], checks })
+    }
+    order_hits(mut hits)
+    .Some(move hits)
+}
+
+// A match shows its declaration once more.
+priv fn search_rows(view: SealedView, sources: [Shared<SourceFile>], hits: [SearchHit], limit: u64, form: NodeForm) -> (Tape, Vec<u64>) {
+    let out = new_page(limit)
+    out.cut = hits.len() > limit
+    let matches = new_list()
+    let none = list_cell(mut out.w.tape, new_list())
+    for hit in hits[0..std.num.min(limit, hits.len())] {
+        if !page_symbol(view, sources, hit.id.to_u64(), form, mut out) { continue }
+        matches.count += 1
+        matches.cells.push(CELL_RECORD | (SHAPE_MATCH << 3))
+        let node = out.nodes.cells.len() - shape_keys(SHAPE_NODE).len() - 1
+        for i in node..out.nodes.cells.len() { matches.cells.push(out.nodes.cells[i]) }
+        matches.cells.push(number_cell(hit.score))
+        matches.cells.push(none)
+    }
+    page_rows(view, move out, .Some(move matches))
+}
+
+// What describes a match is shortened before a match is left out.
+priv const SEARCH_FORMS: [(bool, SignatureForm); 6] = [(true, .Whole), (true, .Cut(160)), (true, .Cut(80)),
+    (false, .Cut(80)), (false, .Cut(40)), (false, .Hidden)]
+
+// The rows that fit the frame. They are empty when not even one match does.
+priv fn fit_search(view: SealedView, sources: [Shared<SourceFile>], hits: [SearchHit], ask: SearchAsk) -> (Tape, Vec<u64>) {
+    let limit = ask.limit
+    while limit > 0 {
+        let size = 0u64
+        let bytes = 0u64
+        for (identity, signature) in SEARCH_FORMS {
+            let (tape, rows) = search_rows(view, sources, hits, limit, NodeForm { identity: identity && ask.identity, signature })
+            let .Some(frame) = ask.frame else { return (move tape, move rows) }
+            size = framed_size(frame, tape, rows)
+            bytes = frame.bytes
+            if size <= bytes { return (move tape, move rows) }
+        }
+        limit = limit * bytes / size
+    }
+    (new_tape(), [])
+}
+
+priv fn answer_search(view: SealedView, sources: [Shared<SourceFile>], ask: SearchAsk, check: () -> bool) -> Option<Tape> {
+    let listed = page_files(view, [], check)?
+    let hits = search_hits(view, listed, ask, check)?
+    if !check() { return .None }
+    let (tape, rows) = fit_search(view, sources, hits, ask)
+    .Some(page_tape(view, listed.left, PageNotes { open_import: false, withheld: false }, move tape, rows))
+}

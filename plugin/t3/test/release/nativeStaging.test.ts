@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { test } from '@rstest/core';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
-import { bundleWorker } from '../../bundleWorker.mjs';
-import { unpackAddon } from '../../distribution.mjs';
+import { bundleWorker } from '../../bundleWorker.ts';
+import { unpackAddon } from '../../distribution.ts';
 
 const run = promisify(execFile);
 const bytes = Buffer.from('disposable addon fixture');

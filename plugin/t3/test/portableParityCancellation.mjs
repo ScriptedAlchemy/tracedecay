@@ -10,7 +10,7 @@ import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 
 const limitMs = 30_000;
-// src/core/git.mjs ends Git after 5 seconds whether or not anyone cancels. Git
+// src/core/git.ts ends Git after 5 seconds whether or not anyone cancels. Git
 // has to be gone by this age for the cancellation to be what stopped it.
 const cancelledGitAgeMs = 3_000;
 

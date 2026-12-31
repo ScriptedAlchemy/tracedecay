@@ -11,7 +11,7 @@ import * as Option from 'effect/Option';
 import * as Queue from 'effect/Queue';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
-import { partsOf, problemOf } from './core/lastingMap.mjs';
+import { partsOf, problemOf } from './core/lastingMap.ts';
 import { catalogueFile, changesFile, forget, mapFile, readJson, tidy, writeJson } from './core/mapFiles.ts';
 import { saveOver } from './core/mapRules.ts';
 import { WorkerMapReply, workerMapSelection } from './core/survey.ts';

@@ -30,7 +30,7 @@ runs:
       run: |
         pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
           --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
-        node ../plugin/t3/build.mjs "$T3_ROOT" --prepare
+        node ../plugin/t3/build.ts "$T3_ROOT" --prepare
         test ! -e ../plugin/t3/dist
         test ! -e ../bazel-bin
 
@@ -49,8 +49,8 @@ runs:
         installed="$RUNNER_TEMP/installed"
         pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
         offline=.github/tools/remote-canary/offline.sh
-        bash "$offline" node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
-        bash "$offline" node plugin/t3/qualification.mjs smoke "$installed" "$pin"
+        bash "$offline" node plugin/t3/distribution.ts install "$T3_ROOT" "$installed" "$pin" "$companion"
+        bash "$offline" node plugin/t3/qualification.ts smoke "$installed" "$pin"
         export TD_CANDIDATE_DISTRIBUTION="$companion" TD_CANDIDATE_SHA256="$pin" TD_QUALIFY_SHA256="$pin"
         export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts"
         xargs bash "$offline" bash .github/tools/remote-canary/node-test.sh \

@@ -10,7 +10,7 @@ import { rs, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import * as TestClock from 'effect/testing/TestClock';
-import { standaloneAutomation } from '../../standalone.mjs';
+import { standaloneAutomation } from '../../standalone.ts';
 import {
   AutomationError, AutomationSettings, RunRecord, SummaryEntry, SummaryUsage, type FileJob,
 } from '../../src/automation/contracts.ts';

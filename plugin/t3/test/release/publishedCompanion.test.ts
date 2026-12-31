@@ -1,4 +1,4 @@
-// Rehearse a companion opened by `release-candidate.mjs verify-packages`. The
+// Rehearse a companion opened by `release-candidate.ts verify-packages`. The
 // T3 CLI installs those exact bytes from a loopback HTTPS origin, laid out as an
 // npm file CDN serves them.
 import { test } from '@rstest/core';

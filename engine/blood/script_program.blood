@@ -1,0 +1,301 @@
+namespace engine
+
+// The job that reads JavaScript and TypeScript files together and answers with
+// their rooms. Each file is parsed on a lane of its own. Then the names of all
+// of them are known, and the bodies are drawn on lanes again.
+@repr(C) @derive(Copy)
+pub struct ProgramJob {
+    // The box of the supplied files.
+    inputs: u64
+    // Only this file and what it imports, when there is a path.
+    entry: ReportText
+    // Only the names of declarations.
+    names: bool
+    // No rooms, but what each file looks like from the street.
+    shapes: bool
+    workers: u64
+    job: u64
+}
+
+shareable extern service ProgramUnits {
+    priv fn read(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool = "td_read_script";
+    priv fn shape(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool = "td_shape_script";
+    priv fn answer(work: ProgramJob, mut answer: u64) -> bool = "td_answer_program";
+}
+
+// A file that was read, with rooms that are not drawn yet, or why it was not.
+priv enum ScriptReading {
+    Read { file: ScriptFile, rooms: Vec<FlowRoom> }
+    Refused(str)
+}
+
+priv const SCRIPT_DEEP: str = "This file is nested too deeply to analyze."
+
+priv fn script_reading(path: str, source: [u8], job: u64) -> ScriptReading needs { std.Unsafe, GrammarTable, ParseHost } {
+    let typed = script_typed(path)
+    let rows = read_script(path, source, typed, job) catch {
+        ScriptUnread { state } => return .Refused(if state == "too-large" { "This file is too large to analyze." }
+            else { "This file could not be analyzed in time." }),
+        refusal => return .Refused(refusal_text("typescript", refusal)),
+    }
+    let tree = lower_script(move rows, typed) catch { ScriptDeep {} => return .Refused(SCRIPT_DEEP) }
+    let scopes = script_scopes(tree, path)
+    let (rooms, drawn) = script_definitions(path, tree)
+    let broken = !tree.broken.is_empty()
+    .Read { file: ScriptFile { path: path.clone(), tree: move tree, scopes: move scopes, rooms: move rooms,
+        ids: [room.id.clone() for room in drawn], broken }, rooms: move drawn }
+}
+
+@export("td_read_script")
+pub fn td_read_script(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool {
+    let name = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
+    provide { std.Unsafe } {
+        provide { HostTree } {
+            if !job_running(job) { return false }
+            answer_unit<ScriptReading>(script_reading(name, source, job), mut answer)
+        }
+    }
+}
+
+// The specifiers of a file that lead to other files, also those of `require`,
+// of `import()` and of import types.
+priv fn script_specifiers(t: ScriptTree) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for node in 0..t.nodes.len() {
+        let kind = script_kind(t, node)
+        if kind != TS_STRING_LITERAL && kind != TS_NO_SUBSTITUTION_TEMPLATE_LITERAL { continue }
+        let parent = script_parent(t, node) ?? 0
+        let around = script_kind(t, parent)
+        let imported = t.nodes[node].role == .Module || around == TS_EXTERNAL_MODULE_REFERENCE ||
+            (around == TS_LITERAL_TYPE && script_parent(t, parent) is .Some(outer) && script_kind(t, outer) == TS_IMPORT_TYPE) ||
+            (around == TS_CALL_EXPRESSION && t.nodes[node].role == .Argument && script_child(t, parent, .Expression) is .Some(callee) &&
+                (script_kind(t, callee) == TS_IMPORT_KEYWORD || std.bytes.eq(script_text(t, callee), "require")))
+        if imported { found.push(node) }
+    }
+    found
+}
+
+priv fn read_scripts(files: [SourceInput], wanted: [u64], work: ProgramJob) -> Vec<Result<ScriptReading, i32>>
+needs { ProgramUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } {
+    index_units<Result<ScriptReading, i32>>(work.workers, wanted.len(), { i =>
+        let file = files[wanted[i]]
+        contain<ScriptReading>({ mut answer => ProgramUnits.read(file.path, file.text, work.job, mut answer) })
+    })
+}
+
+// What a read file came from, and the readings of all that the job wants.
+priv struct ScriptReadings { inputs: Vec<u64>, readings: Vec<ScriptReading> }
+
+// Follows the imports of one file, or takes every file.
+priv fn gather_scripts(files: [SourceInput], entry: Option<Vec<u8>>, work: ProgramJob) -> ScriptReadings
+needs { ProgramUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } {
+    let paths = Map.new<str, u64>()
+    let next: Vec<u64> = []
+    for i in 0..files.len() {
+        paths.insert(std.text.from_utf8_lossy(files[i].path), i)
+        if if entry is .Some(path) { std.bytes.eq(path, files[i].path) } else { true } { next.push(i) }
+    }
+    let all = ScriptReadings { inputs: [], readings: [] }
+    let known = Set.new<u64>()
+    for i in next { let _ = known.insert(i) }
+    loop {
+        if next.is_empty() { return all }
+        let rows = read_scripts(files, next, work)
+        let more: Vec<u64> = []
+        let place = 0u64
+        for row in move rows {
+            let reading = match move row {
+                .Ok(read) => move read,
+                .Err(code) => ScriptReading.Refused("This file could not be analyzed: ${trap_text(code)}."),
+            }
+            if entry.is_some() && reading is .Read { file, .. } {
+                for specifier in script_specifiers(file.tree) {
+                    if script_resolve(paths, file.path, script_value(file.tree, specifier)) is .Some(target) && known.insert(target) { more.push(target) }
+                }
+            }
+            all.inputs.push(next[place])
+            all.readings.push(move reading)
+            place += 1
+        }
+        next = move more
+    }
+}
+
+// What a reader should know of one file besides its rooms.
+priv struct ScriptNotes { status: str, limitations: Vec<str> }
+
+priv fn script_notes(w: ScriptWorld, file: u64, rooms: [FlowRoom]) -> ScriptNotes {
+    let own = w.files[file]
+    let notes = ScriptNotes { status: "analyzed", limitations: [] }
+    for statement in script_children(own.tree, 0, .Statement) {
+        let kind = script_kind(own.tree, statement)
+        if kind != TS_IMPORT_DECLARATION && kind != TS_EXPORT_DECLARATION { continue }
+        let .Some(specifier) = script_child(own.tree, statement, .Module) else { continue }
+        if script_module_at(w, file, specifier).is_some() { continue }
+        let quoted = std.bytes.Bytes.new()
+        std.json.push_str(mut quoted, script_value(own.tree, specifier))
+        let text = "Module ${std.text.from_utf8_lossy(quoted)} is outside the resolved source graph."
+        if !notes.limitations.contains(text) { notes.limitations.push(move text) }
+        notes.status = "partial"
+    }
+    if own.broken {
+        notes.status = if own.rooms.len() > 0 { "partial" } else { "failed" }
+        notes.limitations.push("The parser could not read part of this file. Any listed interiors come from the rest of it.")
+    }
+    if rooms.any({ room => !room.limitations.is_empty() }) {
+        if notes.status == "analyzed" { notes.status = "partial" }
+        notes.limitations.push("Some interiors contain explicit unsupported or unresolved control-flow boundaries.")
+    }
+    notes
+}
+
+priv fn json_broken(mut out: std.bytes.Bytes, t: ScriptTree) {
+    json_key(mut out, "diagnostics")
+    out.push_byte('[')
+    let before = 0u64
+    for spot in t.broken {
+        let line = script_line(t, spot.to_u64())
+        if line == before { continue }
+        before = line
+        json_next(mut out)
+        out.push_byte('{')
+        json_count(mut out, "line", line)
+        json_field(mut out, "message", "The parser could not read this syntax.")
+        json_field(mut out, "source", "TraceDecay")
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+}
+
+priv fn json_script(w: ScriptWorld, file: u64, digest: [u8], rooms: [FlowRoom]) -> str {
+    let own = w.files[file]
+    let notes = script_notes(w, file, rooms)
+    let out = std.bytes.Bytes.new()
+    json_file(mut out, own.path, digest, notes.status)
+    json_key(mut out, "definitions")
+    out.push_byte('[')
+    for room in rooms { json_room(mut out, room, own.tree.source) }
+    out.push_byte(']')
+    json_texts(mut out, "limitations", notes.limitations)
+    json_broken(mut out, own.tree)
+    out.push_byte('}')
+    std.text.from_utf8_lossy(out)
+}
+
+// A file without a tree.
+priv fn json_unread_script(path: [u8], digest: [u8], limitation: str) -> str {
+    let out = std.bytes.Bytes.new()
+    json_file(mut out, path, digest, "failed")
+    json_key(mut out, "definitions")
+    out.push_str("[]")
+    json_texts(mut out, "limitations", [limitation.clone()])
+    json_key(mut out, "diagnostics")
+    out.push_str("[]")
+    out.push_byte('}')
+    std.text.from_utf8_lossy(out)
+}
+
+// The files in the order of their paths. An empty answer means that the job stopped.
+priv fn program_files(files: [SourceInput], entry: Option<Vec<u8>>, work: ProgramJob) -> Vec<str>
+needs { ProgramUnits, TrapCode, JobCell, std.Unsafe, std.tasks.Tasks, std.sys.Stdio } {
+    let ScriptReadings { inputs, readings } = gather_scripts(files, entry, work)
+    let texts = Vec.filled<Option<str>>(files.len(), .None)
+    let w = ScriptWorld { files: [], paths: Map.new(), globals: Map.new() }
+    let sources: Vec<u64> = []
+    let open: Vec<Vec<FlowRoom>> = []
+    let place = 0u64
+    for reading in move readings {
+        let input = inputs[place]
+        place += 1
+        match move reading {
+            .Read { file, rooms } => {
+                w.paths.insert(file.path.clone(), w.files.len())
+                w.files.push(move file)
+                sources.push(input)
+                open.push(move rooms)
+            },
+            .Refused(reason) => texts[input] = .Some(json_unread_script(files[input].path, content_digest(files[input].text), reason)),
+        }
+    }
+    w.globals = script_globals(w.files)
+    mark_reassigned(mut w)
+    // Between two windows the job can stop.
+    let drawn = Vec.with_capacity<Vec<FlowRoom>>(w.files.len())
+    while drawn.len() < w.files.len() {
+        if !job_running(work.job) { return [] }
+        let from = drawn.len()
+        let count = std.num.min(w.files.len() - from, work.workers * 8)
+        drawn.append_move(index_units<Vec<FlowRoom>>(work.workers, count, { i => script_file_rooms(w, from + i, open[from + i].clone(), work.names) }))
+    }
+    mark_custom_hooks(mut drawn)
+    let written = index_units<str>(work.workers, w.files.len(), { i =>
+        json_script(w, i, content_digest(files[sources[i]].text), drawn[i])
+    })
+    for i in 0..written.len() { texts[sources[i]] = .Some(written[i].clone()) }
+    let answer: Vec<str> = []
+    for text in move texts { if text is .Some(row) { answer.push(row.clone()) } }
+    answer
+}
+
+// One shape for each file, in the order they were given.
+priv fn shape_files(files: [SourceInput], work: ProgramJob) -> Vec<str> needs { ProgramUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } {
+    index_units<str>(work.workers, files.len(), { i =>
+        contain<str>({ mut answer => ProgramUnits.shape(files[i].path, files[i].text, work.job, mut answer) }).ok() ?? "null"
+    })
+}
+
+@export("td_answer_program")
+pub fn td_answer_program(work: ProgramJob, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { ProgramUnits, TrapCode, JobCell, std.tasks.PoolTasks, std.sys.SystemStdio } {
+            let entry = lent_argument(work.entry)
+            std.hot.with_box<SourceInputs, ()>(work.inputs, { held =>
+                let files = if work.shapes { shape_files(held.files, work) } else { program_files(held.files, entry, work) }
+                if job_running(work.job) { answer = publish_tape(texts_tape(files)) }
+            })
+        }
+    }
+    answer != 0
+}
+
+// The answer, zero for a stopped job, or the code of the trap that ended it.
+priv fn run_program(work: ProgramJob) -> Result<u64, i32> needs { ProgramUnits, TrapCode } {
+    let answer = 0u64
+    let trap = if ProgramUnits.answer(work, mut answer) { 0 } else { TrapCode.last() }
+    if trap == 0 { .Ok(answer) } else { .Err(trap) }
+}
+
+priv fn start_program(grant: JobGrant, request: EngineRequest, shapes: bool) -> u64
+needs { ProgramUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Threads, std.sys.Stdio } fails { JobStop } {
+    let workers = index_width(grant.workers.to_u64(), ledger_limit(process_ledger()))?
+    let work = ProgramJob { inputs: request.files, entry: request.source.path, names: request.resolve, shapes, workers, job: grant.control }
+    let done = timed(grant.telemetry, "code_index.program", { =>
+        on_index_thread<ProgramJob, Result<u64, i32>>(work, { move given => run_program(given) })
+    })
+    match move done {
+        .Ok(.Ok(answer)) => answer,
+        .Ok(.Err(code)) => fail .Failed(trap_text(code)),
+        .Err(_) => fail .Failed(NO_INDEX_THREAD),
+    }
+}
+
+priv fn leave_program(grant: JobGrant, request: EngineRequest, shapes: bool, mut answer: u64) -> bool
+needs { ProgramUnits, TrapCode, MemoryHost, std.sys.Fs, std.sys.Env, std.sys.Threads, std.sys.Stdio } {
+    answer = start_program(grant, request, shapes) catch {
+        stop => {
+            answer = stop_tape(stop)
+            return false
+        },
+    }
+    answer != 0
+}
+
+@export("td_job_program")
+pub fn job_program(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.sys.Host, MemoryHost, ProgramUnits, TrapCode, std.sys.Threads.Live } { leave_program(grant, request, false, mut answer) }
+}
+
+@export("td_job_shapes")
+pub fn job_shapes(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.sys.Host, MemoryHost, ProgramUnits, TrapCode, std.sys.Threads.Live } { leave_program(grant, request, true, mut answer) }
+}

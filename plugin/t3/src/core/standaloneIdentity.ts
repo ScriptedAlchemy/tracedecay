@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { isCheckoutArgument, physicalPath, resolveCheckout } from './checkoutRoot.ts';
-import { git, gitLines } from './git.mjs';
+import { git, gitLines } from './git.ts';
 
 // Standalone scope is physical, not a path. A repository recreated at the same
 // path, or reached through a symlink alias, must not share another checkout's

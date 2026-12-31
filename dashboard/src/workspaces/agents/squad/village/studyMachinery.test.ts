@@ -2,6 +2,7 @@ import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { districtPlaces, streetStyle } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
+import kept from './fixtures/booking.json';
 import { houseEvidence, type HouseSource } from './fileHouseEvidence.ts';
 import { fileHouse } from './fileHouse.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
@@ -94,16 +95,9 @@ it('makes all three single-declaration gallery signs and cabinets clickable sepa
   expect(surface(root, 0, .249 + .6, .805)?.definitionId).toBe('book');
 });
 
-it('selects a later resolved call in a real indexed file, joining only its shown callee', async () => {
-  const analyzer = new URL('../../../../../scripts/bramblewick-index/analyze.mjs', import.meta.url);
-  const { analyze } = await import(/* @vite-ignore */ analyzer.href);
-  const source = programSchema.parse(analyze([{ path: 'booking.ts', text: `
-    export function price(item: Item) { return item.cost; }
-    export function reserve(item: Item) {
-      if (!item) throw new Error("missing");
-      return price(item);
-    }`,
-  }])).files[0]!;
+it('selects a later resolved call in a real indexed file, joining only its shown callee', () => {
+  // The engine's answer for this source. `index.test.mjs` compares it with a new one.
+  const source = programSchema.shape.files.element.parse(kept.files[0]);
   const [price, reserve] = source.definitions;
   const root = build(source.definitions);
   const stations = root.getObjectsByProperty('name', 'study-station');
