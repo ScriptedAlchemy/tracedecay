@@ -123,8 +123,10 @@ export async function checkCallRemoval(root: string, sources: Awaited<ReturnType
     assert.deepEqual(ambiguous.selection.candidates.map(label).sort(), alternatives);
     await check('callees', live ? direct : [invoke], live ? [defs, use] : [use], calls, true);
 
-    await check('imports', [...declarations, defsFile], [defs, use]);
-    const importedBy = await check('imported-by', [invoke, useFile, `${use}:./defs`], [defs, use]);
+    // The import statement links the two files whether or not the call remains.
+    const fileDependency = [useFile, defsFile, 'imports', 1, 0, './defs'];
+    await check('imports', [...declarations, defsFile, useFile], [defs, use], [fileDependency]);
+    const importedBy = await check('imported-by', [invoke, useFile, `${use}:./defs`, defsFile], [defs, use], [fileDependency]);
     assert.deepEqual(span(importedBy.nodes.find(node => node.kind === 'import')), [1, 0, 1, 31]);
 
     const allFiles = [defs, use, reach] as const;

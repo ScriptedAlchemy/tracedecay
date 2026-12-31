@@ -347,9 +347,9 @@ test('results list optional properties last and leave absent ones out', async t 
   ]);
   const account = await engine.account('callers', 1, [file], '/nonexistent', ['x.txt'], 'a.rs', 'b', undefined, [hosted]);
   assert.deepEqual(account, {
-    truncated: false, places: [{ path: 'x.txt', line: 1, name: 'b', form: account.places[0].form }], morePlaces: 0, unreadable: [],
+    truncated: false, places: [{ path: 'x.txt', line: 1, name: 'b', form: account.places[0].form, column: 0 }], morePlaces: 0, unreadable: [],
   });
-  assert.deepEqual(Object.keys(account.places[0]), ['path', 'line', 'name', 'form']);
+  assert.deepEqual(Object.keys(account.places[0]), ['path', 'line', 'name', 'form', 'column']);
 });
 
 test('a process or its only worker can end while a job is pending', () => {

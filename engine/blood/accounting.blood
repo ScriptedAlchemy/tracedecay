@@ -51,12 +51,15 @@ priv fn explain(m: Mention, calls: bool) -> Explanation {
     .Syntax
 }
 
+// `column` counts UTF-16 code units from the start of the line, as edge
+// columns do, so that a reader can tell two places on one line apart.
 @derive(Copy)
 priv struct OpenSite {
     start: u64
     name: u64
     line: u32
     form: u8
+    column: u32 = 0
 }
 
 // Keep only the earliest positions across names. Strict comparison preserves
@@ -76,19 +79,27 @@ priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [Open
     if sites_count > sites.len() { return false }
     let seen = 0u64
     let line = 1u32
+    let column = 0u64
     for i in 0..sites_count {
         let start = sites[i].start
         if start > text.len() || start < seen { return false }
-        if data { sites[i].line = 0; continue }
+        if data { sites[i].line = 0; sites[i].column = 0; continue }
         while seen < start {
             if seen != 0 && seen % 1024 == 0 && !check() { return false }
-            if text[seen] == 10 {
+            let byte = text[seen]
+            if byte == 10 {
                 if line == std.u32.MAX { return false }
                 line += 1
+                column = 0
+            } else if byte & 0xC0 != 0x80 {
+                // A four-byte sequence is a surrogate pair in UTF-16.
+                column += if byte >= 0xF0 { 2u64 } else { 1u64 }
             }
             seen += 1
         }
+        if column > std.u32.MAX.to_u64() { return false }
         sites[i].line = line
+        sites[i].column = column.to_u32()
     }
     true
 }
