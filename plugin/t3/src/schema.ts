@@ -287,7 +287,7 @@ export const projectWorktrees = defineFeatureOperation({
   error: FeatureProjectStorageError,
 });
 
-const checkoutRepositoryId = Schema.String.check(Schema.isBetweenLength(1, 512));
+export const checkoutRepositoryId = Schema.String.check(Schema.isBetweenLength(1, 512));
 const selectable = Schema.fieldsAssign({ repository: Schema.optionalKey(checkoutRepositoryId) });
 // Only add a selector. The locate check still applies to the original survey fields.
 const selectedSurvey = <Selector extends Schema.Struct.Fields>(selector: Selector) => surveyInput.mapFields(

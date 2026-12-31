@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: list_display
+
 // Four-row streams of ids 1..4 and display capacities 1..3. Ids 1 and 2 are
 // distinct rows in the same display class; 3 and 4 are unique classes.
 priv fn order_key(id: u64) -> u64 {

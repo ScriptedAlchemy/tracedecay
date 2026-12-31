@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: put_record, cell_value, load_keys, shape_keys, settles
+
 // Decode every field subset of all 50 record shapes. Callbacks check key
 // order, absent handles and numeric values at the Node boundary. They
 // return the presence bitmap without constructing JavaScript objects.
@@ -112,8 +114,9 @@ priv fn text_decode(shape: u64) -> bool needs { TextObserver, AnswerApi } {
     true
 }
 
+// Subjects: put_record, cell_value, load_keys, shape_keys, settles
 test "text records round trip all shapes and absent fields through the real decoder" {
-    verify_text(.Records, 50, "synthesize first absent property")
+    verify_text(text_records, 50, "synthesize first absent property")
     provide { std.Unsafe } {
         provide { TextObserver, AnswerApi } {
             for shape in 0..50 { assert text_decode(shape) }

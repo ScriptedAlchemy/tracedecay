@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: json_cell_size, push_record, place_at, score_name, order_hits, related_files, relative_module, review_candidates, fit_search, search_rows, relate_file, file_edges
+
 // Pages of declarations: the bytes of their JSON, the places of their rows, the
 // order of a search, the neighbors of a file, the candidates of a review and
 // the cut to one frame. Each oracle writes the rule down in another form.
@@ -59,6 +61,7 @@ priv fn pages_json(code: u64, mutant: u64) -> bool {
     json_cell_size(tape, root, mut at) == json.len() && at == 4
 }
 
+// Subjects: json_cell_size, push_record
 test "the size of a record is the length of its JSON" {
     verify_resolution(4096, pages_json, ["absent values are written"])
 }
@@ -81,6 +84,7 @@ priv fn pages_places(code: u64, mutant: u64) -> bool {
     place_at(text, lines, at) == place
 }
 
+// Subjects: place_at
 test "places count UTF-16 units behind the signature" {
     verify_resolution(2 * 1555, pages_places, ["the signature takes a column"])
 }
@@ -114,6 +118,7 @@ priv fn pages_score(code: u64, mutant: u64) -> bool {
     found == NameScore { score, covered } && alone == NameScore { score: one, covered: 1 }
 }
 
+// Subjects: score_name
 test "a search takes the best rule that holds for a name" {
     verify_resolution(36 * 40 * 13, pages_score, ["the weakest rule wins"])
 }
@@ -140,6 +145,7 @@ priv fn pages_order(code: u64, mutant: u64) -> bool {
     seen == 15
 }
 
+// Subjects: order_hits
 test "hits are ordered by score, coverage, tier and test, and then stay in place" {
     verify_resolution(65536, pages_order, ["fewer words rank first"])
 }
@@ -226,11 +232,18 @@ priv fn pages_neighbors(code: u64, mutant: u64) -> bool {
     let same = if hidden == 0 { true } else if found is .Some(related) {
         related.files.len() == expected.len() && related.links.len() == expected.len() &&
             !std.slice.any(related.files.items_view(), { file =>
-                !expected.contains(file) || !pages_link(related.links.lookup(file), file, incoming, imported)
+                !expected.contains(file) || !pages_link(pages_first(related.links, file), file, incoming, imported)
             })
     } else { false }
     pages_release(move graph)
     same
+}
+
+// The edge that first joins a related file on its page.
+priv fn pages_first(links: Map<u64, Vec<FileLink>>, file: u64) -> Option<FileLink> {
+    let .Some(rows) = links.get_view(file) else { return .None }
+    let edges = file_edges(rows)
+    if edges.is_empty() { .None } else { .Some(edges[0]) }
 }
 
 // Whether the first link of a related file joins the subject, file 0, to it,
@@ -241,8 +254,99 @@ priv fn pages_link(link: Option<FileLink>, file: u64, incoming: bool, imported: 
     near == 0 && far == file && imported.lookup(file) == .Some(found.import)
 }
 
+// Subjects: related_files
 test "the neighbors of a file are what it shares a proven link with" {
     verify_resolution(4096 * 2 * 4, pages_neighbors, ["a guess counts as a link"])
+}
+
+// Every list of up to three links, each an import, a call or a use at byte 1
+// or 2, that leaves file 0, reaches it, stays in it or joins two others, read
+// in both directions. The oracle groups the links by the other file. It keeps
+// each import statement once at its first binding, then the first call and the
+// first use, and compares that with the edges the page draws.
+priv const EDGE_PAIRS: [(u64, u64); 5] = [(0, 1), (0, 2), (1, 0), (0, 0), (1, 2)]
+
+priv fn pages_edges(code: u64, mutant: u64) -> bool {
+    let incoming = code % 2 == 1
+    let rest = code / 2
+    let links = Vec.new<FileLink>()
+    for i in 0..3 {
+        let choice = rest / [1u64, 31, 961][i] % 31
+        if choice == 0 { continue }
+        let pick = choice - 1
+        let (from, to) = EDGE_PAIRS[pick % 5]
+        let kind = [IMPORT_KIND, RELATION_CALLS, RELATION_USES][pick / 5 % 3]
+        links.push(FileLink { from, to, start: 1 + pick / 15, import: kind == IMPORT_KIND, ordinal: i, kind })
+    }
+    let related = Set.new<u64>()
+    let found = Map.new<u64, Vec<FileLink>>()
+    for link in links { relate_file(link, 0, incoming, mut related, mut found) }
+
+    // The oracle.
+    let order = Vec.new<u64>()
+    let ordered = Set.new<u64>()
+    let expected = Map.new<u64, Vec<FileLink>>()
+    for link in links {
+        if link.from == link.to && mutant != 5 { continue }
+        let (near, other) = if incoming && mutant != 4 { (link.to, link.from) } else { (link.from, link.to) }
+        if near != 0 || (mutant == 3 && !link.import) { continue }
+        if ordered.insert(other) { order.push(other) }
+    }
+    for other in order {
+        let imports = Vec.new<FileLink>()
+        let firsts: [Option<FileLink>; 2] = [.None, .None]
+        for link in links {
+            if link.from == link.to && mutant != 5 { continue }
+            let (near, far) = if incoming && mutant != 4 { (link.to, link.from) } else { (link.from, link.to) }
+            if near != 0 || far != other || (mutant == 3 && !link.import) { continue }
+            if link.import {
+                let same = false
+                for row in imports { if row.start == link.start || mutant == 1 { same = true } }
+                if !same { imports.push(link) }
+            } else {
+                let slot = if link.kind == RELATION_CALLS { 0u64 } else { 1 }
+                let replace = match firsts[slot] {
+                    .Some(first) => if mutant == 2 { link.start >= first.start } else { link.start < first.start },
+                    .None => true,
+                }
+                if replace { firsts[slot] = .Some(link) }
+            }
+        }
+        imports.sort_by { a, b => a.start.cmp(b.start) }
+        let rows = Vec.new<FileLink>()
+        if mutant == 6 { for first in firsts { if first is .Some(link) { rows.push(link) } } }
+        for link in imports { rows.push(link) }
+        if mutant != 6 { for first in firsts { if first is .Some(link) { rows.push(link) } } }
+        expected.insert(other, move rows)
+    }
+
+    if related.len() != order.len() { return false }
+    for i in 0..order.len() {
+        if related.items_view()[i] != order[i] { return false }
+        let .Some(drawn) = found.get_view(order[i]) else { return false }
+        let edges = file_edges(drawn)
+        let .Some(want) = expected.get_view(order[i]) else { return false }
+        if edges.len() != want.len() { return false }
+        for j in 0..edges.len() {
+            let (a, b) = (edges[j], want[j])
+            if a.from != b.from || a.to != b.to || a.start != b.start || a.import != b.import || a.kind != b.kind || a.ordinal != b.ordinal {
+                return false
+            }
+        }
+    }
+    true
+}
+
+// Subjects: relate_file, file_edges
+test "a dependency page shows each import statement and the first call and use of each file" {
+    verify_resolution(2 * 31 * 31 * 31, pages_edges, [
+        "two statements for one file are merged",
+        "the last call site stands for the relation",
+        "only imports join files",
+        "both directions answer for the file that imports",
+        "a relation within the queried file is an edge",
+        "calls come before imports",
+    ])
 }
 
 // Every specifier of up to four parts, from a file at the root or one or two
@@ -271,6 +375,7 @@ priv fn pages_modules(code: u64, mutant: u64) -> bool {
     found == .Some(std.text.join(stack, "/"))
 }
 
+// Subjects: relative_module
 test "a relative specifier names a path inside the repository or none" {
     verify_resolution(3 * 625 * 4, pages_modules, ["leaving the root is ignored"])
 }
@@ -306,6 +411,7 @@ priv fn pages_review(code: u64, mutant: u64) -> bool {
     right
 }
 
+// Subjects: review_candidates
 test "a candidate is private, plainly named, unused and read completely" {
     verify_resolution(7 * 256, pages_review, ["a guessed use is no use"])
 }
@@ -358,6 +464,7 @@ priv fn pages_frames(code: u64, mutant: u64) -> bool {
     found.0 == expected.0 && found.1 == expected.1
 }
 
+// Subjects: fit_search, search_rows
 test "a search shortens signatures before it drops a match, and always fits" {
     verify_resolution(3 * 500, pages_frames, ["a page that fits is cut as well"])
 }

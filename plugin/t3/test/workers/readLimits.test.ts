@@ -62,6 +62,8 @@ async function fixture(t: TestContext) {
       }
       indexRetained() { return this.index(); }
       async impact() { return { sourceDigest: 'fixture', symbols: [], callers: [], tests: [] }; }
+      // The walk that follows uses reaches nothing in a fixture without symbols.
+      async reached() { return []; }
       cancel() {
         exports.log.push('cancel');
         this.reject?.(Object.assign(new Error('Cancelled'), { name: 'AbortError' }));

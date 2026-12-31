@@ -107,17 +107,16 @@ export const readEdits = Effect.fn('TraceDecay.lineage.readEdits')(function* (
           // Only that run's independently validated root may lack this field.
           (node.providerTurnId !== item.providerTurnId &&
             !(item.runId !== null && depth > 0 && node.id === rootId && node.providerTurnId === null)) ||
-          node.status !== 'completed' || node.completedAt === null || node.startedAt === null ||
-          DateTime.isGreaterThan(node.startedAt, node.completedAt) ||
-          (rootId !== undefined && rootId !== node.rootNodeId)) return;
+          !settled(node, depth) || (rootId !== undefined && rootId !== node.rootNodeId)) return;
       if (depth === 0) {
-        if (node.kind !== 'tool_call' || !sameProviderRef(item.nativeItemRef, node.nativeItemRef) ||
+        if (node.kind !== 'tool_call' || node.completedAt === null || !sameProviderRef(item.nativeItemRef, node.nativeItemRef) ||
             !DateTime.Equivalence(node.startedAt, item.startedAt) || !DateTime.Equivalence(node.completedAt, item.completedAt)) return;
         rootId = node.rootNodeId;
-      } else if (child?.completedAt && DateTime.isGreaterThan(child.completedAt, node.completedAt)) return;
+      } else if (child?.completedAt && node.completedAt && DateTime.isGreaterThan(child.completedAt, node.completedAt)) return;
       if (node.id === rootId) {
         if (depth === 0 || node.kind !== 'root_turn' || node.parentNodeId !== null ||
-            DateTime.isGreaterThan(node.startedAt, item.startedAt) || DateTime.isLessThan(node.completedAt, item.completedAt)) return;
+            DateTime.isGreaterThan(node.startedAt, item.startedAt) ||
+            (node.completedAt && DateTime.isLessThan(node.completedAt, item.completedAt))) return;
         let run: LineageEdit['run'] = null;
         if (item.runId !== null) {
           const decodedRun = decodeRun(yield* readOwnerRecord('run', item.runId));
@@ -237,6 +236,16 @@ export const readEdits = Effect.fn('TraceDecay.lineage.readEdits')(function* (
   if (cursor !== null) gaps.add('history-limit');
   return { edits, itemsScanned };
 });
+
+/**
+ * The tool call itself must have completed. The turn and any agent around it may still be running, as they are when a
+ * thread reads the edits of its current turn; the edit then reports its run as running.
+ */
+function settled(node: Node, depth: number): node is Node & { startedAt: NonNullable<Node['startedAt']> } {
+  if (node.startedAt === null) return false;
+  if (depth > 0 && node.status === 'running' && node.completedAt === null) return true;
+  return node.status === 'completed' && node.completedAt !== null && !DateTime.isGreaterThan(node.startedAt, node.completedAt);
+}
 
 function sameProviderRef(left: Edit['nativeItemRef'], right: Node['nativeItemRef']) {
   if (left === null || right === null) return left === right;

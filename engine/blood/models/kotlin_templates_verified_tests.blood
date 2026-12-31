@@ -1,0 +1,68 @@
+namespace engine
+
+// Subjects: fit_kotlin
+
+// Kotlin's scanner keeps every open string on a stack and aborts at 1,025.
+// A string holding a template keeps its slot until the template closes, and a
+// broken one never gives it back, so the fitted text may keep at most 1,000
+// templates however strings nest, close or break off. Closed strings with 997
+// templates come first, alone or before one more string of 30 that cannot
+// fit, so that a few more templates cross the limit. Then come all sequences
+// of up to five fragments: a string whose template holds what follows, the
+// close of that template and its string, a plain string, a string with one
+// template, and a template outside any string. Strings still open at the end
+// are broken off.
+priv const KOTLIN_FRAGMENTS: [str; 5] = ["\"$${", "}\"", "\"a\"", "\"$$y\"", " $$z "]
+
+// Templates by the scanner's own rule: a dollar before a brace or a letter.
+priv fn kotlin_templates_in(text: [u8]) -> u64 {
+    let count = 0u64
+    for i in 0..text.len() {
+        if text[i] == '$' && i + 1 < text.len() && (text[i + 1] == '{' || std.text.is_ascii_alpha(text[i + 1])) { count += 1 }
+    }
+    count
+}
+
+priv fn kotlin_string(templates: u64) -> str {
+    let text = "\""
+    text.push(text_repeat("$$x", templates))
+    text.push("\"\n")
+    text
+}
+
+priv fn kotlin_case(full: bool, sequence: u64, length: u64) -> bool {
+    let input = ""
+    for _ in 0..9 { input.push(kotlin_string(110)) }
+    input.push(kotlin_string(7))
+    if full { input.push(kotlin_string(30)) }
+    let rest = sequence
+    for _ in 0..length {
+        input.push(KOTLIN_FRAGMENTS[rest % 5])
+        rest /= 5
+    }
+    let source = std.bytes.of_str(input)
+    let output = source.clone()
+    let changed = fit_kotlin(source, mut output)
+    if output.len() != source.len() { return false }
+    for i in 0..source.len() {
+        if output[i] != source[i] && (output[i] != ' ' || source[i] == '\n' || source[i] == '\r') { return false }
+    }
+    if kotlin_templates_in(source) <= 1000 { return !changed && output == source }
+    changed && kotlin_templates_in(output) <= 1000
+}
+
+// Subjects: fit_kotlin
+test "fitted Kotlin keeps at most 1,000 templates however strings nest, close or break off" {
+    let cases = 0u64
+    let width = 1u64
+    for length in 0..6 {
+        for sequence in 0..width {
+            for full in [false, true] {
+                assert kotlin_case(full, sequence, length)
+                cases += 1
+            }
+        }
+        width *= 5
+    }
+    assert cases == 7812
+}

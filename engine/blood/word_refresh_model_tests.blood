@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: record_word, remap, merge_lanes, word_read, admission, read_files, consume, publish_lanes, list_row
+
 // Bijective base three covers every file of up to three words drawn from two
 // spellings and one word that found no room.
 priv fn file_tokens(state: u64) -> Vec<u32> {
@@ -51,10 +53,12 @@ priv fn correct_word_file(state: u64) -> bool {
     true
 }
 
+// Subjects: record_word, remap
 test "a file keeps one entry per word with all its evidence, or no words at all" {
     for state in 0..40 { assert correct_word_file(state) }
 }
 
+// Subjects: admission
 test "a reader claims a file only while live and in time" {
     for cancelled in 0u32..3 {
         for expired in 0u32..3 {
@@ -69,6 +73,7 @@ test "a reader claims a file only while live and in time" {
     }
 }
 
+// Subjects: read_files, consume
 test "a stopped reader reads each file of the claimed prefix once, in order" {
     let next = Atomic.new(0u64)
     let seen = 0u64
@@ -82,6 +87,7 @@ test "a stopped reader reads each file of the claimed prefix once, in order" {
     assert exit == .Stopped && next.load(.Relaxed) == 64 && seen == 64
 }
 
+// Subjects: read_files
 test "a refused read ends its chunk" {
     for refused in 0u64..4 {
         let seen = 0u64
@@ -94,6 +100,7 @@ test "a refused read ends its chunk" {
     }
 }
 
+// Subjects: merge_lanes, word_read
 test "a file without readable text keeps its row and version" {
     let buffers = match std.hot.try_box_new_shared<WordLane>(empty_lane()) {
         .Ok(handle) => handle,
@@ -117,6 +124,7 @@ test "a file without readable text keeps its row and version" {
     assert word_read(buffers, row, [], false, [], [], false) == 0
 }
 
+// Subjects: record_word, remap
 test "a missing shared spelling drops only its own file" {
     let lane = empty_lane()
     collect(mut lane, [0u32, 8])
@@ -128,6 +136,7 @@ test "a missing shared spelling drops only its own file" {
     assert !lane.files[2].kept && lane.files[2].words.is_empty()
 }
 
+// Subjects: record_word, publish_lanes
 test "publication follows lane and read order and stops at the first refusal" {
     for limit in 0u64..4 {
         let first = empty_lane()
@@ -151,6 +160,7 @@ test "publication follows lane and read order and stops at the first refusal" {
     }
 }
 
+// Subjects: list_row
 test "the listing separates pending, data, linked and left out files" {
     let listing = empty_listing()
     let file = CachedFile { next: 0, key: 0, size: 7, stamp: 0, pin: 11, length: 0, flags: 12, age: 0 }

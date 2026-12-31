@@ -376,6 +376,44 @@ test('a TypeScript import by emitted .js name is evidence without a reaching cal
   assert.deepEqual(groupNames(await run({ operation: 'tests', symbol }), 'tests'), []);
 });
 
+test('dependencies join each related file to the queried one', async t => {
+  const { root, run } = await fixture(t);
+  const use = 'src/use.ts';
+  await writeFile(join(root, use), 'import { greet } from "./defs";\nimport { separate } from "./defs";\n' + caller + '\nexport const other = separate();\n');
+  const file = (path: string) => 'file:' + path;
+  const joined = (answer: Answer) => answer.edges.map(edge => [edge.source, edge.target, edge.kind, edge.line, edge.referenceName]);
+  const outgoing = await run({ operation: 'dependencies', filePath: use, direction: 'imports' });
+  // One edge per statement, from the file that imports to the file it names, and one for the calls between them.
+  assert.deepEqual(joined(outgoing), [
+    [file(use), file(symbol.filePath), 'imports', 1, './defs'], [file(use), file(symbol.filePath), 'imports', 2, './defs'],
+    [file(use), file(symbol.filePath), 'calls', 3, 'greet'],
+  ]);
+  const incoming = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  assert.deepEqual(joined(incoming), joined(outgoing));
+  for (const answer of [outgoing, incoming]) {
+    assert.ok(answer.edges.every(edge => edge.evidenceGrade === 'static-candidate'));
+    assert.deepEqual(answer.nodes.filter(node => node.kind === 'file').map(node => node.path).sort(), [symbol.filePath, use]);
+  }
+
+  // A call within one package needs no import. Its first site stands for the relation.
+  await writeFile(join(root, 'go.mod'), 'module example.invalid/app\n\ngo 1.22\n');
+  await writeFile(join(root, 'a.go'), 'package app\n\nfunc A() { B(); B() }\n');
+  await writeFile(join(root, 'b.go'), 'package app\n\nfunc B() {}\n');
+  const call = [file('a.go'), file('b.go'), 'calls', 3, 'B'];
+  assert.deepEqual(joined(await run({ operation: 'dependencies', filePath: 'a.go', direction: 'imports' })), [call]);
+  assert.deepEqual(joined(await run({ operation: 'dependencies', filePath: 'b.go', direction: 'imported-by' })), [call]);
+  assert.deepEqual((await run({ operation: 'dependencies', filePath: 'b.go', direction: 'imports' })).edges, []);
+
+  // A list that is cut joins every related file it shows. Declarations come first, so a small limit can show none.
+  await Promise.all(Array.from({ length: 12 }, (_, i) => writeFile(join(root, 'src/many' + i + '.ts'), 'import { greet } from "./defs";\ngreet();\n')));
+  for (const limit of [5, 40]) {
+    const cut = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit });
+    assert.equal(cut.coverage.resultLimitReached, true);
+    const shown = cut.nodes.filter(node => node.kind === 'file' && node.path !== symbol.filePath).map(node => node.path);
+    assert.deepEqual([...new Set(cut.edges.map(edge => edge.source))].sort(), shown.map(file).sort());
+  }
+});
+
 test('a literal dynamic import links files without claiming a call and disappears on edit', async t => {
   const { root, run } = await fixture(t);
   const page = 'src/page.tsx';
@@ -420,7 +458,11 @@ test('multiline module statements and binding sites have separate verified UTF-1
   assert.deepEqual(names(outbound), ['greet', 'separate', 'defs.ts', 'use.ts']);
   assert.deepEqual(outbound.edges.map(({ source, target, kind, line, column, referenceName }) =>
     [source, target, kind, line, column, referenceName]),
-  [['file:src/use.ts', 'file:src/defs.ts', 'imports', 1, prefix.length, './defs.js']]);
+  [
+    ['file:src/use.ts', 'file:src/defs.ts', 'imports', 1, prefix.length, './defs.js'],
+    ['file:src/use.ts', 'file:src/defs.ts', 'imports', 4, 0, './defs'],
+    ['file:src/use.ts', 'file:src/defs.ts', 'calls', 5, 'export function caller() { '.length, 'alias'],
+  ]);
 });
 
 test('removing only the call preserves dependency evidence without claiming callers or test reachability', async t => {
@@ -1896,4 +1938,55 @@ test('world review checks private declarations across files before display limit
   await writeFile(join(root, 'notes.txt'), 'externallyMentioned reviewMe lateHelper');
   assert.deepEqual((await read({ reviewUnused: true })).unused?.candidates, []);
   assert.equal((await read({ head: '0'.repeat(40), reviewUnused: true })).unused, undefined);
+});
+
+test('an impact tool walk leaves no trace on a generation that other questions share', async t => {
+  // The checkout of the host comparison: a test reaches greet only through caller.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-walk-scope-')));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, symbol.filePath), definition);
+  await writeFile(join(root, 'src/use.ts'), 'import { greet } from "./defs";\nexport function caller() { return greet(); }\n');
+  await writeFile(join(root, 'src/reach.test.ts'), 'import { caller } from "./use";\nexport function reaches() { caller(); }\n');
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args],
+    { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q', '-b', 'main');
+  git('add', '.');
+  git('commit', '-qm', 'start');
+  const open = (projectId: string) => {
+    const reader = openReader({ projectId, workspaceRoot: root });
+    t.onTestFinished(() => reader.close());
+    return reader;
+  };
+  type Impact = Reply & { generation: string; reused: boolean; tests: { name: string; path: string }[] };
+  type Code = Reply & { index: { generation: number; state: string; changedPaths: string[]; indexedAt: unknown } };
+  const affected = { projectCode: { operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] } };
+  const freshness = { projectCode: { operation: 'freshness' } };
+  const tool = async (reader: ReturnType<typeof open>) => {
+    const answer = await reader.query(null, { path: symbol.filePath, symbol: symbol.name }) as Impact;
+    assert.equal(answer.state, 'ready');
+    // The impact tool keeps its own scope: its walk reaches the test that calls greet through caller.
+    assert.deepEqual(answer.tests.map(row => [row.path, row.name]), [['src/reach.test.ts', 'reaches']]);
+    return answer;
+  };
+  // The same code question in every reader. Two also ask the impact tool: one twice after it, one before it.
+  const after = open('tool-after'), only = open('code-only'), first = open('tool-first');
+  const baseline = await only.query(null, affected) as Code;
+  const asked = await after.query(null, affected) as Code;
+  assert.deepEqual(asked.coverage, baseline.coverage);
+  // Each walk reuses the generation that the code question indexed, so it must leave that generation as it was.
+  for (const answer of [await tool(after), await tool(after)]) assert.equal(answer.reused, true);
+  await tool(first);
+  assert.deepEqual((await first.query(null, affected) as Code).coverage, baseline.coverage);
+  await writeFile(join(root, symbol.filePath), definition.replace('hello', 'goodbye'));
+  const [shared, ...others] = await Promise.all([only, after, first].map(reader => reader.query(null, freshness))) as Code[];
+  assert.equal(shared!.index.state, 'stale');
+  assert.deepEqual(shared!.index.changedPaths, [symbol.filePath]);
+  assert.equal(shared!.index.generation, asked.index.generation);
+  // Each generation describes the files it holds, whatever the impact tool walked over it.
+  for (const answer of others) {
+    assert.deepEqual(answer.index, { ...shared!.index, indexedAt: answer.index.indexedAt });
+    assert.deepEqual(answer.coverage, shared!.coverage);
+  }
+  await tool(after);
 });

@@ -26,6 +26,7 @@ import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.ts';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { unreadCount } from './src/core/graphCoverage.ts';
+import { recordedSelector } from './src/core/walkScope.ts';
 import { workerReads } from './src/core/readLimits.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession.ts';
@@ -1440,6 +1441,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // Until this question makes a generation of its own, the last one belongs to an earlier answer.
     const answered = retained?.generation;
     const follower = code && follows(code) ? code : reach;
+    const sampledGeneration = slot.current?.generation;
     const following = follower && (walk || reach || (!graph && !path && snapshot.omitted > 0))
       ? followWalk({ code: follower, asked, key: walkKey!, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
         if (hosted && !(yield* confirmSample(next.snapshot.head, next.snapshot.files)))
@@ -1457,8 +1459,10 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       sampleSelector = { ...sampleSelector, relevant: snapshot.relevant, walk: walked.walk };
     }
     const current = slot.current as ReaderGeneration;
-    // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if ((reused || walked) && sampleSelector) Object.assign(current, sampleSelector);
+    // Identical samples can have distinct selectors. Refresh follows the most recent code question. The impact tool
+    // changes only a generation that its own walk indexed.
+    const selector = recordedSelector(sampleSelector, reach ? 'tool' : walked ? 'code' : 'none', current.generation !== sampledGeneration);
+    if ((reused || walked) && selector) Object.assign(current, selector);
     // Only the hints transferred to this generation can leave the unfinished scan.
     if (unfinished && code && code.operation !== 'status') {
       for (const [path, hint] of current.declarations ?? []) if (unfinished.get(path) === hint) unfinished.delete(path);

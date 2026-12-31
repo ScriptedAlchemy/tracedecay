@@ -422,7 +422,7 @@ export type FileImpactInput = {
 };
 export type FileImpactResult = {
     analysis: {
-        state: "changed" | "invalid-path" | "missing" | "unavailable" | "unindexed";
+        state: "changed" | "invalid-path" | "missing" | "repository-required" | "unavailable" | "unindexed";
     } | {
         callers: Array<{
             line: number;

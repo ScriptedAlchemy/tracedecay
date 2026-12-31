@@ -11,6 +11,7 @@ import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
+import * as Queue from 'effect/Queue';
 import { isQueued } from '../../src/lcm/projectSummaries.ts';
 import { drainGeneration } from '../generationFixture.mjs';
 import { citationKey, digest, type Source } from '../../src/lcm/turnEvidence.ts';
@@ -436,6 +437,51 @@ hostTest('a restart continues a prepared turn once and never repeats a request t
     assert.equal(ready(yield* second.settings).skipped, 1);
     yield* second.settle;
     assert.equal(second.requests.length, 1);
+  }));
+});
+
+hostTest('a request T3 refuses just before sending because the thread changed is tried once more, then waits', options, async t => {
+  const app = await projectSummaryHost(t, 'project-thread-moved');
+  await app.run(Effect.gen(function* () {
+    yield* app.start('a');
+    yield* app.on();
+    let renames = 0;
+    let renaming = 1;
+    // A new thread gets its title while its first summary is on its way out. The test's own fiber writes it.
+    const asks = yield* Queue.unbounded<Deferred.Deferred<void>>();
+    yield* Effect.forkChild(Effect.forever(Effect.gen(function* () {
+      const renamed = yield* Queue.take(asks);
+      const row = yield* (yield* app.host.Projection.ProjectionStoreV2).getThread('a');
+      const at = yield* DateTime.now;
+      renames++;
+      yield* app.write([{ id: `rename-a-${renames}`, type: 'thread.metadata-updated', threadId: 'a', occurredAt: at,
+        payload: { ...row, title: `Title ${renames}`, updatedAt: at } }]);
+      yield* Deferred.succeed(renamed, undefined);
+    })));
+    app.script.afterPluginAdmission = Effect.suspend(() => {
+      if (renaming-- <= 0) return Effect.void;
+      const renamed = Deferred.makeUnsafe<void>();
+      return Queue.offer(asks, renamed).pipe(Effect.andThen(Deferred.await(renamed)));
+    });
+    yield* app.say('a', 1);
+    yield* app.settle;
+    assert.equal(renames, 1);
+    assert.deepEqual(published(app), ['a-1'], 'the first turn keeps its summary');
+    assert.equal(app.requests.length, 2, 'T3 refused one request before sending it and answered the next');
+    assert.equal(ready(yield* app.settings).sentLastHour, 1, 'the refused request does not count against the hourly limit');
+
+    // A thread that keeps changing gets one more request, then the turn waits without being skipped.
+    renaming = Infinity;
+    yield* app.say('a', 2);
+    yield* app.settle;
+    assert.equal(renames, 3);
+    assert.equal(app.requests.length, 4);
+    assert.deepEqual([published(app), present(record(app, 'a-2')).status], [['a-1'], 'prepared']);
+    assert.equal(ready(yield* app.settings).sentLastHour, 1);
+    renaming = 0;
+    yield* app.say('a', 3);
+    yield* app.settle;
+    assert.deepEqual(published(app), ['a-1', 'a-2', 'a-3']);
   }));
 });
 

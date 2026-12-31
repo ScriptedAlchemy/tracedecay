@@ -61,7 +61,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     tools: [{
       localId: 'impact', access: 'read', operationId: readImpact.localId,
       title: 'Inspect code impact',
-      description: 'Read a repository-relative path and optional symbol. Returns static caller and test candidates for a partial worktree snapshot, plus recent cited decisions. Optionally include linkedPullRequest {host, repository, number} for host check counts. Check coverage and citation freshness. Checks do not cover local edits.',
+      description: 'Read a repository-relative path and optional symbol. Returns static caller and test candidates for a partial worktree snapshot, plus recent cited decisions. When analysis is repository-required, pass repository from code-repositories. Optionally include linkedPullRequest {host, repository, number} for host check counts. Check coverage and citation freshness. Checks do not cover local edits.',
     }, {
       localId: readCode.localId, access: 'read', operationId: readCode.localId,
       title: 'Query project code',
@@ -73,7 +73,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readRepositories.localId, access: 'read', operationId: readRepositories.localId, descendantRead: true,
       title: 'List code repositories',
-      description: 'Use {} for registered folders. Pass the id as repository to code-query, code-source or code-lineage. For linked checkouts use {worktrees:true}, follow nextOffset with offset, and pass the id as worktreeId to code-query. IDs are scoped to this thread and checkout. List again if unavailable.',
+      description: 'Use {} for registered folders. Pass the id as repository to code-query, code-source, code-lineage or impact. For linked checkouts use {worktrees:true}, follow nextOffset with offset, and pass the id as worktreeId to code-query. IDs are scoped to this thread and checkout. List again if unavailable.',
     }, {
       localId: readCodeLineage.localId, access: 'read', operationId: readCodeLineage.localId, descendantRead: true,
       title: 'Trace recorded edits to current symbols',

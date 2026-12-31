@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: index_rows
+
 // Four unsorted keys drawn from 41, 42, 44 and 45 with repetition: 4^4 = 256
 // states cover duplicates, adjacent keys and the gap at 43.
 priv fn adjacency_model_keys(state: u64) -> Vec<u64> {

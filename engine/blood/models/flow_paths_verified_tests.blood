@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: lower_script, script_definitions, find_rooms, draw_rooms
+
 // Draw every small body of four languages from hand-made syntax rows and
 // compare all runs of up to six steps with an interpreter of the same program.
 // The interpreter works on the program itself and knows neither blocks nor
@@ -495,18 +497,22 @@ priv fn toy_agrees(study: FlowStudy, code: u64, mutant: bool) -> bool {
     toy_same(returned, ends.returned) && toy_same(thrown, ends.raised)
 }
 
+// Subjects: lower_script, script_definitions, find_rooms, draw_rooms
 test "Python bodies of two levels run as their programs do" {
     verify_flow(.Python, toy_count(.Python, 2), "forget failures and repeats")
 }
 
+// Subjects: lower_script, script_definitions, find_rooms, draw_rooms
 test "Rust bodies of two levels run as their programs do" {
     verify_flow(.Rust, toy_count(.Rust, 2), "forget repeats")
 }
 
+// Subjects: lower_script, script_definitions, find_rooms, draw_rooms
 test "script bodies of two levels run as their programs do" {
     verify_flow(.Script, toy_count(.Script, 2), "forget failures and repeats")
 }
 
+// Subjects: lower_script, script_definitions, find_rooms, draw_rooms
 test "Go bodies of two levels run as their programs do" {
     verify_flow(.Go, toy_count(.Go, 2), "forget repeats")
 }
@@ -567,6 +573,7 @@ priv fn toy_call_agrees(code: u64, mutant: bool) -> bool {
     false
 }
 
+// Subjects: lower_script, script_definitions, find_rooms, draw_rooms
 test "a call claims a target only where the reader of the source sees one" {
     verify_flow(.Calls, 288, "resolve without proof")
 }
@@ -640,6 +647,7 @@ priv fn toy_budget_agrees(code: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: lower_script, script_definitions, find_rooms, draw_rooms
 test "a body that repeats too much source is emptied alone" {
     verify_flow(.Budget, 216, "charge an emptied body")
 }
