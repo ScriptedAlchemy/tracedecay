@@ -186,9 +186,9 @@ export function districtSurvey(paths, { previous, history = [], key = path => pa
       if (seen.size < before.size) for (const [id, held] of [...before].filter(([id]) => !seen.has(id))
         .map(([id, held]) => [previous.keyed ? id : key(id), held]).sort(byName)) departed.set(id, held);
     };
-    resume(live.map(({ prefix }) => prefix), previous.streets, closed, streets);
+    // A street that departs can still get lots back below, so none of them is shared with the caller's survey.
+    resume(live.map(({ prefix }) => prefix), new Map(Array.from(previous.streets, ([id, street]) => [id, copied(street)])), closed, streets);
     resume(live.flatMap(({ files }) => [...files]), previous.parcels, gone, parcels);
-    for (const { prefix } of live) if (streets.has(prefix)) streets.set(prefix, copied(streets.get(prefix)));
     release();
   }
 
