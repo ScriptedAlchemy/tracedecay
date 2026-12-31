@@ -51,11 +51,12 @@ type Options = {
   queryProjectWorker?: Invocation['queryProjectWorker'] | undefined; records?: Page['records']; revision?: number;
   complete?: boolean; storageError?: FeatureProjectStorageError; readPage?: () => Page;
   readWorkspace?: Evidence['readWorkspace']; readLinkedPullRequest?: LinkedRead; serviceScope?: typeof scope;
+  readWorkspaceWithRepositories?: Evidence['readWorkspaceWithRepositories'];
 };
 function impactRequest(input: unknown, {
   queryProjectWorker, records = [], revision = 0, complete = true, storageError,
   readPage = () => ({ records, revision, complete }),
-  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest, serviceScope = scope,
+  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest, serviceScope = scope, readWorkspaceWithRepositories,
 }: Options = {}) {
   const request = Schema.decodeUnknownSync(readImpact.input)(input);
   const invocation = double<typeof FeatureServiceInvocation.Service>({
@@ -64,7 +65,10 @@ function impactRequest(input: unknown, {
   let reads = 0;
   return impact.handle(request).pipe(
     Effect.provideService(FeatureInvocation, double<Invocation>({ scope, ...(queryProjectWorker && { queryProjectWorker }) })),
-    Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace, ...(readLinkedPullRequest && { readLinkedPullRequest }) })),
+    Effect.provideService(FeatureEvidence, double<Evidence>({
+      readWorkspace, ...(readLinkedPullRequest && { readLinkedPullRequest }),
+      ...(readWorkspaceWithRepositories && { readWorkspaceWithRepositories }),
+    })),
     Effect.provideService(FeatureProjectStorage, double<typeof FeatureProjectStorage.Service>({
       list: (id, query) => Effect.gen(function* () {
         assert.equal(yield* FeatureServiceInvocation, invocation);
@@ -212,6 +216,29 @@ test('unavailable worker evidence leaves a readable citation with unverified fre
       decisions: [{ ...saved, source: 'unavailable' }],
     });
   }
+});
+
+test('impact in a folder of several repositories asks for one and reads a named one by its ID', async () => {
+  const repositories = ['api', 'web'].map(id => ({ id, name: id, root: `/plain-folder/${id}` }));
+  const folder = double<Workspace>({ scope, cwd: '/plain-folder', workspaceRoot: '/plain-folder', worktreePath: null, repositories });
+  const asked: (string | undefined)[] = [];
+  const options = {
+    records: [record(saved)], revision: 3, readWorkspaceWithRepositories: Effect.succeed(folder),
+    queryProjectWorker: ((_worker: string, _resource: string, _input: unknown, id?: string) => {
+      asked.push(id);
+      return Effect.succeed(ready);
+    }) as Invocation['queryProjectWorker'],
+  };
+  assert.deepEqual(await runImpact({ path }, options), {
+    analysis: { state: 'repository-required' }, projectRevision: 3, more: false, decisions: [{ ...saved, source: 'unavailable' }],
+  });
+  assert.deepEqual(asked, []);
+  const named = await runImpact({ path, repository: 'web' }, options);
+  assert.equal(named.analysis.state, 'ready');
+  assert.deepEqual(named.decisions, [{ ...saved, source: 'matching' }]);
+  assert.deepEqual(asked, ['web']);
+  await assert.rejects(runImpact({ path, repository: 'withdrawn' }, options), { _tag: 'FeatureEvidenceError', reason: 'invalid-scope' });
+  assert.deepEqual(asked, ['web']);
 });
 
 test('hosted impact fails closed on malformed or misfiled citations and preserves storage failures', async () => {

@@ -7,7 +7,9 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { queryResultBytes } from './core/queryFrame.ts';
 import { HostedEngineCodeResult } from './core/projectCode.ts';
-import { activeWorkspace, registeredWorkspace, repositoryChoice, repositoryRoot } from './workspaceScope.ts';
+import {
+  activeWorkspace, registeredWorkspace, repositoryChoice, repositoryRoot, selectableWorkspace, selectRepository,
+} from './workspaceScope.ts';
 import { readCodeSource } from './codeSourceDefinition.ts';
 import { HostedSourceResult, matchesSource } from './core/hostedSource.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
@@ -21,22 +23,25 @@ const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
 export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDecay.codeQuery')(function* ({ repository, worktreeId, ...projectCode }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   if (!queryProjectWorker) return yield* unavailable();
+  if (repository !== undefined && worktreeId !== undefined) return yield* unavailable();
   const evidence = yield* FeatureEvidence;
-  const readWorkspace = repository === undefined ? evidence.readWorkspace :
-    registeredWorkspace(evidence);
+  const readWorkspace = worktreeId === undefined ? selectableWorkspace(evidence, repository) : evidence.readWorkspace;
   const before = yield* readWorkspace;
   if (!activeWorkspace(before, scope) || !isAbsolute(before.cwd))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const checkout = repositoryRoot(before, repository);
-  if (!checkout || !isAbsolute(checkout) || (repository !== undefined && worktreeId !== undefined)) return yield* unavailable();
+  // A linked worktree ID names its own checkout. T3 verifies that root itself.
+  const selection = worktreeId === undefined ? yield* selectRepository(before, repository)
+    : { state: 'selected', repository: undefined, root: before.cwd } as const;
+  if (selection.state !== 'selected' || !isAbsolute(selection.root)) return yield* unavailable();
+  const { repository: selected, root: checkout } = selection;
   // Only T3 knows the linked root. It checks the worker's checkoutPath against the admitted ID before delivery.
   const read = worktreeId === undefined
-    ? queryProjectWorker('project', 'engine', { projectCode }, repository).pipe(Effect.mapError(unavailable))
+    ? queryProjectWorker('project', 'engine', { projectCode }, selected).pipe(Effect.mapError(unavailable))
     : (yield* FeatureServiceInvocation).queryProjectWorktree?.('project', 'engine', { projectCode }, worktreeId).pipe(Effect.mapError(unavailable));
   if (!read) return yield* unavailable();
   const value = yield* read;
   const after = yield* readWorkspace;
-  if (!activeWorkspace(after, scope, before) || repositoryRoot(after, repository) !== checkout)
+  if (!activeWorkspace(after, scope, before) || repositoryRoot(after, selected) !== checkout)
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   if (isQueryFailure(value)) return yield* Effect.fail(value);
   const result = yield* decodeResult(value).pipe(Effect.mapError(unavailable));
@@ -82,10 +87,10 @@ export const codeSource = implementFeatureOperation(readCodeSource, Effect.fn('T
   if (!activeWorkspace(before, scope) || !isAbsolute(before.cwd) || !before.repositories ||
       grant.workspaceRoot !== before.workspaceRoot || grant.worktreePath !== before.worktreePath)
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const selected = repository ?? before.repositories.find(row => row.root === before.cwd)?.id;
-  if (!selected) return yield* unavailable();
-  const checkout = repositoryRoot(before, selected);
-  if (!checkout || !isAbsolute(checkout)) return yield* unavailable();
+  const selection = yield* selectRepository(before, repository);
+  if (selection.state !== 'selected' || selection.repository === undefined || !isAbsolute(selection.root))
+    return yield* unavailable();
+  const { repository: selected, root: checkout } = selection;
   const value = yield* queryProjectWorker('project', 'engine', { codeSource: source }, selected)
     .pipe(Effect.mapError(unavailable));
   const after = yield* workspace;

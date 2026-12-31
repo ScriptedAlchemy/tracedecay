@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { citedFiles, citedSource, codeAnalysis, validateCitation } from '../../src/citation.ts';
+import { citedFiles, codeAnalysis, validateCitation } from '../../src/citation.ts';
+import { heldSource } from '../../src/core/repositoryRouting.ts';
 import { remember } from '../../src/impact.ts';
 
 const worktree = 'a'.repeat(64);
@@ -75,12 +76,12 @@ test('cited files the reader cannot vouch for are unavailable, and a timeout or 
 });
 
 test('a citation of a generated file holds while its file or the manifest that impact named holds', () => {
-  const manifest = 'd'.repeat(64), other = 'e'.repeat(64), held = { worktree, digest, manifest };
-  assert.equal(citedSource({ worktree, digest }, held), 'matching');
-  assert.equal(citedSource({ worktree, digest: manifest }, held), 'matching');
-  assert.equal(citedSource({ worktree, digest: other }, held), 'changed');
-  assert.equal(citedSource({ worktree: other, digest: manifest }, held), 'other-worktree');
-  assert.equal(citedSource({ worktree, digest }, undefined), 'unavailable');
+  const manifest = 'd'.repeat(64), other = 'e'.repeat(64), held = { path: command.path, worktree, digest, manifest };
+  assert.equal(heldSource({ worktree, digest }, held), 'matching');
+  assert.equal(heldSource({ worktree, digest: manifest }, held), 'matching');
+  assert.equal(heldSource({ worktree, digest: other }, held), 'changed');
+  assert.equal(heldSource({ worktree: other, digest: manifest }, held), 'other-worktree');
+  assert.equal(heldSource({ worktree, digest }, undefined), 'unavailable');
 });
 
 test('the versioned remember receipt accepts only a committed decision revision', () => {

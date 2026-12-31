@@ -11,6 +11,7 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import * as Option from 'effect/Option';
+import { checkCitedFiles } from './citation.ts';
 import { Decision, decisions } from './impact.ts';
 import { decisionKey, prefix } from './impactHost.ts';
 import { decisionCandidates, queryTokens } from './recall/rank.ts';
@@ -72,6 +73,24 @@ const rank = Effect.fn('TraceDecay.rankDecisions')(function* (
   results.sort((a, b) => b.scoreMillionths - a.scoreMillionths || b.revision - a.revision);
   return { mode: 'ranked', decisions: results, complete: matches.length === found.length } as const;
 }, Effect.catch(() => Effect.succeed(undefined)));
+
+/**
+ * Compare each returned citation with its checkout's current file, as impact does. A read without checkout
+ * access, or one the reader does not answer in time, leaves every source unavailable.
+ */
+const withSources = Effect.fn('TraceDecay.decisionSources')(function* <Found extends { readonly decisions: readonly (typeof saved.Type)[] }>(
+  found: Found | undefined,
+) {
+  const { queryProjectWorker } = yield* FeatureInvocation;
+  const { readWorkspaceWithRepositories } = yield* FeatureEvidence;
+  if (!found?.decisions.length || !readWorkspaceWithRepositories) return found;
+  const check = yield* readWorkspaceWithRepositories.pipe(
+    Effect.flatMap(workspace => checkCitedFiles(queryProjectWorker, workspace, found.decisions)),
+    Effect.timeoutOption('5 seconds'), Effect.map(Option.getOrNull), Effect.orElseSucceed(() => null),
+  );
+  // Only the source changes, so each decision keeps the shape of its list or ranked reply.
+  return check ? { ...found, decisions: found.decisions.map(item => ({ ...item, source: check(item) })) } as Found : found;
+});
 
 const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
 const decodeScannedDecision = Schema.decodeUnknownOption(saved, { onExcessProperty: 'error' });
@@ -167,7 +186,8 @@ const scanPage = Effect.fn('TraceDecay.scanDecisionPage')(function* (
       const size = bytes({
         state: 'ready', mode: query === undefined ? 'list' : 'ranked', projectRevision: page.revision,
         coverage: 'partial', more: true, scanned: maxScan, next: after(record.key),
-        decisions: candidates.map(item => ({ ...item, source: 'unavailable' })),
+        // Reserve the longest citation state; sources are checked after the page is chosen.
+        decisions: candidates.map(item => ({ ...item, source: 'other-worktree' })),
       }) + (query === undefined ? 0 : candidates.length * 80);
       if ((matches && items.length === limit) || size > PLUGIN_OPERATION_MAX_BYTES) {
         if (!scanned) return yield* invalid();
@@ -206,13 +226,14 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
         mode: 'list' as const, complete: true,
         decisions: page.items.sort((a, b) => b.revision - a.revision).map(item => ({ ...item, source: 'unavailable' as const })),
       } : yield* rank(query, page.items, before.worktreePath);
+      const sourced = yield* withSources(results);
       const after = yield* evidence.readWorkspace;
       if (!activeWorkspace(after, scope, before) ||
         before.revision !== after.revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       const current = yield* storage.list(decisions.localId, { limit: 1, ...filter });
       if (current.revision !== page.revision) return yield* conflict();
-      if (!results) return { state: 'unavailable', mode: 'ranked' } as const;
-      const { complete, ...found } = results;
+      if (!sourced) return { state: 'unavailable', mode: 'ranked' } as const;
+      const { complete, ...found } = sourced;
       const response = { state: 'ready', projectRevision: page.revision, scanned: page.scanned,
         coverage: 'complete', more: false, next: null, ...found } as const;
       const count = response.decisions.length;
@@ -229,6 +250,7 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
       mode: 'list' as const,
       decisions: page.items.sort((a, b) => b.revision - a.revision).map(item => ({ ...item, source: 'unavailable' as const })),
     } : yield* rank(query, page.items, before.worktreePath);
+    const sourced = yield* withSources(results);
     const current = yield* evidence.readWorkspace;
     if (!activeWorkspace(current, scope, before) ||
       before.revision !== current.revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
@@ -239,8 +261,8 @@ export const decisionSearch = implementFeatureOperation(readDecisions, Effect.fn
       : yield* storage.read(decisions.localId, exactKey);
     if (observed.revision !== page.revision) return yield* conflict();
 
-    if (!results) return { state: 'unavailable', mode: 'ranked' } as const;
-    const { complete: _complete, ...found } = { complete: true, ...results };
+    if (!sourced) return { state: 'unavailable', mode: 'ranked' } as const;
+    const { complete: _complete, ...found } = { complete: true, ...sourced };
     const response = {
       state: 'ready', projectRevision: page.revision, scanned: page.scanned,
       coverage: cursor || page.next ? 'partial' : 'complete', more: page.next !== null, next: page.next, ...found,

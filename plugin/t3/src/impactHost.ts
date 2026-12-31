@@ -11,7 +11,7 @@ import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { codeAnalysis, validateCitation } from './citation.ts';
-import { activeWorkspace, sameScope } from './workspaceScope.ts';
+import { activeWorkspace, repositoryRoot, sameScope, selectableWorkspace, selectRepository } from './workspaceScope.ts';
 import { decisionReviewDomain } from './curation/assistDefinition.ts';
 import { DecisionFeedback, decisionFeedbackCollection } from './curation/definition.ts';
 import { clearCheckpoint, receiptKey, storedReceipt } from './curation/reviewReceipt.ts';
@@ -243,18 +243,24 @@ export const impact = implementFeatureOperation(readImpact, Effect.fn('TraceDeca
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   const service = yield* FeatureServiceInvocation;
   const evidence = yield* FeatureEvidence;
-  const before = yield* evidence.readWorkspace;
+  const { linkedPullRequest, repository, ...query } = input;
+  const readWorkspace = selectableWorkspace(evidence, repository);
+  const before = yield* readWorkspace;
   if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !activeWorkspace(before, scope))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
-  const { linkedPullRequest, ...query } = input;
+  const selection = yield* selectRepository(before, repository);
+  if (selection.state === 'unknown') return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   const result = yield* inspect(query).pipe(
-    Effect.provideService(CodeAnalysis, codeAnalysis(queryProjectWorker)),
+    Effect.provideService(CodeAnalysis, selection.state === 'selected'
+      ? codeAnalysis(queryProjectWorker, selection.repository)
+      : CodeAnalysis.of({ read: () => Effect.succeed({ state: 'repository-required' } as const) })),
     Effect.provideService(DecisionHistory, yield* projectDecisionHistory()),
   );
   const linkedChecks = linkedPullRequest && (yield* readChecks(evidence, linkedPullRequest,
     result.analysis.state === 'ready' ? result.analysis.head : null));
-  const after = yield* evidence.readWorkspace;
-  if (!activeWorkspace(after, scope, before) || !currentChecks(after, linkedChecks))
+  const after = yield* readWorkspace;
+  if (!activeWorkspace(after, scope, before) || !currentChecks(after, linkedChecks) ||
+      (selection.state === 'selected' && repositoryRoot(after, selection.repository) !== selection.root))
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   const storage = yield* FeatureProjectStorage;
   const current = yield* storage.list(decisions.localId, { prefix: prefix(query.path), limit: 1 });
