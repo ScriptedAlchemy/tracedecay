@@ -61,7 +61,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     tools: [{
       localId: 'impact', access: 'read', operationId: readImpact.localId,
       title: 'Inspect code impact',
-      description: 'Read a repository-relative path and optional symbol. Returns static caller and test candidates for a partial worktree snapshot, plus recent cited decisions. For a registered folder pass repository from code-repositories. Optionally include linkedPullRequest {host, repository, number} for host check counts. Check coverage and citation freshness. Checks do not cover local edits.',
+      description: 'Read a repository-relative path and optional symbol. Returns static caller and test candidates for a partial worktree snapshot, plus recent cited decisions. When analysis is repository-required, pass repository from code-repositories. Optionally include linkedPullRequest {host, repository, number} for host check counts. Check coverage and citation freshness. Checks do not cover local edits.',
     }, {
       localId: readCode.localId, access: 'read', operationId: readCode.localId,
       title: 'Query project code',

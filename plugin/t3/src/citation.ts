@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { PluginOperationJson } from '@t3tools/contracts';
 import type { FeatureDomainValidationInput } from '@t3tools/plugin-api/feature-domain';
+import type { FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
@@ -88,4 +89,17 @@ export const validateCitation = Effect.fn('TraceDecay.validateCitation')(functio
     return yield* Effect.fail('unavailable' as const);
   if (analysis.state !== 'ready' || analysis.worktree !== command.worktree || analysis.digest !== command.digest)
     return yield* Effect.fail('conflict' as const);
+});
+
+/**
+ * The analysis of the checkout a saved citation names. A decision records its checkout by worktree, not by repository,
+ * so the registered folder whose root has that worktree answers. The thread's own checkout answers any other citation.
+ */
+export const citedAnalysis = Effect.fn('TraceDecay.citedAnalysis')(function* (
+  worker: ProjectWorker | undefined, workspace: FeatureEvidenceWorkspace, query: { readonly path: string }, worktree: string,
+) {
+  const repositories = (workspace.repositories ?? []).map(({ id, root }) => ({ repository: id, worktree: worktreeOf(root), root }));
+  const repository = citedRepository(worktree, worktreeOf(workspace.cwd), repositories);
+  const named = repositories.find(row => row.repository === repository);
+  return yield* codeAnalysis(worker, named && { id: named.repository, root: named.root }).read(query);
 });

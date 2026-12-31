@@ -111,7 +111,7 @@ test('a citation is checked in the repository whose checkout it names', async ()
 });
 
 test('a citation of a generated file holds while its file or the manifest that impact named holds', () => {
-  const manifest = 'd'.repeat(64), other = 'e'.repeat(64), held = { worktree, digest, manifest };
+  const manifest = 'd'.repeat(64), other = 'e'.repeat(64), held = { path: command.path, worktree, digest, manifest };
   assert.equal(citedSource({ worktree, digest }, held), 'matching');
   assert.equal(citedSource({ worktree, digest: manifest }, held), 'matching');
   assert.equal(citedSource({ worktree, digest: other }, held), 'changed');

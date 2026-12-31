@@ -18,7 +18,7 @@ const coverage = Schema.Struct({
   testProviderState: Schema.String, testAttributionLimited: Schema.Boolean, resultLimitReached: Schema.Boolean,
 });
 export const Analysis = Schema.Union([
-  Schema.Struct({ state: Schema.Literals(['missing', 'unavailable', 'invalid-path', 'unindexed', 'changed']) }),
+  Schema.Struct({ state: Schema.Literals(['missing', 'unavailable', 'invalid-path', 'unindexed', 'changed', 'repository-required']) }),
   Schema.Struct({
     state: Schema.Literal('ready'), path, worktree: sha, digest: sha, sourceDigest: Schema.String,
     generation: Schema.String, head: Schema.NullOr(Schema.String), reused: Schema.Boolean,
