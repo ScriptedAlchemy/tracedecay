@@ -2633,8 +2633,15 @@ const unusedLimitations = [
 const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root: string, paths: string[], names: readonly string[]) {
   const counts = new Map(names.map(name => [name, 0]));
   if (counts.size) {
-    const count = (options: readonly string[], paths: readonly string[] = []) => git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
-      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--', ...paths], { patterns: [...counts.keys()] }).pipe(
+    const grep = (match: readonly string[], patterns: readonly string[], options: readonly string[], paths: readonly string[]) =>
+      git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
+        '--threads=4', '--no-color', '-I', '-h', '-o', ...match, '-f', '-', '--', ...paths], { patterns });
+    // At each match, Git searches the rest of the file again for every other pattern. One pattern reads a file once.
+    // `-w` would drop a word that begins with another name, so the pattern has its own edges. Candidates are ASCII words.
+    const word = `(?<![A-Za-z0-9_])(?:${[...counts.keys()].join('|')})(?![A-Za-z0-9_])`;
+    const count = (options: readonly string[], paths: readonly string[] = []) => grep(['-P'], [word], options, paths).pipe(
+      // Git can be built without these patterns.
+      Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], [...counts.keys()], options, paths)),
       Effect.map(output => { for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name)! + 1); }),
       Effect.catchIf(error => error.code === 1, () => Effect.void));
     const untracked = ['--untracked', '--exclude-standard'];
