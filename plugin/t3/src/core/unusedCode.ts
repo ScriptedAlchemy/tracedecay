@@ -281,5 +281,5 @@ export const reviewLimitations = [
   'A private function has one whole-word match in all Git-visible text. An export has no other match in its own file or in any file that can reach it, something that is no test imports its file, ' +
     'and each import of that file spells what it takes. ' +
     'Comments, strings, namesakes and self-calls can hide unused code.',
-  'Code outside this checkout can use an export. A path that code computes, dynamic entrypoints and concurrent edits can be missed. Empty results do not prove that everything is used.',
+  'Code outside this checkout can use an export. Dynamic entrypoints, paths that code computes and concurrent edits can be missed. Empty results do not prove that everything is used.',
 ];
