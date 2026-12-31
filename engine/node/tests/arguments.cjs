@@ -40,7 +40,8 @@ test('the module and its class keep their names, order and property attributes',
   assert.equal(native.CHECKOUT_SOURCE_INPUTS, 2);
   const methods = [
     'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'dependencies', 'endSample', 'facts', 'impact', 'index',
-    'indexRetained', 'leads', 'loaders', 'map', 'marks', 'outline', 'places', 'reached', 'search', 'selectProjectCodeV1',
+    'indexRetained', 'leads', 'loaders', 'map', 'marks', 'outline', 'places', 'program', 'reached', 'roomProgram', 'search',
+    'selectProjectCodeV1', 'shapes',
     'syntax', 'unused', 'unusedCandidates', 'users',
   ];
   assert.deepEqual(Object.getOwnPropertyNames(CodeEngine.prototype), [...methods, 'constructor']);

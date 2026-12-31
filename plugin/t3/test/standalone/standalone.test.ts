@@ -8,13 +8,13 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, rs, type TestContext } from '@rstest/core';
 import type { FileImpactResult } from '../../../../sdks/typescript/src/standalone.d.ts';
 import { standalone as inspect } from '../../standalone.ts';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { analysis, readyAnalysis } from '../code/replies.ts';
 import { checkoutAddon } from '../engineResources.mjs';
 
 assert.ok(inspect);
 type Inspection = { root: string; path: string; symbol?: string; history?: string; note?: string; signal?: AbortSignal };
 const standalone = inspect as unknown as (input: Inspection) => Promise<FileImpactResult>;
-type Ready = Extract<FileImpactResult['analysis'], { state: 'ready' }>;
 
 const options = test.skipIf(!existsSync(checkoutAddon()));
 
@@ -144,23 +144,23 @@ options('retained reads reject other repositories, traversal and symlinks, and r
   const reader = createReader({ projectId: 'fixture', workspaceRoot: root }, checkoutAddon());
   t.onTestFinished(() => reader.close());
   const input = { path: 'lib.rs' };
-  assert.equal((await reader.query(other, input)).state, 'unavailable');
-  assert.equal((await reader.query(null, { path: '../lib.rs' })).state, 'invalid-path');
+  assert.equal(analysis(await reader.query(other, input)).state, 'unavailable');
+  assert.equal(analysis(await reader.query(null, { path: '../lib.rs' })).state, 'invalid-path');
   await symlink(join(other, 'lib.rs'), join(root, 'alias.rs'));
-  assert.equal((await reader.query(null, { path: 'alias.rs' })).state, 'missing');
+  assert.equal(analysis(await reader.query(null, { path: 'alias.rs' })).state, 'missing');
   await writeFile(join(root, 'notes.txt'), 'Saved notes');
   await writeFile(join(root, '.gitignore'), 'ignored.txt');
   await writeFile(join(root, 'ignored.txt'), 'Private');
   for (const [path, state] of [['notes.txt', 'unindexed'], ['ignored.txt', 'missing'], ['absent.txt', 'missing']] as const) {
-    assert.equal((await reader.query(null, { path })).state, state, path);
+    assert.equal(analysis(await reader.query(null, { path })).state, state, path);
   }
-  const initial = await reader.query(null, input);
-  const warm = await reader.query(null, input);
+  const initial = readyAnalysis(await reader.query(null, input));
+  const warm = readyAnalysis(await reader.query(null, input));
   assert.equal(initial.reused, false);
   assert.equal(warm.reused, true);
   assert.equal(warm.generation, initial.generation);
   await writeFile(join(root, 'lib.rs'), 'pub fn target() {}');
-  assert.equal((await reader.query(null, input)).reused, false);
+  assert.equal(readyAnalysis(await reader.query(null, input)).reused, false);
   reader.close();
   await assert.rejects(reader.query(null, input), { name: 'AbortError' });
 });
@@ -241,30 +241,30 @@ options('the native reader switches only between worktrees of the same repositor
   const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, checkoutAddon());
   t.onTestFinished(() => reader.close());
   const input = { path: 'lib.rs', symbol: 'target' };
-  const main = await reader.query(null, input);
+  const main = readyAnalysis(await reader.query(null, input));
   await writeFile(join(checkout, input.path), 'pub fn target() {}');
-  const other = await reader.query(checkout, input);
+  const other = readyAnalysis(await reader.query(checkout, input));
   assert.equal(other.state, 'ready');
   assert.equal(main.head, other.head);
   assert.notEqual(main.worktree, other.worktree);
   assert.notEqual(main.digest, other.digest);
   assert.deepEqual(other.callers, []);
-  const returned: Ready = await reader.query(null, input);
+  const returned = readyAnalysis(await reader.query(null, input));
   assert.equal(returned.reused, true);
   assert.equal(returned.generation, main.generation);
   assert.equal(returned.digest, main.digest);
   assert.deepEqual(returned.callers.map(row => row.name), ['caller']);
   await writeFile(join(root, input.path), 'pub fn target() {}\npub fn new_caller() { target(); }');
-  const edited: Ready = await reader.query(null, input);
+  const edited = readyAnalysis(await reader.query(null, input));
   assert.equal(edited.reused, false);
   assert.notEqual(edited.generation, main.generation);
   assert.deepEqual(edited.callers.map(row => row.name), ['new_caller']);
-  const warmOther = await reader.query(checkout, input);
+  const warmOther = readyAnalysis(await reader.query(checkout, input));
   assert.equal(warmOther.reused, true);
   assert.equal(warmOther.generation, other.generation);
   assert.equal(warmOther.digest, other.digest);
   assert.deepEqual(warmOther.callers, []);
-  assert.equal((await reader.query(null, input)).reused, true);
+  assert.equal(readyAnalysis(await reader.query(null, input)).reused, true);
 });
 
 
@@ -330,6 +330,6 @@ test('an edit to a caller during indexing invalidates the impact snapshot', asyn
   `);
   const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter);
   t.onTestFinished(() => reader.close());
-  const report = await reader.query(null, { path: 'lib.rs' });
+  const report = analysis(await reader.query(null, { path: 'lib.rs' }));
   assert.equal(report.state, 'changed');
 });

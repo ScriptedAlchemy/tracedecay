@@ -15,6 +15,7 @@ import * as Option from 'effect/Option';
 import * as Queue from 'effect/Queue';
 import * as Schema from 'effect/Schema';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { scriptProgram } from '../../dashboard/scripts/bramblewick-index/scripts.mjs';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.ts';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.ts';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.ts';
@@ -32,7 +33,7 @@ import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git, worktreeList } from './src/core/git.ts';
 import { readFileChange, readProposal } from './src/core/fileChange.ts';
-import { openMentions } from './src/core/mentions.mjs';
+import { openMentions } from './src/core/mentions.ts';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.ts';
 import { CitedPaths } from './src/core/impact.ts';
@@ -51,6 +52,46 @@ import { FileCheckpointInput, maxProgramBytes, Places, PlaceSearchHit, placeSlic
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.ts';
 import { isQueryFailure, queryFailure } from './src/core/queryFailure.ts';
 
+
+import type { ReaderAddon, ReaderEngine, ReaderFrame, ReaderSelection } from './src/core/readerEngine.ts';
+import type { EditorDocuments } from './src/core/standaloneQuerySession.ts';
+import type { ReadLimits } from './src/core/readLimits.ts';
+import type { Hint, Terms, Retained, Memo, Round, VerifiedFile, Declaration } from './src/core/workerSources.ts';
+import type { DistrictSurvey } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import type { GitEvidence } from './src/core/hostGit.ts';
+import type { MemberRow, Withheld } from './src/core/memberCheckouts.ts';
+import type { RunNative } from './src/core/nameUses.ts';
+import type { LineageSymbol, PostimageStatus, WorkerResult } from './src/lineage/definition.ts';
+import type { Postimage } from './src/lineage/patch.ts';
+import type { Success as EffectSuccess } from 'effect/Effect';
+import type { Generation } from './src/core/codeEngines.ts';
+import type { SourceFailure } from './src/core/sourceReader.ts';
+import type { QueryFailure } from './src/core/queryFailure.ts';
+
+type ReaderProject = { workspaceRoot: string; projectId: string; projectFolder?: string | undefined };
+type ReaderCache = Parameters<typeof mapDesk>[0] | null;
+type Checkout = Effect.Success<ReturnType<typeof observeCheckout>>;
+type RankArgs = Parameters<ReaderAddon['rankBatch']>;
+type UnionKeys<T> = T extends unknown ? keyof T : never;
+type Complete<T, Keys extends PropertyKey = UnionKeys<T>> = T extends unknown ? T & Partial<Record<Exclude<Keys, keyof T>, never>> : never;
+type ReaderInput = {
+  projectCode?: Complete<typeof ProjectCodeQuery.Type>;
+  codeSource?: typeof WorkerSourceQuery.Type;
+  worldGraph?: typeof workerGraphInput.Type;
+  worldPlaces?: typeof workerPlacesInput.Type;
+  survey?: typeof workerSurveyInput.Type;
+  map?: typeof workerMapSelection.Type;
+  members?: typeof workerMembersInput.Type;
+  member?: typeof workerMemberInput.Type;
+  submodule?: typeof submoduleSteps.Type;
+  codeLineage?: LineageRequest;
+  citedFiles?: typeof CitedPaths.Type;
+  memoryRank?: { query: string; tokens: RankArgs[1]; candidates: RankArgs[2]; now: number };
+  partial?: boolean;
+  path?: string;
+  symbol?: string;
+};
+
 /** T3 accepts this many notes. */
 const mostNotes = 16;
 const unavailable = queryFailure('internal');
@@ -60,31 +101,34 @@ const tooLarge = queryFailure('limit');
 const timedOut = queryFailure('timeout');
 const missingFile = queryFailure('missing');
 const unreadable = queryFailure('unreadable');
-const timedOutError = error => Cause.isTimeoutError(error) || error?.code === 'ETIMEDOUT';
+const errorFields = (error: unknown) => error as { code?: unknown; message?: string; reason?: unknown; stderr?: unknown } | undefined;
+const timedOutError = (error: unknown) => Cause.isTimeoutError(error) || errorFields(error)?.code === 'ETIMEDOUT';
 
 // A room can also run out of time in the queue or in the native engine, which
 // reports its own work budget as a plain failure.
-const slowPlace = error => timedOutError(error) || error instanceof DeadlineExceeded ||
-  /exceeded its \d+ second work budget/.test(error?.message);
+const slowPlace = (error: unknown) => timedOutError(error) || error instanceof DeadlineExceeded ||
+  /exceeded its \d+ second work budget/.test(errorFields(error)?.message ?? '');
 // Worker stdout is framed. Never print exception messages, stacks, paths or arbitrary error codes.
-function internalFailure(operation, kind) {
+function internalFailure(operation: string, kind: string) {
   console.error('TraceDecay worker failed', operation, kind);
   return unavailable;
 }
 
-function failedRead(input, error) {
+function failedRead(input: ReaderInput, error: unknown) {
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
+  const fields = errorFields(cause);
+  const code = fields?.code;
   let failure;
   if (slowPlace(cause) || slowPlace(error)) failure = timedOut;
   else if (cause instanceof CheckoutExclusionsUnavailable) failure = unavailable;
-  else if (cause?.reason === 'out-of-range' || cause?.reason === 'invalid-input') failure = invalidInput;
-  else if (cause?.code === 'ESTALE') failure = checkoutChanged;
-  else if (['ENOENT', 'ENOTDIR'].includes(cause?.code)) failure = missingFile;
-  else if (['EACCES', 'EPERM', 'EILSEQ'].includes(cause?.code) ||
-    (typeof cause?.code === 'number' && typeof cause.stderr === 'string')) failure = unreadable;
+  else if (fields?.reason === 'out-of-range' || fields?.reason === 'invalid-input') failure = invalidInput;
+  else if (code === 'ESTALE') failure = checkoutChanged;
+  else if (['ENOENT', 'ENOTDIR'].includes(typeof code === 'string' ? code : '')) failure = missingFile;
+  else if (['EACCES', 'EPERM', 'EILSEQ'].includes(typeof code === 'string' ? code : '') ||
+    (typeof code === 'number' && typeof fields?.stderr === 'string')) failure = unreadable;
   else {
     const kind = cause instanceof TypeError ? 'TypeError' : cause instanceof RangeError ? 'RangeError' :
-      cause instanceof SyntaxError ? 'SyntaxError' : cause?.code === 'EIO' ? 'EIO' : 'Error';
+      cause instanceof SyntaxError ? 'SyntaxError' : code === 'EIO' ? 'EIO' : 'Error';
     failure = internalFailure(input?.projectCode ? 'code' : input?.survey ? 'survey' :
       input?.worldPlaces ? 'places' : input?.worldGraph ? 'graph' : 'read', kind);
   }
@@ -104,9 +148,9 @@ const roundNames = 400, walkMs = 11_000, { wordMs } = sample;
 // Citations are checked while a list of facts waits for 5 seconds, which can include starting this reader.
 // The engine cannot stop inside a file, and hostile text takes it 1 second at this size and 4 at twice the size.
 const citedMs = 3000, citedParseBytes = 64 * 1024;
-function validates(schema) {
+function validates<S extends Schema.Top & { DecodingServices: never }>(schema: S) {
   const decode = Schema.decodeUnknownOption(schema, { onExcessProperty: 'error' });
-  return input => Option.isSome(decode(input));
+  return (input: unknown): input is S['Type'] => Option.isSome(decode(input));
 }
 const validQuery = validates(ProjectCodeQuery);
 const validSourceQuery = validates(WorkerSourceQuery);
@@ -128,38 +172,38 @@ const validSurvey = validates(Survey);
 const validStandaloneSurvey = validates(StandaloneSurvey);
 const validSearchHit = Schema.is(PlaceSearchHit);
 
-function directoryIdentity(path) {
+function directoryIdentity(path: string) {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isDirectory()) throw new Error('Expected a directory');
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 }
 
-function repository(path) {
+function repository(path: string): Effect.Effect<Checkout | null, Effect.Error<ReturnType<typeof observeCheckout>>> {
   return typeof path === 'string' && isAbsolute(path) ? observeCheckout(path) : Effect.succeed(null);
 }
 
 // A checkout that is gone or replaced is null. A slow Git process proves neither, so its timeout is passed on.
-const lookup = path => repository(path).pipe(Effect.catchIf(error => !timedOutError(error), () => Effect.succeed(null)));
+const lookup = (path: string) => repository(path).pipe(Effect.catchIf(error => !timedOutError(error), () => Effect.succeed(null)));
 
-function sameCommonDirectory(a, b) {
+function sameCommonDirectory(a: Checkout, b: Checkout) {
   return a.projectId === b.projectId;
 }
 
-function sameCheckout(a, b) {
+function sameCheckout(a: Pick<Checkout, 'checkoutId'>, b: Pick<Checkout, 'checkoutId'> | null) {
   return a.checkoutId === b?.checkoutId;
 }
 
 // Only disclose file presence for canonical paths admitted by the same Git
 // inventory as capture. A directory is never a file-impact target.
-const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (root, path) {
+const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (root: string, path: string) {
   if (yield* sourceHost(root)) {
     const observed = yield* Effect.result(readSource(root, path, { raw: true }));
-    return observed.failure?.code === 'ENOENT' ? { state: 'missing' } : observed.success ? { state: 'unindexed' } : unreadable;
+    return 'failure' in observed && errorFields(observed.failure)?.code === 'ENOENT' ? { state: 'missing' } : 'success' in observed && observed.success ? { state: 'unindexed' } : unreadable;
   }
   const file = join(root, path);
   const stat = yield* Effect.tryPromise({ try: async () =>
     await physicalPath(file) === file ? lstat(file) : null, catch: error => error,
-  }).pipe(Effect.catchIf(error => error.code === 'ENOENT' || error.code === 'EILSEQ', () => Effect.succeed(null)));
+  }).pipe(Effect.catchIf(error => errorFields(error)?.code === 'ENOENT' || errorFields(error)?.code === 'EILSEQ', () => Effect.succeed(null)));
   if (!stat) return { state: 'missing' };
   if (stat.isDirectory()) return { state: 'invalid-path' };
   if (!stat.isFile()) return unreadable;
@@ -169,13 +213,13 @@ const unavailableImpact = Effect.fn('TraceDecay.unavailableImpact')(function* (r
 }, Effect.orElseSucceed(() => unreadable));
 
 /** Where the manifest of a Go or Rust file can stand, nearest first. */
-function manifestsAbove(path) {
+function manifestsAbove(path: string) {
   const name = path.endsWith('.rs') ? 'Cargo.toml' : path.endsWith('.go') ? 'go.mod' : undefined, found = [];
   for (let folder = path; name && folder !== '.';) found.push(posix.join(folder = posix.dirname(folder), name));
   return found;
 }
 
-function bounded(value) {
+function bounded<A extends { symbols: unknown[]; callers: unknown[]; tests: unknown[]; importers?: unknown[]; coverage: { resultLimitReached: boolean } }>(value: A) {
   for (const list of [value.symbols, value.callers, value.tests, value.importers ?? []]) {
     let bytes = 0;
     const cutoff = list.findIndex(entry => (bytes += Buffer.byteLength(JSON.stringify(entry)) + 1) > 10000);
@@ -188,7 +232,7 @@ function bounded(value) {
 }
 
 const require = createRequire(import.meta.url);
-function loadStagedEngine() {
+function loadStagedEngine(): ReaderAddon {
   const staged = join(import.meta.dirname, 'engine.node');
   const info = lstatSync(staged, { throwIfNoEntry: false });
   if (!info?.isFile() || (info.mode & 0o6222) !== 0) throw new Error('Invalid staged code engine addon.');
@@ -198,18 +242,18 @@ function loadStagedEngine() {
 // Walk the working diff and then first-parent commits from newest to oldest.
 // A relocation sees the final address of its destination at *that* point in
 // history. Reusing an intermediate name later must not redirect an older move.
-function recentMoves(paths, working, history, search) {
-  const changed = new Set();
-  const addresses = new Map();
-  const additions = new Map();
-  const changes = [];
-  let at = null;
+function recentMoves(paths: ReadonlySet<string>, working: string, history: string, search: string) {
+  const changed = new Set<string>();
+  const addresses = new Map<string, SurveyChange[]>();
+  const additions = new Map<string, number>();
+  const changes: SurveyChange[] = [];
+  let at: number | null = null;
   let partial = false;
   let commit = 0;
   for (const raw of [working, history]) {
     const parts = raw.split('\0');
     for (let i = 0; i < parts.length - 1; ) {
-      const status = parts[i++].trim();
+      const status = parts[i++]!.trim();
       if (!status) {
         // Git records whole seconds. An edit in that second cannot identify
         // which file occupied a name that has since been reused.
@@ -219,11 +263,15 @@ function recentMoves(paths, working, history, search) {
       }
       const from = parts[i++];
       const to = status.startsWith('R') ? parts[i++] : status === 'D' ? null : from;
+      if (from === undefined || to === undefined) {
+        partial = true;
+        break;
+      }
       if (commit <= 1 && to) changed.add(to);
-      if (status === 'A' || status.startsWith('R')) additions.set(to, commit);
+      if (to !== null && (status === 'A' || status.startsWith('R'))) additions.set(to, commit);
       if (to === from) continue;
-      const destination = addresses.get(to);
-      const final = destination ? destination.at(-1).to : to;
+      const destination = to === null ? undefined : addresses.get(to)?.at(-1);
+      const final = destination ? destination.to : to;
       const moves = addresses.get(from) ?? [];
       const reused = paths.has(from) || moves.length > 0;
       moves.push({ from, to: final, ...(reused && { before: at }) });
@@ -244,11 +292,57 @@ function recentMoves(paths, working, history, search) {
   return { changed, partial, changes, additions, retired: [...addresses.keys()] };
 }
 
-const admitted = path => logicalPath(path) && !path.includes('\uFFFD');
+
+type SurveyResult = typeof Survey.Type;
+type SurveyChange = SurveyResult['changes'][number];
+type SurveyTip = SurveyResult['tips'][number];
+type SurveyEntry = Omit<SurveyResult['entries'][number], 'bytes'> & { bytes?: number };
+type SurveyMember = Pick<MemberRow, 'kind' | 'closed'> & { checkoutId?: string; generation?: string };
+type DirectoryAddress = Pick<SurveyEntry, 'path' | 'folder'>;
+type DirectoryChild = DirectoryAddress & {
+  files: number;
+  changed: number;
+  types: Map<string, number>;
+  member?: SurveyMember;
+  ordinal?: number;
+};
+type DirectoryPage = Pick<SurveyResult, 'partial' | 'count' | 'total' | 'directoryRevision' | 'hills' | 'entrance' | 'neighbourhood'> & {
+  largest: SurveyEntry[];
+  entries: SurveyEntry[];
+  offset: number;
+  orderedFiles?: string[];
+};
+
+type MapDesk = ReturnType<typeof mapDesk>;
+type SurveyChart = Extract<Effect.Success<ReturnType<MapDesk>>, { map: unknown }>;
+type SurveyPlan = ReturnType<typeof placeOn> & { key: string; home: string; root: string; chart: SurveyChart };
+type SurveyLand = {
+  desk: MapDesk;
+  projectId?: string | undefined;
+  current?: SurveyPlan | undefined;
+  pending?: SurveyPlan | undefined;
+};
+type SurveyCheckout = {
+  root: string;
+  commonDirectory: string;
+  physicalCheckoutId: string;
+  checkoutPath: string;
+  registeredRoot: string;
+  workspaceRoot: string;
+  projectFolder: string;
+  land: SurveyLand;
+  selection?: typeof workerMapSelection.Type | undefined;
+  withheld: Withheld | undefined;
+};
+
+const admitted = (path: string) => logicalPath(path) && !path.includes('\uFFFD');
 /** The recent additions of a repository without a map, oldest first, so its next files are placed as if they arrived later. */
-function arrivals(current, untracked, { additions, retired }) {
+function arrivals(
+  current: readonly string[], untracked: ReadonlySet<string>,
+  { additions, retired }: Pick<ReturnType<typeof recentMoves>, 'additions' | 'retired'>,
+) {
   if (!additions.size && !untracked.size && !retired.length) return [];
-  const batches = new Map();
+  const batches = new Map<number, string[]>();
   for (const path of new Set([...current, ...retired])) {
     if (!admitted(path)) continue;
     const age = additions.get(path) ?? (untracked.has(path) ? 0 : Infinity);
@@ -261,22 +355,22 @@ function arrivals(current, untracked, { additions, retired }) {
 }
 
 /** Names that stand in the repository's other worktrees. One that cannot be read may hold any of them. */
-const heldElsewhere = Effect.fn('TraceDecay.heldElsewhere')(function* (worktrees, name) {
+const heldElsewhere = Effect.fn('TraceDecay.heldElsewhere')(function* (worktrees: readonly string[], name: (path: string) => string) {
   const listed = yield* Effect.forEach(worktrees, path => git(path, ['ls-files', '--cached', '--others', '--exclude-standard', '-z'])
     .pipe(Effect.option), { concurrency: sample.concurrency });
   if (!listed.every(Option.isSome)) return () => true;
   const names = new Set(listed.flatMap(({ value }) => value.split('\0')).map(name));
-  return id => names.has(id);
+  return (id: string) => names.has(id);
 });
 
 /** A file has a lot. A folder has the entrance of its neighbourhood instead. */
-const standing = ({ path, folder }, plan) => folder ? plan.entrances.get(path)?.row : plan.parcels.get(path);
-function directoryRevision(ordered, plan) {
-  return digest(JSON.stringify(ordered.map(entry => [entry.path, entry.folder, plan && standing(entry, plan)])));
+const standing = ({ path, folder }: DirectoryAddress, plan: DistrictSurvey) => folder ? plan.entrances.get(path)?.row : plan.parcels.get(path);
+function directoryRevision(ordered: readonly DirectoryAddress[], plan: DistrictSurvey) {
+  return digest(JSON.stringify(ordered.map(entry => [entry.path, entry.folder, standing(entry, plan)])));
 }
 
 /** Another checkout has one entrance here. It has a lot of its own among the files, which are neither counted nor listed. */
-const memberEntrance = member => member && { folder: true, repository: true, files: 0,
+const memberEntrance = (member: SurveyMember | undefined) => member && { folder: true, repository: true as const, files: 0,
   ...(member.checkoutId && { checkoutId: member.checkoutId }), ...(member.closed && { closed: member.closed }) };
 
 /** Entries on a page of the map. A standalone request can ask for more. */
@@ -284,7 +378,7 @@ const mapPage = 12;
 // Leaves room in an answer for the branches, changes and surroundings beside its entries.
 const entryBytes = 32 * 1024;
 /** Up to `limit` rows from `offset`. A longer page than the map's stops where its entries would crowd out the rest. */
-function entryPage(rows, offset, limit, entry) {
+function entryPage<Row, Entry>(rows: readonly Row[], offset: number, limit: number, entry: (row: Row) => Entry) {
   const page = [];
   let bytes = 0;
   for (const row of rows.slice(offset, offset + limit)) {
@@ -296,11 +390,15 @@ function entryPage(rows, offset, limit, entry) {
   return page;
 }
 
-function directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, plan, members, limit = mapPage) {
+function directoryEntries(
+  paths: Iterable<string>, directory: string, changed: ReadonlySet<string>, search: string, offset: number,
+  filesOnly: boolean, locate: string | undefined, plan: DistrictSurvey | undefined, members: ReadonlyMap<string, SurveyMember>,
+  limit = mapPage,
+): DirectoryPage | undefined {
   if (insideMember(directory, members)) return;
-  const children = new Map();
-  const files = [];
-  const whole = { files: 0, changed: 0, types: new Map() };
+  const children = new Map<string, DirectoryChild>();
+  const files: string[] = [];
+  const whole = { files: 0, changed: 0, types: new Map<string, number>() };
   let partial = false, count = 0;
   const prefix = directory ? directory + '/' : '';
   for (const path of paths) {
@@ -321,13 +419,13 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
       folder: key !== path,
       files: 0,
       changed: 0,
-      types: new Map(),
+      types: new Map<string, number>(),
     };
     const member = members.get(path);
     if (!member && !vacant) {
       child.files++;
       count++;
-    } else if (key === path) child.member = member;
+    } else if (key === path && member) child.member = member;
     if (changed.has(path)) child.changed++;
     const ext = member ? '' : extname(path).toLowerCase().slice(0, 16);
     child.types.set(ext, (child.types.get(ext) ?? 0) + 1);
@@ -339,7 +437,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
   if (search || filesOnly) {
     // Sort paths, building objects for just the requested window. In a mixed
     // directory the first addresses on the street belong to this folder.
-    const rank = path => (search ? path.toLowerCase() === search ? -2 : 0 :
+    const rank = (path: string) => (search ? path.toLowerCase() === search ? -2 : 0 :
       path.includes('/', prefix.length) ? 2 : 0) + Number(basename(path).startsWith('.'));
     files.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
     const entries = entryPage(files, offset, limit, path => ({
@@ -348,18 +446,24 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
     }));
     return { partial, count: files.length, total: files.length, largest: [], entries, offset, orderedFiles: files };
   }
+  if (!plan) return;
   const ordered = inStreetOrder(plan, [...children.values()]);
-  const commonest = types => [...types].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
-  const entry = ({ types, member, ...item }) => ({
-    ...item, ...memberEntrance(member), ...(item.folder ? { entrance: plan.entrances.get(item.path) } : { parcel: plan.parcels.get(item.path) }),
-    extension: commonest(types),
-  });
+  const commonest = (types: ReadonlyMap<string, number>) => [...types].sort((a, b) => b[1] - a[1])[0]?.[0] ?? '';
+  const entry = ({ types, member, ...item }: DirectoryChild): SurveyEntry => {
+    const entrance = item.folder ? plan.entrances.get(item.path) : undefined;
+    const parcel = item.folder ? undefined : plan.parcels.get(item.path);
+    return {
+      ...item, ...memberEntrance(member), ...(entrance && { entrance }), ...(parcel !== undefined && { parcel }),
+      extension: commonest(types),
+    };
+  };
   // A search has its own ordering. Following a resident needs the exact
   // window and ordinal the player would reach by paging this directory.
   if (locate !== undefined) {
     const ordinal = ordered.findIndex(item => item.path === locate);
-    if (ordinal < 0) return;
-    ordered[ordinal].ordinal = ordinal;
+    const located = ordered[ordinal];
+    if (!located) return;
+    located.ordinal = ordinal;
     offset = ordinal - ordinal % Math.min(limit, mapPage);
   }
   const largest = !offset ? ordered.filter(child => child.folder)
@@ -374,7 +478,7 @@ function directoryEntries(paths, directory, changed, search, offset, filesOnly, 
   };
 }
 
-const measureEntries = (root, entries) => Effect.forEach(entries, entry => Effect.tryPromise(async () => {
+const measureEntries = (root: string, entries: readonly SurveyEntry[]) => Effect.forEach(entries, entry => Effect.tryPromise(async () => {
   if (entry.folder || source(entry.path)) return;
   const path = join(root, entry.path);
   if (await physicalPath(path) !== path) return;
@@ -383,23 +487,26 @@ const measureEntries = (root, entries) => Effect.forEach(entries, entry => Effec
 }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
 
 /** The address a reader gives a checkout. Whoever opens the entrance can check it leads to the same one. */
-const checkoutAddress = (environmentId, path) => digest(JSON.stringify([environmentId, resolve(path)]));
-const memberIndex = (rows, environmentId) => new Map(rows.map(({ path, kind, checkout, closed }) => [path, {
+const checkoutAddress = (environmentId: string, path: string) => digest(JSON.stringify([environmentId, resolve(path)]));
+const memberIndex = (rows: readonly MemberRow[], environmentId: string) => new Map<string, SurveyMember>(rows.map(({ path, kind, checkout, closed }) => [path, {
   kind, ...(checkout && { checkoutId: checkoutAddress(environmentId, checkout.root), generation: checkout.checkoutId }),
   ...(closed && { closed }),
 }]));
 
 /** The project's folder can disappear at any time. That fails the read, not the worker. */
-const physicalFolder = path => Effect.try({ try: () => physicalPathSync(path), catch: error => error });
+const physicalFolder = (path: string) => Effect.try({
+  try: () => physicalPathSync(path),
+  catch: error => error instanceof Error ? error : new Error('Unable to resolve project folder', { cause: error }),
+});
 
 // A directory census uses Git's index and visible paths, independent of the
 // bounded symbol sample. No file bodies or checkout paths go into a map frame.
 /** Project only the branch tips and current checkout that T3 admitted. */
-function hostedTips({ head, defaultRef, divergence, refs }, checkoutId) {
-  const nameOf = ref => ref?.startsWith('refs/heads/') ? ref.slice(11) : null;
+function hostedTips({ head, defaultRef, divergence, refs }: GitEvidence['snapshot'], checkoutId: string) {
+  const nameOf = (ref: string | null | undefined) => ref?.startsWith('refs/heads/') ? ref.slice(11) : null;
   const branch = nameOf(head.ref);
-  const shortRef = ref => ref?.replace(/^refs\/(heads|remotes)\//, '') ?? null;
-  const baseline = shortRef(defaultRef?.ref);
+  const shortRef = (ref: string) => ref.replace(/^refs\/(heads|remotes)\//, '');
+  const baseline = defaultRef ? shortRef(defaultRef.ref) : null;
   const primary = nameOf(defaultRef?.ref);
   const current = { name: branch, checkoutId, worktree: null, current: true, prunable: false };
   const local = new Map(refs.map(({ ref, at }) => [nameOf(ref), at]));
@@ -414,7 +521,7 @@ function hostedTips({ head, defaultRef, divergence, refs }, checkoutId) {
 }
 
 /** Feed status into the same relocation analysis as the standalone working diff. */
-function workingMoves(changes) {
+function workingMoves(changes: GitEvidence['snapshot']['changes']) {
   const rows = [];
   for (const { path, previousPath, index, working } of changes) {
     if (!admitted(path) || (previousPath !== null && !admitted(previousPath))) continue;
@@ -430,12 +537,12 @@ function workingMoves(changes) {
 }
 
 const survey = Effect.fn('TraceDecay.survey')(function* (
-  { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land, selection, withheld },
-  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone, worktreeId },
+  { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land, selection, withheld }: SurveyCheckout,
+  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone, worktreeId }: typeof workerSurveyInput.Type,
 ) {
   search = search.trim().toLowerCase();
   /** The name that development builds saved this checkout's own map under. */
-  const checkoutName = id => digest(JSON.stringify([environmentId, land.projectId, id]));
+  const checkoutName = (id: string) => digest(JSON.stringify([environmentId, land.projectId, id]));
   const placed = !branches && !search && !filesOnly;
   const home = homeOf(environmentId, land.projectId, commonDirectory);
   // The host says whether this read names a place in the project. A thread's own worktree does not.
@@ -446,19 +553,19 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   if (bound && standalone) return invalidInput;
   const host = bound?.submodule ? undefined : bound;
   const hostSnapshot = host ? yield* Effect.cached(readHostGit(host, checkoutPath).pipe(Effect.map(evidence => evidence.snapshot))) : null;
-  const checkout = placed && selection ? {
+  const checkout = placed && selection && mark !== undefined ? {
     id: mark,
     /** Whether a Git folder still stands anywhere in the project's folder. */
-    seek: id => Effect.flatMap(physicalFolder(projectFolder), folder => seekCheckout(folder, id)),
+    seek: (id: string) => Effect.flatMap(physicalFolder(projectFolder), folder => seekCheckout(folder, id)),
     commits: () => hostSnapshot
-      ? Effect.map(hostSnapshot, ({ head, defaultRef }) => [...new Set([defaultRef?.oid, head.oid].filter(Boolean))])
+      ? Effect.map(hostSnapshot, ({ head, defaultRef }) => [...new Set([defaultRef?.oid, head.oid].filter(oid => oid != null))])
       : markCommits(root),
-    holds: commit => holdsCommit(root, commit),
+    holds: (commit: string) => holdsCommit(root, commit),
     shallow: () => hostSnapshot ? Effect.map(hostSnapshot, snapshot => snapshot.shallow) : isShallow(root),
     linked: () => isLinked(root, commonDirectory),
     /** Whether the project's own folder is a worktree of this repository. */
-    inProjectFolder: () => repository(projectFolder).pipe(
-      Effect.map(own => own?.commonDirectory === commonDirectory), Effect.orElseSucceed(() => false)),
+    inProjectFolder: () => Effect.map(Effect.orElseSucceed(repository(projectFolder), () => null),
+      own => own?.commonDirectory === commonDirectory),
   } : undefined;
   const checkouts = host ? Effect.succeed([checkoutName(physicalCheckoutId)]) : Effect.gen(function* () {
     // The project's own checkout, then its worktrees in Git's order.
@@ -466,24 +573,26 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       .filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
     const found = [];
     for (const path of new Set([registeredRoot, ...listed])) {
-      const checkout = yield* repository(path).pipe(Effect.orElseSucceed(() => null));
+      const checkout = yield* Effect.orElseSucceed(repository(path), () => null);
       if (checkout?.commonDirectory === commonDirectory) found.push(checkoutName(checkout.checkoutId));
     }
     return [...new Set(found)];
   });
   // Ask first. A map that has to be fetched or cannot be read ends the survey before Git lists anything.
-  let chart = placed ? yield* land.desk({ selection, home, folder: commonDirectory, member, checkout, checkouts }) : undefined;
+  let chart = placed ? yield* land.desk(selection && checkout
+    ? { selection, home, folder: commonDirectory, member, checkout, checkouts }
+    : { home }) : undefined;
   if (!branches && directory) {
     const folder = join(root, directory);
     const valid = yield* Effect.tryPromise(async () =>
       await physicalPath(folder) === folder && (await lstat(folder)).isDirectory()).pipe(Effect.orElseSucceed(() => false));
     if (!valid) return checkoutChanged;
   }
-  const run = (...args) => git(root, args);
-  const id = (path) => checkoutAddress(environmentId, path);
+  const run = (...args: string[]) => git(root, args);
+  const id = (path: string) => checkoutAddress(environmentId, path);
   const checkoutId = id(checkoutPath);
-  const noMatch = Effect.catchIf(error => error.code === 1, () => Effect.succeed(null));
-  const branchOf = run('symbolic-ref', '--quiet', '--short', 'HEAD').pipe(Effect.map(s => s.trim()), noMatch);
+  const noMatch = (read: ReturnType<typeof git>) => read.pipe(Effect.catchIf(error => error.code === 1, () => Effect.succeed(null)));
+  const branchOf = noMatch(run('symbolic-ref', '--quiet', '--short', 'HEAD').pipe(Effect.map(s => s.trim())));
   const refsOf = run(
     'for-each-ref',
     '--format=%(refname)%00%(committerdate:unix)%00%(symref)' + (standalone && branches ? '%00%(objectname)' : ''),
@@ -495,7 +604,12 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     run('ls-files', '--cached', '--others', '--exclude-standard', '-t', '-z'),
     run('ls-files', '--deleted', '-z'),
   ], { concurrency: sample.concurrency });
-  let evidence, branch, baseline, head, shallow, rows, local, elsewhere = [], inventory, distances;
+  let evidence: GitEvidence['snapshot'] | undefined;
+  let branch: string | null, baseline: string | null, head: string | null | undefined, shallow: boolean;
+  let rows: SurveyTip[], local: Map<string | null, number | null>;
+  const elsewhere: string[] = [];
+  let inventory: readonly [string, string] | undefined;
+  let distances;
   let partial = false;
   if (hostSnapshot) {
     evidence = yield* hostSnapshot;
@@ -508,12 +622,12 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const [localHead, localBranch, refs, trees, localShallow] = yield* Effect.all([
       readHead(root), branchOf, refsOf, treesOf, isShallow(root),
     ], { concurrency: sample.concurrency });
-    let base = null;
+    let base: string | null = null;
     local = new Map();
     for (const line of refs.trimEnd().split('\n')) {
       const [ref, date, target] = line.split('\0');
       if (ref === 'refs/remotes/origin/HEAD' && target?.startsWith('refs/remotes/origin/')) base = target;
-      if (ref.startsWith('refs/heads/')) local.set(ref.slice(11), Number(date) * 1000 || null);
+      if (ref?.startsWith('refs/heads/')) local.set(ref.slice(11), Number(date) * 1000 || null);
     }
     if (!base) base = ['refs/heads/main', 'refs/heads/master'].find((ref) => local.has(ref.slice(11))) ?? null;
     baseline = base?.replace(/^refs\/(heads|remotes)\//, '') ?? null;
@@ -522,7 +636,7 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const checked = new Set();
     for (const block of trees.split('\0\0')) {
       const [entry, ...info] = block.split('\0');
-      if (!entry.startsWith('worktree ') || info.includes('bare')) continue;
+      if (!entry?.startsWith('worktree ') || info.includes('bare')) continue;
       const path = entry.slice(9);
       const name = info.find((line) => line.startsWith('branch refs/heads/'))?.slice(18) ?? null;
       if (name) checked.add(name);
@@ -537,29 +651,33 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         worktree: basename(path).slice(0, 255),
         current,
         prunable,
+        at: null, primary: false, ahead: null, behind: null,
       });
     }
     for (const name of local.keys()) {
       if (!checked.has(name))
-        rows.push({ name, checkoutId: null, worktree: null, current: false, prunable: false });
+        rows.push({ name, checkoutId: null, worktree: null, current: false, prunable: false,
+          at: null, primary: false, ahead: null, behind: null });
     }
     head = localHead;
     branch = localBranch;
     shallow = localShallow;
     inventory = [refs, trees];
-    distances = Effect.fnUntraced(function* (window) {
-      const delta = new Map();
+    distances = Effect.fnUntraced(function* (window: readonly SurveyTip[]) {
+      const delta = new Map<string | null, Pick<SurveyTip, 'ahead' | 'behind'>>();
       const compare = window.flatMap((row) => (row.name && local.has(row.name) ? ['refs/heads/' + row.name] : []));
       let partial = false;
-      if (base && compare.length) {
+      const comparisonBase = base;
+      if (comparisonBase && compare.length) {
         yield* Effect.gen(function* () {
-          const oid = (yield* run('rev-parse', '--verify', base)).trim();
+          const oid = (yield* run('rev-parse', '--verify', comparisonBase)).trim();
           const output = yield* run('for-each-ref', '--format=%(refname)%00%(ahead-behind:' + oid + ')', ...compare);
           for (const line of output.trimEnd().split('\n')) {
             const [ref, distance] = line.split('\0');
-            if (!/^\d+ \d+$/.test(distance)) continue;
+            if (!ref || distance === undefined || !/^\d+ \d+$/.test(distance)) continue;
             if (!compare.includes(ref)) continue;
-            const [ahead, behind] = distance.split(' ').map(Number);
+            const [before, after] = distance.split(' ');
+            const ahead = Number(before), behind = Number(after);
             if (ahead && behind) {
               const common = yield* run('merge-base', oid, ref).pipe(noMatch);
               if (!common) continue;
@@ -602,11 +720,15 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       ahead: null, behind: null, ...result.delta.get(row.name),
     }));
   }
-  let entries = [], largest = [], revision, entrance, quarter, hills, planned;
+  let entries: SurveyEntry[] = [], largest: SurveyEntry[] = [];
+  let revision: DirectoryPage['directoryRevision'], entrance: DirectoryPage['entrance'];
+  let quarter: DirectoryPage['neighbourhood'], hills: DirectoryPage['hills'];
+  let planned: SurveyPlan | undefined;
   let pageOffset = offset;
-  let ordering, members;
+  let ordering: string | string[] | (string | null)[][] | undefined;
+  let members: ReturnType<typeof memberIndex> | undefined;
   if (standalone && branches) ordering = visible.map(row => [row.name, row.checkoutId]);
-  const changes = [];
+  const changes: SurveyChange[] = [];
   let total = visible.length;
   let count = 0;
   if (!branches) {
@@ -620,7 +742,9 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
       '-z',
     ];
     const [listing, working, committed] = yield* Effect.all([
-      evidence ? checkoutIndex(root) : listPaths,
+      evidence
+        ? checkoutIndex(root).pipe(Effect.map(index => ({ index })))
+        : listPaths.pipe(Effect.map(paths => ({ paths }))),
       evidence ? Effect.succeed(workingMoves(evidence.changes)) : head ? run(...diff, head, '--') : Effect.succeed(''),
       head
         ? run(
@@ -649,18 +773,18 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
           }))
         : Effect.succeed(''),
     ], { concurrency: sample.concurrency });
-    const paths = new Set();
-    const untracked = new Set();
-    if (evidence) {
-      for (const path of listing.tracked) paths.add(path);
+    const paths = new Set<string>();
+    const untracked = new Set<string>();
+    if ('index' in listing && evidence) {
+      for (const path of listing.index.tracked) paths.add(path);
       for (const { path, index, working } of evidence.changes) {
         if (index === '?') untracked.add(path);
         else if (working === 'D') paths.delete(path);
       }
       for (const path of untracked) paths.add(path);
       inventory = [[...paths].join('\0'), [...untracked].join('\0')];
-    } else {
-      const [listed, deleted] = listing;
+    } else if ('paths' in listing) {
+      const [listed, deleted] = listing.paths;
       for (const item of listed.split('\0')) {
         if (!item) continue;
         const path = item.slice(2);
@@ -668,9 +792,9 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         if (item.startsWith('? ')) untracked.add(path);
       }
       for (const path of deleted.split('\0')) paths.delete(path);
-      inventory = listing;
-    }
-    const found = yield* checkoutMembers(root, withheld, untracked, evidence ? listing : undefined);
+      inventory = listing.paths;
+    } else return unavailable;
+    const found = yield* checkoutMembers(root, withheld, untracked, 'index' in listing ? listing.index : undefined);
     partial ||= found.partial;
     members = memberIndex(found.rows, environmentId);
     for (const path of untracked) if (path.endsWith('/')) paths.delete(path);
@@ -684,15 +808,15 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // which outlives this process, this checkout and the relocation window.
     if (chart) {
       const key = createHash('sha256').update(inventory[0]).update('\0').update(inventory[1]).update('\0' + [...members.keys()].join('\0')).digest('hex');
-      let current;
+      let current: string[] | undefined;
       const census = () => current ??= [...paths].filter(admitted);
-      if (chart.resolve) chart = yield* chart.resolve(census());
+      if ('resolve' in chart) chart = yield* chart.resolve(census());
       const prior = land.current?.home === home && land.current.root === root && land.current.map === chart.map ? land.current : undefined;
       if (prior?.key === key) planned = { ...prior, chart };
       else {
-        census();
+        const current = census();
         const { map, owner } = chart, salt = map?.salt ?? chart.salt, name = nameIn(salt);
-        let held;
+        let held: ((name: string) => boolean) | undefined;
         // A repository that may be another one takes no lot from the files of this map.
         if (chart.unsure) held = () => true;
         else if (map && chart.shared && mustGiveUp(map, current, name))
@@ -711,24 +835,24 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     // files or following links to another location.
     yield* measureEntries(root, entries);
   }
-  let next, generation;
+  let pagination: Pick<typeof StandaloneSurvey.Type, 'next' | 'generation'> | undefined;
   if (standalone) {
     const current = yield* (branches ? Effect.all([refsOf, treesOf], { concurrency: sample.concurrency }) : listPaths);
-    if (inventory.some((snapshot, index) => snapshot !== current[index])) return staleRead;
+    if (!inventory || inventory.some((snapshot, index) => snapshot !== current[index])) return staleRead;
     // A replacement checkout can have the same path, HEAD and visible entries.
-    generation = digest(JSON.stringify([
+    const generation = digest(JSON.stringify([
       'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
       ...(members?.size ? [[...members]] : []),
     ]));
     if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleRead;
     const nextOffset = pageOffset + (branches ? tips.length : entries.length);
-    next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
+    pagination = { generation, next: nextOffset < total ? surveyCursor(generation, nextOffset) : null };
   }
   if (!host && (head !== (yield* readHead(root)) || branch !== (yield* branchOf)))
     return standalone ? staleRead : checkoutChanged;
   const result = {
     checkoutId,
-    ...(!standalone && { repository: mark }),
+    ...(!standalone && mark !== undefined && { repository: mark }),
     branch,
     baseline,
     tips,
@@ -740,16 +864,16 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     ...(entrance && { entrance }),
     ...(quarter && { neighbourhood: quarter }),
     ...(hills?.length && { hills }),
-    ...(next !== undefined && { next, generation }),
+    ...pagination,
     changes,
     partial,
     observedAt: yield* Clock.currentTimeMillis,
     head: head ?? null,
     shallow,
-  };
+  } satisfies SurveyResult;
   while (Buffer.byteLength(JSON.stringify(result)) > resultBytes && changes.length) {
     result.partial = true;
-    const { from } = changes.pop();
+    const { from } = changes.pop()!;
     while (changes.at(-1)?.from === from) changes.pop();
   }
   if (Buffer.byteLength(JSON.stringify(result)) > resultBytes) return tooLarge;
@@ -757,29 +881,47 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
   return result;
 });
 
+
+type LineagePostimage = Postimage & { readonly changedLines?: readonly number[] };
+type LineageRequest = {
+  readonly filePath: string;
+  readonly symbol?: string;
+  readonly postimages: readonly LineagePostimage[];
+};
+type LineageProof = typeof WorkerResult.Type;
+type LineageEngine = Pick<ReaderEngine, 'index' | 'selectProjectCodeV1'>;
+type LineageNode = NonNullable<Awaited<ReturnType<LineageEngine['selectProjectCodeV1']>>['rows']>['nodes'][number];
+
 const lineageSymbolLimit = 64;
 const lineageSpanLimit = 32;
 
-function validLineage(value) {
-  return logicalPath(value?.filePath) &&
-    (value.symbol === undefined || (typeof value.symbol === 'string' && value.symbol.trim() && value.symbol.length <= 512)) &&
-    Array.isArray(value.postimages) && value.postimages.length <= 64 &&
-    value.postimages.every(row => Number.isSafeInteger(row?.startLine) && row.startLine > 0 &&
-      Number.isSafeInteger(row.lineCount) && row.lineCount > 0 && row.lineCount <= 2048 &&
-      (row.changedLines === undefined || (Array.isArray(row.changedLines) && row.changedLines.length <= lineageSpanLimit &&
-        row.changedLines.every(line => Number.isSafeInteger(line) && line >= row.startLine && line < row.startLine + row.lineCount))) &&
-      typeof row.digest === 'string' && /^[a-f0-9]{64}$/.test(row.digest));
+function validLineage(value: unknown): value is LineageRequest {
+  if (!value || typeof value !== 'object') return false;
+  const { filePath, symbol, postimages }: Partial<Record<keyof LineageRequest, unknown>> = value;
+  return logicalPath(filePath) &&
+    (symbol === undefined || (typeof symbol === 'string' && !!symbol.trim() && symbol.length <= 512)) &&
+    Array.isArray(postimages) && postimages.length <= 64 &&
+    postimages.every((row: unknown) => {
+      if (!row || typeof row !== 'object') return false;
+      const { startLine, lineCount, changedLines, digest }: Partial<Record<keyof LineagePostimage, unknown>> = row;
+      return typeof startLine === 'number' && Number.isSafeInteger(startLine) && startLine > 0 &&
+        typeof lineCount === 'number' && Number.isSafeInteger(lineCount) && lineCount > 0 && lineCount <= 2048 &&
+        (changedLines === undefined || (Array.isArray(changedLines) && changedLines.length <= lineageSpanLimit &&
+          changedLines.every((line: unknown) => typeof line === 'number' && Number.isSafeInteger(line) &&
+            line >= startLine && line < startLine + lineCount))) &&
+        typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest);
+    });
 }
 
 // Match exact saved lines, including terminators. Duplicate context is not
 // sufficient to attribute a change to any one occurrence.
-function verifyPostimages(bytes, requests) {
+function verifyPostimages(bytes: Buffer, requests: readonly LineagePostimage[]): PostimageStatus[] {
   const lines = [0];
   for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) lines.push(i + 1);
   if (lines.at(-1) !== bytes.length) lines.push(bytes.length);
   return requests.map(({ startLine, lineCount, digest: expected }) => {
     const start = lines[startLine - 1], end = lines[startLine - 1 + lineCount];
-    if (end === undefined) return 'historical';
+    if (start === undefined || end === undefined) return 'historical';
     const window = bytes.subarray(start, end);
     if (digest(window) !== expected) return 'historical';
     if (window.at(-1) === 10) {
@@ -793,11 +935,13 @@ function verifyPostimages(bytes, requests) {
   });
 }
 
-const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (native, request, states, selected) {
+const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (
+  native: RunNative<LineageEngine>, request: LineageRequest, states: readonly PostimageStatus[], selected: readonly LineageNode[],
+) {
   // Take one line per verified hunk before spending more work on larger edits.
   const matched = request.postimages.filter((_, i) => states[i] === 'matched');
   if (!matched.length) return selected;
-  const lines = new Set();
+  const lines = new Set<number>();
   for (let i = 0; i < lineageSpanLimit && lines.size < lineageSymbolLimit; i++) {
     for (const { startLine, lineCount, changedLines } of matched) {
       if (i >= (changedLines?.length ?? lineCount)) continue;
@@ -807,8 +951,9 @@ const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (n
   }
   // Reuse the sealed single-file index. Bound both native calls and total
   // additional rows, including duplicate occurrences across changed lines.
-  const rows = new Map();
-  const lastStart = selected.at(-1).startLine;
+  const rows = new Map<string, LineageNode>();
+  // The caller has a full page, so a last row is present.
+  const lastStart = selected.at(-1)!.startLine;
   let remaining = lineageSymbolLimit;
   for (const line of lines) {
     let candidates = selected;
@@ -828,14 +973,17 @@ const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (n
   return [...rows.values()].slice(0, lineageSymbolLimit);
 });
 
-function unavailableLineage(checkoutPath, filePath, failure = unreadable) {
+function unavailableLineage(checkoutPath: string, filePath: string, failure = unreadable): LineageProof {
   return { checkoutPath, filePath, ...failure, digest: null,
     symbolsComplete: false, symbols: [], postimages: [] };
 }
 
 // A file proof needs neither a repository grep nor a project-wide rebuild.
 // Keep its short-lived index independent of the retained navigation generation.
-const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, checkoutPath, request, native, confirmSample, own) {
+const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (
+  root: string, checkoutPath: string, request: LineageRequest, native: RunNative<LineageEngine>,
+  confirmSample: Parameters<typeof verified>[2], own: (files: readonly { path: string }[]) => Effect.Effect<readonly { path: string }[], SourceFailure>,
+) {
   const { filePath, symbol, postimages } = request;
   const empty = unavailableLineage(checkoutPath, filePath);
   if (!(yield* own([{ path: filePath }])).length) return empty;
@@ -843,17 +991,21 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
     '--exclude-standard', '-z', '--', filePath]).pipe(Effect.orElseSucceed(() => null));
   if (names === null) return empty;
   if (!names.split('\0').includes(filePath)) {
-    if (yield* sourceHost(root)) return { ...empty, ...missingFile, state: 'missing' };
+    if (yield* sourceHost(root)) return { ...empty, ...missingFile, state: 'missing' as const };
     return yield* Effect.promise(() => lstat(join(root, filePath)).then(() => empty, error =>
-      error.code === 'ENOENT' ? { ...empty, ...missingFile, state: 'missing' } : empty));
+      error.code === 'ENOENT' ? { ...empty, ...missingFile, state: 'missing' as const } : empty));
   }
   const head = yield* readHead(root);
   const sourceRead = yield* Effect.result(readSource(root, filePath, { raw: true }));
-  if (sourceRead._tag === 'Failure') return sourceRead.failure.code === 'ENOENT' ? { ...empty, ...missingFile, state: 'missing' } : empty;
+  if (sourceRead._tag === 'Failure') return 'code' in sourceRead.failure && sourceRead.failure.code === 'ENOENT'
+    ? { ...empty, ...missingFile, state: 'missing' as const } : empty;
   const file = sourceRead.success;
   if (!file) return empty;
   const snapshot = { head, files: [file] };
-  const proof = { checkoutPath, filePath, symbolsComplete: false, symbols: [], state: 'verified', digest: file.sha, postimages: verifyPostimages(file.source, postimages) };
+  const proof = {
+    checkoutPath, filePath, symbolsComplete: false as boolean, symbols: [] as LineageSymbol[],
+    state: 'verified', digest: file.sha, postimages: verifyPostimages(file.source, postimages),
+  } satisfies LineageProof;
   // Hunk digests describe bytes. Malformed text cannot supply symbol coordinates.
   if (source(filePath) && isUtf8(file.source)) {
     const text = file.source.toString('utf8');
@@ -878,7 +1030,7 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
   return (yield* verified(root, snapshot, confirmSample)) ? proof : unavailableLineage(checkoutPath, filePath, checkoutChanged);
 });
 
-function folderBinding(root) {
+function folderBinding(root: string) {
   try {
     if (isAbsolute(root) && physicalPathSync(root) === root &&
         !lstatSync(join(root, '.git'), { throwIfNoEntry: false })) return directoryIdentity(root);
@@ -888,10 +1040,13 @@ function folderBinding(root) {
 
 // Without Git there is no revision, ignore rule or change to report. The names
 // and sizes are the folder's own, and `partial` says that they prove no more.
-const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, identity, land, withheld }, query) {
+const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* (
+  { root, identity, land, withheld }: { root: string; identity: string; land: SurveyLand; withheld: Withheld | undefined },
+  query: typeof workerSurveyInput.Type,
+) {
   const { directory, offset, branches, environmentId, filesOnly = false, locate, standalone } = query;
   const search = (query.search ?? '').toLowerCase().trim();
-  const visible = part => !part.startsWith('.') && part !== 'node_modules';
+  const visible = (part: string) => !part.startsWith('.') && part !== 'node_modules';
   if (!identity || branches || (directory && !directory.split('/').every(visible))) return invalidInput;
   const folder = join(root, directory);
   const present = () => Effect.sync(() => {
@@ -904,57 +1059,59 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* ({ root, i
   // A trailing slash reserves the empty folder’s entrance in the plan. It cannot
   // name a file and never appears as one in a count, search or file listing.
   const paths = new Set([...files, ...members.keys(), ...empty.map(path => path + '/')]);
-  let planned;
+  let planned: SurveyPlan | undefined;
   if (!search && !filesOnly) {
     const home = homeOf(environmentId, land.projectId, root), key = digest(JSON.stringify([...paths]));
-    const chart = yield* land.desk({ home });
+    const choice = yield* land.desk({ home });
+    const chart = 'resolve' in choice ? yield* choice.resolve([...paths]) : choice;
     const prior = land.current?.home === home && land.current.map === chart.map ? land.current : undefined;
     planned = prior?.key === key ? { ...prior, chart }
       : { key, home, root, chart, ...placeOn(chart.map, [...paths], { salt: chart.map?.salt ?? chart.salt, history: [] }) };
   }
-  const page = directoryEntries(paths, directory, new Set(), search, offset, filesOnly, locate, planned?.survey, members, standalone?.limit);
+  const page = directoryEntries(paths, directory, new Set<string>(), search, offset, filesOnly, locate, planned?.survey, members, standalone?.limit);
   if (!page) return invalidInput;
   yield* measureEntries(root, page.entries);
   if ((yield* present()) !== before) return standalone ? staleRead : checkoutChanged;
   const { count, total, largest, entries, directoryRevision: revision, orderedFiles, entrance: gate, neighbourhood: quarter, hills } = page;
-  let next, generation;
+  let paging: Pick<typeof StandaloneSurvey.Type, 'next' | 'generation'> | undefined;
   if (standalone) {
-    generation = digest(JSON.stringify(['folder-v1', root, identity, directory, search, filesOnly, revision ?? orderedFiles, [...members]]));
+    const generation = digest(JSON.stringify(['folder-v1', root, identity, directory, search, filesOnly, revision ?? orderedFiles, [...members]]));
     if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleRead;
     const nextOffset = page.offset + entries.length;
-    next = nextOffset < total ? surveyCursor(generation, nextOffset) : null;
+    paging = { generation, next: nextOffset < total ? surveyCursor(generation, nextOffset) : null };
   }
   const result = {
     source: 'workspace', checkoutId: checkoutAddress(environmentId, root), branch: null, head: null,
     baseline: null, shallow: false, partial: true, observedAt: yield* Clock.currentTimeMillis, tips: [], largest, changes: [],
     ...(gate && { entrance: gate }), ...(quarter && { neighbourhood: quarter }), ...(hills?.length && { hills }),
     ...(limited && { fileLimit: maxFolderFiles }), ...(revision !== undefined && { directoryRevision: revision }),
-    ...(next !== undefined && { next, generation }), count, total, entries,
-  };
+    ...paging, count, total, entries,
+  } satisfies SurveyResult;
   if (planned) land.pending = planned;
   return result;
 });
 
-function codeEngineOwner(api, projectId, limits) {
+function codeEngineOwner(api: ReaderAddon, projectId: string, limits: ReadLimits) {
   verifyEngineAddon(api);
   return ownCodeEngines({ limits, open: root => new api.CodeEngine(projectId, digest(root)) });
 }
 
-export function createReader(project, addon, limits, cache) {
-  const worker = createWorker(project, addon ? require(addon) : loadStagedEngine(), cache, limits, { standalone: true });
+export function createReader(project: ReaderProject | Pick<ReaderProject, 'projectId'>, addon?: string, limits?: ReadLimits, cache?: ReaderCache) {
+  // A project with no checkout may rank memories. Only absolute paths can enter repository lookup.
+  const worker = createWorker('workspaceRoot' in project ? project : { ...project, workspaceRoot: '' }, addon ? require(addon) : loadStagedEngine(), cache, limits, { standalone: true });
   return {
     ready: worker.ready, close: worker.close,
-    query: (worktreePath, input) => worker.query({ worktreePath, input }),
+    query: (worktreePath: string | null, input: unknown) => worker.query({ worktreePath, input }),
     // The unsaved text of open files belongs to one read, so no reader ever holds it for the next.
-    read: (worktreePath, input, editorDocuments) => worker.read({ worktreePath, input }, editorDocuments),
+    read: (worktreePath: string | null, input: unknown, editorDocuments?: EditorDocuments) => worker.read({ worktreePath, input }, editorDocuments),
   };
 }
 
 // Names parsed for an answer that a deadline stopped, for one checkout at a
 // time. They outlive the reader, because the standalone server closes a reader
 // that was interrupted. File stamps show which names still hold.
-let progress = { names: new Map() };
-function unfinishedNames({ checkoutId }) {
+let progress: { names: Map<string, Hint>; timer?: NodeJS.Timeout; checkoutId?: string } = { names: new Map() };
+function unfinishedNames({ checkoutId }: Checkout) {
   clearTimeout(progress.timer);
   if (progress.checkoutId !== checkoutId) progress = { checkoutId, names: new Map() };
   const { names } = progress;
@@ -962,17 +1119,19 @@ function unfinishedNames({ checkoutId }) {
   return names;
 }
 
-function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }, api, owner, selection) {
+function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }: ReaderProject,
+  api: ReaderAddon, owner: ReturnType<typeof codeEngineOwner> & { cache: MapDesk; standalone: boolean }, selection?: Checkout) {
   const { engines, cache, standalone } = owner;
   const validCodeResult = standalone ? validProjectCodeResult : validHostedCodeResult;
   const { catalog, rankBatch } = api;
-  let languages, placePage;
-  const land = { desk: cache, projectId };
+  let languages: { catalogRevision: string; languages: string[] } | undefined;
+  let placePage: PlacePage | undefined;
+  const land: SurveyLand = { desk: cache, projectId };
   const folder = folderBinding(workspaceRoot);
   // Undefined means Git was too slow to say. The next read asks again.
   let binding = selection ? Promise.resolve(selection) :
     owner.start(lookup(workspaceRoot).pipe(Effect.catch(() => Effect.succeed(undefined))));
-  function present({ root, rootIdentity, commonDirectory, commonIdentity }) {
+  function present({ root, rootIdentity, commonDirectory, commonIdentity }: Checkout) {
     try {
       return physicalPathSync(root) === root && directoryIdentity(root) === rootIdentity &&
         directoryIdentity(commonDirectory) === commonIdentity;
@@ -980,9 +1139,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return false; // A removed checkout no longer owns a retained generation.
     }
   }
-  const retainedSlot = Effect.fn('TraceDecay.retainedSlot')(function* (checkout) {
+  type ReaderGeneration = Generation & MapsRetained & MentionInput['current'] & {
+    checkout: Checkout;
+    agent?: boolean;
+    path?: string | undefined;
+    other?: string | undefined;
+    terms?: Terms | undefined;
+    relevant?: Relevant & { unfinished?: boolean };
+    walk?: ReaderWalk | undefined;
+    declarations?: Map<string, Hint> | undefined;
+    sourceStamps?: Retained['sourceStamps'];
+  };
+  const retainedSlot = Effect.fn('TraceDecay.retainedSlot')(function* (checkout: Checkout) {
     const slot = yield* engines.peek(checkout.root);
-    if (slot && !sameCheckout(slot.current.checkout, checkout)) {
+    if (slot && (!slot.current || !sameCheckout(slot.current.checkout as Checkout, checkout))) {
       yield* engines.release(checkout.root);
       return undefined;
     }
@@ -992,7 +1162,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     land.current = land.pending = undefined;
     placePage = undefined;
   }
-  const query = (worktreePath, input, editorDocuments) => answer(worktreePath, input, editorDocuments).pipe(
+  const query = (worktreePath: string | null | undefined, input: ReaderInput, editorDocuments?: EditorDocuments): Effect.Effect<unknown, unknown> => answer(worktreePath, input, editorDocuments).pipe(
     Effect.catchIf(error => error instanceof MapAsk, ({ reply }) => Effect.succeed(reply)),
     Effect.catchCauseIf(cause => !Cause.hasInterrupts(cause) &&
       Boolean(input?.codeSource || input?.projectCode || input?.codeLineage || input?.worldGraph || input?.worldPlaces || input?.survey),
@@ -1000,7 +1170,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const error = Cause.squash(cause);
         return isQueryFailure(error) ? error : failedRead(input, error);
       })));
-  const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath, input, editorDocuments, replans = 8) {
+  const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath: string | null | undefined, input: ReaderInput, editorDocuments?: EditorDocuments, replans = 8): Effect.fn.Return<unknown, unknown> {
     const graph = input?.worldGraph;
     if (graph !== undefined && !validWorldGraph(graph)) return invalidInput;
     land.pending = undefined;
@@ -1009,9 +1179,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       Effect.timeoutOrElse(reading, { duration: citedMs, orElse: () => Effect.succeed(timedOut) });
     if (isQueryFailure(result)) return graph ? unavailableGraph(graph, result) : result;
     if (graph) return validGraph(result) ? result : unavailableGraph(graph, internalFailure('graph', 'invalid-result'));
-    if (input?.worldPlaces !== undefined && result?.state === 'stale') return staleRead;
+    if (input?.worldPlaces !== undefined && result && 'state' in result && result.state === 'stale') return staleRead;
     if (input?.worldPlaces !== undefined) {
-      if (result?.checkpointInput !== undefined) {
+      if (result && 'checkpointInput' in result && result.checkpointInput !== undefined) {
         const { checkpointInput, ...place } = result;
         if (!input.worldPlaces.checkpointEvidence || !validCheckpointInput({ checkpointInput }) || !validPlaces(place))
           return internalFailure('places', 'invalid-result');
@@ -1028,7 +1198,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (input.survey?.standalone && result === staleRead) return result;
       const valid = input.survey?.standalone ? validStandaloneSurvey : validSurvey;
       if (!valid(result)) return internalFailure('survey', 'invalid-result');
-      const plan = land.pending;
+      const plan = land.pending as SurveyPlan | undefined;
       if (plan) {
         // Save only after the final checkout and reply checks. The host shows
         // no door before it is saved, or the page says that it is not.
@@ -1044,12 +1214,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         land.current = plan;
         // Land follows the map of a repository, so the host is told which one this is.
         const { id, unsure } = plan.chart;
-        return { ...result, ...(kept?.unkept && { unkept: kept.unkept }), ...(id && { mapped: { id, ...(unsure && { unsure }) } }) };
+        return { ...result, ...(typeof kept === "object" && kept?.unkept && { unkept: kept.unkept }), ...(id && { mapped: { id, ...(unsure && { unsure }) } }) };
       }
     }
     return result;
   });
-  const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath, input, editorDocuments) {
+  const read = Effect.fn('TraceDecay.workerRead')(function* (worktreePath: string | null | undefined, input: ReaderInput, editorDocuments?: EditorDocuments) {
     if (input?.codeSource !== undefined && (standalone || Object.keys(input).length !== 1 ||
         !validSourceQuery(input.codeSource) || !(yield* HostSources))) return invalidInput;
     const places = input?.worldPlaces;
@@ -1084,19 +1254,20 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       binding = Promise.resolve(registered);
     }
     if (!registered) {
-      if (!folder || !input?.survey ||
+      const request = input?.survey;
+      if (!folder || !request ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return missingFile;
       return yield* localExclusions(projectFolder).pipe(
-        Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, input.survey)),
+        Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, request)),
         Effect.catch(error => Effect.succeed(failedRead(input, error))));
     }
-    yield* engines.releaseWhere(({ current }) => !present(current.checkout));
+    yield* engines.releaseWhere(({ current }) => !current || !present(current.checkout as Checkout));
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
     if (checkoutPath.length > 4096) return invalidInput;
     const boundCheckout = Effect.fn('TraceDecay.bindCheckout')(function* () {
       const main = yield* lookup(workspaceRoot);
       if (!sameCheckout(registered, main)) {
-        yield* engines.releaseWhere(({ current }) => sameCommonDirectory(current.checkout, registered));
+        yield* engines.releaseWhere(({ current }) => !!current && sameCommonDirectory(current.checkout as Checkout, registered));
         return null;
       }
       if (worktreePath == null) return main;
@@ -1114,7 +1285,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const { root } = checkout;
     let stillBound;
     // Check HEAD and sampled file identities after the final Git lookup.
-    const confirmSample = (head, files, hostedHead) => boundCheckout().pipe(Effect.flatMap(current => {
+    const confirmSample: ConfirmReaderSample = (head, files, hostedHead) => boundCheckout().pipe(Effect.flatMap(current => {
       stillBound = sameCheckout(checkout, current);
       return stillBound ? stillSample(root, head, files, hostedHead) : Effect.succeed(false);
     }));
@@ -1125,12 +1296,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     return input.codeLineage ? unavailableLineage(checkoutPath, input.codeLineage.filePath, checkoutChanged) : checkoutChanged;
   });
 
-  const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout, checkoutPath, input, confirmSample, registeredRoot, editorDocuments) {
+  const readCheckout = Effect.fn('TraceDecay.readCheckout')(function* (checkout: Checkout, checkoutPath: string, input: ReaderInput, confirmSample: ConfirmReaderSample, registeredRoot: string, editorDocuments?: EditorDocuments) {
     // A linked worktree of the project has the same repositories inside it.
     const asked = yield* Clock.currentTimeMillis;
     const withheld = yield* localExclusions(projectFolder,
       projectFolder === workspaceRoot && checkout.root !== registeredRoot ? checkout.root : undefined);
-    const own = files => ownSample(checkout.root, files, withheld);
+    const own: OwnReaderFiles = files => ownSample(checkout.root, files, withheld);
     if (input.survey) {
       return yield* survey({
         root: checkout.root, commonDirectory: checkout.commonDirectory, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land,
@@ -1139,7 +1310,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     const { root } = checkout;
     if (input.codeSource) return yield* workerSource(root, checkoutPath, input.codeSource,
-      projectCode => query(checkoutPath, { projectCode }),
+      projectCode => validQuery(projectCode) ? query(checkoutPath, { projectCode }).pipe(
+        Effect.map(answer => validHostedCodeResult(answer) ? answer : unavailable)) : Effect.succeed(invalidInput),
       (head, files) => verified(root, { head, files }, confirmSample).pipe(Effect.map(Boolean)));
     const code = input.projectCode;
     const graph = input.worldGraph;
@@ -1148,11 +1320,12 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (graph.head !== ((yield* readHead(root)) ?? null)) return unavailableGraph(graph, checkoutChanged);
     }
     const previous = yield* retainedSlot(checkout);
-    const retained = previous?.current;
+    const retained = previous?.current as ReaderGeneration | undefined;
     if (input.citedFiles) return yield* readCited(root, input.citedFiles, own, confirmSample);
     if (input.worldPlaces) return yield* readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample, own);
-    if (input.codeLineage) return yield* engines.temporary(root, native =>
-      proveLineage(root, checkoutPath, input.codeLineage, native, confirmSample, own));
+    const lineage = input.codeLineage;
+    if (lineage) return yield* engines.temporary(root, native =>
+      proveLineage(root, checkoutPath, lineage, native, confirmSample, own));
     if (code && !languages) {
       const { revision, languages: descriptors } = catalog();
       languages = { catalogRevision: revision, languages: descriptors
@@ -1174,15 +1347,15 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         ...words, !code?.filePath && code?.name, code?.symbol?.name, code?.from?.name, code?.to?.name,
         code ? (code.operation === 'affected' || code.direction === 'imported-by') && imported :
           input.symbol ?? imported,
-      ].filter(value => typeof value === 'string' && value.trim() && !/[\0\n\r]/.test(value)),
+      ].filter((value): value is string => typeof value === 'string' && !!value.trim() && !/[\0\n\r]/.test(value)),
       identifiers: [...words, ...joined, !code?.filePath && code?.name,
         ...[code?.symbol, code?.from, code?.to].map(selector => !selector?.filePath && selector?.name)]
-        .filter(name => name && /^[A-Za-z_$][\w$]*$/.test(name)),
+        .filter((name): name is string => !!name && /^[A-Za-z_$][\w$]*$/.test(name)),
       search: code?.operation === 'search', limit: code?.limit ?? 50, only: code?.operation === 'symbols',
-      walks: followed.has(code?.operation),
+      walks: !!code && followed.has(code.operation),
     };
-    const withEngine = use => previous ? use(work => engines.runNative(previous, work)) : engines.temporary(root, use);
-    const withParser = use => withEngine(native => use(files => native(engine => engine.declarationNames(files))));
+    const withEngine = <A, E>(use: (native: ReaderNative) => Effect.Effect<A, E>) => previous ? use(work => engines.runNative(previous, work)) : engines.temporary(root, use);
+    const withParser: NonNullable<Parameters<typeof capture>[2]["withParser"]> = use => withEngine(native => use(files => native(engine => engine.declarationNames(files))));
     // A walk starts from its own file and follows names from there. A small
     // checkout fits in one sample, and a bare name has to be found first.
     // The symbols of one file need that file alone, which is a walk that goes nowhere.
@@ -1190,22 +1363,24 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const walks = code && (inspect ? retained?.walk !== undefined : alone || (followed.has(code.operation) && path && (!code.to || other)));
     // Every question about one declaration goes on from the last one's walk.
     const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
-    let walk = walks ? (inspect ? retained.walk : alone ? { starts: [path] } : retained?.walk?.key === walkKey ? resumed(retained.walk) :
-      { key: walkKey, starts: [...new Set([path, other].filter(Boolean))], rounds: [] }) : undefined;
-    const memo = new Map([['named', [focus, path, other]]]), mentions = mentionsIn(root, editorDocuments);
+    let walk: ReaderWalk | undefined = walks ? (inspect ? retained?.walk : alone ? { starts: [path] } : retained?.walk && retained.walk.key === walkKey ? resumed(retained.walk) :
+      { key: walkKey!, starts: [...new Set([path, other].filter((value): value is string => !!value))], rounds: [] }) : undefined;
+    const memo: Memo = new Map();
+    memo.set('named', [focus, path, other]);
+    const mentions = mentionsIn(root, editorDocuments);
     // Nobody has asked about this checkout yet. Counting its declarations would mean parsing all of it.
     if (inspect && !retained?.agent && (yield* largerThanSample(root, memo))) {
-      const { head, cached, others, note } = memo.get('listing');
+      const { head, cached, others, note } = memo.get('listing')!;
       return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head, note });
     }
     const wordsBy = asked + wordMs;
-    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, withEngine, inspect });
+    const sampleWalk = (walk: ReaderWalk) => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, withEngine, inspect });
     const subject = code?.symbol ?? code?.to;
-    if (walk && followed.has(code.operation) && path)
+    if (walk && code && followed.has(code.operation) && path)
       yield* Effect.all([largerThanSample(root, memo), searchAhead(root, walkNames({ name: subject?.name, path: subject?.filePath ?? path }), wordMs)], { concurrency: 2 });
     const unfinished = code && unfinishedNames(checkout);
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, allowMissing: inspect, partial: code?.operation === 'search' && input.partial === true, terms,
-      api, wordsBy: followed.has(code?.operation) ? wordsBy : undefined, unfinished,
+      api, wordsBy: code && followed.has(code.operation) ? wordsBy : undefined, unfinished,
       withParser: code ? withParser : undefined,
       retained: graph && retained?.agent ? undefined : retained, visiblePaths: graph?.paths, editorDocuments, own }));
     if (graph && snapshot && graph.head !== (snapshot.head ?? null)) return unavailableGraph(graph, checkoutChanged);
@@ -1223,22 +1398,22 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     if (!snapshot || !snapshot.files.length || (!inspect && other && !snapshot.files.some(file => file.path === other))) {
       if (graph) return unavailableGraph(graph, missingFile, snapshot?.listed, snapshot?.candidates === 0);
-      if (!code) return yield* unavailableImpact(root, path);
-      const unsupported = [path, other].filter(name => name && !source(name));
+      if (!code) return path ? yield* unavailableImpact(root, path) : invalidInput;
+      const unsupported = [path, other].filter((name): name is string => !!name && !source(name));
       if (!unsupported.length || code.operation === 'path') return missingFile;
       yield* largerThanSample(root, memo);
-      const { head, cached, others } = memo.get('listing'), listed = new Set([...cached, ...others]);
+      const { head, cached, others } = memo.get('listing')!, listed = new Set([...cached, ...others]);
       return unsupported.every(name => listed.has(name))
         ? projectReport(checkoutPath, code.operation, languages, { listed: listed.size, failed: 0, head, unsupported }) : missingFile;
     }
     if (graph && retained?.agent && (retained.outline || retained.fingerprint !== snapshot.fingerprint)) {
       return yield* readMapSample(checkout, graph, snapshot, retained, confirmSample);
     }
-    let sampleSelector = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
-      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: snapshot.leftOut, walk };
+    let sampleSelector: Partial<ReaderGeneration> & { limited?: boolean; listed?: number; failed?: number; leftOut?: number | undefined } | undefined = graph ? undefined : { agent: true, path, other, terms, declarations: snapshot.declarations,
+      limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: "leftOut" in snapshot ? snapshot.leftOut : undefined, walk };
     // A bare name was looked up in this same sample before. The engine still holds the walk that
     // followed from there, and indexing the sample again would only drop it.
-    if (!walk && code && followed.has(code.operation) && retained?.walk?.key === walkKey && retained.walk.from === snapshot.fingerprint) {
+    if (!walk && code && followed.has(code.operation) && retained?.walk && retained.walk.key === walkKey && retained.walk.from === snapshot.fingerprint) {
       const held = resumed(retained.walk), sampled = yield* sampleWalk(held);
       if (sampled) {
         walk = held;
@@ -1253,33 +1428,33 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const hosted = yield* sourceHost(root);
     // The last check covers a sample that the engine already holds.
     if (hosted && !reused && !(yield* confirmSample(snapshot.head, snapshot.files))) return checkoutChanged;
-    let slot = reused ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
-    const native = use => engines.runNative(slot, use);
+    let slot = reused && previous ? previous : yield* (outlined ? engines.outline : engines.index)(checkout, snapshot, sampleSelector);
+    const native: ReaderNative = use => engines.runNative(slot, use);
     // Until this question makes a generation of its own, the last one belongs to an earlier answer.
     const answered = retained?.generation;
-    const walked = code && followed.has(code.operation) && (walk || (!graph && !path && snapshot.omitted > 0))
-      ? yield* followWalk({ code, asked, key: walkKey, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
+    const walked = code && follows(code) && (walk || (!graph && !path && snapshot.omitted > 0))
+      ? yield* followWalk({ code, asked, key: walkKey!, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
         if (hosted && !(yield* confirmSample(next.snapshot.head, next.snapshot.files)))
           return yield* Effect.fail(Object.assign(new Error('Checkout changed before indexing'), { code: 'ESTALE' }));
         return yield* engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk },
-          slot.current.generation !== answered);
+          slot.current?.generation !== answered);
       }) }) : undefined;
     if (walked) {
       slot = walked.slot ?? slot;
       snapshot = walked.snapshot;
       sampleSelector = { ...sampleSelector, relevant: snapshot.relevant, walk: walked.walk };
     }
-    const { current } = slot;
+    const current = slot.current as ReaderGeneration;
     // Identical samples can have distinct selectors. Refresh follows the most recent one.
     if ((reused || walked) && sampleSelector) Object.assign(current, sampleSelector);
     // Only the hints transferred to this generation can leave the unfinished scan.
-    if (unfinished && code.operation !== 'status') {
+    if (unfinished && code && code.operation !== 'status') {
       for (const [path, hint] of current.declarations ?? []) if (unfinished.get(path) === hint) unfinished.delete(path);
     }
     const verifySnapshot = verified(root, snapshot, confirmSample).pipe(Effect.tap(checked => Effect.sync(() => {
       const unread = new Set(current.indexed.coverage.notRead?.map(file => file.path));
       // A file the engine could not read needs text the next time it is indexed.
-      current.sourceStamps = checked && new Map(checked.files.filter(file => !file.editor && (file.bytes || !unread.has(file.path)))
+      current.sourceStamps = checked && new Map(checked.files.filter((file): file is Extract<typeof file, { editor?: undefined }> => !file.editor && (!!file.bytes || !unread.has(file.path)))
         .map(({ path, sha, size, stamp, bytes }) => [path, { path, sha, size, stamp, ...(bytes && { bytes, source: bytes.toString('utf8') }) }]));
     })));
     if (graph) return yield* readGraph(root, graph, snapshot, native, current.indexed, verifySnapshot);
@@ -1293,21 +1468,21 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (census) Object.assign(current, census);
         return projectReport(checkoutPath, code.operation, languages, snapshot, current);
       }
-      if (walkDepths.has(code.operation)) {
-        const selector = code.symbol ?? code.from ?? code;
-        const clamp = line => line && Math.min(line, 0xffffffff);
+      if (isWalk(code)) {
+        const selector: Selector = code.symbol ?? code.from ?? code;
+        const clamp = (line: number | undefined) => line && Math.min(line, 0xffffffff);
         const { to } = code;
         const filter = { line: clamp(selector.line),
-          ranges: code.lineRanges?.map(({ start, end }) => ({ start: clamp(start), end: clamp(end) })),
+          ranges: code.lineRanges?.map(({ start, end }) => ({ start: Math.min(start, 0xffffffff), end: Math.min(end, 0xffffffff) })),
           to: to && { path: to.filePath, name: to.name, line: clamp(to.line) } };
         const depth = walkDepth(code), limit = code.limit ?? 50;
         // The engine does not trace tests that together reach too much. It still names the symbol. Say that no test was looked for.
         const untraced = code.operation === 'tests' && current.indexed.coverage.testAttributionLimited;
-        const select = (member, frame) => native(engine => engine.selectProjectCodeV1(code.operation, limit, depth,
+        const select = (member: boolean, frame?: ReaderFrame) => native(engine => engine.selectProjectCodeV1(code.operation, limit, depth,
           selector.filePath, selector.name, { ...filter, member }, { identity: standalone, frame }));
         let selection = yield* select(false), member = false;
         // The sample holds the files that can use this method, not every method of its name.
-        if (selection.method !== undefined && !(snapshot.rustDeclarations && (yield* snapshot.rustDeclarations(selection.method)) > 1)) {
+        if (selection.method !== undefined && !('rustDeclarations' in snapshot && snapshot.rustDeclarations && (yield* snapshot.rustDeclarations(selection.method)) > 1)) {
           member = true;
           selection = yield* select(member);
         }
@@ -1315,7 +1490,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census }, depth);
         const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
         const rows = followsUses && !untraced ? walked?.rows ?? (yield* native(reachedBy(code))) : undefined;
-        const gaps = rows && knownGaps(report, { shown, rows, stopped: walked?.stopped, depth, asked: code.depth, snapshot });
+        const gaps = rows && shown && knownGaps(report, { shown, rows, stopped: walked?.stopped, depth, asked: code.depth, snapshot });
         // Other mentions are worth a look unless the walk already left files out.
         const followedAll = rows?.length && !walked?.stopped && !walkCoverage(snapshot.relevant, depth)?.omitted;
         const { limitations } = report.coverage;
@@ -1329,32 +1504,34 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (!checked) return checkoutChanged;
         if (!shown) return missingFile;
         // Whoever asked for a route has it.
-        if (followedAll && !(code.operation === 'path' && shown.pathSearch?.found))
-          gaps.unshift(...yield* mentions({ code, asked, selection, rows, depth, walk: walked?.walk, files: checked.files, native, memo, current }));
+        if (followedAll && gaps && rows && !(code.operation === 'path' && shown.pathSearch?.found))
+          gaps.unshift(...yield* mentions({ code, asked, selection: { ...selection, rows: shown }, rows, depth, walk: walked?.walk, files: checked.files, native, memo, current }));
         limitations.unshift(...gaps ?? []);
-        const answer = ({ rows, notes }) => withRows({ ...report, coverage: { ...report.coverage, limitations: [...limitations, ...notes] } }, rows);
-        let result = answer(selection);
+        const answer = ({ rows, notes }: Required<Pick<ReaderSelection, "rows" | "notes">>) => withRows({ ...report, coverage: { ...report.coverage, limitations: [...limitations, ...notes] } }, rows);
+        let result = answer({ rows: shown, notes: selection.notes });
         if (Buffer.byteLength(JSON.stringify(result)) > resultBytes) {
-          const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
+          const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
           const cut = yield* select(member, { bytes: resultBytes, host: hostBytes(report, shown), notes: Math.max(0, mostNotes - limitations.length),
             spare: jsonBytes(limitations) - jsonBytes(limitations.slice(0, mostNotes)) });
           if (!cut.rows) return cut.state === 'unavailable' ? missingFile : tooLarge;
-          result = answer(cut);
+          result = answer({ rows: cut.rows, notes: cut.notes });
         }
         // The notes that say what is missing come first.
         result.coverage.limitations = result.coverage.limitations.slice(0, mostNotes);
         Object.assign(current, census);
         return result;
       }
-      const { filePath, limit = 50 } = code;
+      const { limit = 50 } = code;
       const words = code.operation === 'search' ? searchTerms(code.text) : undefined;
       const tiers = words && snapshot.files.map(({ path }) => ({ path, tier: snapshot.tier(path) })).filter(row => row.tier);
       const once = code.operation === 'dead-code'
-        ? yield* spelledOnce(root, [filePath], (yield* native(engine => engine.unusedCandidates(filePath))).names) : undefined;
-      const readPage = frame => native(engine => {
+        ? yield* spelledOnce(root, [code.filePath], (yield* native(engine => engine.unusedCandidates(code.filePath))).names) : undefined;
+      const readPage = (frame?: ReaderFrame) => native(engine => {
         const shown = { identity: standalone, frame };
-        return words ? engine.search(words.terms, limit, tiers, shown) : once ? engine.unused(filePath, once, limit, shown) :
-          engine.dependencies(filePath, code.direction, limit, shown);
+        if (words && tiers) return engine.search(words.terms, limit, tiers, shown);
+        if (code.operation === 'dead-code' && once) return engine.unused(code.filePath, once, limit, shown);
+        if (code.operation === 'dependencies') return engine.dependencies(code.filePath, code.direction, limit, shown);
+        throw new TypeError('Expected a page query');
       });
       const page = yield* readPage();
       if (!(yield* verifySnapshot)) return checkoutChanged;
@@ -1368,25 +1545,75 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const { rows } = yield* readPage({ bytes: resultBytes, host: hostBytes(report, page.rows) });
       return rows ? withRows(report, rows) : invalidInput;
     }
-    const impact = yield* native(engine => engine.impact(input.path, input.symbol));
+    const target = input.path;
+    if (!target) return invalidInput;
+    const impact = yield* native(engine => engine.impact(target, input.symbol));
     if (!impact.sourceDigest) return { state: 'unindexed' };
     const checked = yield* verifySnapshot;
     if (!checked) return { state: 'changed' };
     // A caller or test may live in a different file from the inspected symbol.
     // Bind each jump to the original bytes verified above, before applying the frame budget.
-    const cited = list => list.map(({ qualifiedName, ...row }) =>
+    const cited = (list: typeof impact.symbols) => list.map(({ qualifiedName, ...row }) =>
       ({ ...row, sha256: current.roster.get(row.path), ...(qualifiedName !== undefined && { qualifiedName }) }));
     const { leftOut, importers, ...rows } = impact;
     const found = { ...rows, symbols: cited(rows.symbols), callers: cited(rows.callers), tests: cited(rows.tests) };
     const coverage = factsCoverage(impact.coverage, { notRead: leftOut });
-    return bounded({ state: 'ready', ...found, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
+    return bounded({ state: 'ready', ...found, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0]!.sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
 
   // A citation is judged by the bytes of its file. Finding the callers and tests of each one, as impact does,
   // samples and indexes the checkout once per file. The files that count are the same: listed by Git, in this
   // checkout, readable, and accepted by the engine. A large file is not parsed to find out whether it gives up on it.
-  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (root, cited, own, confirmSample) {
+  type OwnReaderFiles = NonNullable<Parameters<typeof capture>[2]['own']>;
+  type ConfirmReaderSample = (
+    head: Parameters<typeof stillSample>[1],
+    files: Parameters<typeof stillSample>[2],
+    hostedHead?: boolean,
+  ) => ReturnType<typeof stillSample>;
+  type ReaderNative = RunNative<ReaderEngine>;
+  type ReaderCode = Extract<typeof ProjectCodeQuery.Type, {
+    operation: Parameters<ReaderEngine['reached']>[0];
+  }>;
+  const isWalk = (code: typeof ProjectCodeQuery.Type): code is Exclude<ReaderCode, { operation: 'status' }> => walkDepths.has(code.operation);
+  const follows = (code: typeof ProjectCodeQuery.Type): code is ReaderCode => followed.has(code.operation);
+  type ReaderSnapshot = NonNullable<Effect.Success<ReturnType<typeof capture | typeof captureWalk>>>;
+  type ReaderWalkSnapshot = NonNullable<Effect.Success<ReturnType<typeof captureWalk>>>;
+  type WalkRow = Awaited<ReturnType<ReaderEngine['reached']>>[number];
+  type ReaderWalk = {
+    key?: string;
+    from?: string;
+    starts: readonly string[];
+    rounds?: readonly Round[];
+    bytes?: number;
+    rate?: number;
+  };
+  type WalkIndexInput = { snapshot: ReaderWalkSnapshot; walk: ReaderWalk };
+  type GraphInput = typeof workerGraphInput.Type;
+  type GraphSnapshot = Pick<ReaderSnapshot, 'head' | 'files' | 'fingerprint' | 'listed' | 'omitted' | 'failed'> & { unreadVisible?: number };
+  type VerifiedGraphSnapshot = Omit<GraphSnapshot, 'files'> & {
+    files: readonly VerifiedFile[];
+  };
+  type MapsRetained = { mapSample?: { key: string; result: ReturnType<ReturnType<typeof repositoryGraph>> } };
+  type ReaderPlaceRequest = typeof workerPlacesInput.Type;
+  type ReachRequest = Extract<ReaderPlaceRequest, { readonly reach: string }>;
+  type PlacePage = {
+    checkout: Checkout;
+    checkoutId: string;
+    path: string;
+    generation: string;
+    bytes: Buffer;
+    gzip: boolean;
+    fingerprint: string;
+    failed: number;
+    omitted: number;
+    head: string | undefined;
+    files: readonly { path: string; sha: string }[];
+  };
+
+  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (
+    root: string, cited: typeof CitedPaths.Type, own: OwnReaderFiles, confirmSample: ConfirmReaderSample,
+  ) {
     const head = yield* readHead(root);
     const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
       '--exclude-standard', '-z', '--', ...new Set(cited.flatMap(path => [path, ...manifestsAbove(path)]))]);
@@ -1394,23 +1621,40 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const ours = yield* own([...new Set(cited)].filter(path => listed.has(path) && source(path) && suffixes.has(placeSuffix(path)))
       .map(path => ({ path })));
     const manifests = new Map(ours.map(({ path }) => [path, manifestsAbove(path).find(name => listed.has(name))]));
-    const paths = new Set([...manifests.keys(), ...[...manifests.values()].filter(Boolean)]);
+    const paths = new Set([...manifests.keys(), ...[...manifests.values()].filter(path => path !== undefined)]);
     const read = yield* readSources(root, [...paths].map(path => ({ path })));
     const files = ours.flatMap(({ path }) => {
       const file = read.get(path)?.success;
-      return file ? [{ ...file, manifest: read.get(manifests.get(path))?.success?.sha }] : [];
+      const manifest = manifests.get(path);
+      return file ? [{ ...file, manifest: manifest === undefined ? undefined : read.get(manifest)?.success?.sha }] : [];
     });
     const [large, small] = [files.filter(file => file.size > citedParseBytes), files.filter(file => file.size <= citedParseBytes)];
     const unread = !small.length ? [] : (yield* engines.temporary(root, native => native(engine =>
       engine.outline(small.map(({ path, source }) => ({ path, source })))))).coverage.notRead.map(file => file.path);
-    if (!(yield* confirmSample(head, [...read.values()].map(result => result.success).filter(Boolean)))) return checkoutChanged;
-    return { state: 'cited-files', worktree: digest(root),
+    if (!(yield* confirmSample(head, [...read.values()].map(result => result.success).filter(file => file != null)))) return checkoutChanged;
+    return { state: 'cited-files' as const, worktree: digest(root),
       files: [...large, ...small.filter(file => !unread.includes(file.path))]
         .map(({ path, sha, manifest }) => ({ path, digest: sha, ...(manifest && { manifest }) })) };
   });
 
+  type MentionAccount = Awaited<ReturnType<ReaderEngine['account']>>;
+  type MentionInput = {
+    code: ReaderCode;
+    asked: number;
+    selection: Required<Pick<ReaderSelection, 'rows' | 'guessed'>>;
+    rows: readonly WalkRow[];
+    depth: number;
+    walk: ReaderWalk | undefined;
+    files: readonly VerifiedFile[];
+    native: ReaderNative;
+    memo: Memo;
+    current: { explained?: { key: string; account: MentionAccount } };
+  };
+
   /** Where else in the checkout the names of a finished walk stand. */
-  const mentionsIn = (root, editorDocuments) => Effect.fn('TraceDecay.findMentions')(function* ({ code, asked, selection, rows, depth, walk, files, native, memo, current }) {
+  const mentionsIn = (root: string, editorDocuments?: EditorDocuments) => Effect.fn('TraceDecay.findMentions')(function* (
+    { code, asked, selection, rows, depth, walk, files, native, memo, current }: MentionInput,
+  ) {
     const budget = asked + wordMs - (yield* Clock.currentTimeMillis);
     if (budget <= 0) return ['There was no time left to look for other mentions. Ask again to continue.'];
     const followed = rows.filter(row => row.hop < depth);
@@ -1430,7 +1674,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const used = shown.nodes.slice(0, shown.nodes.length - guessed).some(({ id }) => !known.has(id));
     // An explanation parses every file that holds the name. The last one belongs to this graph,
     // and still holds while the files outside the graph that the engine read are the same.
-    const explain = Effect.fn('TraceDecay.explainMentions')(function* (others) {
+    const explain = Effect.fn('TraceDecay.explainMentions')(function* (others: readonly string[]) {
       const stamps = yield* sourceStamps(root, others);
       const key = stamps && JSON.stringify([code.operation, depth, selector.filePath, selector.name, filter,
         files.map(({ path, sha }) => [path, sha]), others, stamps]);
@@ -1448,15 +1692,27 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
 
   // Ask the engine which declarations the walk has reached, add the files that
   // can use them, and repeat until the depth or the names run out.
-  const followWalk = Effect.fn('TraceDecay.followWalk')(function* ({ code, asked, key: walkKey, walk, sampled, native, sampleWalk, index }) {
+  const followWalk = Effect.fn('TraceDecay.followWalk')(function* <Slot, IndexError>(
+    { code, asked, key: walkKey, walk, sampled, native, sampleWalk, index }: {
+      code: ReaderCode;
+      asked: number;
+      key: string;
+      walk: ReaderWalk | undefined;
+      sampled: ReaderSnapshot;
+      native: ReaderNative;
+      sampleWalk: (walk: ReaderWalk) => ReturnType<typeof captureWalk>;
+      index: (next: WalkIndexInput) => Effect.Effect<Slot, IndexError>;
+    },
+  ) {
     const depth = walkDepth(code);
-    const key = row => JSON.stringify([row.path, row.qualifiedName]);
-    let slot, snapshot = sampled, rows, stopped = 'names', rate = walk?.rate ?? 0, size = 0;
-    let rounds = walk?.rounds ?? [], seen;
+    const key = (row: Declaration) => JSON.stringify([row.path, row.qualifiedName]);
+    let slot: Slot | undefined, snapshot = sampled, rows: readonly WalkRow[] = [];
+    let stopped: 'names' | 'time' | undefined = 'names', rate = walk?.rate ?? 0, size = 0;
+    let rounds = walk?.rounds ?? [], seen: Set<string> | undefined;
     // The rate of an earlier question is what new files cost. The engine still holds the ones it read then.
     let held = rate ? sampled.files.reduce((total, file) => total + file.size, 0) : 0;
     // Files that found no room leave none for another round. Its rebuild would add next to nothing.
-    const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && snapshot.relevant?.rounds?.slice(0, rounds.length).some(round => round.omitted);
+    const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && 'rounds' in snapshot.relevant && snapshot.relevant.rounds?.slice(0, rounds.length).some(round => round.omitted);
     // Nobody looked for users yet. An answer that names none would pass for one that found none.
     const empty = () => !rounds.length && !rows.some(row => row.hop > 0);
     // Each round reaches at least one hop further.
@@ -1480,7 +1736,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (changed >= 0) rounds = rounds.slice(0, changed);
         seen = new Set(rounds.flatMap(({ declarations }) => declarations.map(key)));
       }
-      const fresh = rows.filter(row => row.hop < depth && !seen.has(key(row)) && !row.name.startsWith('<')).slice(0, roundNames);
+      const previousNames = seen;
+      const fresh = rows.filter(row => row.hop < depth && !previousNames.has(key(row)) && !row.name.startsWith('<')).slice(0, roundNames);
       if (!fresh.length || full()) { stopped = undefined; break; }
       for (const row of fresh) seen.add(key(row));
       // A rebuild costs about as much per byte as the last one did.
@@ -1502,29 +1759,33 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         if (!grown) break;
       }
       walk = next;
-      ({ rounds } = walk);
+      rounds = next.rounds;
       const before = snapshot.fingerprint;
       snapshot = grown;
       size = grown.files.reduce((total, file) => total + file.size, 0);
       if (grown.fingerprint === before) continue;
       const began = yield* Clock.currentTimeMillis;
-      slot = yield* index({ snapshot, walk });
+      slot = yield* index({ snapshot: grown, walk });
       // Small samples mostly measure the fixed cost.
       if (size > sample.context.bytes) walk.rate = rate = ((yield* Clock.currentTimeMillis) - began) / size, held = 0;
     }
     if (stopped === 'time' && empty()) return yield* Effect.fail(new Cause.TimeoutError('No use was followed in time'));
     // Until a bare-name walk takes its first step, the initial name sample still owns the graph.
-    return { slot, snapshot, rows, stopped, walk: walk.from && !rounds.length ? undefined : walk };
+    return { slot, snapshot, rows, stopped, walk: walk?.from && !rounds.length ? undefined : walk };
   });
 
   // The engine reviews its full sample before the map drops nodes or edges.
-  const readGraph = Effect.fn('TraceDecay.readGraph')(function* (root, graph, snapshot, native, indexed, verify) {
+  const readGraph = Effect.fn('TraceDecay.readGraph')(function* (
+    root: string, graph: GraphInput, snapshot: GraphSnapshot, native: ReaderNative,
+    indexed: { coverage: Parameters<typeof factsCoverage>[0] },
+    verify: Effect.Effect<VerifiedGraphSnapshot | null, SourceFailure>,
+  ) {
     const paths = snapshot.files.map(file => file.path);
     // Without a count of the names the map comes without a review.
     const once = graph.reviewUnused ? yield* native(engine => engine.unusedCandidates()).pipe(
       Effect.flatMap(({ names, withheld }) => withheld ? Effect.succeed(undefined) : spelledOnce(root, paths, names)),
       Effect.orElseSucceed(() => undefined)) : undefined;
-    const readMap = frame => native(engine =>
+    const readMap = (frame?: { bytes: number; host: number; notes: number }) => native(engine =>
       engine.map(snapshot.fingerprint, paths, [...new Set(graph.paths)], once, { omitted: unreadCount(snapshot) > 0, frame }));
     const map = yield* readMap();
     const checked = yield* verify;
@@ -1535,7 +1796,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       answer.coverage.limitations.push(...unread);
       return answer;
     }
-    const answer = repositoryGraph(graph, checked, map, unread, yield* Effect.tryPromise(() => streetBuildings(map.structures, checked)));
+    const answer = repositoryGraph(graph, checked, { ...map, rows: map.rows }, unread,
+      yield* streetBuildings(map.structures, checked, native));
     const whole = answer(map.rows);
     if (Buffer.byteLength(JSON.stringify(whole)) <= resultBytes) return whole;
     const { rows } = yield* readMap({ bytes: resultBytes,
@@ -1547,7 +1809,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
 
   // Panning to a different sample must not replace the agent's retained index
   // or change the focus used by its next status or freshness query.
-  const readMapSample = Effect.fn('TraceDecay.readMapSample')(function* (checkout, graph, snapshot, retained, confirmSample) {
+  const readMapSample = Effect.fn('TraceDecay.readMapSample')(function* (
+    checkout: Checkout, graph: GraphInput, snapshot: GraphSnapshot, retained: MapsRetained, confirmSample: ConfirmReaderSample,
+  ) {
     const key = digest(JSON.stringify([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
       snapshot.failed, unreadCount(snapshot), snapshot.files.map(file => file.path)]));
     const verify = verified(checkout.root, snapshot, confirmSample);
@@ -1567,22 +1831,24 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   });
 
   // Null means that no native analyzer covers the file.
-  const inspectDeclarations = Effect.fn('TraceDecay.inspectDeclarations')(function* (root, file, head) {
+  const inspectDeclarations = Effect.fn('TraceDecay.inspectDeclarations')(function* (
+    root: string, file: { path: string; source: Buffer }, head: string | null,
+  ) {
     const suffixes = new Set(catalog().languages.flatMap(row => row.extensions));
     if (!suffixes.has(placeSuffix(file.path))) return null;
     return yield* engines.temporary(root, native => Effect.gen(function* () {
-      const { path } = file;
       yield* native(engine => engine.index([
-        { path, source: file.source.toString('utf8'), pathRank: 0 }], head ?? undefined));
-      const [place] = (yield* native(engine => engine.places(path))).files;
-      return place ? nativePlaces(file, place).definitions : null;
+        { path: file.path, source: file.source.toString('utf8'), pathRank: 0 }], head ?? undefined));
+      const [named] = yield* native(engine => engine.roomProgram());
+      type Definitions = Effect.Success<ReturnType<Parameters<typeof readFileChange>[3]['inspect']>>;
+      return named ? (JSON.parse(named) as { definitions: Definitions }).definitions : null;
     }));
   });
 
   // The callers and tests that impact names, from a sample that leaves the agent's retained index alone.
-  const readReach = Effect.fn('TraceDecay.readReach')(function* (root, request, confirmSample, own) {
+  const readReach = Effect.fn('TraceDecay.readReach')(function* (root: string, request: ReachRequest, confirmSample: ConfirmReaderSample, own: OwnReaderFiles) {
     const { checkoutId, head, path, digest: sha, reach: symbol } = request;
-    const name = symbol.split('::').at(-1);
+    const name = symbol.split('::').at(-1)!;
     const snapshot = yield* capture(root, path, { own, api, terms: { literals: [name], identifiers: /^[A-Za-z_$][\w$]*$/.test(name) ? [name] : [] } });
     if (!snapshot) return missingFile;
     if (head !== (snapshot.head ?? null) || snapshot.files[0]?.sha !== sha) return staleRead;
@@ -1591,41 +1857,48 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         ({ path, source, pathRank }) => ({ path, source, pathRank })), snapshot.head));
       return yield* native(engine => engine.impact(path, symbol));
     }));
-    if (!impact.sourceDigest) return unreadable;
+    if (!impact.sourceDigest || impact.selection === 'file_not_indexed') return unreadable;
     if (!(yield* verified(root, snapshot, confirmSample))) return staleRead;
     const digests = new Map(snapshot.files.map(file => [file.path, file.sha]));
-    const rows = list => list.slice(0, 64).map(({ path, name, line }) => ({ path, name, line, digest: digests.get(path) }));
-    return { state: 'reach', checkoutId, head, path, digest: sha, symbol, selection: impact.selection,
+    const rows = (list: Awaited<ReturnType<ReaderEngine['impact']>>['callers']) => list.slice(0, 64).map(({ path, name, line }) => {
+      const digest = digests.get(path);
+      return { path, name, line, ...(digest !== undefined && { digest }) };
+    });
+    return { state: 'reach' as const, checkoutId, head, path, digest: sha, symbol, selection: impact.selection,
       callers: rows(impact.callers), tests: rows(impact.tests),
       limited: impact.coverage.resultLimitReached || impact.coverage.testAttributionLimited ||
         snapshot.omitted > 0 || impact.callers.length > 64 || impact.tests.length > 64 };
   });
 
-  const readPlaces = Effect.fn('TraceDecay.readPlaces')(function* (checkout, checkoutPath, request, confirmSample, own) {
+  const readPlaces = Effect.fn('TraceDecay.readPlaces')(function* (
+    checkout: Checkout, checkoutPath: string, request: ReaderPlaceRequest, confirmSample: ConfirmReaderSample, own: OwnReaderFiles,
+  ) {
     const { root } = checkout;
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
     if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return invalidInput;
     const host = yield* HostGit;
-    const evidence = host && !host.submodule && (request.change || request.proposal) ? yield* readHostGit(host, checkoutPath, !request.proposal) : null;
+    const change = 'change' in request && request.change;
+    const proposal = 'proposal' in request && request.proposal;
+    const evidence = host && !host.submodule && (change || proposal) ? yield* readHostGit(host, checkoutPath, !proposal) : null;
     if (head !== (evidence ? evidence.snapshot.head.oid : ((yield* readHead(root)) ?? null))) return staleRead;
 
     if (path && !(yield* own([{ path }])).length) return missingFile;
-    if (request.change) {
-      const inspect = (bytes, sha) => inspectDeclarations(root, { path, source: bytes, sha }, head);
+    if ('change' in request && request.change) {
+      const inspect = (bytes: Buffer) => inspectDeclarations(root, { path: request.path, source: bytes }, head);
       return (yield* readFileChange(root, head, request, {
         inspect, confirm: files => confirmSample(head ?? undefined, files, !!evidence), evidence,
       })) ?? unreadable;
     }
-    if (request.reach) return yield* readReach(root, request, confirmSample, own);
-    if (request.proposal) return yield* readProposal(root, head, request, evidence);
+    if ('reach' in request && request.reach !== undefined) return yield* readReach(root, request, confirmSample, own);
+    if ('proposal' in request && request.proposal !== undefined) return yield* readProposal(root, head, request, evidence);
 
     if (request.source) {
-      const { startLine, endLine } = request;
+      const { path, startLine, endLine } = request;
       const snapshot = { head: head ?? undefined, files: [{ path, sha: request.digest }] };
       const checked = yield* verified(root, snapshot, confirmSample);
       if (!checked) return staleRead;
       const [file] = checked.files;
-      if (!isUtf8(file.source) || file.source.includes(0)) return unreadable;
+      if (!file || !isUtf8(file.source) || file.source.includes(0)) return unreadable;
       const text = file.source.toString('utf8');
       // The range reader uses LF and CRLF coordinates. The JS/TS analyzer
       // also recognizes standalone CR and Unicode separators.
@@ -1636,39 +1909,45 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       }));
       if (!admitted) return unreadable;
       if (!(yield* confirmSample(snapshot.head, checked.files))) return staleRead;
-      const readLines = (startLine, endLine) => readSourceRange({ path, startLine, endLine, maxBytes: 4096 },
+      const readLines = (startLine: number, endLine: number) => readSourceRange({ path, startLine, endLine, maxBytes: 4096 },
         () => Effect.succeed(file.source));
-      // A compiler point after the final newline has no physical source line.
-      const { range, eofLine } = yield* readLines(startLine, endLine).pipe(
+      // A point after the final newline has no physical source line.
+      const lines = yield* readLines(startLine, endLine).pipe(
         Effect.map(range => ({ range })),
-        Effect.catchIf(error => error.reason === 'out-of-range' && error.totalLines > 0
-          && startLine === endLine && startLine === error.totalLines + 1 && file.source.at(-1) === 10,
-        error => readLines(error.totalLines, error.totalLines).pipe(Effect.map(range => ({ range, eofLine: startLine })))),
+        Effect.catch(error => {
+          const { totalLines } = error;
+          if (error.reason !== 'out-of-range' || totalLines === undefined || totalLines <= 0 ||
+            startLine !== endLine || startLine !== totalLines + 1 || file.source.at(-1) !== 10) return Effect.fail(error);
+          return readLines(totalLines, totalLines).pipe(Effect.map(range => ({ range, eofLine: startLine })));
+        }),
       );
-      return { state: 'source', checkoutId, head, path, digest: range.digest,
+      const { range } = lines;
+      return { state: 'source' as const, checkoutId, head, path, digest: range.digest,
         startLine: range.startLine, endLine: range.endLine, text: range.text, truncated: range.truncated,
         nextLine: range.endLine < range.totalLines && range.endLine < endLine ? range.endLine + 1 : null,
-        ...(eofLine !== undefined && { eofLine }) };
+        ...('eofLine' in lines && { eofLine: lines.eofLine }) };
     }
 
-    // Retain one encoded program, never compiler state or original source.
+    // Retain one encoded program, never the original source.
     // Revalidate every dependency even when only a later byte slice is requested.
     let page = placePage?.checkoutId === checkoutId && placePage.path === path &&
       sameCheckout(placePage.checkout, checkout) ? placePage : undefined;
     if (!generation || page?.generation !== generation) {
       const { revision, languages } = catalog();
       const suffixes = new Set(languages.flatMap(row => row.extensions));
-      const scripts = new Set(languages.find(row => row.name === 'typescript').extensions);
-      const related = search ? suffixes : scripts.has(placeSuffix(path)) ? scripts : new Set();
-      const terms = search ? { literals: [search] } : undefined;
+      const scriptExtensions = languages.find(row => row.name === 'typescript')?.extensions;
+      if (!scriptExtensions) return unreadable;
+      const scripts = new Set(scriptExtensions);
+      const related = search ? suffixes : path && scripts.has(placeSuffix(path)) ? scripts : new Set<string>();
+      const terms = search ? { literals: [search], identifiers: [] } : undefined;
       const snapshot = yield* capture(root, path, { terms, placeExtensions: related, own, api });
       if (!snapshot) {
-        if (search || generation || request.digest) return search ? missingFile : staleRead;
+        if (search || path === undefined || generation || request.digest) return search ? missingFile : staleRead;
         const boundary = yield* placeBoundary(root, path);
-        if (!boundary.limitation) return boundary;
+        if (boundary.limitation === undefined) return boundary;
         const bytes = boundaryProgram(path, head, boundary);
         if (!(yield* confirmSample(head ?? undefined, []))) return staleRead;
-        return { state: 'page', checkoutId, head, generation: digest(bytes), offset: 0, gzip: false, next: null,
+        return { state: 'page' as const, checkoutId, head, generation: digest(bytes), offset: 0, gzip: false, next: null,
           data: bytes.toString('base64') };
       }
       if (head !== (snapshot.head ?? null) || (request.digest && request.digest !== snapshot.files[0]?.sha)) return staleRead;
@@ -1681,6 +1960,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
             yield* confirmSample(snapshot.head, []);
           return valid ? result : staleRead;
         }
+        if (path === undefined || !Buffer.isBuffer(result)) return unreadable;
         if (result.length > maxProgramBytes) return tooLarge;
         const packed = result.length > placeSliceBytes ? gzipSync(result, { level: 1 }) : result;
         const gzip = packed.length < result.length;
@@ -1689,13 +1969,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
           head: snapshot.head, files: snapshot.files.map(({ path, sha }) => ({ path, sha })) };
       }
     }
-    if ((generation && generation !== page.generation) || head !== (page.head ?? null) ||
-        (request.digest && request.digest !== page.files[0].sha)) return staleRead;
+    if (!page || (generation && generation !== page.generation) || head !== (page.head ?? null) ||
+        (request.digest && request.digest !== page.files[0]?.sha)) return staleRead;
     if (offset >= page.bytes.length) return invalidInput;
     if (!(yield* verified(root, page, confirmSample))) return staleRead;
     const end = Math.min(offset + placeSliceBytes, page.bytes.length);
     placePage = page;
-    return { state: 'page', checkoutId, head, generation: page.generation, offset, gzip: page.gzip,
+    return { state: 'page' as const, checkoutId, head, generation: page.generation, offset, gzip: page.gzip,
       next: end < page.bytes.length ? end : null, data: page.bytes.toString('base64', offset, end) };
   });
 
@@ -1704,10 +1984,17 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
 
 // The registered reader and each selected repository reader borrow from one
 // engine owner. Repository readers keep only their own survey and place state.
-export function createWorker(project, api, cache, limits = workerReads, { standalone = false } = {}) {
-  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: mapDesk(cache), standalone };
+export function createWorker(
+  project: ReaderProject,
+  addon: unknown,
+  cache?: ReaderCache,
+  limits = workerReads,
+  { standalone = false } = {},
+) {
+  const api = addon as ReaderAddon;
+  const owner = { ...codeEngineOwner(api, project.projectId, limits), cache: mapDesk(cache ?? undefined), standalone };
   const reader = boundReader(project, api, owner);
-  const repositories = new Map();
+  const repositories = new Map<string, { checkout: Checkout; reader: typeof reader }>();
   function close() {
     reader.close();
     for (const entry of repositories.values()) entry.reader.close();
@@ -1718,38 +2005,45 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
   const projectFolder = project.projectFolder ?? project.workspaceRoot;
   const projectRoot = physicalFolder(projectFolder);
   const readWithheld = localExclusions(projectFolder);
-  const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root, { environmentId }) {
+  const identifyMember = Effect.fn('TraceDecay.identifyMember')(function* (root: string, { environmentId }: typeof workerMemberInput.Type) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
     if (!checkout && !folderBinding(root)) return missingFile;
     const answer = { checkoutId: checkoutAddress(environmentId, root), key: memberKey(yield* projectRoot, checkout?.root ?? root) };
     if (!checkout) return answer;
-    answer.checkout = yield* checkoutMark(checkout);
-    return sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) ? answer : checkoutChanged;
+    const mark = yield* checkoutMark(checkout);
+    return sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null)))
+      ? { ...answer, checkout: mark } : checkoutChanged;
   });
-  const listMembers = Effect.fn('TraceDecay.listMembers')(function* (root, { environmentId }) {
+  const listMembers = Effect.fn('TraceDecay.listMembers')(function* (root: string, { environmentId }: typeof workerMembersInput.Type) {
     const checkout = yield* repository(root).pipe(Effect.orElseSucceed(() => null));
     const folder = checkout ? null : folderBinding(root);
     if (!checkout && !folder) return missingFile;
-    const { rows, partial, limited } = yield* (checkout ? checkoutMembers(checkout.root, yield* readWithheld) : folderCensus(root, yield* readWithheld));
+    const withheld = yield* readWithheld;
+    const census = yield* (checkout ? checkoutMembers(checkout.root, withheld) : folderCensus(root, withheld));
+    const { rows } = census;
+    const partial = 'partial' in census ? census.partial : census.limited;
     if (checkout ? !sameCheckout(checkout, yield* repository(root).pipe(Effect.orElseSucceed(() => null))) : folderBinding(root) !== folder)
       return checkoutChanged;
     const home = yield* projectRoot, base = checkout?.root ?? root;
-    const unchecked = ({ closed }) => closed === 'not-listed' || closed === 'limit';
+    const unchecked = ({ closed }: (typeof rows)[number]) => closed === 'not-listed' || closed === 'limit';
     let remaining = maxMembers - rows.filter(row => !unchecked(row)).length;
     const listed = rows.filter(row => !unchecked(row) || remaining-- > 0);
     return { checkoutId: checkoutAddress(environmentId, root), key: memberKey(home, base),
-      partial: !!(partial || limited || listed.length < rows.length),
+      partial: partial || listed.length < rows.length,
       members: [...memberIndex(listed, environmentId)]
         .map(([path, member]) => ({ path, key: memberKey(home, join(base, path)), ...member })) };
   });
-  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* ({ input: request, ...frame }, editorDocuments) {
+  const dispatch = Effect.fn('TraceDecay.dispatchWorkerRead')(function* (frame: WorkerReadFrame, editorDocuments?: EditorDocuments) {
+    // The dispatcher and bound reader validate each operation before it runs.
+    const request = frame.input as ReaderInput | undefined;
     if (request?.codeSource !== undefined && request.submodule !== undefined) return invalidInput;
     const { submodule, ...input } = request ?? {};
     const { members, member } = input;
     if (((members !== undefined || member !== undefined) && Object.keys(input).length !== 1) ||
         (members !== undefined && !validMembersInput(members)) || (member !== undefined && !validMemberInput(member)) ||
         (submodule !== undefined && !validSubmodule(submodule))) return invalidInput;
-    const inspect = members ? root => listMembers(root, members) : member && (root => identifyMember(root, member));
+    const inspect = members ? (root: string) => listMembers(root, members)
+      : member && ((root: string) => identifyMember(root, member));
     const base = frame.repositoryRoot ?? frame.worktreePath ?? project.workspaceRoot;
     if (submodule === undefined) return yield* inspect ? inspect(base) : readCheckout({ ...frame, input }, editorDocuments);
     // The project's own checkout records the submodule. Nothing the caller
@@ -1764,9 +2058,13 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
     const sources = submoduleSources(yield* HostSources, resolve(base), before.root);
     const answer = yield* (inspect ? inspect(before.root) : readCheckout({ repositoryRoot: before.root, input }))
       .pipe(Effect.provideService(HostGit, host), Effect.provideService(HostSources, sources));
-    return sameCheckout(before, yield* resolveSubmodule) ? answer : checkoutChanged;
+    const after = yield* resolveSubmodule;
+    return before.checkoutId === after?.checkoutId ? answer : checkoutChanged;
   });
-  const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* ({ repositoryRoot: root, worktreePath, input }, editorDocuments) {
+  const readCheckout = Effect.fn('TraceDecay.readSelectedCheckout')(function* (
+    { repositoryRoot: root, worktreePath, input }: WorkerReadFrame & { readonly input: ReaderInput },
+    editorDocuments?: EditorDocuments,
+  ) {
     if (root === undefined) return yield* reader.query(worktreePath, input, editorDocuments);
 
     // Only the host envelope authorizes a fresh selection. This replaces the
@@ -1782,33 +2080,47 @@ export function createWorker(project, api, cache, limits = workerReads, { standa
     if (!checkout) return missingFile;
     if (!entry) {
       if (repositories.size >= retainedCheckouts) {
-        const oldest = repositories.keys().next().value;
-        repositories.get(oldest).reader.close();
-        repositories.delete(oldest);
+        const oldest = repositories.entries().next();
+        if (!oldest.done) {
+          const [path, retained] = oldest.value;
+          retained.reader.close();
+          repositories.delete(path);
+        }
       }
       entry = { checkout, reader: boundReader({ ...project, projectFolder, workspaceRoot: root }, api, owner, checkout) };
     }
     repositories.set(root, entry);
     return yield* entry.reader.query(null, input);
   });
-  const read = (frame, editorDocuments) => owner.read(dispatch(frame, editorDocuments), () => validWorldGraph(frame.input?.worldGraph)
-    ? unavailableGraph(frame.input.worldGraph, timedOut) : timedOut);
-  const query = frame => {
-    const projectRead = frame.repositoryRoot !== undefined || frame.input?.memoryRank !== undefined;
+  const read = (frame: WorkerReadFrame, editorDocuments?: EditorDocuments) => {
+    const graph = (frame.input as ReaderInput | undefined)?.worldGraph;
+    return owner.read(dispatch(frame, editorDocuments), () => graph !== undefined && validWorldGraph(graph)
+      ? unavailableGraph(graph, timedOut) : timedOut);
+  };
+  const query = (frame: WorkerReadFrame) => {
+    const input = frame.input as ReaderInput | undefined;
+    const projectRead = frame.repositoryRoot !== undefined || input?.memoryRank !== undefined;
     if (projectRead && owner.signal.aborted) return Promise.resolve(unavailable);
     return owner.run(read(frame)).catch(error => {
-      if (slowPlace(error) && (frame.input?.worldPlaces || frame.input?.worldGraph || frame.input?.survey || frame.input?.projectCode))
-        return failedRead(frame.input, error);
+      if (slowPlace(error) && (input?.worldPlaces || input?.worldGraph || input?.survey || input?.projectCode))
+        return failedRead(input, error);
       throw error;
     });
   };
-  return { query, read, readWithin: frame => owner.within(read(frame)), close, ready: reader.ready };
+  return { query, read, readWithin: (frame: WorkerReadFrame) => owner.within(read(frame)), close, ready: reader.ready };
 }
+
+type WorkerReadFrame = {
+  readonly id?: number | undefined;
+  readonly repositoryRoot?: string | undefined;
+  readonly worktreePath?: string | null | undefined;
+  readonly input?: unknown;
+};
 
 function serve() {
   const write = writeFrames(process.stdout);
   // T3 ends the input and then signals. The handlers stay, so that signal cannot stop the cleanup.
-  const stopped = Effect.callback(resume => {
+  const stopped = Effect.callback<void>(resume => {
     function shutdown() {
       process.stdin.destroy();
       resume(Effect.void);
@@ -1816,40 +2128,59 @@ function serve() {
     process.on('SIGTERM', shutdown);
     process.on('SIGINT', shutdown);
   });
-  let worker, project;
+  type Request = { frame: Record<string, unknown>; cancelled: Deferred.Deferred<null> };
+  let active: { worker: ReturnType<typeof createWorker>; workspaceRoot: string } | undefined;
   const host = hostReader(write);
-  const dispatch = Effect.fn('TraceDecay.workerFrame')(function* ({ frame, cancelled }) {
-    if (!worker) {
-      if (frame.format !== 1 || !frame.project?.projectId) return yield* Effect.fail(new Error('Expected a worker envelope'));
-      worker = yield* acquireReader(Effect.try(() => {
+  const dispatch = Effect.fn('TraceDecay.workerFrame')(function* ({ frame, cancelled }: Request) {
+    if (!active) {
+      const { project, cache } = frame;
+      if (frame.format !== 1 || typeof project !== 'object' || project === null ||
+          !('projectId' in project) || typeof project.projectId !== 'string' || !project.projectId ||
+          !('workspaceRoot' in project) || typeof project.workspaceRoot !== 'string')
+        return yield* Effect.fail(new Error('Expected a worker envelope'));
+      const { projectId, workspaceRoot } = project;
+      const projectFolder = 'projectFolder' in project ? project.projectFolder : undefined;
+      if (projectFolder !== undefined && typeof projectFolder !== 'string')
+        return yield* Effect.fail(new Error('Expected a worker envelope'));
+      const registration = { projectId, workspaceRoot, ...(projectFolder !== undefined && { projectFolder }) };
+      const worker = yield* acquireReader(Effect.try(() => {
         const api = loadStagedEngine();
         verifyEngineAddon(api, { hosted: true });
-        return createWorker(frame.project, api, frame.cache, workerReads);
+        return createWorker(registration, api, cache as ReaderCache, workerReads);
       }));
-      project = frame.project;
+      active = { worker, workspaceRoot };
       return;
     }
-    const root = frame.repositoryRoot ?? frame.worktreePath ?? project.workspaceRoot;
-    const query = host.during(frame.id, resolve(root), worker.readWithin(frame), frame.checkoutGit, frame.checkoutSearch);
+    const { id, repositoryRoot, worktreePath, input, checkoutGit, checkoutSearch } = frame;
+    if (typeof id !== 'number' || (repositoryRoot !== undefined && typeof repositoryRoot !== 'string') ||
+        (worktreePath != null && typeof worktreePath !== 'string'))
+      return yield* Effect.fail(new Error('Invalid worker frame'));
+    const root = repositoryRoot ?? worktreePath ?? active.workspaceRoot;
+    const query = host.during(id, resolve(root), active.worker.readWithin({ repositoryRoot, worktreePath, input }),
+      typeof checkoutGit === 'number' ? checkoutGit : undefined, typeof checkoutSearch === 'number' ? checkoutSearch : undefined);
     const value = yield* Effect.raceFirst(query, Deferred.await(cancelled)).pipe(Effect.catch(error =>
-      Effect.succeed(isQueryFailure(error) ? error : failedRead(frame.input, error))));
-    const reply = { id: frame.id, value };
-    yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id: frame.id, value: tooLarge });
+      Effect.succeed(isQueryFailure(error) ? error : failedRead((input as ReaderInput | undefined) ?? {}, error))));
+    const reply = { id, value };
+    yield* write(Buffer.byteLength(JSON.stringify(reply)) <= frameBytes ? reply : { id, value: tooLarge });
   });
   // T3 answers a read of its file index while the request that needs it still runs.
   const frames = Effect.gen(function* () {
-    const requests = yield* Queue.unbounded();
+    const requests = yield* Queue.unbounded<Request, Cause.Done>();
     // T3 sends one query at a time. Register it before queueing so a cancellation
     // in the same input chunk also interrupts the read and reaps its Git child.
-    let pending;
+    let pending: Request | undefined;
     const receive = Stream.runForEach(readFrameLines(process.stdin, frameBytes), Effect.fnUntraced(function* (line) {
       if (typeof line !== 'string') return yield* Effect.fail(new Error('Invalid worker frame'));
-      const frame = yield* Effect.try(() => JSON.parse(line));
+      const decoded: unknown = yield* Effect.try(() => JSON.parse(line));
+      if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded))
+        return yield* Effect.fail(new Error('Invalid worker frame'));
+      const frame = decoded as Record<string, unknown>;
       if (frame.cancel === true) {
         if (pending && pending.frame.id === frame.id) Deferred.doneUnsafe(pending.cancelled, Effect.succeed(null));
-      } else if (frame.read !== undefined) host.receive(frame);
-      else {
-        pending = { frame, cancelled: Deferred.makeUnsafe() };
+      } else if (frame.read !== undefined) {
+        if (typeof frame.id === 'number') host.receive({ id: frame.id, read: frame.read });
+      } else {
+        pending = { frame, cancelled: Deferred.makeUnsafe<null>() };
         yield* Queue.offer(requests, pending);
       }
     })).pipe(Effect.ensuring(Effect.suspend(() => {
@@ -1862,26 +2193,89 @@ function serve() {
 }
 
 
-function fileSize(bytes) {
+
+type Failure = typeof QueryFailure.Type;
+type Graph = typeof RepositoryGraph.Type;
+type Building = NonNullable<Graph['buildings']>[number];
+type GraphQuery = { readonly checkoutId: string; readonly head: string | null };
+type NotRead = { readonly path: string; readonly reason: string };
+type NativeRun<Engine> = <A>(use: (engine: Engine) => A | PromiseLike<A>) => Effect.Effect<A, NodeJS.ErrnoException>;
+type ShapesEngine = { shapes(files: readonly { path: string; source: string }[]): Promise<readonly string[]> };
+/** What the place readers ask of the addon's `CodeEngine`. */
+type PlaceEngine = Parameters<typeof scriptProgram>[0] & {
+  index(files: readonly { path: string; source: string; pathRank: number }[], head?: string): Promise<{
+    readonly coverage: { readonly notRead?: readonly NotRead[] };
+  }>;
+  roomProgram(path?: string): Promise<readonly string[]>;
+};
+type PlaceFile = Awaited<ReturnType<typeof scriptProgram>>['files'][number];
+/** A sample taken with `placeExtensions` holds the bytes of each file. */
+type PlaceSource = { readonly path: string; readonly sha: string; readonly size: number; readonly source: Buffer };
+type PlaceSnapshot = {
+  readonly files: NonNullable<EffectSuccess<ReturnType<typeof capture>>>['files'];
+  readonly head?: string | undefined; readonly failed: number; readonly omitted: number;
+};
+type PlaceRequest = {
+  readonly checkoutId: string; readonly head: string | null; readonly path?: string | undefined;
+  readonly search?: string | undefined; readonly offset?: number | undefined;
+};
+type Boundary = { readonly digest: string; readonly limitation: string } | ((Failure | typeof staleRead) & { readonly limitation?: undefined });
+type Selector = { readonly name?: string | undefined; readonly filePath?: string | undefined; readonly line?: number | undefined };
+type WalkCode = Selector & {
+  readonly operation: string; readonly depth?: number | undefined; readonly symbol?: Selector | undefined;
+  readonly from?: Selector | undefined; readonly to?: Selector | undefined;
+  readonly lineRanges?: readonly { readonly start: number; readonly end: number }[] | undefined;
+};
+type ReachedEngine<Rows> = {
+  reached(operation: string, hop: number, depth: number, path: string | undefined, name: string | undefined,
+    filter: ReturnType<typeof walkSelector>['filter']): Rows;
+};
+type Relevant = {
+  readonly rounds?: readonly { readonly hop: number; readonly matched: number; readonly omitted: number }[] | undefined;
+  readonly alone?: boolean; readonly vendoredFolders?: boolean; readonly omitted?: number; readonly matched?: number;
+  readonly generated?: number | undefined; readonly vendored?: number | undefined; readonly full?: boolean; readonly named?: boolean;
+  readonly seems?: boolean; readonly timedOut?: boolean;
+};
+type ReportSnapshot = {
+  readonly fingerprint?: string; readonly files?: Parameters<typeof roster>[0]['files']; readonly head?: string | undefined;
+  readonly relevant?: Relevant | undefined; readonly unsupported?: readonly string[] | undefined; readonly note?: string | undefined;
+  readonly waiting?: { readonly own?: number; readonly count: number; readonly stuck: boolean } | undefined;
+  readonly searched?: boolean; readonly listed: number; readonly failed: number; readonly limited?: boolean | undefined;
+  readonly leftOut?: number | undefined;
+};
+type ReportCoverage = Generation['indexed']['coverage'] & {
+  readonly notRead?: readonly NotRead[]; readonly edgeAbstentions?: number; readonly testAttributionLimited?: boolean;
+  readonly filesUnsupported?: number;
+};
+type ReportGeneration = Omit<Generation, 'indexed'> & {
+  readonly indexed: Omit<Generation['indexed'], 'coverage'> & { readonly coverage: ReportCoverage };
+  readonly relevant?: Relevant | undefined; readonly declarations?: ReadonlyMap<string, unknown> | undefined;
+  readonly path?: string | undefined; readonly other?: string | undefined; readonly listed?: number | undefined;
+  readonly failed?: number | undefined; readonly limited?: boolean | undefined; readonly leftOut?: number | undefined;
+};
+type Report = ReturnType<typeof projectReport>;
+
+function fileSize(bytes: number | bigint | undefined) {
   const mib = Number(bytes) / (1024 * 1024);
   return mib < 1024 ? mib.toFixed(1) + ' MiB' : (mib / 1024).toFixed(1) + ' GiB';
 }
 
 // Explains a listed file that the sampler could not read. A link is named and
 // never followed. A large file is described from its metadata.
-const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, path) {
+const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root: string, path: string) {
   const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
     '--exclude-standard', '-z', '--', path]);
   if (!names.split('\0').includes(path)) return missingFile;
   if (yield* sourceHost(root)) {
     const observed = yield* Effect.result(readSource(root, path, { raw: true }));
-    const error = observed.failure;
-    if (error?.code === 'ENOENT') return missingFile;
-    if (error?.code === 'EFBIG') return {
+    const error = 'failure' in observed ? observed.failure : undefined;
+    const code = error && 'code' in error ? error.code : undefined;
+    if (code === 'ENOENT') return missingFile;
+    if (error && 'size' in error && code === 'EFBIG') return {
       digest: digest(JSON.stringify([path, error.size])),
-      limitation: `This file is ${fileSize(error.size)}. Files over ${fileSize(maxSourceBytes)} are not read.`,
+      limitation: `This file is ${fileSize(error.size as number | undefined)}. Files over ${fileSize(maxSourceBytes)} are not read.`,
     };
-    return observed.success ? staleRead : unreadable;
+    return 'success' in observed ? staleRead : unreadable;
   }
   const file = join(root, path);
   return yield* Effect.tryPromise({ try: async () => {
@@ -1901,11 +2295,11 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root, pat
     if (await physicalPath(file) !== file) return missingFile;
     await access(file, constants.R_OK);
     return staleRead; // It is readable now, so it changed while it was sampled.
-  }, catch: error => error }).pipe(Effect.catch(error =>
-    Effect.succeed(['ENOENT', 'ENOTDIR'].includes(error?.code) ? missingFile : unreadable)));
-});
+  }, catch: error => error as NodeJS.ErrnoException }).pipe(Effect.catch(error =>
+    Effect.succeed(['ENOENT', 'ENOTDIR'].includes(error?.code ?? '') ? missingFile : unreadable)));
+}, Effect.map((boundary): Boundary => boundary));
 
-function boundaryProgram(path, head, { digest, limitation }) {
+function boundaryProgram(path: string, head: string | null, { digest, limitation }: { readonly digest: string; readonly limitation: string }) {
   return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', revision: head, dirty: null,
     analyzer: 'TraceDecay', configuration: 'File details only.', limitations: [],
     files: [{ path, digest, read: false, status: 'unsupported', definitions: [], diagnostics: [], limitations: [limitation] }] }));
@@ -1913,95 +2307,44 @@ function boundaryProgram(path, head, { digest, limitation }) {
 
 // Compare only the captured bytes to HEAD. Git status/diff against the working
 // tree could execute a checkout's configured clean filters.
-const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root, head, files) {
+const placeDirty = Effect.fn('TraceDecay.placeDirty')(function* (root: string, head: string | undefined, files: readonly PlaceSource[]) {
   if (!head) return null;
   const tree = yield* git(root, ['--literal-pathspecs', 'ls-tree', '-z', head, '--', ...files.map(file => file.path)]);
-  const blobs = new Map();
+  const blobs = new Map<string, string>();
   for (const row of tree.split('\0')) {
     const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/.exec(row);
-    if (match) blobs.set(match[2], match[1]);
+    if (match) blobs.set(match[2]!, match[1]!);
   }
   return files.some(file => blobs.get(file.path) !== createHash(head.length === 64 ? 'sha256' : 'sha1')
     .update(`blob ${file.size}\0`).update(file.source).digest('hex'));
 });
 
-/** The rooms of a file. An interior draws statements, and settles the calls that it draws. */
-function nativePlaces(file, { language, definitions: rows, calls = [] }, interiors) {
-  const limitation = `TraceDecay ${language} symbols only. Statements, control flow and export status are unavailable.`;
-  const limitations = [limitation];
-  const definitions = rows.map(({ startByte, endByte, ...row }) => ({ ...row, exported: false,
-    blocks: [], limitations: interiors ? [] : [limitation] }));
-  let unsettled = calls;
-  if (interiors) {
-    const { added, settled, limitations: gaps } = interiors({ path: file.path, source: file.source, calls,
-      declarations: definitions.map((definition, i) => ({ definition, row: rows[i] })) });
-    limitations.splice(0, 1, ...gaps);
-    definitions.push(...added);
-    // A drawn call carries its own target, and a refused link has none. List only what no station settles.
-    unsettled = calls.filter(call => !settled.has(call));
-  }
-  definitions.sort((a, b) => a.line - b.line || a.endLine - b.endLine);
-  // These are native relationships within this one verified file. Preserve
-  // them without fabricating statement order or using a separate map sample.
-  const links = new Map();
-  for (const { source, target, authority, listed, line } of unsettled) {
-    const key = JSON.stringify([source, target, authority, line]);
-    if (!listed || links.has(key)) continue;
-    if (links.size >= 200) {
-      limitations.push('Only the first 200 distinct same-file call links are shown.');
-      break;
-    }
-    links.set(key, { source, target, authority, ...(line && { line }) });
-  }
-  return { path: file.path, digest: file.sha, status: 'partial', definitions, diagnostics: [], limitations,
-    ...(links.size && { nativeCalls: [...links.values()] }) };
-}
-
-// The engine's own tree supplies statement order. Its digest must name the
-// bytes the spans are read from, and a refused tree leaves the signs in place.
-const readInteriors = Effect.fn('TraceDecay.readInteriors')(function* (runNative, file, language) {
-  const { interiorLanguages, syntaxInteriors } = yield* Effect.tryPromise(() =>
-    import('../../dashboard/scripts/bramblewick-index/syntaxFlow.mjs'));
-  if (!interiorLanguages.includes(language)) return;
-  const syntax = yield* runNative(engine => engine.syntax(file.path));
-  if (syntax.state !== 'rows') return ({ declarations }) => {
-    const limitations = [syntax.state === 'too-large' ?
-      'This file is too large to analyze. Its declarations are named without their operations.' :
-      'This file could not be analyzed in time. Its declarations are named without their operations.'];
-    for (const { definition } of declarations) definition.limitations = limitations;
-    return { added: [], settled: new Set(), limitations };
-  };
-  if (syntax.digest !== 'sha256:' + file.sha) return;
-  return input => syntaxInteriors({ ...input, syntax, language });
-});
-
-const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, snapshot, runNative, { revision, scripts, suffixes }, request) {
-  const { files, head } = snapshot;
+const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root: string, snapshot: PlaceSnapshot, runNative: NativeRun<PlaceEngine>,
+  { revision, scripts, suffixes }: { readonly revision: string; readonly scripts: ReadonlySet<string>; readonly suffixes: ReadonlySet<string> },
+  request: PlaceRequest) {
+  const { head } = snapshot, files = snapshot.files as readonly PlaceSource[];
   const inputs = rankedSources(files).filter(file => suffixes.has(placeSuffix(file.path)) &&
     isUtf8(file.source) && !file.source.includes(0));
   const limitations = ['Only a bounded sample of Git-listed working files is inspected. Other definitions and calls may be missing.'];
-  const native = [], entries = [];
+  const native: PlaceFile[] = [], entries: { path: string; text: string }[] = [];
   if (request.path && !inputs.some(file => file.path === request.path)) {
-    native.push({ path: request.path, digest: files[0].sha, status: 'unsupported', definitions: [], diagnostics: [],
+    native.push({ path: request.path, digest: files[0]!.sha, status: 'unsupported', definitions: [], diagnostics: [],
       limitations: ['No supported source analyzer is available for this file type or encoding.'] });
-  } else if (inputs.length) {
-    const { coverage } = yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
-      ({ path, source: source.toString('utf8'), pathRank })), head));
-    const { files: places, notRead } = yield* runNative(engine => engine.places(request.path, request.search));
-    const unread = new Map(factsCoverage(coverage, { notRead }).notRead?.map(({ path, reason }) => [path, reason]));
-    const indexed = new Map(places.map(place => [place.path, place]));
-    for (const file of inputs) {
-      if (unread.has(file.path)) {
-        native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
-          limitations: [unread.get(file.path)] });
-        continue;
+  } else {
+    const script = (file: PlaceSource) => scripts.has(placeSuffix(file.path));
+    for (const { path, source } of inputs.filter(script)) entries.push({ path, text: source.toString('utf8') });
+    const parsed = inputs.filter(file => !script(file));
+    if (parsed.length) {
+      const { coverage } = yield* runNative(engine => engine.index(parsed.map(({ path, source, pathRank }) =>
+        ({ path, source: source.toString('utf8'), pathRank })), head));
+      const unread = new Map(coverage.notRead?.map(({ path, reason }) => [path, reason]));
+      const described = yield* runNative(engine => engine.roomProgram(request.search ? undefined : request.path));
+      const places = new Map(described.map(text => JSON.parse(text) as PlaceFile).map(file => [file.path, file]));
+      for (const file of parsed) {
+        if (unread.has(file.path)) native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
+          limitations: [unread.get(file.path)!] });
+        else if (places.has(file.path)) native.push(places.get(file.path)!);
       }
-      if (scripts.has(placeSuffix(file.path))) {
-        entries.push({ path: file.path, text: file.source.toString('utf8') });
-        continue;
-      }
-      const place = indexed.get(file.path);
-      native.push(nativePlaces(file, place, request.search ? undefined : yield* readInteriors(runNative, file, place.language)));
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {
@@ -2012,27 +2355,28 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
   if (!request.search) limitations.push('Dirty compares sampled working file bytes with HEAD. Other files and staged-only changes are unchecked.');
   const metadata = { revision: head ?? null, dirty, limitations };
   if (!entries.length) {
-    if (request.search) return searchPlaces(native, request);
+    if (request.search) return searchPlaces(native, { ...request, search: request.search });
     return Buffer.from(JSON.stringify({ format: 'bramblewick.program/1', ...metadata, files: native,
       analyzer: 'TraceDecay ' + revision, configuration: 'Native symbols, call edges and syntax from verified working files. ' +
         'Operations are possible static flow.' }));
   }
-  const { analyze } = yield* Effect.tryPromise(() => import('../../dashboard/scripts/bramblewick-index/analyze.mjs'));
   const entryPath = request.path && snapshot.omitted ? request.path : undefined;
   if (entryPath) limitations.push('Only this file and its relative imports available in the sample are included.');
-  const compile = inputs => analyze(inputs, { ...metadata, entryPath });
-  const program = compile(entries);
-  if (request.search) return searchPlaces([...program.files, ...native], request);
+  const read = (inputs: typeof entries) => runNative(engine =>
+    scriptProgram(engine, inputs, { ...metadata, engineRevision: revision, ...(entryPath !== undefined && { entryPath }), names: Boolean(request.search) }));
+  const program = yield* read(entries);
+  if (request.search) return searchPlaces([...program.files, ...native], { ...request, search: request.search });
   const bytes = Buffer.from(JSON.stringify(program));
   if (bytes.length <= maxProgramBytes || entries.length === 1) return bytes;
   // Dropping files after analysis would leave apparently resolved calls to absent definitions.
   limitations.push('Nearby files exceeded the program size limit. Only the selected file was analyzed.');
-  return Buffer.from(JSON.stringify(compile(entries.filter(file => file.path === request.path))));
+  return Buffer.from(JSON.stringify(yield* read(entries.filter(file => file.path === request.path))));
 });
 
-function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
+function searchPlaces(files: readonly PlaceFile[],
+  { checkoutId, head, search, offset = 0 }: PlaceRequest & { readonly search: string }) {
   const term = search.toLowerCase();
-  const matches = [];
+  const matches: (typeof PlaceSearchHit.Type)[] = [];
   for (const { path, digest, definitions } of files) {
     for (const { id, owner, name, kind, line } of definitions) {
       if (!name.toLowerCase().includes(term)) continue;
@@ -2042,7 +2386,7 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   }
   matches.sort((a, b) => Number(b.name.toLowerCase() === term) - Number(a.name.toLowerCase() === term) ||
     a.path.localeCompare(b.path) || a.line - b.line);
-  const result = { state: 'search', checkoutId, head, next: null, hits: matches.slice(offset, offset + 40),
+  const result = { state: 'search' as const, checkoutId, head, next: null as number | null, hits: matches.slice(offset, offset + 40),
     limitations: [
       'Partial name search across sampled JavaScript and TypeScript implementations and TraceDecay symbols.',
       'Unverified files are skipped. Working edits may reorder later pages.',
@@ -2052,32 +2396,41 @@ function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
   return result;
 }
 
-function unavailableGraph(query, failure, filesListed = 0, noCode = false) {
-  const state = failure.cause === 'stale' ? 'stale' : 'unavailable';
+function unavailableGraph(query: GraphQuery, failure: Failure, filesListed = 0, noCode = false) {
+  const state: Graph['state'] = failure.cause === 'stale' ? 'stale' : 'unavailable';
   return { checkoutId: query.checkoutId, head: query.head, generation: null, observedAt: Date.now(),
     state, cause: failure.cause, retryable: failure.retryable, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
-      ...(noCode && { noCode }),
+      ...(noCode && { noCode: true as const }),
       limitations: [failure === timedOut ? 'Git did not finish reading this checkout in time.' : noCode ? 'These paths hold no code the engine can read.' :
         state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
 
 /** A walk that ran short of time has a new question's time to read more. The engine still holds what it read before. */
-const resumed = walk => walk.rate ? { ...walk, bytes: walk.bytes + walkMs / walk.rate } : walk;
-const walkDepth = code => code.operation === 'references' ? 1 : code.depth ?? walkDepths.get(code.operation);
+const resumed = <Walk extends { readonly rate?: number; readonly bytes?: number }>(walk: Walk) =>
+  walk.rate ? { ...walk, bytes: walk.bytes! + walkMs / walk.rate } : walk;
+const walkDepth = (code: WalkCode) => code.operation === 'references' ? 1 : code.depth ?? walkDepths.get(code.operation)!;
 /** Asks the engine which declarations a question's walk has reached. */
-const reachedBy = code => engine => {
+const reachedBy = (code: WalkCode) => <Rows>(engine: ReachedEngine<Rows>) => {
   const { selector, filter } = walkSelector(code);
   return engine.reached(code.operation, 1, walkDepth(code), selector.filePath, selector.name, filter);
 };
-const walkSelector = code => {
+const walkSelector = (code: WalkCode) => {
   const selector = code.symbol ?? code.from ?? code;
   return { selector, filter: { line: selector.line, ranges: code.lineRanges,
     to: code.to && { path: code.to.filePath, name: code.to.name, line: code.to.line } } };
 };
 /** Names what a walk already knows to be missing from an answer that follows uses. */
-function knownGaps(report, { shown, rows, stopped, depth, asked, snapshot }) {
-  const gaps = [];
+function knownGaps(report: { readonly operation: string }, { shown, rows, stopped, depth, asked, snapshot }: {
+  readonly shown: {
+    readonly nodes: readonly { readonly id: string; readonly path: string }[];
+    readonly selection: { readonly candidates: readonly { readonly id: string; readonly path: string }[] };
+  };
+  readonly rows: readonly { readonly path: string; readonly hop: number }[];
+  readonly stopped?: string | false | undefined; readonly depth: number; readonly asked?: number | undefined;
+  readonly snapshot: { readonly relevant?: Relevant | undefined };
+}) {
+  const gaps: string[] = [];
   if (stopped) gaps.push((stopped === 'time' ? `Time ran out after ${walkMs / 1000} seconds, before every use was followed. ` :
     'More declarations were reached than one answer follows. ') + 'Callers or tests may be missing.');
   gaps.push(...walkOmission(walkCoverage(snapshot.relevant, depth)));
@@ -2097,28 +2450,30 @@ function knownGaps(report, { shown, rows, stopped, depth, asked, snapshot }) {
 }
 
 /** What a walk left out within `depth` steps. A deeper question may have gone further. */
-function walkCoverage(relevant, depth = Infinity) {
+function walkCoverage(relevant: Relevant | undefined, depth = Infinity) {
   if (!relevant?.rounds) return;
   const within = relevant.rounds.filter(round => round.hop < depth);
-  const sum = key => within.reduce((total, round) => total + round[key], 0);
+  const sum = (key: 'matched' | 'omitted') => within.reduce((total, round) => total + round[key], 0);
   return { matched: sum('matched'), omitted: sum('omitted') };
 }
 
-const walkOmission = walk => walk?.omitted ? [`${walk.omitted} of ${walk.matched} source files matching the query were not analyzed. ` +
+const walkOmission = (walk: ReturnType<typeof walkCoverage>) => walk?.omitted ? [`${walk.omitted} of ${walk.matched} source files matching the query were not analyzed. ` +
   `An answer reads at most ${sample.walk.files} files and ${sample.walk.bytes / 1024} KiB. Callers or tests may be missing.`] : [];
 
-function projectReport(checkoutPath, operation, languages, snapshot, current, depth) {
+function projectReport(checkoutPath: string, operation: string,
+  languages: { readonly catalogRevision: string; readonly languages: string[] } | undefined,
+  snapshot: ReportSnapshot, current?: ReportGeneration, depth?: number) {
   const indexed = current?.indexed;
   const coverage = indexed?.coverage;
-  const changed = [];
+  const changed: string[] = [];
   if (indexed && snapshot.fingerprint !== current.fingerprint) {
-    const fresh = roster(snapshot);
+    const fresh = roster({ files: snapshot.files! });
     for (const path of new Set([...fresh.keys(), ...current.roster.keys()])) {
       if (fresh.get(path) !== current.roster.get(path)) changed.push(path);
     }
   }
   const stale = indexed && snapshot.fingerprint !== current.fingerprint;
-  const relevant = stale ? current.relevant : snapshot.relevant;
+  const relevant = stale ? current!.relevant : snapshot.relevant;
   const limitations = snapshot.unsupported ? [`TraceDecay cannot read code in this type of file: ${snapshot.unsupported.join(', ')}.`] : !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] : [
     (relevant?.alone ? 'Only the named file is analyzed. Freshness compares that file and HEAD.' :
       relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
@@ -2134,15 +2489,15 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
     ? 'were not searched, because T3 limits how many files one question can read.' : 'have not been searched yet. Ask again to include them.'));
   if (snapshot.searched) limitations.push('T3 searched the tracked files for the name. Folders that T3 excludes were not searched.');
   if (stale) limitations.push('The checkout differs from the retained generation.');
-  if (coverage?.filesPartial) limitations.push(partialExtraction(coverage.filesPartial, indexed.partialPaths, current));
+  if (coverage?.filesPartial) limitations.push(partialExtraction(coverage.filesPartial, indexed!.partialPaths, current!));
   if (coverage?.edgeAbstentions) limitations.push(coverage.edgeAbstentions + ' parser relations could not be bound.');
   if (coverage?.testAttributionLimited) limitations.push('Native test attribution exceeded its work budget.');
-  const filesListed = stale ? current.listed : snapshot.listed;
+  const filesListed = stale ? current!.listed! : snapshot.listed;
   const notRead = coverage?.notRead ?? [];
-  const filesFailed = (stale ? current.failed : snapshot.failed) + notRead.length;
+  const filesFailed = (stale ? current!.failed! : snapshot.failed) + notRead.length;
   limitations.push(...unreadLimitations({ notRead }));
-  if ((stale ? current : snapshot).limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
-  const leftOut = stale ? current.leftOut : snapshot.leftOut;
+  if ((stale ? current! : snapshot).limited) limitations.push('Declaration discovery reached its input budget. Some source files were omitted.');
+  const leftOut = stale ? current!.leftOut : snapshot.leftOut;
   if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large, unreadable or found no room in the word index.`);
   const walk = walkCoverage(relevant, depth);
   if (operation === 'status' || operation === 'freshness') limitations.push(...walkOmission(walk));
@@ -2184,24 +2539,26 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
 
 // A read can leave out files that the generation did index. Report them
 // for this read only, alongside the files that indexing could not read.
-function factsCoverage(coverage, { notRead }) {
+function factsCoverage<Coverage extends { readonly filesIndexed: number; readonly notRead?: readonly NotRead[] }>(
+  coverage: Coverage, { notRead }: { readonly notRead?: readonly NotRead[] | undefined }): Coverage {
   return notRead?.length ? { ...coverage, filesIndexed: coverage.filesIndexed - notRead.length,
     notRead: [...coverage.notRead ?? [], ...notRead] } : coverage;
 }
 
-const shortPath = path => path.length > 128 ? '…' + path.slice(-127) : path;
+const shortPath = (path: string) => path.length > 128 ? '…' + path.slice(-127) : path;
 
 // Name the queried file first. The answer depends on it most.
-function partialExtraction(count, paths = [], { path, other }) {
-  const queried = name => name === path || name === other;
-  const named = [...paths].sort((a, b) => queried(b) - queried(a)).slice(0, 3).map(shortPath);
+function partialExtraction(count: number, paths: readonly string[] = [],
+  { path, other }: { readonly path?: string | undefined; readonly other?: string | undefined }) {
+  const queried = (name: string) => name === path || name === other;
+  const named = [...paths].sort((a, b) => Number(queried(b)) - Number(queried(a))).slice(0, 3).map(shortPath);
   return `${count} ${count === 1 ? 'file has' : 'files have'} partial extraction, so some declarations or calls in ` +
     `${count === 1 ? 'it' : 'them'} may be missing${named.length ? `: ${named.join(', ')}${count > named.length ? ', …' : ''}` : ''}.`;
 }
 
 // A world graph carries at most 16 limitations of 256 characters. Name a few
 // files and count the rest, so many omissions cannot invalidate the answer.
-function unreadLimitations({ notRead }) {
+function unreadLimitations({ notRead }: { readonly notRead?: readonly NotRead[] | undefined }) {
   const rows = notRead ?? [];
   const named = rows.length > 6 ? 5 : rows.length;
   const limitations = rows.slice(0, named).map(({ path, reason }) =>
@@ -2210,30 +2567,32 @@ function unreadLimitations({ notRead }) {
   return limitations;
 }
 
-/**
- * A building for each visited file. The engine counts declarations and links.
- * The compiler describes a script in more detail, or not at all when it is damaged.
- */
-async function streetBuildings(structures, snapshot) {
+// Keep the map's order while describing all script buildings in one native call.
+const streetBuildings = Effect.fn('TraceDecay.streetBuildings')(function* (structures: readonly Building[],
+  snapshot: { readonly files: readonly { path: string; source: Buffer }[] }, native: NativeRun<ShapesEngine>) {
   const sources = new Map(snapshot.files.map(file => [file.path, file.source]));
-  const buildings = [];
-  for (const native of structures) {
-    const { path } = native;
-    if (!/\.[cm]?[jt]sx?$/i.test(path)) {
-      buildings.push(native);
-      continue;
-    }
-    const text = sources.get(path).toString('utf8');
-    if (text.includes('\0')) continue;
-    const { sourceStructure } = await import('../../dashboard/scripts/bramblewick-index/structure.mjs');
-    const profile = sourceStructure(path, text);
-    if (profile) buildings.push({ path, ...profile });
+  const script = (path: string) => /\.[cm]?[jt]sx?$/i.test(path);
+  const inputs: { path: string; source: string }[] = [];
+  for (const { path } of structures) {
+    if (!script(path)) continue;
+    const source = sources.get(path)!;
+    if (!source.includes(0)) inputs.push({ path, source: source.toString('utf8') });
   }
-  return buildings;
-}
+  const shapes = inputs.length ? yield* native(engine => engine.shapes(inputs)) : [];
+  const profiles = new Map(inputs.map(({ path }, i) => [path, JSON.parse(shapes[i]!) as Omit<Building, 'path'> | null]));
+  return structures.flatMap(row => {
+    if (!script(row.path)) return [row];
+    const profile = profiles.get(row.path);
+    return profile ? [{ path: row.path, ...profile }] : [];
+  });
+});
 
 /** A map around the rows that the engine chose. Without rows it is what this side adds to them. */
-function repositoryGraph(query, snapshot, map, unread, buildings) {
+function repositoryGraph(query: GraphQuery, snapshot: {
+  readonly head?: string | undefined; readonly files: readonly unknown[]; readonly failed: number;
+  readonly fingerprint: string; readonly listed: number;
+}, map: { readonly rows: { readonly filesIndexed: number }; readonly guesses?: unknown; readonly uncheckedImports?: unknown },
+unread: readonly string[], buildings: readonly Building[]) {
   const observedAt = Date.now();
   const notes = [
     'Partial native graph sampled across visible paths: at most 64 files and 512 KiB of source.',
@@ -2244,9 +2603,10 @@ function repositoryGraph(query, snapshot, map, unread, buildings) {
   if (snapshot.failed) notes.push('Some source files could not be read safely.');
   if (map.guesses) notes.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
   if (map.uncheckedImports) notes.push('Unresolved imports are excluded.');
-  return ({ nodes, edges, filesIndexed, unresolved, truncated, unused }) => ({
+  return ({ nodes, edges, filesIndexed, unresolved, truncated, unused }:
+    Partial<Pick<Graph, 'nodes' | 'edges' | 'unused'> & Pick<Graph['coverage'], 'filesIndexed' | 'unresolved' | 'truncated'>>) => ({
     checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
-    ...(buildings.length && { buildings }), observedAt, state: 'partial', nodes, edges,
+    ...(buildings.length && { buildings }), observedAt, state: 'partial' as const, nodes, edges,
     coverage: { filesListed: snapshot.listed, filesIndexed, unresolved, truncated, limitations: unused ? [...notes, ...unusedLimitations] : notes },
     ...(unused && { unused }),
   });
@@ -2271,12 +2631,12 @@ const unusedLimitations = [
 // This includes untracked sources outside the sample and deliberately lets
 // comments suppress suggestions. A failed or over-budget scan fails closed.
 /** Of these names, the ones that all Git-visible text spells once as a whole word. */
-const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root, paths, names) {
+const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root: string, paths: string[], names: readonly string[]) {
   const counts = new Map(names.map(name => [name, 0]));
   if (counts.size) {
-    const count = (options, paths = []) => git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
+    const count = (options: readonly string[], paths: readonly string[] = []) => git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
       '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--', ...paths], { patterns: [...counts.keys()] }).pipe(
-      Effect.map(output => { for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name) + 1); }),
+      Effect.map(output => { for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name)! + 1); }),
       Effect.catchIf(error => error.code === 1, () => Effect.void));
     const untracked = ['--untracked', '--exclude-standard'];
     if (yield* HostFiles) {
@@ -2289,8 +2649,10 @@ const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root, paths, 
 });
 
 /** What the reader has to say about a page of declarations. */
-function pageNotes(operation, { withheld, unresolvedImports: open }, words) {
-  const notes = [];
+function pageNotes(operation: string,
+  { withheld, unresolvedImports: open }: { readonly withheld?: unknown; readonly unresolvedImports?: unknown },
+  words: ReturnType<typeof searchTerms> | undefined) {
+  const notes: string[] = [];
   if (withheld) notes.push('No hints were evaluated because complete extraction of the sample could not be verified.');
   if (open) notes.push(unresolvedImports);
   if (operation === 'dead-code') notes.push(unusedLimitations.join(' '));
@@ -2306,13 +2668,13 @@ function pageNotes(operation, { withheld, unresolvedImports: open }, words) {
 }
 
 /** A report with the rows of the engine. Their order of keys is the report's. */
-function withRows(report, { resultLimitReached, ...rows }) {
+function withRows<Rows extends { readonly resultLimitReached: boolean }>(report: Report, { resultLimitReached, ...rows }: Rows) {
   return { ...report, coverage: { ...report.coverage, resultLimitReached }, ...rows };
 }
 
 /** The bytes that a report adds to the JSON of these rows. */
-function hostBytes(report, rows) {
-  const { resultLimitReached: _, ...coverage } = report.coverage, rest = { ...report, coverage };
+function hostBytes(report: Report, rows: object) {
+  const { resultLimitReached: _, ...coverage } = report.coverage, rest: Record<string, unknown> = { ...report, coverage };
   for (const key of Object.keys(rows)) delete rest[key];
   // Two objects become one, so a pair of braces turns into a comma.
   return Buffer.byteLength(JSON.stringify(rest)) - 1;

@@ -1,0 +1,170 @@
+namespace engine
+
+// The syntax of one file for readers that follow its statements: the rows of
+// the syntax walk with the parent of each. A node is named by its row, and
+// zero is the root. The parser's tree is gone by then, so nothing here can
+// outlive it.
+priv struct FlowSyntax {
+    source: Vec<u8>
+    rows: Vec<u32>
+    parents: Vec<u32>
+    spellings: Vec<str>
+    // By spelling: whether a named node of this kind never runs.
+    silent: Vec<bool>
+    // Types that the parser read on their own, see `script_fitting`. Their
+    // offsets are those of the whole source.
+    types: Vec<FlowSyntax>
+}
+
+// Comments and joined lines are never syntax to run.
+priv fn silent_kind(kind: str) -> bool { kind.contains("comment") || kind == "line_continuation" }
+
+priv fn flow_parents(rows: [u32]) -> Vec<u32> {
+    let count = rows.len() / SYNTAX_COLUMNS
+    let parents = Vec.filled(count, 0u32)
+    let open: Vec<u64> = []
+    for row in 0..count {
+        while open.len() > 0 && rows[open[open.len() - 1] * SYNTAX_COLUMNS + 4] <= row.to_u32() { let _ = open.try_pop() }
+        if open.len() > 0 { parents[row] = open[open.len() - 1].to_u32() }
+        open.push(row)
+    }
+    parents
+}
+
+priv fn flow_syntax(move source: Vec<u8>, move read: SyntaxRead) -> FlowSyntax {
+    let SyntaxRead { names, ends, nodes, .. } = move read
+    let spellings = Vec.with_capacity<str>(ends.len())
+    let start = 0u64
+    for end in ends {
+        spellings.push(std.text.from_utf8_lossy(names[start..end]))
+        start = end
+    }
+    let silent = [silent_kind(kind) for kind in spellings]
+    let parents = flow_parents(nodes)
+    FlowSyntax { source: move source, rows: move nodes, parents: move parents, spellings: move spellings, silent: move silent, types: [] }
+}
+
+priv fn flow_named(t: FlowSyntax, node: u64) -> bool { t.rows[node * SYNTAX_COLUMNS] & 1 == 1 }
+
+priv fn flow_kind(t: FlowSyntax, node: u64) -> view str {
+    t.spellings[(t.rows[node * SYNTAX_COLUMNS] >> 1).to_u64()]
+}
+
+priv fn flow_field(t: FlowSyntax, node: u64) -> view str { t.spellings[t.rows[node * SYNTAX_COLUMNS + 1].to_u64()] }
+
+priv fn flow_start(t: FlowSyntax, node: u64) -> u64 { t.rows[node * SYNTAX_COLUMNS + 2].to_u64() }
+
+priv fn flow_end(t: FlowSyntax, node: u64) -> u64 { t.rows[node * SYNTAX_COLUMNS + 3].to_u64() }
+
+// The row after the node and everything below it.
+priv fn flow_after(t: FlowSyntax, node: u64) -> u64 { t.rows[node * SYNTAX_COLUMNS + 4].to_u64() }
+
+priv fn flow_parent(t: FlowSyntax, node: u64) -> Option<u64> {
+    if node == 0 { .None } else { .Some(t.parents[node].to_u64()) }
+}
+
+priv fn flow_text(t: FlowSyntax, node: u64) -> [u8] { t.source[flow_start(t, node)..flow_end(t, node)] }
+
+priv fn flow_word(t: FlowSyntax, node: u64) -> str { std.text.from_utf8_lossy(flow_text(t, node)) }
+
+priv fn flow_is(t: FlowSyntax, node: Option<u64>, kind: str) -> bool {
+    let .Some(found) = node else { return false }
+    flow_kind(t, found) == kind
+}
+
+priv fn flow_part(t: FlowSyntax, node: u64) -> bool {
+    !flow_named(t, node) || !t.silent[(t.rows[node * SYNTAX_COLUMNS] >> 1).to_u64()]
+}
+
+// Visits the node and what is below it, each before its children. `enter` says
+// whether to go on below a row. Trees can be deeper than a stack.
+priv fn flow_scan(t: FlowSyntax, node: u64, enter: u64 -> bool) {
+    let row = node
+    while row < flow_after(t, node) {
+        row = if flow_named(t, row) && flow_part(t, row) && enter(row) { row + 1 } else { flow_after(t, row) }
+    }
+}
+
+// Every child, with keywords and operators.
+priv fn flow_parts(t: FlowSyntax, node: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let row = node + 1
+    while row < flow_after(t, node) {
+        if flow_part(t, row) { found.push(row) }
+        row = flow_after(t, row)
+    }
+    found
+}
+
+priv fn flow_children(t: FlowSyntax, node: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let row = node + 1
+    while row < flow_after(t, node) {
+        if flow_named(t, row) && flow_part(t, row) { found.push(row) }
+        row = flow_after(t, row)
+    }
+    found
+}
+
+priv fn flow_first(t: FlowSyntax, node: u64, wanted: u64 -> bool) -> Option<u64> {
+    let row = node + 1
+    while row < flow_after(t, node) {
+        if flow_part(t, row) && wanted(row) { return .Some(row) }
+        row = flow_after(t, row)
+    }
+    .None
+}
+
+priv fn flow_child(t: FlowSyntax, node: u64, field: str) -> Option<u64> {
+    flow_first(t, node, { part => flow_field(t, part) == field })
+}
+
+priv fn flow_all(t: FlowSyntax, node: u64, field: str) -> Vec<u64> {
+    [part for part in flow_parts(t, node) if flow_field(t, part) == field]
+}
+
+// Every named child but one.
+priv fn flow_others(t: FlowSyntax, node: u64, without: Option<u64>) -> Vec<u64> {
+    let left = without ?? 0
+    [child for child in flow_children(t, node) if child != left]
+}
+
+priv fn either(first: Option<u64>, second: Option<u64>) -> Option<u64> { if first.is_some() { first } else { second } }
+
+// The first named child of this kind.
+priv fn flow_find(t: FlowSyntax, node: u64, kind: str) -> Option<u64> {
+    flow_first(t, node, { part => flow_named(t, part) && flow_kind(t, part) == kind })
+}
+
+// The named child at this place.
+priv fn flow_at(t: FlowSyntax, node: u64, place: u64) -> Option<u64> {
+    let left = place
+    let row = node + 1
+    while row < flow_after(t, node) {
+        if flow_named(t, row) && flow_part(t, row) {
+            if left == 0 { return .Some(row) }
+            left -= 1
+        }
+        row = flow_after(t, row)
+    }
+    .None
+}
+
+priv fn flow_last(t: FlowSyntax, node: u64) -> Option<u64> {
+    let last: Option<u64> = .None
+    let row = node + 1
+    while row < flow_after(t, node) {
+        if flow_named(t, row) && flow_part(t, row) { last = .Some(row) }
+        row = flow_after(t, row)
+    }
+    last
+}
+
+// Whether a keyword or an operator stands in the node.
+priv fn flow_has(t: FlowSyntax, node: u64, token: str) -> bool {
+    flow_first(t, node, { part => !flow_named(t, part) && flow_kind(t, part) == token }).is_some()
+}
+
+priv fn flow_multiline(t: FlowSyntax, node: u64) -> bool {
+    std.bytes.find_byte(t.source, flow_start(t, node), flow_end(t, node), '\n') < flow_end(t, node)
+}

@@ -3,6 +3,7 @@ import type { CodeEngine } from '../src/core/codeEngines.ts';
 import type { Analysis } from '../src/core/impact.ts';
 import type { ProjectCodeQueryResult } from '../src/core/projectCode.ts';
 
+type Sample = { path: string; source: string; pathRank?: number };
 type IndexReceipt = Awaited<ReturnType<CodeEngine['index']>> & { generation: number };
 type Impact = Extract<typeof Analysis.Type, { state: 'ready' }>;
 
@@ -16,6 +17,8 @@ export interface NativeEngine extends CodeEngine {
     ranges?: { start: number; end: number }[];
     to?: { path?: string; name: string; line?: number };
   }): Promise<unknown>;
+  program(files: Sample[], entry?: string, names?: boolean): Promise<string[]>;
+  shapes(files: Sample[]): Promise<string[]>;
   impact(path: string): Promise<Pick<Impact, 'symbols'> & { generation: number }>;
 }
 

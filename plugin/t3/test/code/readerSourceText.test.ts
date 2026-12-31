@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { createReader, createWorker } from '../../engine.mjs';
+import { createReader, createWorker } from '../../engine.ts';
+import { codeAnswer } from './replies.ts';
 import { hostReader } from '../../src/core/hostFiles.ts';
 import type { ProjectCodeQuery } from '../../src/core/projectCode.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -47,7 +48,7 @@ async function fixture(t: TestContext, extra: Record<string, string>) {
 function standalone(t: TestContext, project: Awaited<ReturnType<typeof fixture>>['project']) {
   const reader = createReader(project, nativeAddon);
   t.onTestFinished(() => reader.close());
-  return (projectCode: Query): Promise<ProjectCodeAnswer> => reader.query(null, { projectCode });
+  return (projectCode: Query): Promise<ProjectCodeAnswer> => reader.query(null, { projectCode }).then(codeAnswer);
 }
 
 for (const hosted of [false, true]) {

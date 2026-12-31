@@ -39,7 +39,7 @@ async function workers(scratch: string, root: string) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env });
   /** A worker, and a T3 that may be able to search and hands over at most `perQuestion` files that it did not send before. */
   const open = (offer: object, perQuestion = Infinity) => {
-    const child = spawn(process.execPath, [join(plugin, 'engine.mjs')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, [join(plugin, 'engine.ts')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
     send({ format: 1, project: { projectId: 'large', workspaceRoot: root } });
     let id = 0;

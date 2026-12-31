@@ -75,7 +75,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
   const modules = join(plugin, 'node_modules');
   // The dashboard command settles its map with the same rules the world draws.
   const village = 'dashboard/src/workspaces/agents/squad/village';
-  const mapRules = ['dashboard/scripts/bramblewick-index/callLink.mjs', 'dashboard/scripts/bramblewick-index/districts.mjs', village + '/landClaims.ts', village + '/avenue.ts'];
+  const mapRules = [...['callLink', 'districts', 'repository', 'scripts'].map(name => `dashboard/scripts/bramblewick-index/${name}.mjs`), village + '/landClaims.ts', village + '/avenue.ts'];
   await Promise.all([mkdir(join(plugin, 'src/lcm'), { recursive: true }), mkdir(modules, { recursive: true }),
     mkdir(dirname(addon), { recursive: true }), mkdir(home)]);
   await Promise.all([
@@ -87,7 +87,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
       copyFile(join(source, 'src', name), join(plugin, 'src', name))),
     ...['plan.ts', 'read.ts', 'standalone.ts', 'standaloneConversation.ts'].map(name =>
       copyFile(join(source, 'src/lcm', name), join(plugin, 'src/lcm', name))),
-    copyFile(join(resources || source, 'engine.mjs'), join(plugin, 'engine.mjs')),
+    copyFile(join(resources || source, resources ? 'engine.mjs' : 'engine.ts'), join(plugin, 'engine.ts')),
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
     stageEffectRuntime(require.resolve('effect/package.json'), join(modules, 'effect')),
     stageContracts(plugin),

@@ -10,7 +10,8 @@ import type { FeatureCheckoutBytesQuery } from '@t3tools/plugin-api/feature-proj
 import type { Service } from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { createReader, createWorker } from '../../engine.mjs';
+import { createReader, createWorker } from '../../engine.ts';
+import { places, survey } from './replies.ts';
 import { HostSources, type SourceHost, type SourceQuery } from '../../src/core/hostFiles.ts';
 import type { Places } from '../../src/core/survey.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -40,9 +41,9 @@ async function checkout(t: TestContext) {
   const reader = createReader(project, nativeAddon);
   t.onTestFinished(() => reader.close());
   await reader.ready;
-  const survey = await reader.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } });
-  assert.ok(survey.checkoutId);
-  const input = { worldPlaces: { environmentId, checkoutId: survey.checkoutId, head, path, change: true } };
+  const listed = survey(await reader.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } }));
+  assert.ok(listed.checkoutId);
+  const input = { worldPlaces: { environmentId, checkoutId: listed.checkoutId, head, path, change: true } };
   return { file, input, project, reader };
 }
 
@@ -61,7 +62,7 @@ function restoreDuringInspection(t: TestContext, file: string) {
 test('a standalone change is stale when the file returns during declaration inspection', async t => {
   const { file, input, reader } = await checkout(t);
   await unlink(file);
-  const read = () => reader.query(null, input);
+  const read = () => reader.query(null, input).then(places);
   const deleted = await read();
   assert.equal(deleted.state, 'change');
   assert.equal(deleted.after, null);

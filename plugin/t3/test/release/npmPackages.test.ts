@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative, resolve } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
@@ -127,7 +127,7 @@ test('the launcher forwards everything the application exports', async t => {
   for (const root of [scratch, installed]) await mkdir(join(root, dirname(entry)), { recursive: true });
   await writeFile(join(scratch, 'package.json'), JSON.stringify({ name: main, version: later, engines: { node: '>=26' }, optionalDependencies: { [platform]: later } }));
   await writeFile(join(installed, 'package.json'), JSON.stringify({ name: platform, version: later }));
-  await copyFile(join(source, 'npm/launcher.mjs'), join(scratch, entry));
+  await writeFile(join(scratch, entry), stripTypeScriptTypes(await readFile(join(source, 'npm/launcher.ts'), 'utf8')));
   await writeFile(join(installed, entry), `export * from ${JSON.stringify(pathToFileURL(join(source, 'standalone.ts')).href)};\n`);
   await forwardsEverything(join(scratch, entry), join(source, 'standalone.ts'));
 });

@@ -1,0 +1,108 @@
+namespace engine
+
+// What a house on the street shows of one script: how much of everything there
+// is in it, and a digest over the order of its syntax and its names. Comments
+// and spaces do not count. The digest is FNV-1a over the kinds of the nodes,
+// level by level, and the UTF-16 units of every name.
+priv struct ScriptShape {
+    declarations: u64
+    functions: u64
+    classes: u64
+    methods: u64
+    types: u64
+    fields: u64
+    imports: u64
+    calls: u64
+    branches: u64
+    loops: u64
+    awaits: u64
+    writes: u64
+    exports: u64
+    shape: u32
+}
+
+@overflow(wrap)
+priv fn mix_shape(hash: u32, value: u32) -> u32 { (hash ^ value) * 16777619 }
+
+priv fn script_shape(t: ScriptTree) -> ScriptShape {
+    let s = ScriptShape { declarations: 0, functions: 0, classes: 0, methods: 0, types: 0, fields: 0, imports: 0, calls: 0,
+        branches: 0, loops: 0, awaits: 0, writes: 0, exports: 0, shape: 2166136261 }
+    let queue: Vec<u64> = [0]
+    let units: Vec<u16> = []
+    let at = 0u64
+    while at < queue.len() {
+        let node = queue[at]
+        at += 1
+        let kind = script_kind(t, node)
+        s.shape = mix_shape(s.shape, kind.to_u32())
+        if kind == TS_IDENTIFIER || kind == TS_PRIVATE_IDENTIFIER {
+            units.clear()
+            std.utf16.utf8_to_utf16_into(unescaped(script_text(t, node)), mut units)
+            for unit in units { s.shape = mix_shape(s.shape, unit.to_u32()) }
+        }
+        count_shape(mut s, t, node)
+        let row = node + 1
+        while row < script_after(t, node) {
+            queue.push(row)
+            row = script_after(t, row)
+        }
+    }
+    s.declarations += s.functions + s.methods + s.classes + s.types + s.fields
+    s
+}
+
+priv fn count_shape(mut s: ScriptShape, t: ScriptTree, node: u64) {
+    match script_kind(t, node) {
+        TS_FUNCTION_DECLARATION | TS_FUNCTION_EXPRESSION | TS_ARROW_FUNCTION => s.functions += 1,
+        TS_CLASS_DECLARATION | TS_CLASS_EXPRESSION => s.classes += 1,
+        TS_METHOD_DECLARATION | TS_CONSTRUCTOR | TS_GET_ACCESSOR | TS_SET_ACCESSOR => s.methods += 1,
+        TS_INTERFACE_DECLARATION | TS_TYPE_ALIAS_DECLARATION | TS_ENUM_DECLARATION => s.types += 1,
+        TS_PROPERTY_DECLARATION => s.fields += 1,
+        TS_VARIABLE_DECLARATION | TS_MODULE_DECLARATION => s.declarations += 1,
+        TS_IMPORT_DECLARATION | TS_IMPORT_EQUALS_DECLARATION => s.imports += 1,
+        TS_CALL_EXPRESSION => if script_has(t, node, .Expression, TS_IMPORT_KEYWORD) { s.imports += 1 } else { s.calls += 1 },
+        TS_NEW_EXPRESSION => s.calls += 1,
+        TS_IF_STATEMENT | TS_CONDITIONAL_EXPRESSION | TS_CASE_CLAUSE => s.branches += 1,
+        TS_FOR_OF_STATEMENT => {
+            s.loops += 1
+            if script_has(t, node, .Token, TS_AWAIT_KEYWORD) { s.awaits += 1 }
+        },
+        TS_DO_STATEMENT | TS_WHILE_STATEMENT | TS_FOR_STATEMENT | TS_FOR_IN_STATEMENT => s.loops += 1,
+        TS_AWAIT_EXPRESSION => s.awaits += 1,
+        TS_BINARY_EXPRESSION => if script_child(t, node, .Token) is .Some(operator) && script_assigns(script_kind(t, operator)) { s.writes += 1 },
+        TS_PREFIX_UNARY_EXPRESSION | TS_POSTFIX_UNARY_EXPRESSION => if script_updates(t.nodes[node].detail) { s.writes += 1 },
+        TS_EXPORT_DECLARATION | TS_EXPORT_ASSIGNMENT => s.exports += 1,
+        _ => {},
+    }
+    if script_modified(t, node, TS_EXPORT_KEYWORD) { s.exports += 1 }
+}
+
+// Nothing for a file that was not read whole.
+priv fn script_shape_text(path: str, source: [u8], job: u64) -> str needs { std.Unsafe, GrammarTable, ParseHost } {
+    let typed = script_typed(path)
+    let read: Option<FlowSyntax> = try read_script(path, source, typed, job)
+    let .Some(rows) = move read else { return "null" }
+    let .Ok(tree) = try lower_script(move rows, typed) else { return "null" }
+    if !tree.broken.is_empty() { return "null" }
+    let s = script_shape(tree)
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    for (key, count) in [("declarations", s.declarations), ("functions", s.functions), ("classes", s.classes), ("methods", s.methods),
+        ("types", s.types), ("fields", s.fields), ("imports", s.imports), ("calls", s.calls), ("branches", s.branches),
+        ("loops", s.loops), ("awaits", s.awaits), ("writes", s.writes), ("exports", s.exports), ("shape", s.shape.to_u64())] {
+        json_count(mut out, key, count)
+    }
+    out.push_byte('}')
+    std.text.from_utf8_lossy(out)
+}
+
+@export("td_shape_script")
+pub fn td_shape_script(path: [u8], source: [u8], job: u64, mut answer: u64) -> bool {
+    let name = std.text.from_utf8_slice(path) catch { std.Malformed { .. } => return false }
+    provide { std.Unsafe } {
+        provide { HostTree } {
+            if !job_running(job) { return false }
+            answer_unit<str>(script_shape_text(name, source, job), mut answer)
+        }
+    }
+}

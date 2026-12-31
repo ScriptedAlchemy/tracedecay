@@ -5,7 +5,8 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test, rs, type TestContext } from '@rstest/core';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { codeAnswer, readyAnalysis } from './replies.ts';
 import type { Analysis } from '../../src/core/impact.ts';
 import type { ProjectCodeQuery } from '../../src/core/projectCode.ts';
 import { loadNativeEngine, type NativeEngine, type ProjectCodeAnswer } from '../nativeFixture.ts';
@@ -28,9 +29,10 @@ async function fixture(t: TestContext) {
   });
   const opened = reader = createReader({ projectId: 'source-digest', workspaceRoot: root }, nativeAddon);
   return {
+    reader: opened,
     write: (source: string, path = filePath) => writeFile(join(root, path), source),
-    query: (projectCode: typeof ProjectCodeQuery.Type): Promise<ProjectCodeAnswer> => opened.query(null, { projectCode }),
-    impact: (): Promise<Extract<typeof Analysis.Type, { state: 'ready' }>> => opened.query(null, { path: filePath }),
+    query: (projectCode: typeof ProjectCodeQuery.Type): Promise<ProjectCodeAnswer> => opened.query(null, { projectCode }).then(codeAnswer),
+    impact: (): Promise<Extract<typeof Analysis.Type, { state: 'ready' }>> => opened.query(null, { path: filePath }).then(readyAnalysis),
   };
 }
 
@@ -98,7 +100,7 @@ test('a save during extraction invalidates unchanged declarations', async t => {
   });
 
   const query = { operation: 'symbols', filePath } as const;
-  assert.deepEqual(await repo.query(query), { state: 'unavailable', cause: 'stale', retryable: true });
+  assert.deepEqual(await repo.reader.query(null, { projectCode: query }), { state: 'unavailable', cause: 'stale', retryable: true });
   assert.equal(save.mock.calls.length, 1);
   const stale = await repo.query({ operation: 'freshness' });
   assert.equal(stale.index.state, 'stale');

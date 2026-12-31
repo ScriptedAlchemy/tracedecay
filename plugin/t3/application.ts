@@ -73,7 +73,7 @@ const addon = resolve(import.meta.dirname, '../../bazel-bin/engine/node/tracedec
 /** Where a reader keeps the lots of a repository. */
 type LotCache = { readonly lots: ReturnType<typeof dashboardLand>['lots']; readonly map: string };
 const openReader = (project: { readonly workspaceRoot: string; readonly projectId: string; readonly projectFolder?: string | undefined }, cache?: LotCache) => Effect.tryPromise({
-  try: () => import(/* webpackIgnore: true */ './engine.mjs'), catch: unloadable,
+  try: () => import('./engine.ts'), catch: unloadable,
 }).pipe(Effect.flatMap(({ createReader }) => acquireQueryReader(() => createReader(project, addon, undefined, cache),
   unavailable, unloadable)));
 const strict = { onExcessProperty: 'error' } as const;

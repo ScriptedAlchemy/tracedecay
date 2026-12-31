@@ -6,7 +6,10 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rs, test, type TestContext } from '@rstest/core';
-import { createReader } from '../../engine.mjs';
+import * as Schema from 'effect/Schema';
+import { createReader } from '../../engine.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
+import { WorkerResult } from '../../src/lineage/definition.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { NativeEngine, ProjectCodeAnswer } from '../nativeFixture.ts';
 
@@ -41,7 +44,12 @@ async function fixture(t: TestContext, committed = false) {
   } else await checkout('linked');
   const reader = createReader({ projectId: 'retention', workspaceRoot: root }, nativeAddon);
   t.onTestFinished(() => reader.close());
-  const run = (path: string | null, projectCode: object = callers): Promise<ProjectCodeAnswer> => reader.query(path, { projectCode });
+  const isCode = Schema.is(ProjectCodeQueryResult);
+  const run = async (path: string | null, projectCode: object = callers): Promise<ProjectCodeAnswer> => {
+    const reply = await reader.query(path, { projectCode });
+    assert.ok(isCode(reply), JSON.stringify(reply));
+    return reply;
+  };
   return { dir, root, linked, checkout, reader, run };
 }
 
@@ -97,7 +105,7 @@ test('an edit while away is stale until only that checkout is incrementally refr
 });
 
 test('external tracked and untracked edits change graph, search and tests only in the edited checkout', async t => {
-  const { root, linked, run } = await fixture(t, true);
+  const { root, linked, reader, run } = await fixture(t, true);
   const untracked = 'import { main } from "./use";\nexport function reaches() { return main(); }\n';
   const testPath = 'reach.test.ts';
   await Promise.all([root, linked].map(path => writeFile(join(path, testPath), untracked)));
@@ -127,7 +135,7 @@ test('external tracked and untracked edits change graph, search and tests only i
     ]);
     return answer;
   });
-  assert.deepEqual(await run(null, tests), { state: 'unavailable', cause: 'stale', retryable: true });
+  assert.deepEqual(await reader.query(null, { projectCode: tests }), { state: 'unavailable', cause: 'stale', retryable: true });
   const stale = await run(null, freshness);
   assert.equal(stale.index.state, 'stale');
   assert.equal(stale.index.headCommit, before.index.headCommit);
@@ -189,7 +197,8 @@ test('a temporary lineage proof on a third checkout leaves both navigation gener
   const other = await run(linked);
   const index = rs.spyOn(CodeEngine.prototype, 'index');
   const close = rs.spyOn(CodeEngine.prototype, 'close');
-  const proof: { state: string; symbols: { name: string }[] } = await reader.query(third, { codeLineage: { filePath: 'use.ts', postimages: [] } });
+  const proof = Schema.decodeUnknownSync(WorkerResult)(
+    await reader.query(third, { codeLineage: { filePath: 'use.ts', postimages: [] } }));
   assert.equal(proof.state, 'verified');
   assert.deepEqual(proof.symbols.map(row => row.name), ['third']);
   assert.equal((await run(third, freshness)).index.state, 'unindexed');

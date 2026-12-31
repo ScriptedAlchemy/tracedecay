@@ -12,7 +12,7 @@ import { type FeatureOpenPullRequests, FeatureServiceError, FeatureServiceInvoca
 import { traceDecayRelease } from '../../src/release.ts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { addressWorktrees } from '../../src/projectWorktrees.ts';
 import { createRepositorySelection, repositoryLabels } from '../../src/repositorySelection.ts';
 import { projectGraph, projectPlaces, projectSurvey, threadGraph, threadPlaces, threadSurvey } from '../../src/schema.ts';
@@ -90,7 +90,7 @@ async function repositories(t: TestContext) {
     const path = id === undefined ? workspace : registered.get(id);
     if (path === undefined) return yield* new FeatureDomainReadError({ reason: 'unavailable' });
     if (!readers.has(path)) readers.set(path, createReader({ projectId: scope.projectId, workspaceRoot: path }, nativeAddon));
-    return yield* Effect.promise((): Promise<Json> => readers.get(path)!.query(null, input));
+    return yield* Effect.promise(async () => Schema.decodeUnknownSync(PluginOperationJson)(await readers.get(path)!.query(null, input)));
   // Thread and project reads declare different failures. A refusal here is a domain read error for both.
   }) as Effect.Effect<Json>;
   return { temp, api, web, registered, readers, asked, queryProjectWorker };

@@ -5,7 +5,8 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from '@rstest/core';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { analysis, citedFiles, failure } from '../code/replies.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 const sha256 = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex');
@@ -59,7 +60,7 @@ test('a cited file has the digest that impact gives it, or names its manifest wh
   for (const worktree of [null, linked]) {
     const cited: Record<string, string> = {}, own: Record<string, string> = {}, analysed: Record<string, string> = {};
     for (let at = 0; at < paths.length; at += 8) {
-      const answer = await reader.query(worktree, { citedFiles: paths.slice(at, at + 8) });
+      const answer = citedFiles(await reader.query(worktree, { citedFiles: paths.slice(at, at + 8) }));
       assert.equal(answer.state, 'cited-files', JSON.stringify(answer));
       for (const file of answer.files) {
         own[file.path] = answer.worktree + file.digest;
@@ -67,22 +68,22 @@ test('a cited file has the digest that impact gives it, or names its manifest wh
       }
     }
     for (const path of paths) {
-      const analysis = await reader.query(worktree, { path });
-      if (analysis.state === 'ready') analysed[path] = analysis.worktree + analysis.digest;
+      const found = analysis(await reader.query(worktree, { path }));
+      if (found.state === 'ready') analysed[path] = found.worktree + found.digest;
     }
     assert.deepEqual(cited, analysed);
     if (worktree === null) assert.deepEqual(own, Object.fromEntries(Object.entries(readable).map(([path, contents]) => [path, sha256(root) + sha256(contents)])));
     else assert.ok('src/gone.ts' in cited && !('src/untracked.ts' in cited), 'a linked worktree answers for its own files');
   }
-  for (const citedFiles of [[], ['../outside.ts'], Array(9).fill('src/kept.ts')])
-    assert.equal((await reader.query(null, { citedFiles })).cause, 'invalid-input');
+  for (const refused of [[], ['../outside.ts'], Array(9).fill('src/kept.ts')])
+    assert.equal(failure(await reader.query(null, { citedFiles: refused })).cause, 'invalid-input');
   // A host of another release can ask what this reader does not know. The reader refuses it and stays.
   assert.deepEqual(await reader.query(null, { laterQuestion: ['src/kept.ts'] }), { state: 'invalid-path' });
-  assert.equal((await reader.query(null, { path: 'src/kept.ts' })).state, 'ready');
+  assert.equal(analysis(await reader.query(null, { path: 'src/kept.ts' })).state, 'ready');
 
   // The engine gives up on this one, although it reads the language.
   await write('src/nested.swift', '/*'.repeat(5000));
   const fresh = open();
-  assert.equal((await fresh.query(null, { path: 'src/nested.swift' })).state, 'unindexed');
-  assert.deepEqual((await fresh.query(null, { citedFiles: ['src/nested.swift', 'src/kept.ts'] })).files, [{ path: 'src/kept.ts', digest: sha256(code) }]);
+  assert.equal(analysis(await fresh.query(null, { path: 'src/nested.swift' })).state, 'unindexed');
+  assert.deepEqual(citedFiles(await fresh.query(null, { citedFiles: ['src/nested.swift', 'src/kept.ts'] })).files, [{ path: 'src/kept.ts', digest: sha256(code) }]);
 });

@@ -187,7 +187,7 @@ test.skipIf(!tarball)('the packed standalone CLI queries real code and reopens h
   const consumerRequire = createRequire(manifestPath);
   const effectManifest = consumerRequire('effect/package.json');
   const effectRoot = dirname(consumerRequire.resolve('effect/package.json'));
-  for (const file of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt', 'T3-Contracts-LICENSE'])
+  for (const file of ['LICENSE', 'NOTICE', 'LICENSE-APACHE-2.0', 'T3-Contracts-LICENSE'])
     assert.ok((await readFile(join(installed, file))).length > 0, file);
   for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/Runtime.js'])
     assert.ok((await readFile(join(effectRoot, file))).length > 0, file);
@@ -201,7 +201,7 @@ test.skipIf(!tarball)('the packed standalone CLI queries real code and reopens h
   const addon = await readFile(join(installed, 'bazel-bin/engine/node/tracedecay_engine_node.node'));
   assert.equal(manifest.tracedecayStandalone.addonSha256, createHash('sha256').update(addon).digest('hex'));
   const inlined = new Map(manifest.tracedecayStandalone.bundledPackages.map(item => [item.name, item]));
-  assert.equal(inlined.get('typescript')?.license, 'Apache-2.0');
+  assert.ok(!inlined.has('typescript'), 'the engine reads scripts without the compiler');
   assert.equal(inlined.get('@t3tools/contracts')?.license, 'MIT');
   assert.ok(!inlined.has('effect'), 'effect is bundled as a dependency, not inlined');
   assert.deepEqual(manifest.os, [process.platform]);

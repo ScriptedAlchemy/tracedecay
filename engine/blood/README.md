@@ -458,7 +458,7 @@ bitmap then names potential tests, which select no route.
   review of unused functions takes the room of calls inside one file and is
   left out before a connection between files is. The models compare the choice
   with sets as bit masks and the cut with a list of all states.
-- [Places](places_answer.blood) list the rooms of a file. An opened file also
+- [`places`](places_answer.blood) lists declarations of a file. An opened file also
   gives every call between its own declarations, and the host draws the
   statements around them. The models compare the owner of a Go method with runs
   of characters and the listed calls with every kind, authority and span.
@@ -551,6 +551,33 @@ bitmap then names potential tests, which select no route.
   The [item graph](item_graph.blood) tracks declaration ordinals and scope.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
 
+- [Rooms](flow_rooms.blood) show what each body of an opened file runs. The
+  [syntax rows](flow_syntax.blood) of the walk get a parent each, and the
+  parser's tree is gone before anything reads them. Each grammar states what its
+  nodes do in evaluation order: [Rust](flow_rust.blood),
+  [Python](flow_python.blood) and [Go](flow_go.blood). A node without a rule is
+  drawn as an explicit unknown. All of them draw through one
+  [graph](flow_graph.blood) of blocks, steps and exits. People keep notes under
+  the addresses of steps and bodies, so these are digests of the text and its
+  binding, never of a position. A body is drawn whole or not at all. The nesting
+  of a visit is counted, because a tree can be deeper than any stack.
+- [`roomProgram`](flow_entries.blood) joins those rooms with the [declarations
+  and call edges](native_places.blood) of the index. An edge resolves a bare call only when the caller leaves
+  the name alone and the file binds it once.
+- [Script programs](script_program.blood) draw the rooms of JavaScript and
+  TypeScript files that are read together. They need no index. The addresses
+  under which people keep notes were first made from the tree of the TypeScript
+  compiler, so the parser's rows are [lowered](script_lowering.blood) to a
+  [tree of the same shape](script_tree.blood), with
+  [its operators grouped again](script_operators.blood).
+  [A text of the same length](script_fitting.blood) hides syntax that the
+  grammar lacks. [Scopes](script_scopes.blood) bind the names of one file and
+  [modules](script_modules.blood) follow them through relative imports. A call
+  through a member is only ever a candidate, and only when the
+  [value](script_values.blood) in front of it is written in the project.
+  A file with a gap in its syntax keeps the rooms of the rest, and no call into
+  it is sure. [Shapes](script_shape.blood) give each file its house on the
+  street.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class
   byte with the public traversal mask but never authorize a public edge.
@@ -781,6 +808,12 @@ has to fail for a wrong variant of itself. Its file says what the space is.
   after every two edits, for TypeScript, Rust, Go, Python, Java and Ruby.
 - **Resolution:** exports, imports, method sets, visibility and walks over all
   small projects of a given shape.
+- **Rooms:** every body of up to two levels of nesting in Python, Rust, Go and
+  scripts is drawn, and all its runs of up to six steps are compared with an
+  interpreter of the same program. Further models cover what a call may claim
+  and the budget that bodies share. For scripts they also cover every grouping
+  of three operators, each way to shadow or rebind a called name, and a name
+  that three modules pass on to each other.
 - **Answers:** pages, maps and selections, their order, their places and the cut to
   a frame, and every history of outlines, indexes and samples.
 - **Users:** every way to export, pass on and import a declaration in small

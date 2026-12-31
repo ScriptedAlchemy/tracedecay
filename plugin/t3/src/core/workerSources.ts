@@ -5,7 +5,7 @@ import * as Schema from 'effect/Schema';
 import type { Generation, SampleFile } from './codeEngines.ts';
 import { listNames, type Listing } from './checkoutListing.ts';
 import { git, type ProcessError } from './git.ts';
-import { manifestsFor, usesOf, type RunNative, type UsesEngine } from './nameUses.mjs';
+import { manifestsFor, usesOf, type RunNative, type UsesEngine } from './nameUses.ts';
 import { isRequested, unreadRequested } from './graphCoverage.ts';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
 import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes, type Read, type SourceFailure } from './sourceReader.ts';

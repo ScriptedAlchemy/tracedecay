@@ -60,7 +60,7 @@ priv fn star_module(text: [u8], from: u64) -> Option<NamePair> {
 // A namespace counts as passed on when it stands so close behind an `export`.
 priv const EXPORT_REACH: u64 = 200
 
-priv struct ScriptReading {
+priv struct ScriptLeadReading {
     path: str
     leads: Vec<Lead>
     // Names that an import binds, and namespaces with the module of each.
@@ -76,11 +76,11 @@ priv fn passed_lead(path: str, module: str, pair: NamePair) -> Lead {
     Lead { kind: .Passed, module: imported_module(path, module), name: pair.name.clone(), other: pair.other.clone() }
 }
 
-priv fn name_module(mut r: ScriptReading, module: str) { r.leads.push(Lead { kind: .Module, module: imported_module(r.path, module) }) }
+priv fn name_module(mut r: ScriptLeadReading, module: str) { r.leads.push(Lead { kind: .Module, module: imported_module(r.path, module) }) }
 
-priv fn forward_module(mut r: ScriptReading, module: str) { r.leads.push(Lead { kind: .Forward, module: imported_module(r.path, module) }) }
+priv fn forward_module(mut r: ScriptLeadReading, module: str) { r.leads.push(Lead { kind: .Forward, module: imported_module(r.path, module) }) }
 
-priv fn load_module(mut r: ScriptReading, module: str) {
+priv fn load_module(mut r: ScriptLeadReading, module: str) {
     name_module(mut r, module)
     r.leads.push(Lead { kind: .Whole, module: module.clone() })
 }
@@ -88,7 +88,7 @@ priv fn load_module(mut r: ScriptReading, module: str) {
 // `import main, { list } from 'module'` and `import main, * as name from
 // 'module'`. The words behind it are read again one by one, which finds the
 // module.
-priv fn read_import(text: [u8], from: u64, mut r: ScriptReading) {
+priv fn read_import(text: [u8], from: u64, mut r: ScriptLeadReading) {
     let at = past_gaps(text, from)
     if quoted_text(text, at) is .Some((module, _)) { name_module(mut r, module); return }
     if called_with(text, from) is .Some(module) { load_module(mut r, module); return }
@@ -116,7 +116,7 @@ priv fn read_import(text: [u8], from: u64, mut r: ScriptReading) {
 
 // `export * from 'module'`, `export { list } from 'module'`, `export { list }`
 // and `export default name`.
-priv fn read_export(text: [u8], from: u64, mut r: ScriptReading) {
+priv fn read_export(text: [u8], from: u64, mut r: ScriptLeadReading) {
     let at = past_gaps(text, from)
     let word = code_word(text, at)
     if std.bytes.eq(word, "default") {
@@ -202,7 +202,7 @@ priv fn read_exports(text: [u8], from: u64, mut leads: Vec<Lead>) -> u64 {
 }
 
 priv fn script_leads(path: str, text: [u8]) -> Vec<Lead> {
-    let r = ScriptReading { path: path.clone(), leads: [], imported: [], spaces: [], exported: .None, passed: Set.new() }
+    let r = ScriptLeadReading { path: path.clone(), leads: [], imported: [], spaces: [], exported: .None, passed: Set.new() }
     let at = 0u64
     // Where the last statement about `exports` ends, and the dots before a word.
     // One makes it a member, and three spread it.
@@ -238,8 +238,8 @@ priv fn script_leads(path: str, text: [u8]) -> Vec<Lead> {
 }
 
 // A file that exports what it imported passes it on.
-priv fn pass_imports(move r: ScriptReading) -> Vec<Lead> {
-    let ScriptReading { path, leads, imported, spaces, passed, .. } = move r
+priv fn pass_imports(move r: ScriptLeadReading) -> Vec<Lead> {
+    let ScriptLeadReading { path, leads, imported, spaces, passed, .. } = move r
     let own = Vec.new<NamePair>()
     for lead in leads { if lead.kind == .Own { own.push(NamePair { name: lead.name.clone(), other: lead.other.clone() }) } }
     for lead in imported {

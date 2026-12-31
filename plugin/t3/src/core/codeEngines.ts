@@ -19,7 +19,8 @@ type EngineInput = { readonly path: string; readonly source: string | Buffer | u
 type RetainedInput = { readonly path: string; readonly digest: string; readonly pathRank?: number };
 export type Coverage = {
   readonly filesListed: number; readonly filesIndexed: number; readonly filesPartial: number;
-  readonly notRead?: readonly { readonly path: string }[];
+  readonly notRead?: readonly { readonly path: string; readonly reason: string }[];
+  readonly testAttributionLimited?: boolean;
 };
 export type Indexed = { readonly headCommit?: string | undefined; readonly coverage: Coverage; readonly partialPaths: readonly string[] };
 type Summary = {

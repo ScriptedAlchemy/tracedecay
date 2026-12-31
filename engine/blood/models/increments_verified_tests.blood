@@ -208,7 +208,7 @@ priv fn increments_inputs(units: [IncrementsUnit], permutation: u64, previous: [
             }
         }
     }
-    let inputs = open_inputs(n - retained, retained)?
+    let inputs = open_inputs(n - retained, retained, false)?
     for kind in [SourceKind.Fresh, SourceKind.Retained] {
         for row in requested {
             if row.kind != kind { continue }
@@ -216,7 +216,7 @@ priv fn increments_inputs(units: [IncrementsUnit], permutation: u64, previous: [
             if kind == .Retained {
                 retain_input(mut inputs, std.slice.to_vec(content_digest(row.text)))?
             } else {
-                if !charge_input(mut inputs, row.text.len())? { fail .OverBudget }
+                if !charge_input(mut inputs, row.text.len())? { fail .OverBudget { program: false } }
                 inputs.files[inputs.row].text = row.text.clone()
             }
         }

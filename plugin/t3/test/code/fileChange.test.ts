@@ -11,7 +11,8 @@ import { EnvironmentId, ProjectId, ThreadId, type PluginOperationJson } from '@t
 import { FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation } from '@t3tools/plugin-api/feature-server';
 import { changeStages } from '../../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { frame, survey } from './replies.ts';
 import { diffLines, hunksOf, type DiffLine } from '../../src/core/lineDiff.ts';
 import { Places, workerPlacesInput } from '../../src/core/survey.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -36,7 +37,7 @@ function opened(t: TestContext, root: string) {
   let checkoutId: string | undefined;
   async function read(input: object) {
     // A survey also compares the working tree. Read the address apart from it.
-    checkoutId ??= (await reader.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } })).checkoutId;
+    checkoutId ??= survey(await reader.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } })).checkoutId;
     const head = gitIn(root)('rev-parse', 'HEAD');
     const query = Schema.decodeUnknownSync(workerPlacesInput)({ environmentId, checkoutId, head, ...input });
     const value = await reader.query(null, { worldPlaces: query });
@@ -547,7 +548,7 @@ test.skipIf(!process.env.T3_ROOT)('the thread change room only receives checkpoi
       readThreadContext: Effect.die('Unexpected thread context read'),
       readDomainSnapshot: () => Effect.die('Unexpected domain read'),
       queryProjectWorker: (_worker: string, _resource: string, input: typeof PluginOperationJson.Type) =>
-        Effect.promise((): Promise<typeof PluginOperationJson.Type> => worker.query(checkout === root ? null : checkout, input)),
+        Effect.promise((): Promise<typeof PluginOperationJson.Type> => worker.query(checkout === root ? null : checkout, input).then(frame)),
     } satisfies typeof FeatureInvocation.Service;
     return decode(await host.withEvidence((evidence: typeof FeatureEvidence.Service) => operation.handle(request).pipe(
       Effect.provideService(FeatureInvocation, invocation),

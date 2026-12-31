@@ -26,7 +26,7 @@ const run = promisify(execFile);
 async function bundle(directory: string, version: string, names: readonly string[], { externals = [], ...options }: Pick<Rspack.Configuration, 'resolve' | 'optimization'> & {
   readonly externals?: readonly Rspack.ExternalItem[];
 }) {
-  const separate = new Map([[join(plugin, 'engine.mjs'), './engine.mjs'],
+  const separate = new Map([[join(plugin, 'engine.ts'), './engine.mjs'],
     ...entries.map(name => [join(plugin, `${name}.ts`), `./${name}.mjs`] as const)]);
   const stats = await new Promise<Rspack.StatsCompilation>((done, fail) => {
     rspack.rspack({
@@ -178,10 +178,7 @@ try {
   await copyFile(join(checkout, 'LICENSE'), join(output, 'LICENSE'));
   await copyFile(join(checkout, 'NOTICE'), join(output, 'NOTICE'));
   await copyFile(join(contracts.directory, 'LICENSE'), join(output, 'T3-Contracts-LICENSE'));
-  // The worker includes the TypeScript compiler used by the repository survey.
   await copyFile(join(plugin, 'LICENSE-APACHE-2.0'), join(output, 'LICENSE-APACHE-2.0'));
-  const compiler = dashboard.resolve('typescript-compiler/package.json');
-  await copyFile(join(dirname(compiler), 'ThirdPartyNoticeText.txt'), join(output, 'TypeScript-ThirdPartyNotices.txt'));
   await mkdir(join(output, 'node_modules'));
   await stageEffectRuntime(effectManifest, join(output, 'node_modules/effect'));
   await writeFile(join(output, 'package.json'), JSON.stringify({
@@ -199,7 +196,7 @@ try {
     tracedecayStandalone: { addonSha256, bundledPackages: [
       ...await bundledPackages(resources), { name: contracts.package.name, version: contracts.package.version, license: 'MIT' },
     ] },
-    files: [bin, ...entries.slice(1).map(name => `plugin/t3/${name}.mjs`), worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'TypeScript-ThirdPartyNotices.txt', 'T3-Contracts-LICENSE'],
+    files: [bin, ...entries.slice(1).map(name => `plugin/t3/${name}.mjs`), worker, addonPath, 'NOTICE', 'LICENSE-APACHE-2.0', 'T3-Contracts-LICENSE'],
   }, null, 2) + '\n');
 } catch (error) {
   await rm(output, { recursive: true, force: true });

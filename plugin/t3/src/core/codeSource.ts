@@ -8,7 +8,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { physicalPath } from './checkoutRoot.ts';
 import { codePath } from './path.ts';
-import { ProjectCodeQueryResult } from './projectCode.ts';
+import { type HostedEngineCodeResult, ProjectCodeQueryResult } from './projectCode.ts';
 
 const positive = Schema.Int.check(Schema.isGreaterThan(0));
 export const defaultLookupBytes = 16_384;
@@ -63,7 +63,7 @@ const lf = 0x0a;
 
 type CodeAnswer = typeof ProjectCodeQueryResult.Type;
 type SymbolsQuery = { operation: 'symbols'; name: string; filePath?: string };
-type ReaderAnswer = CodeAnswer | { state: 'unavailable' | 'stale' };
+type ReaderAnswer = CodeAnswer | typeof HostedEngineCodeResult.Type | { state: 'unavailable' | 'stale' };
 type LookupResult = typeof SourceLookupResult.Type;
 type ReadFile = (path: string) => Effect.Effect<Uint8Array, unknown>;
 type SourceLookupOptions = {

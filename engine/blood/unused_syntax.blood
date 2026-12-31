@@ -169,7 +169,7 @@ needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
         std.bytes.find_byte_opt(source.text, '@').is_some()
     let escaped = language == "typescript" && scripts && holds_escape(source.text)
     if !decorated && !escaped { return true }
-    let read = read_syntax(language, source.text, job)?
+    let read = read_syntax(language, source.path, source.text, SYNTAX_STATEMENTS, job)?
     if read.state != "rows" { return false }
     if decorated {
         let lines = decorated_lines(read, source.text)

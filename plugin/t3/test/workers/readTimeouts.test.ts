@@ -9,10 +9,11 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import type * as Scope from 'effect/Scope';
+import { createReader } from '../../engine.ts';
 import { dashboardProjectMethods, type DashboardReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects, type DashboardProjectError } from '../../src/core/dashboardProjects.ts';
-import { Places, RepositoryGraph, type StandaloneSurvey } from '../../src/core/survey.ts';
-import { createReader } from '../../engine.mjs';
+import { CitedFiles } from '../../src/core/impact.ts';
+import { Places, RepositoryGraph, Survey, type StandaloneSurvey } from '../../src/core/survey.ts';
 import type { ReadLimits } from '../../src/core/readLimits.ts';
 import { openStandaloneQueries as openQueries } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -122,7 +123,8 @@ test.skipIf(process.platform === 'win32')('a code query answers when Git takes s
       const began = performance.now();
       const answer = await Effect.runPromise(listedAfter(6_000, () => reader.query(null, { projectCode: query })));
       const took = performance.now() - began;
-      assert.notEqual(answer.state, 'unavailable', JSON.stringify(answer).slice(0, 300));
+      const { state } = Schema.decodeUnknownSync(Schema.Struct({ state: Schema.optionalKey(Schema.String) }))(answer);
+      assert.notEqual(state, 'unavailable', JSON.stringify(answer).slice(0, 300));
       assert.match(JSON.stringify(answer), /alpha/);
       // T3 allows the whole query 18 seconds.
       assert.ok(took < 12_000, `${query.operation} took ${Math.round(took)} ms`);
@@ -143,7 +145,7 @@ test.skipIf(process.platform === 'win32')('a slow check of cited files ends befo
     t.onTestFinished(() => reader.close());
     const check = () => reader.query(null, { citedFiles: ['alpha.ts'] });
     const current = await check();
-    assert.deepEqual(current.files, [{ path: 'alpha.ts', digest }]);
+    assert.deepEqual(Schema.decodeUnknownSync(CitedFiles)(current).files, [{ path: 'alpha.ts', digest }]);
     for (const slow of [held, heldLookup]) {
       const began = performance.now();
       assert.deepEqual(await Effect.runPromise(slow(Effect.promise(check))), timedOut);
@@ -158,10 +160,10 @@ test.skipIf(process.platform === 'win32')('a slow checkout lookup is a timeout, 
     const reader = createReader({ projectId: 'slow', workspaceRoot: root }, nativeAddon);
     t.onTestFinished(() => reader.close());
     const survey = { environmentId: 'local', directory: '', offset: 0, branches: false };
-    const { checkoutId, head } = await reader.query(null, { survey });
+    const { checkoutId, head } = Schema.decodeUnknownSync(Survey)(await reader.query(null, { survey }));
     const place = () => reader.query(null, { worldPlaces: { environmentId: 'local', checkoutId, head, path: 'alpha.ts' } });
     const first = await place();
-    assert.equal(first.state, 'page');
+    assert.equal(Schema.decodeUnknownSync(Places)(first).state, 'page');
     assert.deepEqual(await Effect.runPromise(heldLookup(Effect.promise(place))), timedOut);
     assert.deepEqual(await place(), first);
     // A checkout that is really gone is not a slow one.
@@ -181,11 +183,11 @@ test.skipIf(process.platform === 'win32')('a reader whose first checkout lookup 
     const survey = { environmentId: 'local', directory: '', offset: 0, branches: false };
     // Until Git answers, the reader says it was slow. It does not claim there is no checkout.
     assert.deepEqual(await Effect.runPromise(heldLookup(Effect.promise(() => reader.query(null, { survey })))), timedOut);
-    const answer = await reader.query(null, { survey });
+    const answer = Schema.decodeUnknownSync(Survey)(await reader.query(null, { survey }));
     assert.equal(answer.head, head);
     const place = await reader.query(null,
       { worldPlaces: { environmentId: 'local', checkoutId: answer.checkoutId, head, path: 'alpha.ts' } });
-    assert.equal(place.state, 'page');
+    assert.equal(Schema.decodeUnknownSync(Places)(place).state, 'page');
   });
 
 test.skipIf(process.platform === 'win32')('standalone queries whose reader met a slow Git open it again on the next read', { timeout: 90_000 }, async t => {

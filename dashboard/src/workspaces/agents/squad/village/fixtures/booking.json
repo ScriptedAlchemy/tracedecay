@@ -1,0 +1,224 @@
+{
+ "sources": {
+  "booking.ts": "export function price(item: Item) { return item.cost; }\nexport function reserve(item: Item) {\n  if (!item) throw new Error(\"missing\");\n  return price(item);\n}\n"
+ },
+ "files": [
+  {
+   "path": "booking.ts",
+   "digest": "aa51dba16463143e9a2dadba0db59d2c15a930675da8aadbf56ee5493af9eb36",
+   "status": "analyzed",
+   "definitions": [
+    {
+     "id": "def-a8c3de578c91935356723ee9d6920640",
+     "name": "price",
+     "kind": "function",
+     "owner": "",
+     "line": 1,
+     "endLine": 1,
+     "exported": true,
+     "blocks": [
+      {
+       "id": "def-a8c3de578c91935356723ee9d6920640:b0",
+       "operations": [
+        {
+         "id": "op-f82b2550cdd26f7f4c351fd276215658-1",
+         "kind": "input",
+         "text": "item: Item",
+         "line": 1,
+         "endLine": 1
+        },
+        {
+         "id": "op-8708db244c4c10ce5166989db7521a2d-1",
+         "kind": "read",
+         "text": "item",
+         "line": 1,
+         "endLine": 1,
+         "reference": "local"
+        },
+        {
+         "id": "op-80cbabe2fed6ae401dc03c25c82e4c62-1",
+         "kind": "read",
+         "text": "item.cost",
+         "line": 1,
+         "endLine": 1,
+         "reference": "member"
+        },
+        {
+         "id": "op-7cc82a01ed47868c41b783ecd06ba8e4-1",
+         "kind": "return",
+         "text": "return item.cost;",
+         "line": 1,
+         "endLine": 1
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-a8c3de578c91935356723ee9d6920640:b1",
+         "kind": "return"
+        }
+       ]
+      },
+      {
+       "id": "def-a8c3de578c91935356723ee9d6920640:b1",
+       "operations": [],
+       "exits": []
+      }
+     ],
+     "limitations": []
+    },
+    {
+     "id": "def-68898201b6e7783d2a04998d3fb0f03e",
+     "name": "reserve",
+     "kind": "function",
+     "owner": "",
+     "line": 2,
+     "endLine": 5,
+     "exported": true,
+     "blocks": [
+      {
+       "id": "def-68898201b6e7783d2a04998d3fb0f03e:b0",
+       "operations": [
+        {
+         "id": "op-6aaf52075dd7f50260ed8d6e90657d56-1",
+         "kind": "input",
+         "text": "item: Item",
+         "line": 2,
+         "endLine": 2
+        },
+        {
+         "id": "op-7b4a9ab2c4da1bcce64d1de4838732a5-1",
+         "kind": "read",
+         "text": "item",
+         "line": 3,
+         "endLine": 3,
+         "reference": "local"
+        },
+        {
+         "id": "op-2c2f8d73a7dcb1a4e6f95750e8e2a907-1",
+         "kind": "operation",
+         "text": "!item",
+         "line": 3,
+         "endLine": 3
+        },
+        {
+         "id": "op-f716c5dd94e9f219031f7a5039243aed-1",
+         "kind": "branch",
+         "text": "!item",
+         "line": 3,
+         "endLine": 3
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-68898201b6e7783d2a04998d3fb0f03e:b1",
+         "kind": "true"
+        },
+        {
+         "to": "def-68898201b6e7783d2a04998d3fb0f03e:b2",
+         "kind": "false"
+        }
+       ]
+      },
+      {
+       "id": "def-68898201b6e7783d2a04998d3fb0f03e:b1",
+       "operations": [
+        {
+         "id": "op-08548b33131405716c2a8960e93a9505-1",
+         "kind": "read",
+         "text": "Error",
+         "line": 3,
+         "endLine": 3,
+         "reference": "unknown"
+        },
+        {
+         "id": "op-2f71ad86a8fca21d9efe6d3387f4483b-1",
+         "kind": "operation",
+         "text": "\"missing\"",
+         "line": 3,
+         "endLine": 3
+        },
+        {
+         "id": "op-e4161370cc5acaf1b322a031666885f2-1",
+         "kind": "call",
+         "text": "new Error(\"missing\")",
+         "line": 3,
+         "endLine": 3,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-5f3ca196361614dc39e6391ff3901261-1",
+         "kind": "throw",
+         "text": "throw new Error(\"missing\");",
+         "line": 3,
+         "endLine": 3
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-68898201b6e7783d2a04998d3fb0f03e:b3",
+         "kind": "throw"
+        }
+       ]
+      },
+      {
+       "id": "def-68898201b6e7783d2a04998d3fb0f03e:b2",
+       "operations": [
+        {
+         "id": "op-f5f3d1522e4fc9b9c1cde3dad0276343-1",
+         "kind": "read",
+         "text": "price",
+         "line": 4,
+         "endLine": 4,
+         "reference": "module"
+        },
+        {
+         "id": "op-7b4a9ab2c4da1bcce64d1de4838732a5-2",
+         "kind": "read",
+         "text": "item",
+         "line": 4,
+         "endLine": 4,
+         "reference": "local"
+        },
+        {
+         "id": "op-c5f202f90fa0d1cfeb22d7df1ed1cea1-1",
+         "kind": "call",
+         "text": "price(item)",
+         "line": 4,
+         "endLine": 4,
+         "target": "def-a8c3de578c91935356723ee9d6920640",
+         "binding": "resolved"
+        },
+        {
+         "id": "op-793c04bae769695b8ca39ca426cba05b-1",
+         "kind": "return",
+         "text": "return price(item);",
+         "line": 4,
+         "endLine": 4
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-68898201b6e7783d2a04998d3fb0f03e:b4",
+         "kind": "return"
+        }
+       ]
+      },
+      {
+       "id": "def-68898201b6e7783d2a04998d3fb0f03e:b3",
+       "operations": [],
+       "exits": []
+      },
+      {
+       "id": "def-68898201b6e7783d2a04998d3fb0f03e:b4",
+       "operations": [],
+       "exits": []
+      }
+     ],
+     "limitations": []
+    }
+   ],
+   "limitations": [],
+   "diagnostics": []
+  }
+ ]
+}

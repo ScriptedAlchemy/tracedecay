@@ -16,7 +16,7 @@ export async function bundleWorker({ externalEffect = false, resources, contract
     await new Promise<void>((done, fail) => {
       rspack.rspack({
         context: packageRoot,
-        entry: "./engine.mjs",
+        entry: "./engine.ts",
         mode: "none",
         target: "node",
         devtool: false,
@@ -30,7 +30,7 @@ export async function bundleWorker({ externalEffect = false, resources, contract
           ...(contractEntry && { alias: { '@t3tools/contracts/projectCode$': contractEntry } }),
         },
         module: {
-          parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } },
+          parser: { javascript: { importMeta: false, url: false } },
           rules: [{
             test: /\.ts$/,
             loader: "builtin:swc-loader",
