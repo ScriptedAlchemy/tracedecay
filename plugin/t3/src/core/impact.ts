@@ -3,6 +3,9 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { sha256Hex as sha } from './hex.ts';
 import { relativePath as path } from './path.ts';
+import { citationSource } from './repositoryRouting.ts';
+
+export { citationSource };
 
 const revision = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }));
 export const ImpactQuery = Schema.Struct({
@@ -17,7 +20,7 @@ const coverage = Schema.Struct({
   testProviderState: Schema.String, testAttributionLimited: Schema.Boolean, resultLimitReached: Schema.Boolean,
 });
 export const Analysis = Schema.Union([
-  Schema.Struct({ state: Schema.Literals(['missing', 'unavailable', 'invalid-path', 'unindexed', 'changed']) }),
+  Schema.Struct({ state: Schema.Literals(['missing', 'unavailable', 'invalid-path', 'unindexed', 'changed', 'repository-required']) }),
   Schema.Struct({
     state: Schema.Literal('ready'), path, worktree: sha, digest: sha, sourceDigest: Schema.String,
     generation: Schema.String, head: Schema.NullOr(Schema.String), reused: Schema.Boolean,
@@ -50,14 +53,6 @@ export const RememberInput = Schema.Struct({ ...citation, projectRevision: revis
 export const FeedbackVerdict = Schema.Literals(['helpful', 'unhelpful', 'irrelevant']);
 export const CitationSource = Schema.Literals(['matching', 'changed', 'other-worktree', 'unavailable']);
 
-// A saved decision cites one checkout's bytes. It matches only that checkout's current file.
-export function citationSource(
-  item: Pick<Decision, 'worktree' | 'digest'>, current: { readonly worktree: string; readonly digest: string } | null,
-): typeof CitationSource.Type {
-  if (!current) return 'unavailable';
-  if (item.worktree !== current.worktree) return 'other-worktree';
-  return item.digest === current.digest ? 'matching' : 'changed';
-}
 
 export const ImpactResult = Schema.Struct({
   analysis: Analysis, projectRevision: revision, more: Schema.Boolean,

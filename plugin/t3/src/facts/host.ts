@@ -14,13 +14,13 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { citedFiles, citedSource } from '../citation.ts';
+import { checkCitedFiles } from '../citation.ts';
 import { maxCitedFiles, type Decision } from '../core/impact.ts';
 import { scan } from '../decisionSearch.ts';
 import { decisions } from '../impact.ts';
 import { readMessage } from '../messageRecord.ts';
 import { decisionCandidates, indexTerms, wordTerms } from '../recall/rank.ts';
-import { activeWorkspace, sameScope } from '../workspaceScope.ts';
+import { activeWorkspace, sameScope, selectableWorkspace } from '../workspaceScope.ts';
 import {
   editFact, FactId, FactRecord, type FactRefusal, factsCollection, factsDomain, forgetFact, ForgottenRecord, MemoryItem, rateFact, restoreFact, saveFact, searchMemory,
   SettingsRecord, settingsKey, supersedeFact, SupersededRecord, setRecall, VoteRecord,
@@ -240,9 +240,11 @@ const checkCitations = Effect.fn('TraceDecay.checkCitations')(function* (citatio
   if (checked.length) {
     // The reader ends a slow check itself. If this wait ends first, T3 stops the reader and the next question starts cold.
     // The wait still ends, because a check can queue behind another question and T3 ends a tool read after 10 seconds.
-    const files = Option.getOrNull(yield* citedFiles(queryProjectWorker, checked.map(([path]) => path)).pipe(Effect.timeoutOption('5 seconds')));
-    if (files) for (const [path, cited] of checked) for (const citation of cited)
-      states.set(JSON.stringify(citation), citedSource(citation, files.get(path)));
+    const check = yield* selectableWorkspace(evidence).pipe(
+      Effect.flatMap(workspace => checkCitedFiles(queryProjectWorker, workspace, checked.flatMap(([, cited]) => cited))),
+      Effect.timeoutOption('5 seconds'), Effect.map(Option.getOrNull), Effect.orElseSucceed(() => null),
+    );
+    if (check) for (const [, cited] of checked) for (const citation of cited) states.set(JSON.stringify(citation), check(citation));
   }
   return (citation: Stored): State => states.get(JSON.stringify(citation)) ?? 'unchecked';
 });

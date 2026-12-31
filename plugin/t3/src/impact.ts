@@ -82,7 +82,10 @@ export const boatChecks = defineFeatureOperation({
 const { decisions: citedDecisions, ...impactFields } = ImpactResult.fields;
 export const readImpact = defineFeatureOperation({
   localId: 'impact', version: '1', scope: 'thread', access: 'read',
-  input: Schema.Struct({ ...ImpactQuery.fields, linkedPullRequest: Schema.optionalKey(ThreadPullRequestKey) }),
+  input: Schema.Struct({
+    ...ImpactQuery.fields, linkedPullRequest: Schema.optionalKey(ThreadPullRequestKey),
+    repository: Schema.optionalKey(Schema.String.check(Schema.isBetweenLength(1, 512))),
+  }),
   output: Schema.Struct({
     ...impactFields, linkedChecks: Schema.optionalKey(checks), decisions: citedDecisions,
   }),

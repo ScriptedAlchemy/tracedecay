@@ -85,6 +85,7 @@ type Worker = (worker: string, resource: string, input: { memoryRank: Rank }) =>
 type Search = {
   records?: Saved[]; revision?: number; serviceScope?: object; readWorkspace?: Effect.Effect<unknown>;
   queryProjectWorker?: Worker | undefined; storageError?: FeatureProjectStorageError; store?: Store;
+  readWorkspaceWithRepositories?: Effect.Effect<unknown>;
 };
 type Input = Record<string, unknown> & { path?: string };
 
@@ -119,12 +120,15 @@ function saved(revision: number, overrides: object = {}, at: number = now): Save
 function search(input: Input, {
   records = [saved(1)], revision = records.length, serviceScope = { type: 'thread', ...scope },
   readWorkspace = Effect.succeed(workspace), queryProjectWorker, storageError, store = { records, revision },
+  readWorkspaceWithRepositories,
 }: Search = {}) {
   const program = decisionSearch.handle(decodeInput(input)).pipe(
     Effect.provideService(FeatureInvocation, partial<typeof FeatureInvocation.Service>({ scope, queryProjectWorker })),
     Effect.provideService(FeatureServiceInvocation, partial<typeof FeatureServiceInvocation.Service>(
       { scope: serviceScope })),
-    Effect.provideService(FeatureEvidence, partial<typeof FeatureEvidence.Service>({ readWorkspace })),
+    Effect.provideService(FeatureEvidence, partial<typeof FeatureEvidence.Service>({
+      readWorkspace, ...(readWorkspaceWithRepositories && { readWorkspaceWithRepositories }),
+    })),
     Effect.provideService(FeatureProjectStorage, partial<typeof FeatureProjectStorage.Service>({
       read: (collection: string, key: string) => Effect.gen(function* () {
         assert.equal(collection, 'decisions');
@@ -198,6 +202,30 @@ test('paired reads list project decisions in revision order without a worker or 
     state: 'ready', mode: 'list', projectRevision: 2, coverage: 'complete', scanned: 1, more: false, next: null,
     decisions: [{ ...older.value, source: 'unavailable' }],
   });
+});
+
+test('with checkout access each citation is compared with the checkout it names, as impact compares it', async () => {
+  const [api, web] = ['a', 'd'].map(letter => letter.repeat(64));
+  const matching = saved(1);
+  const foreign = saved(2, { worktree: 'c'.repeat(64) });
+  const missing = saved(3, { path: 'src/gone.ts' });
+  const repositories = ['api', 'web'].map(id => ({ id, name: id, root: `/plain-folder/${id}` }));
+  const access = Effect.succeed({ ...workspace, cwd: '/plain-folder', worktreePath: '/plain-folder', repositories });
+  let apiDigest = 'b'.repeat(64);
+  const asked: unknown[] = [];
+  const queryProjectWorker = ((_worker: string, _resource: string, input: { citedFiles: string[] }, id?: string) => {
+    asked.push([id, input.citedFiles]);
+    const held = id === 'api' ? { worktree: api, digest: apiDigest } : { worktree: web, digest: 'e'.repeat(64) };
+    return Effect.succeed({ state: 'cited-files', worktree: held.worktree, files: input.citedFiles
+      .filter(file => file === path).map(file => ({ path: file, digest: held.digest })) });
+  }) as unknown as Worker;
+  const sources = async () => (await run({ limit: 16 }, {
+    records: [matching, foreign, missing], queryProjectWorker, readWorkspaceWithRepositories: access,
+  })).decisions.map(row => [row.revision, row.source]);
+  assert.deepEqual(await sources(), [[3, 'unavailable'], [2, 'other-worktree'], [1, 'matching']]);
+  assert.deepEqual(asked, [['api', ['src/gone.ts', path]], ['web', ['src/gone.ts', path]]]);
+  apiDigest = 'f'.repeat(64);
+  assert.deepEqual(await sources(), [[3, 'unavailable'], [2, 'other-worktree'], [1, 'changed']]);
 });
 
 const byKey = (a: Saved, b: Saved) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;

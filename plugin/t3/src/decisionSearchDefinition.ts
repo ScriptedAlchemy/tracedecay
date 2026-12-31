@@ -2,6 +2,7 @@ import { ThreadId } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorageCursor, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
+import { CitationSource } from './core/impact.ts';
 import { Decision } from './impact.ts';
 import { DecisionQuery } from './recall/rank.ts';
 
@@ -30,7 +31,7 @@ export const saved = Schema.Struct({
     return time > 0 && new Date(time).toISOString().replace('.000Z', 'Z') === value.replace('.000Z', 'Z');
   })),
 });
-const cited = { ...saved.fields, source: Schema.Literal('unavailable') };
+const cited = { ...saved.fields, source: CitationSource };
 export const ranked = Schema.Struct({ ...cited, scoreMillionths: score.fields.scoreMillionths, decay: score.fields.decay });
 const ready = {
   state: Schema.Literal('ready'), projectRevision: Decision.fields.revision,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -287,6 +287,39 @@ test('direct and delegated reads list every authorized repository within the hos
   await assert.rejects(query(), { _tag: 'FeatureEvidenceError', reason: 'stale' });
   await assert.rejects(query(), { _tag: 'FeatureDomainReadError', reason: 'unavailable' });
   assert.equal(calls, 1);
+});
+
+test('a read without an ID finds the thread repository through a symlink and never guesses among several', async t => {
+  const real = await realpath(await mkdtemp(join(tmpdir(), 'td-routed-checkout-')));
+  const linked = real + '-link';
+  await symlink(real, linked);
+  t.onTestFinished(async () => { await rm(linked, { force: true }); await rm(real, { recursive: true, force: true }); });
+  const plain = join(real, 'plain'), unregistered = join(real, 'unregistered');
+  await mkdir(plain);
+  await mkdir(join(unregistered, '.git'), { recursive: true });
+  // T3 registers Git's resolved root, while the thread may name its folder through a symlink.
+  const own = { id: 'own', name: 'own', root: real };
+  const api = { id: 'api', name: 'api', root: join(real, 'api') }, web = { id: 'web', name: 'web', root: join(real, 'web') };
+  const asked: (string | undefined)[] = [];
+  const query = (cwd: string, repositories: Repository[], repository?: string) => {
+    asked.length = 0;
+    return Effect.runPromise(Effect.result(codeQuery.handle(decode({ operation: 'status', ...(repository && { repository }) })).pipe(
+      Effect.provideService(FeatureInvocation, double<Invocation>({ scope, queryProjectWorker: (_worker, _resource, _input, id) => {
+        asked.push(id);
+        return Effect.succeed(null);
+      } })),
+      Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspaceWithRepositories: Effect.succeed(double<Workspace>({
+        scope, cwd, workspaceRoot: cwd, worktreePath: null, repositories,
+      })) })),
+    ) as Effect.Effect<unknown, unknown>)).then(() => [...asked]);
+  };
+  assert.deepEqual(await query(linked, [own, api]), ['own']);
+  assert.deepEqual(await query(real, [api, own]), ['own']);
+  assert.deepEqual(await query(plain, [api]), ['api']);
+  assert.deepEqual(await query(plain, [api, web]), []);
+  assert.deepEqual(await query(plain, [api, web], 'web'), ['web']);
+  assert.deepEqual(await query(plain, [api, web], 'withdrawn'), []);
+  assert.deepEqual(await query(unregistered, [api]), [undefined]);
 });
 
 test('only an advertised repository ID reaches the host envelope and it must remain bound', async t => {
