@@ -55,6 +55,8 @@ test.skipIf(!runtimeHost)('a phone’s file actions read through T3’s runtime 
         import { getUiComposition } from ${JSON.stringify(join(web, 'src/federation/uiComposition.ts'))};
         import { PluginRuntimeSurface } from ${JSON.stringify(join(web, 'src/pluginRuntime/PluginRuntimeSurface.tsx'))};
         window.mountFileActions = async ({ release, config, scope, file, session, contributionId }) => {
+          // Parallel reads can start in the same millisecond. Record dispatch and completion order.
+          let eventOrder = 0;
           window.serverReads = [];
           window.hostStates = [];
           // Composed as the runtime page composes the installed selection.
@@ -73,10 +75,10 @@ test.skipIf(!runtimeHost)('a phone’s file actions read through T3’s runtime 
             handlers: () => filePreviewActionsHandlers({
               feature: () => window.feature,
               invoke: (params, generation) => {
-                const read = { scope: params.scope, operation: params.operation.localId, generation, started: Date.now() };
+                const read = { scope: params.scope, operation: params.operation.localId, generation, started: ++eventOrder };
                 window.serverReads.push(read);
                 return window.serverInvoke(params, generation).then(result => {
-                  Object.assign(read, { ended: Date.now(), ok: result.ok });
+                  Object.assign(read, { ended: ++eventOrder, ok: result.ok });
                   return result;
                 });
               },
