@@ -402,14 +402,13 @@ test('dependencies join each related file to the queried one', async t => {
   assert.deepEqual(joined(await run({ operation: 'dependencies', filePath: 'b.go', direction: 'imported-by' })), [call]);
   assert.deepEqual((await run({ operation: 'dependencies', filePath: 'b.go', direction: 'imports' })).edges, []);
 
-  // A list that is cut joins every related file it shows. Declarations come first, so a small limit can show none.
+  // A list that is cut still joins every file it shows.
   await Promise.all(Array.from({ length: 12 }, (_, i) => writeFile(join(root, 'src/many' + i + '.ts'), 'import { greet } from "./defs";\ngreet();\n')));
-  for (const limit of [5, 40]) {
-    const cut = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit });
-    assert.equal(cut.coverage.resultLimitReached, true);
-    const shown = cut.nodes.filter(node => node.kind === 'file' && node.path !== symbol.filePath).map(node => node.path);
-    assert.deepEqual([...new Set(cut.edges.map(edge => edge.source))].sort(), shown.map(file).sort());
-  }
+  const cut = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit: 5 });
+  assert.equal(cut.coverage.resultLimitReached, true);
+  const shown = cut.nodes.filter(node => node.kind === 'file' && node.path !== symbol.filePath).map(node => node.path);
+  assert.ok(shown.length > 0);
+  assert.deepEqual([...new Set(cut.edges.map(edge => edge.source))].sort(), shown.map(file).sort());
 });
 
 test('a literal dynamic import links files without claiming a call and disappears on edit', async t => {
@@ -453,7 +452,7 @@ test('multiline module statements and binding sites have separate verified UTF-1
   const noDeclaration = await run({ operation: 'affected', filePath: 'src/use.ts', lineRanges: [{ start: 1, end: 4 }] });
   assert.deepEqual(noDeclaration.nodes, []);
   const outbound = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
-  assert.deepEqual(names(outbound), ['greet', 'separate', 'defs.ts', 'use.ts']);
+  assert.deepEqual(names(outbound), ['use.ts', 'defs.ts', 'greet', 'separate']);
   assert.deepEqual(outbound.edges.map(({ source, target, kind, line, column, referenceName }) =>
     [source, target, kind, line, column, referenceName]),
   [
