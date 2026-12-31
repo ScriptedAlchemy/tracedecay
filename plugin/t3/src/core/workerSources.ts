@@ -614,6 +614,10 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });
     }
   }
+  // A graph asks only about its visible paths. Files elsewhere in the checkout were never wanted,
+  // so only a visible file left unread makes that graph incomplete. Count before other checkouts' files drop out.
+  const taken = new Set(files.map(file => file.path));
+  const unreadVisible = visiblePaths ? candidates.filter(({ name }) => !taken.has(name)).length : undefined;
   // The index can still name files of a folder that became another checkout.
   if (own) files = yield* own(files);
   if (own && !allowMissing && [path, other].some(name => name && !files.some(file => file.path === name))) return null;
@@ -627,6 +631,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
   return { files, head, fingerprint: fingerprint(root, head, files), declarations, limited, note, searched,
     waiting,
     omitted: paths.size - files.length, listed: listed.size, candidates: candidates.length, failed,
+    ...(unreadVisible !== undefined && { unreadVisible }),
     tier, relevant: { matched, omitted: relevantOmitted, generated: omittedTiers[1], vendored: omittedTiers[2],
       full: Boolean(needed), named: Boolean(hints.bound) && !unread && !waiting?.own, seems: doubtful.some(name => uses.has(name)), timedOut,
       unfinished: Boolean(waiting?.own) },
