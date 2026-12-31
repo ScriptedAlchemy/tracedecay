@@ -47,7 +47,10 @@ export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDec
   const result = yield* decodeResult(value).pipe(Effect.mapError(unavailable));
   if (result.operation !== projectCode.operation || !isAbsolute(result.checkoutPath) ||
       (worktreeId === undefined && result.checkoutPath !== resolve(checkout))) return yield* unavailable();
-  return result;
+  // T3 registers Git's resolved root. A read of the thread's own repository answers with the path the thread knows it by,
+  // so a project registered through a symlink keeps its public path.
+  const own = repository === undefined && 'reason' in selection && selection.reason === 'own';
+  return own ? { ...result, checkoutPath: before.cwd } : result;
 }));
 
 export const codeRepositories = implementFeatureOperation(readRepositories, Effect.fn('TraceDecay.repositories')(function* (input) {

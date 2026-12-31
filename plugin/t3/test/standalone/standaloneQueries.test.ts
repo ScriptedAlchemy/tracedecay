@@ -313,7 +313,7 @@ test('standalone CLI and scoped reader agree on import-only impact and module de
       const cli = decodeCode(read(root, '--project-code', input));
       assert.deepEqual(withoutTime(api), withoutTime(cli));
       if (input.operation === 'dependencies') {
-        assert.deepEqual(names(cli), ['invoke', 'use.ts', './nested/defs']);
+        assert.deepEqual(names(cli), ['invoke', 'use.ts', 'defs.ts', './nested/defs']);
         assert.equal(cli.nodes.at(-1)?.endColumn, 'import { greet } from "./nested/defs";'.length);
       } else {
         assert.deepEqual(cli.edges.map(row => row.kind), input.operation === 'impact' ? ['imports'] : ['imports', 'contains']);

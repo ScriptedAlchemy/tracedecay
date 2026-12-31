@@ -66,7 +66,7 @@ test.skipIf(!process.env.T3_ROOT)('impact, a cited fact and its check stay with 
       const id = (name: string) => repositories.find((row: { name: string }) => row.name === name).id;
       const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
-      assert.equal((yield* call('impact', { path })).analysis.state, 'unavailable');
+      assert.equal((yield* call('impact', { path })).analysis.state, 'repository-required');
       const one = (yield* call('impact', { path, symbol: 'first', repository: id('one') })).analysis;
       assert.deepEqual([one.state, one.worktree, one.digest], ['ready', sha(roots.one), sha(sources.one)]);
       assert.deepEqual(one.callers.map((row: { name: string }) => row.name), ['caller']);
