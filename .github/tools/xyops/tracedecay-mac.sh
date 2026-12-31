@@ -132,13 +132,14 @@ prepare_t3() {
 }
 run_pair prepare_tracedecay prepare_t3
 export PATH="$RUNNER_TEMP/t3-tools/node_modules/.bin:$PATH"
-step build-remotes node plugin/t3/build.mjs "$FEATURE_SDK" --engine
+# Master's copy of this script tests every revision, so the plugin's scripts can end in `.mjs` or `.ts`.
+step build-remotes node plugin/t3/build.*s "$FEATURE_SDK" --engine
 step typecheck-remotes dashboard/node_modules/.bin/tsc --noEmit -p plugin/t3
 node -e 'const resources = require("./plugin/t3/dist/resources.json");
   for (const id of ["engine", "addon"]) {
     if (!resources.some(r => r.localId === id && r.size > 0)) throw Error("Missing " + id);
   }'
-step prepare-host-imports node plugin/t3/build.mjs "$T3_ROOT" --prepare
+step prepare-host-imports node plugin/t3/build.*s "$T3_ROOT" --prepare
 check_package() {
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/release-candidate.test.ts \
     plugin/t3/test/code/nativeSelector.test.ts plugin/t3/test/release/nativeStaging.test.ts \

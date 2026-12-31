@@ -247,11 +247,12 @@ standalone() {
   checksum=$(sha256sum "$addon" | cut -d ' ' -f1)
   mkdir -p "$output"
   pack=$output/package
-  node plugin/t3/package-standalone.mjs "$pack" --addon "$addon" --addon-sha256 "$checksum"
+  # Master's copy of this script tests every revision, so the plugin's scripts can end in `.mjs` or `.ts`.
+  node plugin/t3/package-standalone.*s "$pack" --addon "$addon" --addon-sha256 "$checksum"
   filename=$(cd "$pack" && npm pack --ignore-scripts --offline --silent --pack-destination "$output")
   [[ $filename =~ ^tracedecay-standalone-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
   mv "$output/$filename" "$output/tracedecay-standalone.tgz"
-  node plugin/t3/package-npm.mjs "$output/tracedecay-standalone.tgz" "$output/npm"
+  node plugin/t3/package-npm.*s "$output/tracedecay-standalone.tgz" "$output/npm"
   test -z "$(git status --porcelain --untracked-files=normal)"
   TMPDIR=$package_tmp TD_STANDALONE_TARBALL=$output/tracedecay-standalone.tgz TD_NPM_PACKAGES=$output/npm \
     TD_STANDALONE_PLATFORM=x86_64-linux TEST_JOBS=1 node .github/tools/remote-canary/run-tests.mjs \

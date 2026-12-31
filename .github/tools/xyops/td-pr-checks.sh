@@ -228,13 +228,14 @@ sdk_conformance() {
   local addon=$PWD/bazel-bin/$engine/tracedecay_engine_node.node
   local standalone_dir=$RUNNER_TEMP/standalone
   mkdir -p "$standalone_dir"
-  node plugin/t3/package-standalone.mjs "$standalone_dir/package" --addon "$addon" \
+  # Master's copy of this script tests every revision, so the plugin's scripts can end in `.mjs` or `.ts`.
+  node plugin/t3/package-standalone.*s "$standalone_dir/package" --addon "$addon" \
     --addon-sha256 "$(sha256sum "$addon" | cut -d' ' -f1)"
   local filename
   filename=$(cd "$standalone_dir/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$standalone_dir")
   [[ $filename =~ ^tracedecay-standalone-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
   export TD_STANDALONE_TARBALL="$standalone_dir/$filename"
-  node plugin/t3/package-npm.mjs "$TD_STANDALONE_TARBALL" "$standalone_dir/npm"
+  node plugin/t3/package-npm.*s "$TD_STANDALONE_TARBALL" "$standalone_dir/npm"
   local dirty
   dirty=$(git status --porcelain --untracked-files=normal)
   if [[ -n $dirty ]]; then
