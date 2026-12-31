@@ -64,25 +64,31 @@ priv fn java_simple_class(index: JavaIndex, world: ModuleWorld, file: u64, simpl
     java_glob_import(world, file, 1, { package => java_class(index, world, package, simple) })
 }
 
-priv fn java_method(world: ModuleWorld, class: Option<FileRow>, method: str, arguments: Option<u32>) -> Option<FileRow> {
+priv fn java_method(world: ModuleWorld, caller: u64, class: Option<FileRow>, method: str, arguments: Option<u32>) -> Option<FileRow> {
     let .Some(owner) = class else { return .None }
-    module_bound(module_member(world, owner.file.to_u64(), module_qualified(world, owner), method, arguments))
+    let file = owner.file.to_u64()
+    let .Some(hit) = module_bound(module_member(world, file, module_qualified(world, owner), method, arguments))
+        else { return .None }
+    // The visitor stores both private and package-default declarations as private.
+    if (module_private(world, owner) || module_private(world, hit)) &&
+       module_package(world, caller) != module_package(world, file) { return .None }
+    .Some(hit)
 }
 
-priv fn java_static_member(index: JavaIndex, world: ModuleWorld, qualified: str,
+priv fn java_static_member(index: JavaIndex, world: ModuleWorld, file: u64, qualified: str,
                            method: str, arguments: Option<u32>) -> Option<FileRow> {
     let class = if std.bytes.rfind_byte(qualified, '.') is .Some(dot) {
         java_class(index, world, qualified[0..dot], qualified[dot + 1..])
     } else { java_class(index, world, "", qualified) }
-    java_method(world, class, method, arguments)
+    java_method(world, file, class, method, arguments)
 }
 
 priv fn java_static_import(index: JavaIndex, world: ModuleWorld, file: u64,
                            method: str, arguments: Option<u32>) -> Option<FileRow> {
     if java_named_import(world, file, 0, method) is .Some(member) {
-        return java_static_member(index, world, member, method, arguments)
+        return java_static_member(index, world, file, member, method, arguments)
     }
-    java_glob_import(world, file, 0, { class => java_static_member(index, world, class, method, arguments) })
+    java_glob_import(world, file, 0, { class => java_static_member(index, world, file, class, method, arguments) })
 }
 
 priv fn java_module_call(index: JavaIndex, world: ModuleWorld, file: u64,
@@ -91,5 +97,5 @@ priv fn java_module_call(index: JavaIndex, world: ModuleWorld, file: u64,
     if last == 0 { return java_static_import(index, world, file, segments[0], arguments) }
     let class = if last == 1 { java_simple_class(index, world, file, segments[0]) }
                 else { java_class(index, world, std.text.join(segments.slice(0, last - 1), "."), segments[last - 1]) }
-    java_method(world, class, segments[last], arguments)
+    java_method(world, file, class, segments[last], arguments)
 }

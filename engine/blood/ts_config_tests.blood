@@ -19,6 +19,17 @@ test "TypeScript wildcard aliases substitute the matching segment and claim only
     assert ts_resolve_path(modules, "main.ts", "literal") == .Some(3)
 }
 
+test "an exact TypeScript alias outranks wildcards even when its target is missing" {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "", false, [r#""compilerOptions": {
+        "paths": { "*": ["general/*"], "ui/*": ["specific/*"], "ui/view": ["exact"] } }"#])
+    modules.sources.insert("general/ui/view.ts", 0)
+    modules.sources.insert("specific/view.ts", 1)
+    assert ts_resolve_path(modules, "main.ts", "ui/view").is_none()
+    modules.sources.insert("exact.ts", 2)
+    assert ts_resolve_path(modules, "main.ts", "ui/view") == .Some(2)
+}
+
 test "TypeScript merges sibling configs with file-local alias bases and the first bare import base" {
     let modules = ts_modules()
     declare_manifest(mut modules, "app", false, [

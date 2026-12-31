@@ -27,7 +27,7 @@ test "TypeScript selects the longest unique package prefix and keeps duplicate n
     assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == .None
 }
 
-test "TypeScript tries each package entry and its source before later entries and directory indexes" {
+test "TypeScript exports control the package entry even when main and indexes exist" {
     let modules = ts_modules()
     declare_manifest(mut modules, "lib", true, [
         r#""name": "@local/lib""#,
@@ -35,36 +35,40 @@ test "TypeScript tries each package entry and its source before later entries an
         r#""main": "./main.js""#,
     ])
     modules.sources.insert("lib/src/index.ts", 0)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(0)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib").is_none()
     modules.sources.insert("lib/index.ts", 1)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/") == .Some(1)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/").is_none()
     modules.sources.insert("lib/main.ts", 2)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(2)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib").is_none()
     modules.sources.insert("lib/src/entry.ts", 3)
     assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(3)
     modules.sources.insert("lib/dist/entry.js", 4)
     assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(4)
 }
 
-test "TypeScript package exports expand exact and wildcard targets before direct and src subpaths" {
+test "TypeScript package exports expand exact and wildcard targets and hide other subpaths" {
     let modules = ts_modules()
     declare_manifest(mut modules, "lib", true, [
         r#""name": "@local/lib""#,
         r#""exports": { "./ui/*.js": ["./missing/*.js", "./dist/*/render-*.js"],
-                       "./api": ["./missing.js", "./public*.js", "./alternate.js"] }"#,
+                       "./api": ["./missing.js", "./public*.js", "./alternate.js"],
+                       "./ui/private.js": null, "./escape": "./../outside.js" }"#,
     ])
     modules.sources.insert("lib/api.ts", 0)
     modules.sources.insert("lib/alternate.ts", 2)
     assert ts_resolve_path(modules, "app.ts", "@local/lib/api") == .Some(2)
-    modules.sources.insert("lib/public.ts", 1)
+    modules.sources.insert("lib/public*.ts", 1)
     modules.sources.insert("lib/src/café/render-café.ts", 3)
     modules.sources.insert("lib/src/util.ts", 4)
     assert ts_resolve_path(modules, "app.ts", "@local/lib//api") == .Some(1)
     assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café.js") == .Some(3)
     assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café") == .None
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/util") == .Some(4)
     modules.sources.insert("lib/util.ts", 5)
-    assert ts_resolve_path(modules, "app.ts", "@local/lib/util") == .Some(5)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/util").is_none()
+    modules.sources.insert("lib/src/private/render-private.ts", 6)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/private.js").is_none()
+    modules.sources.insert("outside.ts", 7)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/escape").is_none()
 }
 
 test "TypeScript honors Babel output from unnamed packages and their nested package boundaries" {
@@ -100,10 +104,11 @@ test "a subpath table keeps patterns, their fallbacks and the entry points" {
         r#""main": { "nested": "./ignored.js" }"#,
         r#""types": "index.d.ts""#,
         r#""scripts": { "build": "babel src -d dist", "odd": { "deep": "babel lib -d ignored" } }"#,
-    ]) == "./index.js,index.d.ts;./é/*=./dist/*.js,./types/*.d.ts;dist<src"
+    ]) == "index.d.ts;.=./index.js;./hidden=;./é/*=./types/*.d.ts;dist<src"
 }
 
 test "conditional exports without a subpath are entry points in the order of their keys" {
-    assert shown_package([r#""exports": { "node": { "import": "./a.js" }, "default": "./b.js" }"#]) == "./b.js,./a.js"
-    assert shown_package([r#""exports": "./only.js""#, r#""main": ["./ignored.js"]"#]) == "./only.js"
+    assert shown_package([r#""exports": { "node": { "import": "./a.js" }, "default": "./b.js" }"#]) == ";.=./a.js"
+    assert shown_package([r#""exports": { "default": "./b.js", "import": "./a.js" }"#]) == ";.=./b.js"
+    assert shown_package([r#""exports": "./only.js""#, r#""main": ["./ignored.js"]"#]) == ";.=./only.js"
 }

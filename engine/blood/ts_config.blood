@@ -51,7 +51,7 @@ priv fn ts_compiler_options(mut modules: TsModules, id: u64, dir: str, options: 
     let .Some(paths) = options.get("paths") else { return }
     modules.configs[id].has_paths = true
     for member in manifest_members(paths) {
-        let .Some(rule) = ts_path_rule(mut modules, member.0, member.1) else { continue }
+        let rule = ts_path_rule(mut modules, member.0, member.1)
         for target in mut rule.targets {
             target = module_join(alias_base, target)
             ts_measure(mut modules, target)
@@ -92,14 +92,28 @@ priv fn ts_search_configs(modules: TsModules, config: u64, paths: bool, probe: T
 
 priv fn ts_alias(modules: TsModules, config: u64, specifier: str) -> Option<u64> {
     ts_search_configs(modules, config, true) { current =>
-        for rule in current.aliases {
-            let .Some(matched) = ts_capture(rule.pattern, specifier) else { continue }
-            let wildcard = rule.pattern.contains("*")
-            for target in rule.targets {
-                // Only a wildcard pattern gives a star in its target a meaning.
-                let path = if wildcard { target.replace("*", matched) } else { target.clone() }
-                if ts_probe(modules, path) is .Some(found) { return .Some(found) }
+        let best: Option<u64> = .None
+        let prefix = 0u64
+        for i in 0..current.aliases.len() {
+            let pattern: view str = current.aliases[i].pattern
+            if pattern == specifier && !pattern.contains("*") {
+                best = .Some(i)
+                break
             }
+            let star = std.bytes.find(pattern, 0, pattern.len(), "*")
+            if star == pattern.len() || (best.is_some() && star <= prefix) { continue }
+            if ts_capture(pattern, specifier).is_some() {
+                best = .Some(i)
+                prefix = star
+            }
+        }
+        let .Some(index) = best else { return .None }
+        let rule: view TsPattern = current.aliases[index]
+        let .Some(matched) = ts_capture(rule.pattern, specifier) else { return .None }
+        let wildcard = rule.pattern.contains("*")
+        for target in rule.targets {
+            let path = if wildcard { target.clone().replace("*", matched) } else { target.clone() }
+            if ts_probe(modules, path) is .Some(found) { return .Some(found) }
         }
         .None
     }

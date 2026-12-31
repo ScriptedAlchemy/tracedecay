@@ -10,7 +10,7 @@ priv struct GoImplementors {
     holders: Vec<Vec<u64>>
 }
 
-priv fn go_implementors(world: GoWorld, expansions: [Vec<u64>]) -> GoImplementors {
+priv fn go_implementors(world: GoWorld, expansions: [GoExpansion]) -> GoImplementors {
     let index = GoImplementors { candidates: [], holders: Vec.filled<Vec<u64>>(world.selectors.len(), []) }
     for owner in 0..world.owners.len() {
         if world.owners[owner].own.len() == 0 && world.owners[owner].promotes.is_empty() { continue }
@@ -23,19 +23,20 @@ priv fn go_implementors(world: GoWorld, expansions: [Vec<u64>]) -> GoImplementor
 }
 
 // Every type that carries all methods of an interface implements it.
-priv fn go_satisfy(world: GoWorld, expansions: [Vec<u64>], held: u64, admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
+priv fn go_satisfy(world: GoWorld, expansions: [GoExpansion], held: u64, admit: u64 -> bool) -> Option<Vec<StoredEdge>> {
     let edges = Vec.new<StoredEdge>()
     if expansions.is_empty() { return .Some(move edges) }
     let index = go_implementors(world, expansions)
     for i in 0..expansions.len() {
         if i % 64 == 0 && !admit(0) { return .None }
-        if expansions[i].is_empty() { continue }
-        let rarest = expansions[i][0]
-        for method in expansions[i] {
+        let required = expansions[i].methods.view_of()
+        if required.is_empty() { continue }
+        let rarest = required[0]
+        for method in required {
             if index.holders[method].len() < index.holders[rarest].len() { rarest = method }
         }
         for slot in index.holders[rarest] {
-            if !expansions[i].all({ method => index.candidates[slot].methods.contains(method) }) { continue }
+            if !required.all({ method => index.candidates[slot].methods.contains(method) }) { continue }
             for site in world.owners[index.candidates[slot].owner].sites {
                 let edge = StoredEdge { from: site.symbol, to: world.interfaces[i].symbol, kind: RELATION_IMPLEMENTS,
                                         authority: NAME_RESOLVED, start: site.start, end: site.end }

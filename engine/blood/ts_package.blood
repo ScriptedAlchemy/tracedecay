@@ -6,7 +6,7 @@ priv const TS_PACKAGE_PAIRS: [str; 9] =
 
 priv fn ts_add_package(mut modules: TsModules, dir: str) -> u64 {
     let id = modules.packages.len()
-    modules.packages.push(TsPackage { dir: dir.clone(), entries: [], exports: [] })
+    modules.packages.push(TsPackage { dir: dir.clone(), entries: [], has_exports: false, exports: [] })
     id
 }
 
@@ -25,18 +25,7 @@ priv fn ts_package_pair(mut modules: TsModules, id: u64, key: str, value: std.js
                 }
             }
         },
-        "exports" => {
-            if !ts_subpaths(value) {
-                ts_add_entries(mut modules, id, value)
-                return
-            }
-            for member in manifest_members(value) {
-                if member.0 == "." { ts_add_entries(mut modules, id, member.1) }
-                if member.0.starts_with("./") && ts_path_rule(mut modules, member.0, member.1) is .Some(rule) {
-                    modules.packages[id].exports.push(rule)
-                }
-            }
-        },
+        "exports" => ts_add_exports(mut modules, id, value),
         _ => if value.is_str() { ts_add_entries(mut modules, id, value) },
     }
 }
@@ -55,34 +44,104 @@ priv fn ts_add_entries(mut modules: TsModules, id: u64, value: std.json.DocNode)
     modules.packages[id].entries.append_move(move entries)
 }
 
-// A pattern without a target claims nothing.
-priv fn ts_path_rule(mut modules: TsModules, pattern: str, value: std.json.DocNode) -> Option<TsPattern> {
+// A condition object chooses its first applicable branch in declaration order.
+priv fn ts_export_targets(value: std.json.DocNode, mut targets: Vec<str>) -> bool {
+    if value.as_str() is .Some(target) {
+        targets.push(target)
+        return true
+    }
+    if value.is_null() { return true }
+    let items = value.elems()
+    let selected = false
+    while items.next(value) is .Some(item) {
+        if ts_export_targets(item, mut targets) { selected = true }
+    }
+    if selected { return true }
+    let fields = value.fields()
+    while fields.next(value) is .Some(field) {
+        match field.key_str() {
+            "default" | "import" | "node" | "types" => {
+                if ts_export_targets(field.value, mut targets) { return true }
+            },
+            _ => {},
+        }
+    }
+    false
+}
+
+priv fn ts_export_rule(mut modules: TsModules, id: u64, pattern: str, value: std.json.DocNode) {
     let targets = Vec.new<str>()
-    manifest_strings(value, mut targets)
-    if targets.is_empty() { return .None }
+    let _ = ts_export_targets(value, mut targets)
     ts_measure(mut modules, pattern)
     for target in targets { ts_measure(mut modules, target) }
-    .Some(TsPattern { pattern: pattern.clone(), targets: move targets })
+    modules.packages[id].exports.push(TsPattern { pattern: pattern.clone(), targets: move targets })
+}
+
+priv fn ts_add_exports(mut modules: TsModules, id: u64, value: std.json.DocNode) {
+    if value.is_null() { return }
+    modules.packages[id].has_exports = true
+    if !ts_subpaths(value) {
+        ts_export_rule(mut modules, id, ".", value)
+        return
+    }
+    for member in manifest_members(value) {
+        if member.0 == "." || member.0.starts_with("./") {
+            ts_export_rule(mut modules, id, member.0, member.1)
+        }
+    }
+    modules.packages[id].exports.sort_by { a, b =>
+        let a_star = std.bytes.find(a.pattern, 0, a.pattern.len(), "*")
+        let b_star = std.bytes.find(b.pattern, 0, b.pattern.len(), "*")
+        let a_exact = a_star == a.pattern.len()
+        let b_exact = b_star == b.pattern.len()
+        if a_exact != b_exact { return if a_exact { .Less } else { .Greater } }
+        if a_exact { return .Equal }
+        if a_star != b_star { return b_star.cmp(a_star) }
+        b.pattern.len().cmp(a.pattern.len())
+    }
+}
+
+// An exact alias or the longest matching prefix selects one list of targets.
+priv fn ts_path_rule(mut modules: TsModules, pattern: str, value: std.json.DocNode) -> TsPattern {
+    let targets = Vec.new<str>()
+    manifest_strings(value, mut targets)
+    ts_measure(mut modules, pattern)
+    for target in targets { ts_measure(mut modules, target) }
+    TsPattern { pattern: pattern.clone(), targets: move targets }
+}
+
+priv fn ts_export_path(entry: str) -> bool {
+    if !entry.starts_with("./") { return false }
+    for segment in entry[2..].clone().split("/") {
+        if segment == "." || segment == ".." || segment == "node_modules" { return false }
+    }
+    true
+}
+
+priv fn ts_resolve_exports(modules: TsModules, package: TsPackage, subpath: str) -> Option<u64> {
+    let key = if subpath.is_empty() { "." } else { "./$subpath" }
+    for rule in package.exports {
+        let .Some(matched) = ts_capture(rule.pattern, key) else { continue }
+        for target in rule.targets {
+            let entry = if rule.pattern.contains("*") { target.clone().replace("*", matched) } else { target.clone() }
+            if ts_export_path(entry) && ts_package_path(modules, package.dir, entry) is .Some(found) {
+                return .Some(found)
+            }
+        }
+        return .None
+    }
+    .None
 }
 
 priv fn ts_resolve_package(modules: TsModules, package: TsPackage, subpath: str) -> Option<u64> {
+    if package.has_exports { return ts_resolve_exports(modules, package, subpath) }
     if subpath.is_empty() {
         for entry in package.entries {
             if ts_package_path(modules, package.dir, entry) is .Some(found) { return .Some(found) }
         }
-    } else {
-        let key = "./$subpath"
-        for rule in package.exports {
-            let .Some(matched) = ts_capture(rule.pattern, key) else { continue }
-            for target in rule.targets {
-                if ts_package_path(modules, package.dir, target.replace("*", matched)) is .Some(found) {
-                    return .Some(found)
-                }
-            }
-        }
     }
-    if ts_probe(modules, module_join(package.dir, subpath)) is .Some(found) { return .Some(found) }
-    ts_probe(modules, module_join(package.dir, "src/$subpath"))
+    if ts_package_probe(modules, package.dir, module_join(package.dir, subpath)) is .Some(found) { return .Some(found) }
+    ts_package_probe(modules, package.dir, module_join(package.dir, "src/$subpath"))
 }
 
 priv fn ts_workspace(modules: TsModules, specifier: str) -> Option<u64> {

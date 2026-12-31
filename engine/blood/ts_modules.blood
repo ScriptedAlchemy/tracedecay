@@ -14,7 +14,12 @@ priv struct TsModules {
 }
 
 priv struct TsMapping { dir: str, source: str, output: str }
-priv struct TsPackage { dir: str, entries: Vec<str>, exports: Vec<TsPattern> }
+priv struct TsPackage {
+    dir: str
+    entries: Vec<str>
+    has_exports: bool
+    exports: Vec<TsPattern>
+}
 priv struct TsPattern { pattern: str, targets: Vec<str> }
 priv struct TsConfig { parents: Vec<str>, has_paths: bool, aliases: Vec<TsPattern>, base: Option<str> }
 priv struct TsCompile { source: str, output: str }
@@ -58,10 +63,11 @@ priv fn ts_resolve_path(modules: TsModules, path: str, specifier: str) -> Option
         return if found.is_some() { found } else { ts_declared_source(modules, published) }
     }
     let config = ts_nearest(modules, dir)
-    if config is .Some(id) && ts_alias(modules, id, specifier) is .Some(file) { return .Some(file) }
-    if ts_workspace(modules, specifier) is .Some(file) { return .Some(file) }
-    let .Some(id) = config else { return .None }
-    ts_base(modules, id, specifier)
+    if config is .Some(id) {
+        if ts_alias(modules, id, specifier) is .Some(file) { return .Some(file) }
+        if ts_base(modules, id, specifier) is .Some(file) { return .Some(file) }
+    }
+    ts_workspace(modules, specifier)
 }
 
 // Every text that the tables keep is measured here, so the size of a probe is
