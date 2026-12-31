@@ -532,7 +532,8 @@ When evidence is missing, the review keeps a declaration out of the answer:
   `Object.values(all)`.
 - A default export can get any name from a file that imports the module.
 - A name that stands in a page, a setting, another language or a file with
-  syntax errors is withheld. The answer lists such exports.
+  syntax errors is withheld. So is an export whose module is named in a source
+  that is too large to read. The answer lists such exports.
 - Decorated Python functions, C and C++ constructor and destructor attributes,
   Java methods with annotations, native code or serialization hooks, and
   exports with a decorator or an attribute that can register them are skipped.
