@@ -319,12 +319,18 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
     def test_required_checks_keep_their_names_when_skipped(self) -> None:
         jobs = self.load_workflow("ci.yml")["jobs"]
         conditional = {
-            "clippy": "Clippy",
             "debug-cli": "Build debug CLI",
             "host-stock-integration": "Claude Code + OpenCode integration (stock)",
             "dashboard": "Dashboard",
             "shipped-result": "Shipped CLI build (x86_64-linux)",
         }
+        # The base revision checks the proposed tree, including the change
+        # that removes the Cargo workspace and its Clippy job together.
+        if any((REPOSITORY_ROOT / name).exists() for name in ("Cargo.toml", "rust-toolchain.toml")):
+            conditional["clippy"] = "Clippy"
+        else:
+            self.assertTrue((REPOSITORY_ROOT / "engine/node/BUILD.bazel").is_file())
+            self.assertNotIn("clippy", jobs)
         manual = {
             "benchmark-harness": "Benchmark harness self-tests",
             "macos-test": "Test macOS",

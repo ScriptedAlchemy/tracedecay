@@ -10,6 +10,17 @@ priv fn fixture_manifest(path: str, pairs: [str]) -> StoredFile {
     file
 }
 
+test "the TypeScript import charge covers retained target capacity" {
+    let app = fixture_file("app.ts", "typescript")
+    let modules = ts_modules()
+    for count in 0..34 {
+        let scope = ts_module_targets(modules, app, true)
+        assert scope.targets.len() == count
+        assert scope.targets.cap() * std.mem.size_of<Option<u64>>() <= ts_target_bytes(app)
+        module_fixture_import(mut app, "x", "x", "./lib")
+    }
+}
+
 test "module rows name project files by ordinal and miss absent files and dependencies" {
     let app = fixture_file("app.ts", "typescript")
     for specifier in ["./lib.js?raw", "../missing#x", "react", "./lib.js"] { module_fixture_import(mut app, "x", "x", specifier) }

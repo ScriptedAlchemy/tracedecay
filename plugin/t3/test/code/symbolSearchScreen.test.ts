@@ -74,6 +74,8 @@ test('unavailable and invalid searches replace results with a problem, distinct 
   const search = { query: 'load' };
   const empty = await open(search, () => Effect.succeed({ ...answer, matches: [] }));
   assert.ok(empty.some(item => item.kind === 'text' && item.text.includes('No matches')));
+  const reading = await open(search, () => Effect.succeed({ ...answer, matches: [], index: { ...answer.index, state: 'indexing' } }));
+  assert.ok(reading.some(item => item.kind === 'text' && item.text.includes('Still reading this checkout')));
   for (const items of [
     await open(search),
     await open(search, () => Effect.fail(new FeatureServiceError({ reason: 'unavailable' }))),

@@ -21,7 +21,10 @@ priv fn ts_scope() -> TsScope {
 }
 
 priv fn ts_target_bytes(file: StoredFile) -> u64 {
-    add_charge(binding_bytes(file.imports.len(), std.mem.size_of<Option<u64>>()), binding_bytes(file.types.len(), 48))
+    // Vec rounds reservations up to a growth boundary (two imports occupy
+    // three slots). Cover the next doubling before allocating the targets.
+    let targets = binding_bytes(file.imports.len(), 2 * std.mem.size_of<Option<u64>>())
+    add_charge(targets, binding_bytes(file.types.len(), 48))
 }
 
 // Besides the ordinals this covers sorting them and one walk over the exports.

@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.162](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.161...v1.0.0-beta.162) (2026-12-31)
+
+
+### Features
+
+* **t3:** contribute cited messages and recorded edits to native T3 reads ([#6027](https://github.com/ScriptedAlchemy/tracedecay/issues/6027)) ([77872b3](https://github.com/ScriptedAlchemy/tracedecay/commit/77872b39f9478b6a5b791dc7c4e383f69aca5b55))
+* **t3:** open Bramblewick from projects and show Squad on phones ([#6041](https://github.com/ScriptedAlchemy/tracedecay/issues/6041)) ([ebdc5f9](https://github.com/ScriptedAlchemy/tracedecay/commit/ebdc5f94dbad034262f257db08c97cdf390e5204))
+* **t3:** ship eight skills and native conversation summary settings ([#6040](https://github.com/ScriptedAlchemy/tracedecay/issues/6040)) ([ef9f32d](https://github.com/ScriptedAlchemy/tracedecay/commit/ef9f32da325d7cbd20402a6917370c4a1be5367a))
+
+
+### Bug Fixes
+
+* align standalone tool discovery and SDK inputs ([#6060](https://github.com/ScriptedAlchemy/tracedecay/issues/6060)) ([d3e2411](https://github.com/ScriptedAlchemy/tracedecay/commit/d3e2411b9fae6eafb9a2bba9a12898030103ecad))
+* align unused code review with the available project graph ([#6056](https://github.com/ScriptedAlchemy/tracedecay/issues/6056)) ([c5f1fc2](https://github.com/ScriptedAlchemy/tracedecay/commit/c5f1fc23834072331a6990470857c278b137c0d8))
+* **automation:** wait for a commit when opening the store ([#6030](https://github.com/ScriptedAlchemy/tracedecay/issues/6030)) ([244560b](https://github.com/ScriptedAlchemy/tracedecay/commit/244560bdd184bdd1a8aee93e7471715a5f2011c3))
+* **bramblewick:** keep guided walks through map refreshes ([#6057](https://github.com/ScriptedAlchemy/tracedecay/issues/6057)) ([e6310d5](https://github.com/ScriptedAlchemy/tracedecay/commit/e6310d58a87653d7a712e70ea840a0b515d8f213))
+* **checkout:** recheck Git evidence and prioritize usable members ([#6037](https://github.com/ScriptedAlchemy/tracedecay/issues/6037)) ([f4d2a8b](https://github.com/ScriptedAlchemy/tracedecay/commit/f4d2a8ba882811e8bbf9e38fd8f575a7c76e0d4b))
+* **ci:** find the engine addon in either layout ([#6051](https://github.com/ScriptedAlchemy/tracedecay/issues/6051)) ([7c98557](https://github.com/ScriptedAlchemy/tracedecay/commit/7c98557e762877806c83162a2d77539102a518cd))
+* **ci:** reclaim cancelled Mac jobs after the runner exits ([#6054](https://github.com/ScriptedAlchemy/tracedecay/issues/6054)) ([b023d44](https://github.com/ScriptedAlchemy/tracedecay/commit/b023d447528b22c8c7d34a5a698b25ba9e66531d))
+* **ci:** stop hung xyOps jobs and leave T3 Code a place on Ubuntu ([#6016](https://github.com/ScriptedAlchemy/tracedecay/issues/6016)) ([e8d21c7](https://github.com/ScriptedAlchemy/tracedecay/commit/e8d21c751c5e9b14d9053e7a8d0b1db1296baeb6))
+* **codegraph:** find default imports through an index file ([#6029](https://github.com/ScriptedAlchemy/tracedecay/issues/6029)) ([3bfac17](https://github.com/ScriptedAlchemy/tracedecay/commit/3bfac1746a5a964c20d6ebca6842460bd2b52b7e))
+* keep unused function reviews accurate across readers ([#6058](https://github.com/ScriptedAlchemy/tracedecay/issues/6058)) ([54158c2](https://github.com/ScriptedAlchemy/tracedecay/commit/54158c27dbd5760daf7010cd6f57e4e42d982c86))
+* **release:** reject superseded uploads after a tag rollback ([#6032](https://github.com/ScriptedAlchemy/tracedecay/issues/6032)) ([47f54fd](https://github.com/ScriptedAlchemy/tracedecay/commit/47f54fd716777aacda42b04231b15a6b196c25cc))
+* **scripts:** distinguish retired route probes from live calls ([#6059](https://github.com/ScriptedAlchemy/tracedecay/issues/6059)) ([0081e79](https://github.com/ScriptedAlchemy/tracedecay/commit/0081e7941ea5da88f828ee052fe461c8b05a4b6a))
+* **search:** restore hosted words after an editor closes ([#6061](https://github.com/ScriptedAlchemy/tracedecay/issues/6061)) ([54fd709](https://github.com/ScriptedAlchemy/tracedecay/commit/54fd7091a44cf68acfd94ba0eec90447ea40ee08))
+* **t3:** answer a first search from the files read so far ([#6066](https://github.com/ScriptedAlchemy/tracedecay/issues/6066)) ([caf48db](https://github.com/ScriptedAlchemy/tracedecay/commit/caf48db5eed1f28290bafec114fcf3d45128cbf5))
+* **t3:** count lost summary requests against their original save ([#6033](https://github.com/ScriptedAlchemy/tracedecay/issues/6033)) ([b559cdb](https://github.com/ScriptedAlchemy/tracedecay/commit/b559cdb0ccbf414ec736c0f2e11adadf61052566))
+* **t3:** keep a retraction when an older review ends ([#6026](https://github.com/ScriptedAlchemy/tracedecay/issues/6026)) ([9b08c90](https://github.com/ScriptedAlchemy/tracedecay/commit/9b08c90d685d7a8414ad8abfe6bf6cf144e97183))
+* **t3:** page the memory list by its own search ([#6028](https://github.com/ScriptedAlchemy/tracedecay/issues/6028)) ([5c70091](https://github.com/ScriptedAlchemy/tracedecay/commit/5c7009149dfd8153486765cf3343469eb5586003))
+* **t3:** query linked checkout graphs by host worktree ID ([#6043](https://github.com/ScriptedAlchemy/tracedecay/issues/6043)) ([5a1c025](https://github.com/ScriptedAlchemy/tracedecay/commit/5a1c025edfb3096692c243a412b414513de84b09))
+* **t3:** recheck changed threads during summary search ([#6034](https://github.com/ScriptedAlchemy/tracedecay/issues/6034)) ([06fdce8](https://github.com/ScriptedAlchemy/tracedecay/commit/06fdce88508a4ddf4ea94bcae2cae6a5f42ee45c))
+* **t3:** refuse stale summary settings on command retry ([#6036](https://github.com/ScriptedAlchemy/tracedecay/issues/6036)) ([a007705](https://github.com/ScriptedAlchemy/tracedecay/commit/a007705b11e4aa1bb1c5528a1e6a71e5c3d0d70d))
+* **t3:** report stopped summaries and recheck recall in search ([#6031](https://github.com/ScriptedAlchemy/tracedecay/issues/6031)) ([e372b28](https://github.com/ScriptedAlchemy/tracedecay/commit/e372b2807d08d681982e2299775f848c6b2c323d))
+* **t3:** restore checkout identity after project replacement ([#6035](https://github.com/ScriptedAlchemy/tracedecay/issues/6035)) ([06e36a9](https://github.com/ScriptedAlchemy/tracedecay/commit/06e36a9b929b8018817937a700b46bd9c83e2fc3))
+* **t3:** restore project arrivals and reproducible plugin builds ([#6042](https://github.com/ScriptedAlchemy/tracedecay/issues/6042)) ([13ecde3](https://github.com/ScriptedAlchemy/tracedecay/commit/13ecde3c7ad4253eb922fe2014e3a1e9895271f3))
+* **t3:** validate source reads and honor late summary opt-outs ([#6039](https://github.com/ScriptedAlchemy/tracedecay/issues/6039)) ([aec5fac](https://github.com/ScriptedAlchemy/tracedecay/commit/aec5faca7a79c972817078d1ff024a1d9664a8ac))
+
 ## [1.0.0-beta.161](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.160...v1.0.0-beta.161) (2026-12-29)
 
 
