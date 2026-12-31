@@ -40,8 +40,9 @@ static size_t live, allocations, cancel_at = SIZE_MAX;
 static uint64_t job;
 
 static void check(bool passed, const char *rule, const char *file, size_t at) {
-    if (passed && blood_last_trap_code() == 0) return;
-    printf("failed: %s (%s, allocation %zu, trap %d)\n", rule, file, at, blood_last_trap_code());
+    int32_t trap = blood_last_trap_code();
+    if (passed && trap == 0) return;
+    printf("failed: %s (%s, allocation %zu, trap %d)\n", rule, file, at, trap);
     exit(1);
 }
 
@@ -99,9 +100,9 @@ static Answer read_file(const File *file, bool syntax, size_t cancelled) {
     bool read = td_extraction(mode, strlen(mode), name, strlen(name), file->source, strlen(file->source), job, keep,
                               &answer.json);
     cancel_at = SIZE_MAX;
+    check(read && answer.json, "a read answers", file->path, cancelled);
     td_control_close(job);
     answer.allocations = allocations;
-    check(read && answer.json, "a read answers", file->path, cancelled);
     return answer;
 }
 
