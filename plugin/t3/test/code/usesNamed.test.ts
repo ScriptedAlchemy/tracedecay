@@ -12,6 +12,7 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { cases } from '../fixtures/useCases.mjs';
 import { createReader } from '../../engine.ts';
+import { isQueryFailure } from '../../src/core/queryFailure.ts';
 import { RepositoryGraph } from '../../src/core/survey.ts';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -38,13 +39,16 @@ test('every use is shown or its place is listed', async t => {
     };
     for (const [path, text] of Object.entries(row.files)) await put(path, text);
     // More files than one sample holds, so every use has to be found.
-    for (let i = 0; i < 70; i++) await put(`pad/p${i}.ts`, `export function pad${i}() {}\n`);
+    await mkdir(join(root, 'pad'), { recursive: true });
+    for (let i = 0; i < 70; i++) await writeFile(join(root, `pad/p${i}.ts`), `export function pad${i}() {}\n`);
     await git(root, 'init', '-q');
     await git(root, 'add', '-A', '-f');
     const reader = createReader({ workspaceRoot: root, projectId: row.id }, nativeAddon);
     try {
-      const { nodes, edges, coverage } = await reader.query(null, { projectCode:
-        { operation: row.op, symbol: { name: row.name, filePath: row.at, ...(row.line && { line: row.line }) } } }) as ProjectCodeAnswer;
+      const answer = await reader.query(null, { projectCode:
+        { operation: row.op, symbol: { name: row.name, filePath: row.at, ...(row.line && { line: row.line }) } } });
+      if (isQueryFailure(answer)) assert.fail(`${row.id} ${row.op}: ${answer.cause}`);
+      const { nodes, edges, coverage } = answer as ProjectCodeAnswer;
       const paths = new Map(nodes.map(node => [node.id, node.path]));
       const shown = new Set(nodes.filter(node => node.name !== row.name || node.path !== row.at).map(node => node.path));
       if (row.op === 'references') for (const edge of edges) {

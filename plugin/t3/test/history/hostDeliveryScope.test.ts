@@ -10,6 +10,7 @@ import * as Layer from 'effect/Layer';
 import { decisionContext } from '../../src/context.ts';
 import { squadForProject } from '../../src/projection.ts';
 import { traceDecayRelease } from '../../src/release.ts';
+import { askRoster, projectKey } from '../../src/rosterDemand.ts';
 import { featurePlugin } from '../../src/server.ts';
 import { note, recoveryHost, turnInput } from '../deliveryRecoveryFixture.mjs';
 import { currentFixtureHost } from '../fixtureHost.mjs';
@@ -63,7 +64,8 @@ test.skipIf(!process.env.T3_ROOT)('the host removes off-page senders after an of
       return host.run(Effect.gen(function* () {
         const runtime = yield* host.Runtime.FeatureRuntime;
         assert.equal(runtime.catalog[0].available, true);
-        yield* host.keepReading(projectId);
+        // One lease covers startup. Polling here reads the old checkpoint while the worker replaces it.
+        yield* askRoster(projectKey({ environmentId: host.environmentId, projectId }));
         yield* Deferred.await(ready).pipe(Effect.timeout('10 seconds'));
         return yield* host.readRoster(firstPage);
       }), selected);
