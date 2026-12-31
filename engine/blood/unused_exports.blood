@@ -229,23 +229,37 @@ priv fn matching_files(g: ModuleGraph, pattern: str, from: str, glob: bool) -> V
     found
 }
 
-// The files that an import can mean that nobody can place: those with its last
-// name, and any file of its project for a certain alias without one. A name that
-// can be a package keeps no more, or `three` would keep them all.
+// Whether this file is a test or what one reads. The project runs without it.
+priv fn test_input(path: str) -> bool { test_file(path) || std.slice.any(folder_of(path).split("/"), { folder => folder.contains("fixture") || folder == "testdata" }) }
+
+// Whether a setting has this whole import as a name.
+priv fn whole_alias(g: ModuleGraph, text: str) -> bool {
+    if g.aliases.get_view(first_part(text)) is .Some(known) { std.slice.any(known.view_of(), { alias => alias.key == text }) } else { false }
+}
+
+// The files that an import can mean that nobody can place. A setting changes the
+// start of a path, so its last name still is that of the file or of a folder
+// around it. Only an alias for a whole import can mean any file of its project.
+// A single name that can be a package keeps no folder, or `three` would keep them
+// all.
 priv fn possible_files(mut g: ModuleGraph, from: str, text: str) -> Vec<u64> {
-    let path = without_script_ending(plain_import(text))
+    let plain = plain_import(text)
+    let path = without_script_ending(plain)
     if path.ends_with("/index") { path = path[0..path.len() - 6].clone() }
-    let found: Vec<u64> = [name_span(mut g, base_name(path), from)]
+    let last = base_name(path)
+    let found: Vec<u64> = [name_span(mut g, last, from)]
     // A relative path leads to a form of that file or into that folder.
     if text.starts_with("./") { found.push(folder_span(mut g, "$path/", from)); return found }
+    let deep = path.contains("/")
+    if deep || from.ends_with(".py") { found.push(part_span(mut g, last, from)) }
+    if from.ends_with(".py") { return found }
     if script_file(from) {
         for path in alias_paths(g, from, text, false, false) { found.push(module_span(mut g, without_script_ending(path), from)); found.push(folder_span(mut g, "./$path", from)) }
         if !alias_name(package_of_import(path)) && !alias_lost(g, from, text) { return found }
     }
-    if !empty_spans(g, found) && (from.ends_with(".py") || package_of_import(path) != path) { return found }
-    let manifest = if from.ends_with(".py") { "pyproject.toml" } else { "package.json" }
+    if test_input(from) || (deep && !(empty_spans(g, found) && whole_alias(g, plain))) { return found }
     let home = ""
-    for folder in folders_above(from) { if g.listed.contains("$folder$manifest") { home = folder.clone(); break } }
+    for folder in folders_above(from) { if g.listed.contains("${folder}package.json") { home = folder.clone(); break } }
     [folder_span(mut g, home, from)]
 }
 

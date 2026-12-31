@@ -35,6 +35,8 @@ const mostSearched = { files: 500, bytes: 32 * maxSourceBytes };
 type Batch = { readonly paths: readonly string[]; readonly names?: readonly string[] };
 /** An index takes 512 files and 8 MiB, and gives 200 rows at once. */
 const mostIndexed = { files: 512, bytes: 8 * maxSourceBytes, rows: 200 };
+/** Git needs 4 seconds for all files of a very large checkout, and more on a busy machine. */
+const searchMs = 10_000;
 const noteLength = 2048;
 /** Git refuses a pattern of more than 64 KiB, in which a letter takes two bytes and each name at most ten more. */
 const patternBytes = 48 * 1024;
@@ -45,7 +47,7 @@ const unparsed = /\.(?:vue|astro|svelte|mdx|html?|ipynb)$/i;
 const locked = /(?:[-.]lock|shrinkwrap)\.[^/]+$/i;
 /** These can give a module another name, or name modules for a tool to load. */
 const setting = (path: string) => /\.(?:jsonc?|ya?ml|toml)$|(?:configs?|(?:^|[/._-])(?:alias(?:es)?|rc|knexfile|data-?source|webpack|rspack|rsbuild|vite|vitest|rollup|esbuild|babel|metro|jest))[._-][^/]*$|(?:^|\/)\.\w+rc\b[^/]*$/i.test(path) &&
-  !locked.test(path);
+  !locked.test(path) && !/\.(?:rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|(?:test|spec)\.\w+)$/i.test(path);
 /** What a setting spells that gives names to modules. A name such as `@/` has no word to look for. */
 const aliasWords = ['paths', 'baseUrl', 'alias', 'imports', 'moduleNameMapper', 'modules', 'modulePaths', 'moduleDirectories', 'root'];
 /** Keys whose folders and patterns a tool loads by itself, see `unused_settings.blood`. */
@@ -99,7 +101,7 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
   if (!found.size) return found;
   const grep = (match: readonly string[], patterns: readonly string[], options: readonly string[], paths: readonly string[]) =>
     git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options, '--threads=4', '--no-color', '--no-line-number', '--no-column',
-      '-I', '-z', '-o', ...match, '-f', '-', '--', ...paths], { patterns });
+      '-I', '-z', '-o', ...match, '-f', '-', '--', ...paths], { patterns, timeoutMs: searchMs });
   // At each match, Git searches the rest of the file again for every other pattern. One pattern reads a file once.
   // `-w` would drop a word that begins with another name.
   const split = (names: readonly string[]) => {

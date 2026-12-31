@@ -545,15 +545,19 @@ An export stays out of the answer unless all of this holds:
   of a bundler in theirs. If a quoted path behind the name leads to a listed file or
   folder, so does the import. The path has to start at a text, `__dirname`,
   `import.meta`, `process.cwd()` or a `path.join`, `path.resolve` or `new URL` of
-  those. Behind any other value the import is not placed. A setting only counts for
+  those. An object, a function, a type or a `require` behind the name is no place.
+  Behind any other value the import is not placed. A setting only counts for
   files below its folder. `baseUrl` and a `"*"` mapping place names below their
   folder, and `$lib` is `src/lib` without a setting. A link leads to its target.
 - **No import that cannot be placed can mean the module.** One that does not spell
-  what it takes keeps the modules with its last name. `$lib`, `#db`, `~/shop`,
-  `@/shop` and `@store` can be no package, and neither can a name whose setting
-  gives a value. If no module has the last name of one of those, it keeps everything
-  below its nearest manifest. The answer lists such imports with how many files they
-  keep.
+  what it takes keeps the modules with its last name. A setting or a Python package
+  can change the start of a path but not its end, so `@/shop` and `far/shop` also
+  keep what stands below a folder `shop`, and `shop.part.ts`. `import redis.asyncio`
+  keeps nothing when no file or folder is called `asyncio`. Only a whole import
+  without a path can mean any file: `$lib`, `#db` and `@store`, which can be no
+  package, or a name whose setting gives a value that nobody can follow. That keeps
+  everything below its nearest manifest, but not from a test or a folder of fixtures.
+  The answer lists such imports with how many files they keep.
 - **Nothing can load the module by a path or a name that code computes.** The
   review follows what the code spells, also through variables, loops and calls in the
   same file. `path.join(__dirname, 'shop')` and `` `./${dir}/shop` `` keep the modules

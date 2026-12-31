@@ -132,6 +132,30 @@ const table: readonly Row[] = [
     'vite.config.ts': "export default { resolve: { alias: { store: path.resolve(__dirname, 'kit') } } };\n" }, []],
   ['an alias of a scope', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': "import * as s from '@app/shop';\ns[name]();\n", 'tsconfig.json': '{"compilerOptions":{"paths":{"@app/*":["lib/*"]}}}' }, []],
   ['a mapping for every name', { 'src/shop.ts': text, 'src/anchor.ts': anchor, 'use.ts': "import * as s from 'shop';\ns[name]();\n", 'tsconfig.json': '{"compilerOptions":{"paths":{"*":["./src/*"]}}}' }, []],
+  // An alias changes the start of a path. Its end still names the file or a folder around it.
+  ...[["import * as s from '@/parts/other';\ns[name]();\n", 'an alias that no setting names'], ["import * as s from 'far/parts/other';\ns[name]();\n", 'an alias without a target'], ["const { a } = await import('far/other');\nimport('far/other').then(use);\n", 'a remote module']]
+    .map(([use, name]) => dead(script(`${name} for a module that nothing here is called`, use!, { 'webpack.config.js': 'module.exports = { resolve: { alias: { far: find() } } };\n' }))),
+  ...['@/parts/shop', 'far/parts/shop', '@/shop'].map(from => script(`\`${from}\` with the name of a module`, `import * as s from '${from}';\ns[name]();\n`, { 'webpack.config.js': 'module.exports = { resolve: { alias: { far: find() } } };\n' })),
+  ...['kit/shop/src/main.ts', 'kit/shop/main.ts', 'kit/shop.part.ts'].map((file): Row => [`an alias for a pattern that leads to ${file}`, { [file]: text, 'anchor.ts': `import { anchor } from './${file.slice(0, -3)}';\nanchor();\n`,
+    'use.ts': "import * as s from '@kit/shop';\ns[name]();\n" }, []]),
+  script('an alias for a whole path without a target', "import * as s from 'far/other';\ns[name]();\n", { 'webpack.config.js': "module.exports = { resolve: { alias: { 'far/other': find() } } };\n" }),
+  script('an alias without a path', "import * as s from '#other';\ns[name]();\n"),
+  // A value that can be no path gives no package another place.
+  ...([['webpack.config.js', 'module.exports = { shared: { store: { singleton: true, version: deps.store } } };\n'], ['next.config.js', 'module.exports = { store: (config, { dev }) => find(config) };\n'],
+    ['next.config.mjs', 'export default { a: 1, store: async config => find(config) };\n'], ['webpack.config.js', 'module.exports = { store: function (config) { return find(config); } };\n'],
+    ['webpack.config.js', "const store = require('store');\nmodule.exports = { plugins: [new store.Plugin(find())] };\n"], ['webpack.config.js', "module.exports = { mode: store => find(store), b: find(a ? 'store' : 'b') };\n"],
+    ['webpack.config.ts', "interface Options {\n  a: number\n  /** The store. */\n  store: any\n}\nswitch (find()) { case 'store': case 'x': find(); }\nif (store == find()) find();\n"],
+    ['src/webpack_config.rs', 'pub fn go() { let store = find(); store::go(); }\n'], ['webpack.config.test.js', 'test({ store: find() });\n'],
+  ] as const).map(([file, setting], at) => dead(script(`a setting without a path ${at}`, "import * as s from 'store';\ns[name]();\n", { [file]: setting }))),
+  ...([['webpack.config.js', 'module.exports = { resolve: { alias: { store: find() } } };\n'], ['webpack.config.js', "module.exports = { resolve: { alias: { a: 'b', store: dev ? find('a') : find('b') } } };\n"],
+    ['webpack.config.js', 'config.resolve.alias.store = find();\n'], ['webpack.config.js', "config.resolve.alias['store'] = find();\n"], ['webpack.config.js', "config.resolve.alias.set('store', find());\n"],
+    ['webpack.config.js', "module.exports = { resolve: { alias: { store: require.resolve(find()) } } };\n"], ['webpack.config.js', 'const store = find();\nmodule.exports = { resolve: { alias: { store } } };\n'],
+    ['babel.config.js', "module.exports = { plugins: [['module-resolver', { alias: { '^store$': ([, name]) => find(name) } }]] };\n"],
+  ] as const).map(([file, setting], at) => script(`an alias with a value that nobody can follow ${at}`, "import * as s from 'store';\ns[name]();\n", { [file]: setting })),
+  // A test can only mean what it names, and a fixture is what a test reads.
+  dead(script('an import in a fixture', "import { anchor } from './shop';\nanchor();\n", { 'tests/fixture/one/input.js': "import * as s from '#other';\ns[name]();\n", 'src/__fixtures__/a.js': "export * from '$lib';\n", 'tests/full/input.js': "import * as s from '#other';\ns[name]();\n" })),
+  script('a test that names an export behind an alias', "import { anchor } from './shop';\nanchor();\n", { 'tests/shop.js': "import * as s from '#other';\ns.hit();\n" }),
+  script('a fixture that names the module', "import { anchor } from './shop';\nanchor();\n", { 'tests/fixtures/input.js': "import * as s from '@/shop';\ns[name]();\n" }),
   ['$lib without a setting', { 'package.json': '{"private":true}', 'src/lib/shop.ts': text, 'src/lib/anchor.ts': anchor, 'src/more.ts': text, 'src/late.ts': "import { anchor } from './more';\nanchor();\n",
     'src/use.ts': "import * as s from '$lib/shop';\ns[name]();\n" }, ['src/more.ts hit']],
   dead(script('a setting that names a package without a target', "import * as s from 'store';\ns[name]();\n",
@@ -208,6 +232,9 @@ const table: readonly Row[] = [
   module('getattr on a package', 'import pkg.mod\ngetattr(pkg.mod, n)\n'), module('import_module', "import importlib\nimportlib.import_module('pkg.mod')\n"),
   module('__import__', "__import__('pkg.mod', fromlist=['*'])\n"), module('an import behind another one', 'import sys; import pkg.mod as m\nm.__dict__[n]\n'),
   module('an import behind a condition', 'if x: import pkg.mod as m\nvars(m)\n'), module('a module from its package', 'from pkg import mod\nvars(mod)\n'),
+  // A folder with the name of a package from outside.
+  ...['import redis.asyncio as r\nall(vars(r))\n', 'import redis as r\nall(vars(r))\n', 'from redis import *\n'].map((use, at) => module(`dead twin: a package with the name of a folder ${at}`, use, { 'docs/redis/setup.py': '' }, ['pkg/mod.py hit'])),
+  ...['import app.pkg.mod as r\nall(vars(r))\n', 'import app.mod as r\nall(vars(r))\n', 'import app.pkg as r\nall(vars(r))\n'].map((use, at) => module(`a package that a setting renames ${at}`, use, { 'app/more.py': '' })),
   module('getattr on a module that passes it on', 'import more\ngetattr(more, n)\n', { 'more.py': 'from pkg.mod import *\n' }),
   module('a module path in a string', "PLUGINS = ['pkg.mod']\n"), module('getattr on the package above', 'import pkg\ngetattr(pkg.mod, n)\n'),
   module('a module by a computed path', "import importlib\nimportlib.import_module(f'pkg.{n}')\n"),
@@ -521,6 +548,11 @@ test('a review that uses up the work budget of the engine does not blame Git', a
     assert.deepEqual([failure.diagnostic.cause, failure.diagnostic.retryable], ['engine-timeout', true]);
     assert.match(failure.diagnostic.recovery, /^The code engine used up its 30 second work budget/);
     assert.doesNotMatch(failure.diagnostic.recovery, /Git/);
+    // T3 has a fixed list of causes, so its answer keeps the one that is on it.
+    const worker = createWorker({ workspaceRoot: shop.root, projectId: 'budget' }, createRequire(import.meta.url)(nativeAddon));
+    try {
+      assert.deepEqual(await worker.query({ worktreePath: null, input: { projectCode: { operation: 'dead-code' } } }), { state: 'unavailable', cause: 'timeout', retryable: true });
+    } finally { await worker.close(); }
   } finally { mock.mockRestore(); }
 });
 

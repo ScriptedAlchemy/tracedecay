@@ -130,6 +130,28 @@ priv fn keep_loaded(mut g: ModuleGraph, setting: str, from: Vec<str>, entry: Set
     }
 }
 
+priv const TYPE_WORDS: str = " any string boolean number unknown never void object undefined "
+
+// Whether code puts something at `at`, a `:` or `=` behind a word, that can be no
+// path. `before` is the character in front of the word. The function of a
+// `pattern` can give one.
+priv fn pathless(text: [u8], at: u64, before: u8, pattern: bool) -> bool {
+    let start = past_gaps(text, at + 1)
+    let end = code_word_end(text, start)
+    let word = std.text.from_utf8_lossy(text[start..end])
+    if text[at] == '=' {
+        // A comparison, a parameter or a module.
+        return grammar_at(text, at + 1) is '=' | '>' || (!(before is '.' | '[') && word == "require" && grammar_at(text, past_gaps(text, end)) == '(')
+    }
+    // A `case`, a choice or a type.
+    if !(before is '{' | ',' | '[') || (end > start && TYPE_WORDS.contains(" $word ")) { return true }
+    let mark = grammar_at(text, start)
+    if mark == '{' { return true }
+    if pattern { return false }
+    let close = if mark == '(' { std.num.min(std.bytes.find_byte(text, start, text.len(), ')') + 1, text.len()) } else { end }
+    word is "function" | "async" || std.bytes.starts_with(text[past_gaps(text, close)..], "=>")
+}
+
 // Adds the targets of every name in `names` that this setting has as a key, as
 // the first of a pair or behind `find:`. A base folder has an empty name.
 priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>) {
@@ -144,7 +166,8 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
         at = past_gaps(text, at)
         if at >= text.len() { return }
         let key = ""
-        if setting_text(text, at) is .Some((given, end, _)) { key = alias_key(given); at = end }
+        let pattern = false
+        if setting_text(text, at) is .Some((given, end, _)) { key = alias_key(given); pattern = given.starts_with("^"); at = end }
         else if std.bytes.starts_with(text[at..], "/^") {
             let end = std.bytes.find_byte(text, at, text.len(), ',')
             key = alias_key(std.text.from_utf8_lossy(text[at + 1..end]))
@@ -162,7 +185,8 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
         let value = grammar_at(text, closed) is ':' | '='
         let base = value && (key is "modules" | "modulePaths" | "moduleDirectories" | "root" || (key is "*" | "baseUrl" && base_name(path).contains("sconfig")))
         if value && LOADED_KEYS.contains(" $key ") { keep_loaded(mut g, path, from, read_entry(text, closed + 1, false)) }
-        if (base || names.contains(key)) && (value || (before is '[' | '(' && grammar_at(text, next) == ',') || (before == ':' && word == "find")) {
+        let named = names.contains(key) && !(value && script_file(path) && pathless(text, closed, before, pattern))
+        if (base || named) && (value || (before is '[' | '(' && grammar_at(text, next) == ',') || (before == ':' && word == "find")) {
             // `replacement:` can stand on either side of `find:`.
             let start = if value { closed + 1 } else if before == ':' { (std.bytes.rfind_byte(text[0..at], '{') ?? 0) + 1 } else { at }
             let entry = read_entry(text, start, !value)

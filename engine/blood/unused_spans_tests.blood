@@ -29,7 +29,7 @@ priv fn wide_project(files: u64) -> Vec<Vec<str>> {
     for i in 0..files {
         for path in ["src/part$i/file$i.ts", "lib/part$i/file$i.py"] { listed.push(path.clone()) }
         rows.push(["leads", "src/part$i/file$i.ts", lead_text([
-            review_lead(.Open, "@/away$i", ""), review_lead(.Open, "#away$i", DEFAULT), review_lead(.Open, "**/part$i/*", COMPUTED),
+            review_lead(.Open, "~away$i", ""), review_lead(.Open, "#away$i", DEFAULT), review_lead(.Open, "@/far/away$i", ""), review_lead(.Open, "**/part$i/*", COMPUTED),
             review_lead(.Open, "**/part$i/*.ts", PATTERN)])])
         rows.push(["leads", "lib/part$i/file$i.py", lead_text([
             review_lead(.Module, "away$i/more", ""), review_lead(.Open, "part$i/", START), review_lead(.Open, "**/part$i/**", COMPUTED)])])
@@ -46,7 +46,7 @@ priv fn settled_within(rows: [Vec<str>]) -> Option<Vec<Vec<str>>> { settle_expor
 
 test "an import that can mean a whole project does not look at every module" {
     let .Some(settled) = settled_within(wide_project(250)) else { assert false; return }
-    // The names, one row for each import that nobody can place, and the export.
+    // The names, one row for each import that keeps a file, and the export.
     assert settled.len() == 502 && settled[1][3] == "250" && settled[501][2] == "alone"
 }
 
