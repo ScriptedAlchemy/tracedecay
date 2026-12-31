@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: module_bindings
+
 // Compare Python aliases and Ruby loads with reachability on three files.
 // Each Python file has at most one forwarding row and an optional second
 // declaration. Ruby permits every require graph. Dynamic imports and

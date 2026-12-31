@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: route_to, traverse
+
 // Six non-self directed edges, one stop node, one depth and one budget.
 // Increment fields rather than toggling bits so the reachable space is the
 // exact product of the valid choices.
@@ -89,6 +91,7 @@ priv fn path_correct(state: u64) -> bool {
     true
 }
 
+// Subjects: route_to, traverse
 test "path reports match direct oracle across edges, stops, depths and budgets" {
     let space = verify.spec<PathBudgets, u64, u64>(PathBudgets {}).explore(.{})
     assert space.is_exhausted()

@@ -17,7 +17,7 @@ priv fn ts_state(root: TSNode, move basename: str, calls: bool) -> TsState {
         calls, exported: false, depth: 0, basename,
         receivers: TsLookup {
             root, indexed: false, visits: 0, bindings: Map.new(), hoisted: Set.new(), parameters: Set.new(),
-            local_requires: Map.new(),
+            modules: TsModuleNames { names: Map.new() },
         },
         imported: Set.new(), effects: Set.new(), values: Set.new(),
         scan: TsScan { calls: [], bound: [], values: [], limits: Map.new() },

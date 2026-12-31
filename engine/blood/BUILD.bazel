@@ -78,6 +78,55 @@ genrule(
     """,
 )
 
+# The compiler's view of the models for //engine/blood:model_subjects_test:
+# the model tests, their sources with the subjects they declare, what each
+# production function, test function and test type references directly, and
+# every definition. The fixture holds models that the check must refuse.
+_MODEL_REACH = {
+    "model_tests.json": "TRACEDECAY_MODEL_TESTS",
+    "model_sources.txt": "TRACEDECAY_MODEL_SOURCES",
+    "test_symbols.json": "TRACEDECAY_TEST_SYMBOLS",
+    "production_functions.txt": "TRACEDECAY_PRODUCTION_FUNCTIONS",
+    "model_callers.json": "TRACEDECAY_MODEL_CALLERS",
+    "model_definitions.json": "TRACEDECAY_MODEL_DEFINITIONS",
+}
+
+genrule(
+    name = "model_reach",
+    testonly = True,
+    srcs = [
+        ":production",
+        ":tests",
+        ":models",
+        "models/fixtures/subjects_model_tests.blood",
+        "blood-lint.json",
+        "@blood_verify//:sources",
+    ],
+    tools = [":toolchain"],
+    outs = ["models/" + name for name in _MODEL_REACH],
+    cmd = _VERIFY + """
+    cp $(locations :tests) $(locations :models) $(location models/fixtures/subjects_model_tests.blood) "$$HOME/src/pkg/engine/"
+    out="$$root/$(RULEDIR)/models"
+    cd "$$HOME/src/pkg/engine"
+    "$$compiler" --json map --kind test --all ./*_model_tests.blood ./*_verified_tests.blood > "$$out/model_tests.json"
+    for file in ./*_model_tests.blood ./*_verified_tests.blood; do echo "@@@ $$file"; cat "$$file"; done > "$$out/model_sources.txt"
+    "$$compiler" --json map --all ./*_tests.blood > "$$out/test_symbols.json"
+    "$$compiler" map --kind fn --names --all $$(ls ./*.blood | grep -v -e '_tests[.]blood$$' -e '/package[.]blood$$') > "$$out/production_functions.txt"
+    "$$compiler" map --kind fn --names --all ./*_tests.blood > "$$HOME/test_functions.txt"
+    "$$compiler" map --kind type --names --all ./*_tests.blood > "$$HOME/test_types.txt"
+    "$$compiler" --json show --callers --kind all $$(cat "$$out/production_functions.txt" "$$HOME/test_functions.txt" "$$HOME/test_types.txt") > "$$out/model_callers.json"
+    "$$compiler" --json show $$(cat "$$out/production_functions.txt" "$$HOME/test_functions.txt") > "$$out/model_definitions.json"
+    """,
+)
+
+js_test(
+    name = "model_subjects_test",
+    data = ["models/" + name for name in _MODEL_REACH],
+    entry_point = "models/subjects_test.cjs",
+    env = {variable: "$(rootpath models/%s)" % name for name, variable in _MODEL_REACH.items()},
+    node_options = ["--test"],
+)
+
 # Both archive formats use the same host compiler checks. Test-only edits
 # rerun verification without invalidating either archive's production inputs.
 genrule(

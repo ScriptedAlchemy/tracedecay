@@ -1,0 +1,50 @@
+namespace engine
+
+// Subjects: ts_record_export, ts_module_export
+
+// Check which module export a call through a local name reaches, over every
+// history of up to three takes and every use. A take is one name in the object
+// pattern of one declaration: two names, two declarations and two exports. The
+// oracle counts the takes of the used name in the used declaration. Scope
+// resolution finds that declaration and is outside this model.
+priv fn resolution_takes(code: u64, mutant: u64) -> bool {
+    let names = ["run", "stop"]
+    let exports = ["run", "other"]
+    let table = TsModuleNames { names: Map.new() }
+    let takes = Vec.new<u64>()
+    let history = code
+    for _ in 0..3 {
+        let step = history % 9
+        history = history / 9
+        if step == 0 { continue }
+        let take = step - 1
+        takes.push(take)
+        ts_record_export(mut table, names[take & 1], 10 + (take >> 1 & 1), "./m", exports[take >> 2])
+    }
+    for name in 0..2 {
+        // The third declaration takes nothing.
+        for declaration in 0..3 {
+            let count = 0u64
+            let last = 0u64
+            for take in takes {
+                if take & 1 != name || (mutant != 3 && take >> 1 & 1 != declaration) { continue }
+                count += 1
+                last = take >> 2
+            }
+            // Every declaration ends at byte 5.
+            for start in 4..7 {
+                let reached = (count == 1 || (mutant == 2 && count > 1)) && (start >= 5 || mutant == 1)
+                let expected: Option<TsRequiredExport> = if reached {
+                    .Some(TsRequiredExport { module: "./m", imported: exports[last].clone() })
+                } else { .None }
+                if ts_module_export(table, names[name], 10 + declaration, 5, start) != expected { return false }
+            }
+        }
+    }
+    true
+}
+
+// Subjects: ts_record_export, ts_module_export
+test "a call reaches a module export only through the one take of its own declaration" {
+    verify_resolution(729, resolution_takes, ["use before the declaration", "last take wins", "another declaration"])
+}
