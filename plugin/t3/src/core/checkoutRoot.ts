@@ -9,9 +9,8 @@ import { git, gitLines } from './git.ts';
 
 // A standalone command names its checkout explicitly. The checkout is the
 // working-tree top level itself: a path inside a checkout is refused with the
-// enclosing root, never widened to it. Revisions resolve only in that checkout.
+// enclosing root, never widened to it.
 
-const maxRefBytes = 256;
 const maxPathBytes = 4096;
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
@@ -27,11 +26,6 @@ export class CheckoutRootError extends Schema.TaggedError<CheckoutRootError>()('
     root: Schema.optionalKey(Schema.String),
     recovery: Schema.String,
   }),
-}) {}
-
-export class RevisionError extends Schema.TaggedError<RevisionError>()('FeatureProjectStorageError', {
-  reason: Schema.Literals(['invalid-input', 'unresolved-revision']),
-  diagnostic: Schema.Struct({ checkoutPath: Schema.String, ref: Schema.String, recovery: Schema.String }),
 }) {}
 
 export type Checkout = {
@@ -129,29 +123,4 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
   if (current.code === 1 && head === '') return { root, commonDirectory, head: null } satisfies Checkout;
   if (current.code !== 0 || !objectId.test(head)) return yield* gitUnavailable(root);
   return { root, commonDirectory, head } satisfies Checkout;
-});
-
-const validRef = (ref: unknown): ref is string => typeof ref === 'string' && ref !== '' && !ref.startsWith('-') &&
-  !/[\s\0]/.test(ref) && Buffer.byteLength(ref) <= maxRefBytes;
-
-export const resolveRevision = Effect.fn('TraceDecay.resolveRevision')(function* (checkout: Checkout, ref: string) {
-  const checkoutPath = checkout.root;
-  if (!validRef(ref)) return yield* new RevisionError({
-    reason: 'invalid-input',
-    diagnostic: {
-      checkoutPath, ref: String(ref),
-      recovery: `Run ${command} ${quote(checkoutPath)} with a branch, tag or commit id of at most ${maxRefBytes} bytes that has no whitespace and does not start with "-".`,
-    },
-  });
-  const found = yield* revParse(checkoutPath, ['--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
-  const oid = gitLines(found.stdout)[0] ?? '';
-  if (found.code === 1 && oid === '') return yield* new RevisionError({
-    reason: 'unresolved-revision',
-    diagnostic: {
-      checkoutPath, ref,
-      recovery: `Revision ${quote(ref)} is not a commit in the checkout ${quote(checkoutPath)}; run ${command} again with the checkout that contains that commit.`,
-    },
-  });
-  if (found.code !== 0 || !objectId.test(oid)) return yield* gitUnavailable(checkoutPath);
-  return { oid };
 });
