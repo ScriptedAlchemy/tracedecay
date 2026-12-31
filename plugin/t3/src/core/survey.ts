@@ -73,7 +73,11 @@ export const Survey = Schema.Struct({
   /** The physical Git folder that this checkout shares with its worktrees. */
   repository: Schema.optionalKey(checkoutId),
   checkoutId, branch: nullable, head, baseline: nullable, shallow: Schema.Boolean,
-  count: nonnegative, total: nonnegative, partial: Schema.Boolean, observedAt: nonnegative,
+  /** Files beneath the directory, or matching files for a search or file listing. */
+  count: nonnegative,
+  /** Entries to page through at this level. Folders count once, so this can be less than `count`. */
+  total: nonnegative,
+  partial: Schema.Boolean, observedAt: nonnegative,
   tips: Schema.Array(Schema.Struct({
     name: nullable, checkoutId: Schema.NullOr(checkoutId), worktree: nullable, current: Schema.Boolean, prunable: Schema.Boolean,
     at: Schema.NullOr(Schema.Int), primary: Schema.Boolean,

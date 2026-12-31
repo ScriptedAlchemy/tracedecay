@@ -6,7 +6,7 @@ import { threadGraph, threadSurvey } from './schema.ts';
 export const agentReads = [{
   localId: threadSurvey.localId, access: 'read', operationId: threadSurvey.localId,
   title: 'Survey this checkout',
-  description: 'Start with {directory: "", offset: 0, branches: false} for files, folders and change counts. Use a repository-relative directory, filesOnly for recursive files, search for checkout-wide path matches, or branches: true for branch tips. Advance offset by entries returned (tips for branches). Check partial and total. For a registered folder pass repository from code-repositories. Keep that input ID for checkout-graph. Requires filesystem read access.',
+  description: 'Start with {directory: "", offset: 0, branches: false} for files, folders and change counts. Use a repository-relative directory, filesOnly for recursive files, search for checkout-wide path matches, or branches: true for branch tips. Advance offset by entries returned (tips for branches) until it reaches total. total counts the entries to page; count counts files beneath the directory, so it can exceed total. Check partial. For a registered folder pass repository from code-repositories. Keep that input ID for checkout-graph. Requires filesystem read access.',
 }, {
   localId: threadGraph.localId, access: 'read', operationId: threadGraph.localId,
   title: 'Inspect static links across files',
