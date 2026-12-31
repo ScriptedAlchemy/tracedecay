@@ -516,9 +516,8 @@ jobs:
       - name: Build the remotes against the candidate
         run: |
           chmod 555 "$TRACEDECAY_ENGINE_ADDON"
-          node plugin/t3/build.mjs "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
+          node plugin/t3/build.ts "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
             --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"
-          node plugin/t3/build.mjs "$T3_ROOT" --prepare
 
       - name: Install the Chromium builds pinned by the dashboard and the candidate
         run: |
