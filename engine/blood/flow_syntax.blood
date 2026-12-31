@@ -11,6 +11,9 @@ priv struct FlowSyntax {
     spellings: Vec<str>
     // By spelling: whether a named node of this kind never runs.
     silent: Vec<bool>
+    // Types that the parser read on their own, see `script_fitting`. Their
+    // offsets are those of the whole source.
+    types: Vec<FlowSyntax>
 }
 
 // Comments and joined lines are never syntax to run.
@@ -38,7 +41,7 @@ priv fn flow_syntax(move source: Vec<u8>, move read: SyntaxRead) -> FlowSyntax {
     }
     let silent = [silent_kind(kind) for kind in spellings]
     let parents = flow_parents(nodes)
-    FlowSyntax { source: move source, rows: move nodes, parents: move parents, spellings: move spellings, silent: move silent }
+    FlowSyntax { source: move source, rows: move nodes, parents: move parents, spellings: move spellings, silent: move silent, types: [] }
 }
 
 priv fn flow_named(t: FlowSyntax, node: u64) -> bool { t.rows[node * SYNTAX_COLUMNS] & 1 == 1 }

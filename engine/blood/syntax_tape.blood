@@ -23,7 +23,7 @@ priv fn syntax_tape(move read: SyntaxRead, digest: [u8]) -> Tape {
 priv fn source_syntax(source: SourceFile, job: u64) -> Result<Tape, str>
 needs { std.Unsafe, GrammarTable, ParseHost } {
     let language = std.text.from_utf8_slice(source.language) ?? ""
-    let read = read_syntax(language, source.path, source.text, job) catch {
+    let read = read_syntax(language, source.path, source.text, SYNTAX_STATEMENTS, job) catch {
         refusal => return .Err(refusal_text(language, refusal)),
     }
     .Ok(syntax_tape(move read, source.digest))

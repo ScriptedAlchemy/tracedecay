@@ -165,7 +165,8 @@ const char *td_type_name(napi_env env, napi_value value);
 
 // The handle of the supplied files, or zero with the failure recorded. The
 // caller read both lengths. Without retained files that list is null.
-uint64_t td_node_sources(TdCall *call, napi_value files, uint32_t fresh, napi_value retained, uint32_t reused);
+// `program` lifts the limits of an index, because nothing of a program is kept.
+uint64_t td_node_sources(TdCall *call, napi_value files, uint32_t fresh, napi_value retained, uint32_t reused, bool program);
 // Does nothing for zero and for files that a job has taken.
 void td_release_inputs(uint64_t inputs);
 

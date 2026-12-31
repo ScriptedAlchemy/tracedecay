@@ -199,7 +199,7 @@ static bool commit(Job *job, napi_value value) {
 }
 
 static bool sources(Job *job, napi_value files, uint32_t fresh, napi_value retained, uint32_t reused) {
-  return (job->request.files = td_node_sources(&job->call, files, fresh, retained, reused)) != 0;
+  return (job->request.files = td_node_sources(&job->call, files, fresh, retained, reused, false)) != 0;
 }
 
 static bool length(Job *job, uint32_t argument, uint32_t *out) {
@@ -243,6 +243,21 @@ static bool read_syntax(Job *job) {
 static bool read_places(Job *job) {
   napi_value path = td_given(&job->call, job->arguments[0]);
   return (!path || ruled_text(&job->call, path, LOGICAL_PATH, &job->request.source.path)) && begin(job);
+}
+
+static bool read_program(Job *job) {
+  TdCall *call = &job->call;
+  napi_value entry = td_given(call, job->arguments[1]), names = td_given(call, job->arguments[2]);
+  uint32_t count;
+  return length(job, 0, &count) && (!entry || ruled_text(call, entry, LOGICAL_PATH, &job->request.source.path)) &&
+         (!names || td_flag(call, names, NULL, &job->request.resolve)) && begin(job) &&
+         (job->request.files = td_node_sources(call, job->arguments[0], count, NULL, 0, true)) != 0;
+}
+
+static bool read_shapes(Job *job) {
+  uint32_t count;
+  return length(job, 0, &count) && begin(job) &&
+         (job->request.files = td_node_sources(&job->call, job->arguments[0], count, NULL, 0, true)) != 0;
 }
 
 static bool read_query(Job *job) {
@@ -400,7 +415,9 @@ bool engine_host_register(napi_env env, napi_value exports) {
                       index_retained = {"indexRetained", read_index_retained, td_job_index, INDEX},
                       outline = {"outline", read_outline, td_job_outline, DISCOVER},
                       places = {"places", read_places, td_job_places, READ},
+                      program = {"program", read_program, td_job_program, DISCOVER},
                       reached = {"reached", read_query, td_job_reached, READ},
+                      shapes = {"shapes", read_shapes, td_job_shapes, DISCOVER},
                       select = {"selectProjectCodeV1", read_query, td_job_select, READ},
                       syntax = {"syntax", read_syntax, td_job_syntax, READ};
 #define PROPERTY(key, call, value) \
@@ -409,7 +426,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
       JOB(account), PROPERTY("beginSample", sample, 1), PROPERTY("cancel", interrupt, CANCEL),
       PROPERTY("close", interrupt, CLOSE), JOB(names), PROPERTY("endSample", sample, 0),
-      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(outline), JOB(places), JOB(reached), JOB(select), JOB(syntax),
+      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(outline), JOB(places), JOB(program), JOB(reached), JOB(select), JOB(shapes), JOB(syntax),
   };
 #undef JOB
 #undef PROPERTY

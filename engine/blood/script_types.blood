@@ -1,0 +1,394 @@
+namespace engine
+
+// Types and markup of a script, see `script_lowering`. Types run nothing, but
+// the shape of a file on the street counts them.
+
+priv fn lower_type_arguments(t: FlowSyntax, mut p: ScriptPen, node: u64) fails { ScriptDeep } {
+    for child in flow_children(t, node) { lower_type_argument(t, mut p, child)? }
+}
+
+// The type behind a colon.
+priv fn lower_annotation(t: FlowSyntax, mut p: ScriptPen, node: u64, field: str) fails { ScriptDeep } {
+    let .Some(annotation) = flow_child(t, node, field) else { return }
+    match flow_kind(t, annotation) {
+        "type_annotation" | "type_predicate_annotation" | "asserts_annotation" | "omitting_type_annotation" |
+        "opting_type_annotation" | "adding_type_annotation" => {
+            if flow_at(t, annotation, 0) is .Some(value) { lower_type(t, mut p, value, .Type)? }
+        },
+        _ => lower_type(t, mut p, annotation, .Type)?,
+    }
+}
+
+// A dotted name where a type or a module stands.
+priv fn lower_entity(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let left = either(flow_child(t, node, "module"), flow_child(t, node, "object"))
+    let right = either(flow_child(t, node, "name"), flow_child(t, node, "property"))
+    let .Some(outer) = left else { return lower_leaf(t, mut p, node, TS_IDENTIFIER, role)? }
+    let name = pen_open(mut p, TS_QUALIFIED_NAME, role, flow_start(t, node))?
+    lower_entity(t, mut p, outer, .Left)?
+    if right is .Some(last) { lower_leaf(t, mut p, last, if flow_kind(t, last) == "private_property_identifier" { TS_PRIVATE_IDENTIFIER } else { TS_IDENTIFIER }, .Right)? }
+    pen_close(mut p, name, flow_end(t, node))
+}
+
+// The import at the start of `import('x').Y`.
+priv fn import_base(t: FlowSyntax, node: u64) -> Option<u64> {
+    let value = node
+    loop {
+        if fitted_import(t, value).is_some() { return .Some(value) }
+        value = either(flow_child(t, value, "module"), flow_child(t, value, "object"))?
+    }
+}
+
+// The names between a base and the end of `node`, which contains it.
+priv fn names_behind(t: FlowSyntax, node: u64, base: u64) -> Vec<u64> {
+    let names: Vec<u64> = []
+    let value = node
+    while value != base {
+        if either(flow_child(t, value, "name"), flow_child(t, value, "property")) is .Some(name) { names.push(name) }
+        value = either(flow_child(t, value, "module"), flow_child(t, value, "object")) ?? base
+    }
+    names.reverse()
+    names
+}
+
+priv fn lower_import_type(t: FlowSyntax, mut p: ScriptPen, base: u64, names: [u64], given: Option<u64>, end: u64, role: ScriptRole)
+fails { ScriptDeep } {
+    let imported = pen_open(mut p, TS_IMPORT_TYPE, role, flow_start(t, base))?
+    if fitted_import(t, base) is .Some(span) {
+        let literal = pen_open(mut p, TS_LITERAL_TYPE, .Argument, span.path.start)?
+        pen_leaf(mut p, TS_STRING_LITERAL, .Expression, span.path.start, span.path.end)?
+        pen_close(mut p, literal, span.path.end)
+    }
+    lower_dotted(t, mut p, .None, names)?
+    if given is .Some(arguments) { lower_type_arguments(t, mut p, arguments)? }
+    pen_close(mut p, imported, end)
+}
+
+// A dotted name from its parts, behind `first` when there is one.
+priv fn lower_dotted(t: FlowSyntax, mut p: ScriptPen, first: Option<u64>, names: [u64]) fails { ScriptDeep } {
+    let head = first ?? (if names.is_empty() { return } else { names[0] })
+    let rest = if first.is_some() { names } else { names[1..] }
+    let open: Vec<u64> = []
+    for _ in rest { open.push(pen_open(mut p, TS_QUALIFIED_NAME, if open.is_empty() { .Name } else { .Left }, flow_start(t, head))?) }
+    lower_entity(t, mut p, head, if rest.is_empty() { .Name } else { .Left })?
+    for i in 0..rest.len() {
+        lower_leaf(t, mut p, rest[i], TS_IDENTIFIER, .Right)?
+        pen_close(mut p, open[rest.len() - 1 - i], flow_end(t, rest[i]))
+    }
+}
+
+priv fn lower_reference(t: FlowSyntax, mut p: ScriptPen, node: u64, named: u64, given: Option<u64>, role: ScriptRole) fails { ScriptDeep } {
+    if import_base(t, named) is .Some(base) { return lower_import_type(t, mut p, base, names_behind(t, named, base), given, flow_end(t, node), role)? }
+    let reference = pen_open(mut p, TS_TYPE_REFERENCE, role, flow_start(t, node))?
+    lower_entity(t, mut p, named, .Name)?
+    if given is .Some(arguments) { lower_type_arguments(t, mut p, arguments)? }
+    pen_close(mut p, reference, flow_end(t, node))
+}
+
+// Operators of types come apart like those of expressions, see
+// `script_operators`: the grammar reads `readonly A[] | B` as `readonly (A[] | B)`.
+@derive(Copy, Eq)
+priv enum TypeTag { Operand, Or, And, Operator, Head }
+
+@derive(Copy)
+priv struct TypeItem { tag: TypeTag, node: u64 }
+
+priv fn type_items(t: FlowSyntax, node: u64) -> Vec<TypeItem> {
+    let items: Vec<TypeItem> = []
+    let open: Vec<(bool, TypeItem)> = [(true, TypeItem { tag: .Operand, node })]
+    while open.try_pop() is .Some((visits, item)) {
+        if !visits {
+            items.push(item)
+            continue
+        }
+        let kind = flow_kind(t, item.node)
+        match kind {
+            "union_type" | "intersection_type" => {
+                let parts = flow_parts(t, item.node)
+                parts.reverse()
+                for part in parts {
+                    let tag: TypeTag = if flow_named(t, part) { .Operand } else if kind == "union_type" { .Or } else { .And }
+                    open.push((flow_named(t, part), TypeItem { tag, node: part }))
+                }
+            },
+            "readonly_type" | "index_type_query" => {
+                if flow_at(t, item.node, 0) is .Some(inner) { open.push((true, TypeItem { tag: .Operand, node: inner })) }
+                open.push((false, TypeItem { tag: .Operator, node: item.node }))
+            },
+            "function_type" | "constructor_type" => {
+                let result = either(flow_child(t, item.node, "return_type"), flow_child(t, item.node, "type"))
+                if result is .Some(inner) { open.push((true, TypeItem { tag: .Operand, node: inner })) }
+                open.push((false, TypeItem { tag: .Head, node: item.node }))
+            },
+            _ => items.push(item),
+        }
+    }
+    items
+}
+
+// A function type reaches as far right as it can.
+priv fn lower_type(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    lower_type_items(t, mut p, type_items(t, node), role)?
+}
+
+priv fn lower_type_items(t: FlowSyntax, mut p: ScriptPen, items: [TypeItem], role: ScriptRole) fails { ScriptDeep } {
+    if items.is_empty() { return }
+    let first = items[0]
+    let end = flow_end(t, items[items.len() - 1].node)
+    if first.tag == .Head {
+        let kind = if flow_kind(t, first.node) == "function_type" { TS_FUNCTION_TYPE } else { TS_CONSTRUCTOR_TYPE }
+        let function = pen_open(mut p, kind, role, flow_start(t, first.node))?
+        lower_modifiers(t, mut p, own_modifiers(t, first.node))?
+        lower_type_parameters(t, mut p, first.node)?
+        lower_parameters(t, mut p, first.node)?
+        lower_type_items(t, mut p, items[1..], .Type)?
+        return pen_close(mut p, function, end)
+    }
+    for tag in [TypeTag.Or, .And] {
+        let list: Option<u64> = .None
+        let start = 0u64
+        for i in 0..items.len() {
+            if items[i].tag == .Head { break }
+            if items[i].tag != tag { continue }
+            if list.is_none() {
+                list = .Some(pen_open(mut p, if tag == .Or { TS_UNION_TYPE } else { TS_INTERSECTION_TYPE }, role, flow_start(t, first.node))?)
+            }
+            if i > start { lower_type_items(t, mut p, items[start..i], .Element)? }
+            start = i + 1
+        }
+        if list is .Some(open) {
+            lower_type_items(t, mut p, items[start..], .Element)?
+            return pen_close(mut p, open, end)
+        }
+    }
+    if first.tag != .Operator { return lower_type_operand(t, mut p, first.node, role)? }
+    let applied = pen_open(mut p, TS_TYPE_OPERATOR, role, flow_start(t, first.node))?
+    p.nodes[applied].detail = if flow_kind(t, first.node) == "readonly_type" { TS_READONLY_KEYWORD } else { TS_KEY_OF_KEYWORD }
+    lower_type_items(t, mut p, items[1..], .Type)?
+    pen_close(mut p, applied, end)
+}
+
+priv fn keyword_type(text: [u8]) -> u16 {
+    match std.text.from_utf8_lossy(text) {
+        "any" => TS_ANY_KEYWORD,
+        "unknown" => TS_UNKNOWN_KEYWORD,
+        "number" => TS_NUMBER_KEYWORD,
+        "bigint" => TS_BIG_INT_KEYWORD,
+        "object" => TS_OBJECT_KEYWORD,
+        "boolean" => TS_BOOLEAN_KEYWORD,
+        "string" => TS_STRING_KEYWORD,
+        "symbol" => TS_SYMBOL_KEYWORD,
+        "void" => TS_VOID_KEYWORD,
+        "never" => TS_NEVER_KEYWORD,
+        "undefined" => TS_UNDEFINED_KEYWORD,
+        "intrinsic" => TS_INTRINSIC_KEYWORD,
+        _ => TS_UNKNOWN,
+    }
+}
+
+// One type with the types below it.
+priv fn lower_type_around(t: FlowSyntax, mut p: ScriptPen, node: u64, kind: u16, role: ScriptRole, parts: [u64]) fails { ScriptDeep } {
+    let outer = pen_open(mut p, kind, role, flow_start(t, node))?
+    for part in parts { lower_type(t, mut p, part, .Element)? }
+    pen_close(mut p, outer, flow_end(t, node))
+}
+
+priv fn lower_mapped(t: FlowSyntax, mut p: ScriptPen, node: u64, signature: u64, clause: u64, role: ScriptRole) fails { ScriptDeep } {
+    let mapped = pen_open(mut p, TS_MAPPED_TYPE, role, flow_start(t, node))?
+    if either(flow_child(t, signature, "sign"), lower_token(t, signature, "readonly")) is .Some(token) {
+        let kind = script_token(flow_text(t, token))
+        lower_leaf(t, mut p, token, kind, .Token)?
+    }
+    let parameter = pen_open(mut p, TS_TYPE_PARAMETER, .TypeParameter, flow_start(t, clause))?
+    let bound = flow_child(t, clause, "type")
+    if flow_child(t, clause, "name") is .Some(name) { lower_leaf(t, mut p, name, TS_IDENTIFIER, .Name)? }
+    if bound is .Some(kind) { lower_type(t, mut p, kind, .Type)? }
+    pen_close(mut p, parameter, flow_end(t, bound ?? clause))
+    if flow_child(t, clause, "alias") is .Some(alias) { lower_type(t, mut p, alias, .Name)? }
+    if flow_child(t, signature, "type") is .Some(annotation) {
+        for part in flow_parts(t, annotation) {
+            match flow_kind(t, part) {
+                "?" => lower_leaf(t, mut p, part, TS_QUESTION_TOKEN, .Token)?,
+                "-?:" => pen_leaf(mut p, TS_MINUS_TOKEN, .Token, flow_start(t, part), flow_start(t, part) + 1)?,
+                "+?:" => pen_leaf(mut p, TS_PLUS_TOKEN, .Token, flow_start(t, part), flow_start(t, part) + 1)?,
+                "?:" => pen_leaf(mut p, TS_QUESTION_TOKEN, .Token, flow_start(t, part), flow_start(t, part) + 1)?,
+                _ => {},
+            }
+        }
+    }
+    lower_annotation(t, mut p, signature, "type")?
+    pen_close(mut p, mapped, flow_end(t, node))
+}
+
+priv fn lower_object_type(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    if flow_at(t, node, 0) is .Some(signature) && flow_find(t, signature, "mapped_type_clause") is .Some(clause) {
+        return lower_mapped(t, mut p, node, signature, clause, role)?
+    }
+    let literal = pen_open(mut p, TS_TYPE_LITERAL, role, flow_start(t, node))?
+    lower_members(t, mut p, node, true)?
+    pen_close(mut p, literal, flow_end(t, node))
+}
+
+priv fn lower_predicate(t: FlowSyntax, mut p: ScriptPen, node: u64, asserts: Option<u64>, role: ScriptRole) fails { ScriptDeep } {
+    let inner: Option<u64> = if asserts is .Some(clause) { flow_find(t, clause, "type_predicate") } else { .Some(node) }
+    let predicate = pen_open(mut p, TS_TYPE_PREDICATE, role, flow_start(t, node))?
+    if asserts.is_some() { lower_mark(t, mut p, node, "asserts", TS_ASSERTS_KEYWORD)? }
+    let name = if inner is .Some(clause) { flow_child(t, clause, "name") } else { flow_at(t, node, 0) }
+    if name is .Some(subject) { lower_leaf(t, mut p, subject, if flow_kind(t, subject) == "this" { TS_THIS_TYPE } else { TS_IDENTIFIER }, .Name)? }
+    if inner is .Some(clause) { lower_annotation(t, mut p, clause, "type")? }
+    pen_close(mut p, predicate, flow_end(t, node))
+}
+
+priv fn lower_infer(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let inferred = pen_open(mut p, TS_INFER_TYPE, role, flow_start(t, node))?
+    if flow_at(t, node, 0) is .Some(name) {
+        let parameter = pen_open(mut p, TS_TYPE_PARAMETER, .TypeParameter, flow_start(t, name))?
+        lower_leaf(t, mut p, name, TS_IDENTIFIER, .Name)?
+        if flow_at(t, node, 1) is .Some(bound) { lower_type(t, mut p, bound, .Type)? }
+        pen_close(mut p, parameter, flow_end(t, node))
+    }
+    pen_close(mut p, inferred, flow_end(t, node))
+}
+
+priv fn lower_query(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let .Some(value) = flow_at(t, node, 0) else { return lower_unread(t, mut p, node, role)? }
+    let instance = flow_kind(t, value) == "instantiation_expression"
+    let named = if instance { flow_at(t, value, 0) ?? value } else { value }
+    let given = if instance { flow_child(t, value, "type_arguments") } else { flow_child(t, node, "type_arguments") }
+    let query = pen_open(mut p, TS_TYPE_QUERY, role, flow_start(t, node))?
+    lower_entity(t, mut p, named, .Name)?
+    if given is .Some(arguments) { lower_type_arguments(t, mut p, arguments)? }
+    pen_close(mut p, query, flow_end(t, node))
+}
+
+// A type that no operator beside it can reach into.
+priv fn lower_type_operand(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    match flow_kind(t, node) {
+        "type_identifier" | "identifier" => {
+            let keyword = keyword_type(flow_text(t, node))
+            if keyword == TS_UNKNOWN { lower_reference(t, mut p, node, node, .None, role)? } else { lower_leaf(t, mut p, node, keyword, role)? }
+        },
+        "predefined_type" => if flow_text(t, node).starts_with("unique") {
+            let unique = pen_open(mut p, TS_TYPE_OPERATOR, role, flow_start(t, node))?
+            p.nodes[unique].detail = TS_UNIQUE_KEYWORD
+            pen_leaf(mut p, TS_SYMBOL_KEYWORD, .Type, flow_end(t, node) - 6, flow_end(t, node))?
+            pen_close(mut p, unique, flow_end(t, node))
+        } else { lower_leaf(t, mut p, node, keyword_type(flow_text(t, node)), role)? },
+        "nested_type_identifier" | "member_expression" | "call_expression" | "nested_identifier" => {
+            lower_reference(t, mut p, node, node, .None, role)?
+        },
+        // Types that the parser took for values, see `script_operators`.
+        "subscript_expression" => {
+            let access = pen_open(mut p, TS_INDEXED_ACCESS_TYPE, role, flow_start(t, node))?
+            for field in ["object", "index"] { if flow_child(t, node, field) is .Some(part) { lower_type(t, mut p, part, .Element)? } }
+            pen_close(mut p, access, flow_end(t, node))
+        },
+        "string" | "number" | "true" | "false" | "null" => lower_around(t, mut p, node, TS_LITERAL_TYPE, role, [.Some(node)])?,
+        "generic_type" => lower_reference(t, mut p, node, flow_child(t, node, "name") ?? node, flow_child(t, node, "type_arguments"), role)?,
+        "this_type" | "this" => lower_leaf(t, mut p, node, TS_THIS_TYPE, role)?,
+        "undefined" => lower_leaf(t, mut p, node, TS_UNDEFINED_KEYWORD, role)?,
+        "literal_type" => {
+            let value = flow_at(t, node, 0) ?? node
+            if flow_kind(t, value) == "undefined" { return lower_leaf(t, mut p, node, TS_UNDEFINED_KEYWORD, role)? }
+            lower_around(t, mut p, node, TS_LITERAL_TYPE, role, [.Some(value)])?
+        },
+        "template_literal_type" => {
+            let plain = !flow_children(t, node).any({ child => flow_kind(t, child) == "template_type" })
+            let literal = if plain { pen_open(mut p, TS_LITERAL_TYPE, role, flow_start(t, node))? } else { 0 }
+            lower_template(t, mut p, node, if plain { .Expression } else { role }, !plain)?
+            if plain { pen_close(mut p, literal, flow_end(t, node)) }
+        },
+        "array_type" => lower_type_around(t, mut p, node, TS_ARRAY_TYPE, role, flow_children(t, node))?,
+        "parenthesized_type" => lower_type_around(t, mut p, node, TS_PARENTHESIZED_TYPE, role, flow_children(t, node))?,
+        "lookup_type" => lower_type_around(t, mut p, node, TS_INDEXED_ACCESS_TYPE, role, flow_children(t, node))?,
+        "tuple_type" => lower_type_around(t, mut p, node, TS_TUPLE_TYPE, role, flow_children(t, node))?,
+        "optional_type" => lower_type_around(t, mut p, node, TS_OPTIONAL_TYPE, role, flow_children(t, node))?,
+        "rest_type" => lower_type_around(t, mut p, node, TS_REST_TYPE, role, flow_children(t, node))?,
+        "conditional_type" => lower_type_around(t, mut p, node, TS_CONDITIONAL_TYPE, role, flow_children(t, node))?,
+        "required_parameter" | "optional_parameter" => lower_parameter(t, mut p, node, TS_NAMED_TUPLE_MEMBER)?,
+        "infer_type" => lower_infer(t, mut p, node, role)?,
+        "type_query" => lower_query(t, mut p, node, role)?,
+        "object_type" => lower_object_type(t, mut p, node, role)?,
+        "type_predicate" => lower_predicate(t, mut p, node, .None, role)?,
+        "asserts" => lower_predicate(t, mut p, node, .Some(node), role)?,
+        "constraint" | "default_type" | "type_annotation" => if flow_at(t, node, 0) is .Some(value) { lower_type(t, mut p, value, role)? },
+        _ => lower_unread(t, mut p, node, role)?,
+    }
+}
+
+// An element with its tags. The compiler keeps every stretch of text between
+// two children, also one of white space.
+priv fn lower_markup(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let .Some(first) = flow_child(t, node, "open_tag") else { return lower_tag(t, mut p, node, TS_JSX_SELF_CLOSING_ELEMENT, role)? }
+    let fragment = flow_child(t, first, "name").is_none()
+    let element = pen_open(mut p, if fragment { TS_JSX_FRAGMENT } else { TS_JSX_ELEMENT }, role, flow_start(t, node))?
+    if fragment { lower_leaf(t, mut p, first, TS_JSX_OPENING_FRAGMENT, .Tag)? } else { lower_tag(t, mut p, first, TS_JSX_OPENING_ELEMENT, .Tag)? }
+    let last = flow_child(t, node, "close_tag")
+    let at = flow_end(t, first)
+    for child in flow_children(t, node) {
+        if child == first { continue }
+        let text = match flow_kind(t, child) { "jsx_text" | "html_character_reference" => true, _ => false }
+        if text { continue }
+        if flow_start(t, child) > at { pen_leaf(mut p, TS_JSX_TEXT, .Element, at, flow_start(t, child))? }
+        at = flow_end(t, child)
+        if Option.Some(child) == last {
+            if fragment { lower_leaf(t, mut p, child, TS_JSX_CLOSING_FRAGMENT, .Tag)? } else { lower_tag(t, mut p, child, TS_JSX_CLOSING_ELEMENT, .Tag)? }
+        } else if flow_kind(t, child) == "jsx_expression" { lower_braces(t, mut p, child, .Element)? }
+        else { lower_expression(t, mut p, child, .Element)? }
+    }
+    pen_close(mut p, element, flow_end(t, node))
+}
+
+// `{value}` or `{...values}`. Empty braces hold nothing.
+priv fn lower_braces(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let braces = pen_open(mut p, TS_JSX_EXPRESSION, role, flow_start(t, node))?
+    if flow_at(t, node, 0) is .Some(value) {
+        if flow_kind(t, value) == "spread_element" {
+            lower_mark(t, mut p, value, "...", TS_DOT_DOT_DOT_TOKEN)?
+            if flow_at(t, value, 0) is .Some(inner) { lower_expression(t, mut p, inner, .Expression)? }
+        } else { lower_expression(t, mut p, value, .Expression)? }
+    }
+    pen_close(mut p, braces, flow_end(t, node))
+}
+
+priv fn lower_tag_name(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    match flow_kind(t, node) {
+        "jsx_namespace_name" => {
+            let name = pen_open(mut p, TS_JSX_NAMESPACED_NAME, role, flow_start(t, node))?
+            for part in flow_children(t, node) { lower_leaf(t, mut p, part, TS_IDENTIFIER, .Name)? }
+            pen_close(mut p, name, flow_end(t, node))
+        },
+        "nested_identifier" => lower_access(t, mut p, node)?,
+        "this" => lower_leaf(t, mut p, node, TS_THIS_KEYWORD, role)?,
+        "member_expression" => lower_expression(t, mut p, node, role)?,
+        _ => lower_leaf(t, mut p, node, TS_IDENTIFIER, role)?,
+    }
+}
+
+priv fn lower_tag(t: FlowSyntax, mut p: ScriptPen, node: u64, kind: u16, role: ScriptRole) fails { ScriptDeep } {
+    let tag = pen_open(mut p, kind, role, flow_start(t, node))?
+    if flow_child(t, node, "name") is .Some(name) { lower_tag_name(t, mut p, name, .Expression)? }
+    if flow_child(t, node, "type_arguments") is .Some(given) { lower_type_arguments(t, mut p, given)? }
+    if kind != TS_JSX_CLOSING_ELEMENT {
+        let given = flow_all(t, node, "attribute")
+        let named = either(flow_child(t, node, "type_arguments"), flow_child(t, node, "name")) ?? node
+        let start = if given.is_empty() { flow_end(t, named) } else { flow_start(t, given[0]) }
+        let attributes = pen_open(mut p, TS_JSX_ATTRIBUTES, .Token, start)?
+        for attribute in given { lower_attribute(t, mut p, attribute)? }
+        pen_close(mut p, attributes, if given.is_empty() { start } else { flow_end(t, given[given.len() - 1]) })
+    }
+    pen_close(mut p, tag, flow_end(t, node))
+}
+
+priv fn lower_attribute(t: FlowSyntax, mut p: ScriptPen, node: u64) fails { ScriptDeep } {
+    if flow_kind(t, node) == "jsx_expression" {
+        let value = flow_at(t, node, 0) ?? node
+        return lower_around(t, mut p, node, TS_JSX_SPREAD_ATTRIBUTE, .Element, [flow_at(t, value, 0)])?
+    }
+    let attribute = pen_open(mut p, TS_JSX_ATTRIBUTE, .Element, flow_start(t, node))?
+    if flow_at(t, node, 0) is .Some(name) { lower_tag_name(t, mut p, name, .Name)? }
+    if flow_at(t, node, 1) is .Some(value) {
+        if flow_kind(t, value) == "jsx_expression" { lower_braces(t, mut p, value, .Initializer)? } else { lower_expression(t, mut p, value, .Initializer)? }
+    }
+    pen_close(mut p, attribute, flow_end(t, node))
+}

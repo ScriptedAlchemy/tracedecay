@@ -1,6 +1,6 @@
 namespace engine
 
-// Draw every small body of three languages from hand-made syntax rows and
+// Draw every small body of four languages from hand-made syntax rows and
 // compare all runs of up to six steps with an interpreter of the same program.
 // The interpreter works on the program itself and knows neither blocks nor
 // exits. A run is the order of its calls and jumps with the way the body ends,
@@ -8,7 +8,7 @@ namespace engine
 // Conditions can go either way. The parsers are outside this model.
 
 @derive(Copy)
-priv enum FlowStudy { Python, Rust, Go, Calls, Budget }
+priv enum FlowStudy { Python, Rust, Go, Script, Calls, Budget }
 
 @derive(Copy)
 priv struct FlowCases { study: FlowStudy, count: u64, mutant: bool }
@@ -20,7 +20,7 @@ impl verify.Model<u64, u64> for FlowCases {
     }
     fn step(m: Self, _state: u64, i: u64) -> Option<u64> {
         let ok = match m.study {
-            .Python | .Rust | .Go => toy_agrees(m.study, i, m.mutant),
+            .Python | .Rust | .Go | .Script => toy_agrees(m.study, i, m.mutant),
             .Calls => toy_call_agrees(i, m.mutant),
             .Budget => toy_budget_agrees(i, m.mutant),
         }
@@ -52,7 +52,7 @@ priv struct ToyNode { op: ToyOp, first: u64, second: u64, start: u64 }
 
 priv fn toy_leaves(study: FlowStudy) -> Vec<ToyOp> {
     match study {
-        .Python => [.Call, .Return, .Raise, .Break, .Continue],
+        .Python | .Script => [.Call, .Return, .Raise, .Break, .Continue],
         .Rust => [.Call, .Return, .Break, .Continue, .BreakOuter, .ContinueOuter],
         _ => [.Call, .Return, .Break, .Continue, .Fall],
     }
@@ -63,6 +63,7 @@ priv fn toy_unary(study: FlowStudy) -> Vec<ToyOp> { if study is .Rust { [.While,
 priv fn toy_binary(study: FlowStudy) -> Vec<ToyOp> {
     match study {
         .Python => [.If, .Except, .Finally, .Then],
+        .Script => [.If, .Except, .Finally, .Switch, .Then],
         .Rust => [.If, .Then],
         _ => [.If, .Switch, .Then],
     }
@@ -134,7 +135,7 @@ priv fn toy_syntax(move pen: ToyPen) -> FlowSyntax {
 }
 
 priv fn toy_block(study: FlowStudy, mut pen: ToyPen, field: str, mut program: Vec<ToyNode>, node: u64, before: bool) {
-    let row = toy_open(mut pen, "block", field, true)
+    let row = toy_open(mut pen, if study is .Script { "statement_block" } else { "block" }, field, true)
     pen.source.push_str("{ ")
     // Something in a protected body can always fail.
     if before { toy_call(study, mut pen, "t") }
@@ -147,7 +148,7 @@ priv fn toy_call(study: FlowStudy, mut pen: ToyPen, name: str) {
     let statement = toy_open(mut pen, "expression_statement", "", true)
     let call = toy_open(mut pen, if study is .Python { "call" } else { "call_expression" }, "", true)
     toy_leaf(mut pen, "identifier", "function", name)
-    toy_leaf(mut pen, if study is .Rust { "arguments" } else { "argument_list" }, "arguments", "()")
+    toy_leaf(mut pen, match study { .Rust | .Script => "arguments", _ => "argument_list" }, "arguments", "()")
     toy_close(mut pen, call)
     pen.source.push_byte(';')
     toy_close(mut pen, statement)
@@ -163,6 +164,10 @@ priv fn toy_jump(study: FlowStudy, mut pen: ToyPen, word: str, label: bool) {
         pen.source.push_byte(' ')
         toy_leaf(mut pen, "label", "", "'a")
     }
+    if word == "throw" {
+        pen.source.push_byte(' ')
+        toy_leaf(mut pen, "identifier", "", "x")
+    }
     toy_close(mut pen, jump)
     pen.source.push_byte(';')
     if rust { toy_close(mut pen, statement) }
@@ -170,11 +175,15 @@ priv fn toy_jump(study: FlowStudy, mut pen: ToyPen, word: str, label: bool) {
 }
 
 priv fn toy_case(study: FlowStudy, mut pen: ToyPen, mut program: Vec<ToyNode>, node: u64) {
-    let row = toy_open(mut pen, "expression_case", "", true)
+    let script = study is .Script
+    let row = toy_open(mut pen, if script { "switch_case" } else { "expression_case" }, "", true)
     pen.source.push_str("case ")
-    let list = toy_open(mut pen, "expression_list", "value", true)
-    toy_leaf(mut pen, "identifier", "", "x")
-    toy_close(mut pen, list)
+    if script { toy_leaf(mut pen, "identifier", "value", "x") }
+    else {
+        let list = toy_open(mut pen, "expression_list", "value", true)
+        toy_leaf(mut pen, "identifier", "", "x")
+        toy_close(mut pen, list)
+    }
     pen.source.push_str(": ")
     toy_statement(study, mut pen, mut program, node)
     toy_close(mut pen, row)
@@ -187,7 +196,7 @@ priv fn toy_statement(study: FlowStudy, mut pen: ToyPen, mut program: Vec<ToyNod
     match toy.op {
         .Call => toy_call(study, mut pen, "c"),
         .Return => toy_jump(study, mut pen, "return", false),
-        .Raise => toy_jump(study, mut pen, "raise", false),
+        .Raise => toy_jump(study, mut pen, if study is .Script { "throw" } else { "raise" }, false),
         .Break => toy_jump(study, mut pen, "break", false),
         .Continue => toy_jump(study, mut pen, "continue", false),
         .BreakOuter => toy_jump(study, mut pen, "break", true),
@@ -219,17 +228,23 @@ priv fn toy_statement(study: FlowStudy, mut pen: ToyPen, mut program: Vec<ToyNod
         .Except | .Finally => {
             let row = toy_open(mut pen, "try_statement", "", true)
             toy_block(study, mut pen, "body", mut program, toy.first, true)
-            let clause = toy_open(mut pen, if toy.op == .Except { "except_clause" } else { "finally_clause" }, "", true)
+            let catches = toy.op == .Except
+            let kind = if !catches { "finally_clause" } else if study is .Script { "catch_clause" } else { "except_clause" }
+            let clause = toy_open(mut pen, kind, if catches { "handler" } else { "finalizer" }, true)
             pen.source.push_str("handle ")
-            toy_block(study, mut pen, "", mut program, toy.second, false)
+            toy_block(study, mut pen, "body", mut program, toy.second, false)
             toy_close(mut pen, clause)
             toy_close(mut pen, row)
         },
         .Switch => {
-            let row = toy_open(mut pen, "expression_switch_statement", "", true)
+            let script = study is .Script
+            let row = toy_open(mut pen, if script { "switch_statement" } else { "expression_switch_statement" }, "", true)
             pen.source.push_str("switch ")
+            if script { toy_leaf(mut pen, "identifier", "value", "x") }
+            let cases = if script { toy_open(mut pen, "switch_body", "body", true) } else { 0 }
             toy_case(study, mut pen, mut program, toy.first)
             toy_case(study, mut pen, mut program, toy.second)
+            if script { toy_close(mut pen, cases) }
             toy_close(mut pen, row)
         },
         .Then => {
@@ -242,7 +257,7 @@ priv fn toy_statement(study: FlowStudy, mut pen: ToyPen, mut program: Vec<ToyNod
 
 priv fn toy_function(study: FlowStudy, mut program: Vec<ToyNode>, node: u64) -> FlowSyntax {
     let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
-    let root = toy_open(mut pen, match study { .Python => "module", .Rust => "source_file", _ => "source_file" }, "", true)
+    let root = toy_open(mut pen, match study { .Python => "module", .Script => "program", _ => "source_file" }, "", true)
     let item = toy_open(mut pen, match study { .Python => "function_definition", .Rust => "function_item", _ => "function_declaration" }, "", true)
     toy_leaf(mut pen, "identifier", "name", "f")
     toy_block(study, mut pen, "body", mut program, node, false)
@@ -292,7 +307,7 @@ priv fn toy_leave(mut into: ToyEnds, from: ToyEnds) {
 // What is around a statement. A failure counts only where something in the
 // body handles it.
 @derive(Copy)
-priv struct ToyScope { handled: bool = false, looped: bool = false, labelled: bool = false, breaks: bool = false, falls: bool = false }
+priv struct ToyScope { handled: bool = false, looped: bool = false, labelled: bool = false, breaks: bool = false, falls: bool = false, runs_on: bool = false }
 
 priv const TOY_GUARD: u64 = 63
 
@@ -376,6 +391,8 @@ priv fn toy_run(program: [ToyNode], node: u64, runs: [u64], scope: ToyScope) -> 
         .Switch => {
             let inner = ToyScope { breaks: true, falls: true, ..scope }
             let first = toy_run(program, toy.first, runs, inner)
+            // A script goes on with the next case by itself.
+            if scope.runs_on { first.fallen = std.mem.take(mut first.normal) }
             let entry = std.slice.to_vec(runs)
             toy_join(mut entry, first.fallen)
             // Nothing follows the last case, so a fallthrough there goes nowhere.
@@ -439,6 +456,27 @@ priv fn toy_paths(room: FlowRoom, starts: Map<u64, u64>, guards: Set<u64>) -> (V
 
 priv fn toy_same(a: Vec<u64>, b: Vec<u64>) -> bool { a.len() == b.len() && !a.any({ run => !b.contains(run) }) }
 
+// Python also has a room for the file itself, which comes first.
+priv fn flow_room(study: FlowStudy, move t: FlowSyntax) -> FlowRoom {
+    let f = toy_file(study, move t)
+    find_rooms(mut f, "toy")
+    let _ = draw_rooms(mut f, FLOW_BUDGET, { => false })
+    f.rooms[f.rooms.len() - 1].clone()
+}
+
+// The same rows on the way of a script, through the compiler's tree.
+priv fn script_room(move t: FlowSyntax) -> FlowRoom {
+    let tree = lower_script(move t, true) catch { ScriptDeep {} => return flow_empty_room() }
+    let scopes = script_scopes(tree, "toy.ts")
+    let (rooms, drawn) = script_definitions("toy.ts", tree)
+    let w = ScriptWorld { files: [ScriptFile { path: "toy.ts", tree: move tree, scopes: move scopes, rooms: move rooms,
+        ids: [room.id.clone() for room in drawn], broken: false }], paths: Map.new(), globals: Map.new() }
+    let shown = script_file_rooms(w, 0, move drawn, false)
+    if shown.len() == 1 { shown[0].clone() } else { flow_empty_room() }
+}
+
+priv fn flow_empty_room() -> FlowRoom { FlowRoom { id: "", name: "", kind: "", owner: "", line: 0, end_line: 0 } }
+
 priv fn toy_agrees(study: FlowStudy, code: u64, mutant: bool) -> bool {
     let program: Vec<ToyNode> = []
     let node = toy_program(study, code, 2, mut program)
@@ -447,17 +485,12 @@ priv fn toy_agrees(study: FlowStudy, code: u64, mutant: bool) -> bool {
     for at in 0..t.source.len() {
         if t.source[at] == 't' && at + 1 < t.source.len() && t.source[at + 1] == '(' { let _ = guards.insert(at) }
     }
-    let f = toy_file(study, move t)
-    find_rooms(mut f, "toy")
-    let _ = draw_rooms(mut f, FLOW_BUDGET, { => false })
-    // Python also has a room for the file itself, which comes first.
-    let last = f.rooms.len() - 1
-    if last != (if study is .Python { 1 } else { 0 }) { return false }
+    let room = if study is .Script { script_room(move t) } else { flow_room(study, move t) }
     let starts = Map.new<u64, u64>()
     for i in 0..program.len() { if program[i].first == 0 && program[i].second == 0 { starts.insert(program[i].start, i) } }
-    if mutant { for block in mut f.rooms[last].blocks { block.exits.retain { exit => exit.kind != .Throw && exit.kind != .Repeat } } }
-    let (returned, thrown) = toy_paths(f.rooms[last], starts, guards)
-    let ends = toy_run(program, node, [1u64], ToyScope {})
+    if mutant { for block in mut room.blocks { block.exits.retain { exit => exit.kind != .Throw && exit.kind != .Repeat } } }
+    let (returned, thrown) = toy_paths(room, starts, guards)
+    let ends = toy_run(program, node, [1u64], ToyScope { runs_on: study is .Script })
     toy_join(mut ends.returned, ends.normal)
     toy_same(returned, ends.returned) && toy_same(thrown, ends.raised)
 }
@@ -468,6 +501,10 @@ test "Python bodies of two levels run as their programs do" {
 
 test "Rust bodies of two levels run as their programs do" {
     verify_flow(.Rust, toy_count(.Rust, 2), "forget repeats")
+}
+
+test "script bodies of two levels run as their programs do" {
+    verify_flow(.Script, toy_count(.Script, 2), "forget failures and repeats")
 }
 
 test "Go bodies of two levels run as their programs do" {

@@ -180,7 +180,7 @@ needs { std.Unsafe, HostTree } {
 priv struct SyntaxRows { state: str, names: Vec<str>, nodes: Vec<u32> }
 
 priv fn syntax_text(language: str, source: [u8], job: u64) -> str needs { std.Unsafe, HostTree } {
-    let read = read_syntax(language, "a.$language", source, job) catch {
+    let read = read_syntax(language, "a.$language", source, SYNTAX_STATEMENTS, job) catch {
         refusal => return refused_text(refusal_text(language, refusal)),
     }
     let names = Vec.with_capacity<str>(read.ends.len())
@@ -216,7 +216,7 @@ needs { std.Unsafe, HostTree } {
     let read = read_document(language, language.dialect, path, source, job, 0) catch {
         refusal => return .Err(refusal_text(language.id, refusal)),
     }
-    let rows = read_syntax(language.id, path, source, job) catch { refusal => return .Err(refusal_text(language.id, refusal)) }
+    let rows = read_syntax(language.id, path, source, SYNTAX_STATEMENTS, job) catch { refusal => return .Err(refusal_text(language.id, refusal)) }
     let .Some(grammar) = flow_language(language.id) else { return .Err("no rooms for $path") }
     let lines = line_starts(source)
     let file = NativeFile { path: path.clone(), digest: "", language: language.id.clone(), rooms: [], sites: [], edges: [] }
@@ -249,7 +249,7 @@ priv fn rooms_text(path: str, source: [u8], first: bool, guess: bool, job: u64) 
         .Ok(file) => {
             let held = SourceFile { path: std.bytes.of_str(path), text: source.to_vec(), digest: [], occurrence: [],
                 language: std.bytes.of_str(file.language), statements: [] }
-            let read = read_syntax(file.language, path, source, job) catch { refusal => return refused_text(refusal_text(file.language, refusal)) }
+            let read = read_syntax(file.language, path, source, SYNTAX_STATEMENTS, job) catch { refusal => return refused_text(refusal_text(file.language, refusal)) }
             json_opened_file(move file, held, .Some(move read), { => false })
         },
     }

@@ -522,6 +522,20 @@ bitmap then names potential tests, which select no route.
 - [Places](native_places.blood) join those rooms with the declarations and call
   edges of the index. An edge resolves a bare call only when the caller leaves
   the name alone and the file binds it once.
+- [Script programs](script_program.blood) draw the rooms of JavaScript and
+  TypeScript files that are read together. They need no index. The addresses
+  under which people keep notes were first made from the tree of the TypeScript
+  compiler, so the parser's rows are [lowered](script_lowering.blood) to a
+  [tree of the same shape](script_tree.blood), with
+  [its operators grouped again](script_operators.blood).
+  [A text of the same length](script_fitting.blood) hides syntax that the
+  grammar lacks. [Scopes](script_scopes.blood) bind the names of one file and
+  [modules](script_modules.blood) follow them through relative imports. A call
+  through a member is only ever a candidate, and only when the
+  [value](script_values.blood) in front of it is written in the project.
+  A file with a gap in its syntax keeps the rooms of the rest, and no call into
+  it is sure. [Shapes](script_shape.blood) give each file its house on the
+  street.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class
   byte with the public traversal mask but never authorize a public edge.
@@ -752,10 +766,12 @@ has to fail for a wrong variant of itself. Its file says what the space is.
   after every two edits, for TypeScript, Rust, Go, Python, Java and Ruby.
 - **Resolution:** exports, imports, method sets, visibility and walks over all
   small projects of a given shape.
-- **Rooms:** every body of up to two levels of nesting in Python, Rust and Go is
-  drawn, and all its runs of up to six steps are compared with an interpreter of
-  the same program. Further models cover what a call may claim and the budget
-  that bodies share.
+- **Rooms:** every body of up to two levels of nesting in Python, Rust, Go and
+  scripts is drawn, and all its runs of up to six steps are compared with an
+  interpreter of the same program. Further models cover what a call may claim
+  and the budget that bodies share. For scripts they also cover every grouping
+  of three operators, each way to shadow or rebind a called name, and a name
+  that three modules pass on to each other.
 - **Text:** byte positions, repairs, queries, budgets and the transfer of an
   answer to JavaScript.
 

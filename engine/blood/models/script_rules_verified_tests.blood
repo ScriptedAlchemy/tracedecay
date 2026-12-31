@@ -1,0 +1,487 @@
+namespace engine
+
+// The rules by which a script's rooms understand its source, each against a
+// second way to the same answer: how operators group whatever tree the parser
+// made of them, which declaration a name means and how sure a call through it
+// is, and where a name leads that modules pass on to each other. Programs come
+// as hand-made syntax rows, so the parser is outside this model.
+
+@derive(Copy)
+priv enum ScriptStudy { Operators, Names, Exports }
+
+@derive(Copy)
+priv struct ScriptCases { study: ScriptStudy, count: u64, mutant: bool }
+
+impl verify.Model<u64, u64> for ScriptCases {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for i in 0..m.count { out.push(i) } }
+    }
+    fn step(m: Self, _state: u64, i: u64) -> Option<u64> {
+        let ok = match m.study {
+            .Operators => operators_agree(i, m.mutant),
+            .Names => names_agree(i, m.mutant),
+            .Exports => exports_agree(i, m.mutant),
+        }
+        .Some(if ok { i + 1 } else { std.u64.MAX - i })
+    }
+    fn check(m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state > m.count {
+            broken.push(verify.FailureId.invariant("script", .Custom("a rule of scripts disagrees at input ${std.u64.MAX - state}")))
+        }
+    }
+}
+
+priv fn verify_script(study: ScriptStudy, count: u64, fault: str) needs { std.test.Asserts } {
+    let m = ScriptCases { study, count, mutant: false }
+    let space = verify.spec<ScriptCases, u64, u64>(m).explore(.{ max_states: .Some(count + 1) })
+    assert space.is_exhausted() && space.states_len() == count + 1 && space.generated_edges() == count
+    m.mutant = true
+    let bad = verify.spec<ScriptCases, u64, u64>(m).try_explore(.{ max_states: .Some(count + 1) })
+    verify.breaks(fault, bad.verdict, op: .Some("script")).assert_caught()
+}
+
+// A row without a name, for a word or a sign.
+priv fn toy_sign(mut pen: ToyPen, text: str, field: str) {
+    let row = toy_open(mut pen, text, field, false)
+    pen.source.push_str(text)
+    toy_close(mut pen, row)
+    pen.source.push_byte(' ')
+}
+
+priv fn toy_word(mut pen: ToyPen, kind: str, field: str, text: str) {
+    toy_leaf(mut pen, kind, field, text)
+    pen.source.push_byte(' ')
+}
+
+// Three operators out of these, between `a`, `b`, `c` and `d`. `as` stands
+// behind an operand with a type, and `?` brings its middle part along.
+priv const TOY_SIGNS: [str; 11] = ["??", "&&", "^", "==", "<", "+", "*", "**", "=", "as", "?"]
+
+// How the parser grouped them: any tree over the same tokens. `!` stands in
+// front of the first two operands, over the operand alone or over everything
+// that starts with it.
+priv struct ToyExpression { signs: Vec<str>, shape: u64, marks: Vec<u64> }
+
+priv fn toy_expression(mut pen: ToyPen, mut e: ToyExpression, from: u64, to: u64, field: str) {
+    if from < 2 && (e.marks[from] == 2 || (e.marks[from] == 1 && from == to)) {
+        e.marks[from] = 0
+        let row = toy_open(mut pen, "unary_expression", field, true)
+        toy_sign(mut pen, "!", "operator")
+        toy_expression(mut pen, mut e, from, to, "argument")
+        toy_close(mut pen, row)
+        return
+    }
+    if from == to { return toy_word(mut pen, "identifier", field, ["a", "b", "c", "d"][from]) }
+    let top = from + e.shape % (to - from)
+    e.shape /= to - from
+    // Nothing but another operator can stand behind a type.
+    while e.signs[top] == "as" && top + 1 < to { top += 1 }
+    let sign = e.signs[top].clone()
+    let kind = match sign { "=" => "assignment_expression", "as" => "as_expression", "?" => "ternary_expression", _ => "binary_expression" }
+    let row = toy_open(mut pen, kind, field, true)
+    toy_expression(mut pen, mut e, from, top, match sign { "as" => "", "?" => "condition", _ => "left" })
+    toy_sign(mut pen, sign, if kind == "binary_expression" { "operator" } else { "" })
+    if sign == "as" { toy_word(mut pen, "type_identifier", "", "T") }
+    else {
+        if sign == "?" {
+            toy_word(mut pen, "identifier", "consequence", "m")
+            toy_sign(mut pen, ":", "")
+        }
+        toy_expression(mut pen, mut e, top + 1, to, if sign == "?" { "alternative" } else { "right" })
+    }
+    toy_close(mut pen, row)
+}
+
+// Writes an expression of the compiler's tree with all of its parentheses.
+priv fn grouped(t: ScriptTree, node: u64) -> str {
+    match script_kind(t, node) {
+        TS_BINARY_EXPRESSION => {
+            let sign = if script_child(t, node, .Token) is .Some(token) { std.text.from_utf8_lossy(script_text(t, token)) } else { "" }
+            "(${grouped_part(t, node, .Left)}$sign${grouped_part(t, node, .Right)})"
+        },
+        TS_AS_EXPRESSION => "(${grouped_part(t, node, .Expression)}as${grouped_part(t, node, .Type)})",
+        TS_PREFIX_UNARY_EXPRESSION => "(!${grouped_part(t, node, .Expression)})",
+        TS_CONDITIONAL_EXPRESSION => "(${grouped_part(t, node, .Condition)}?${grouped_part(t, node, .Then)}:${grouped_part(t, node, .Else)})",
+        _ => std.text.from_utf8_lossy(script_text(t, node)),
+    }
+}
+
+priv fn grouped_part(t: ScriptTree, node: u64, role: ScriptRole) -> str {
+    if script_child(t, node, role) is .Some(child) { grouped(t, child) } else { "" }
+}
+
+// The reader of the language's grammar: two stacks and the strength of each sign.
+priv fn sign_strength(sign: str) -> u64 {
+    match sign { "=" | "?" => 0, "??" => 1, "&&" => 2, "^" => 4, "==" => 6, "<" | "as" => 7, "+" => 9, "*" => 10, _ => 11 }
+}
+
+priv fn reduce_sign(mut values: Vec<str>, mut signs: Vec<str>) {
+    let sign = signs.try_pop() ?? ""
+    let right = values.try_pop() ?? ""
+    let left = values.try_pop() ?? ""
+    values.push(if sign == "?" { "($left?m:$right)" } else { "($left$sign$right)" })
+}
+
+priv fn read_expression(signs: [str], marks: [u64]) -> str {
+    let values: Vec<str> = []
+    let open: Vec<str> = []
+    for i in 0..=signs.len() {
+        // A type took the place of the operand.
+        if i == 0 || signs[i - 1] != "as" {
+            let name = ["a", "b", "c", "d"][i]
+            values.push(if i < 2 && marks[i] > 0 { "(!$name)" } else { name.clone() })
+        }
+        if i == signs.len() { break }
+        let strength = sign_strength(signs[i])
+        let from_right = strength == 0 || strength == 11
+        while open.len() > 0 {
+            let before = sign_strength(open[open.len() - 1])
+            if before < strength || (before == strength && from_right) { break }
+            reduce_sign(mut values, mut open)
+        }
+        if signs[i] == "as" { values.push("(${values.try_pop() ?? ""}asT)") } else { open.push(signs[i].clone()) }
+    }
+    while open.len() > 0 { reduce_sign(mut values, mut open) }
+    values[0].clone()
+}
+
+priv fn operators_agree(code: u64, mutant: bool) -> bool {
+    let rest = code
+    let signs: Vec<str> = []
+    for _ in 0..3 {
+        signs.push(TOY_SIGNS[rest % 11].clone())
+        rest /= 11
+    }
+    let marks = [rest % 3, rest / 3 % 3]
+    // An operand that is no operand has no sign in front.
+    if signs[0] == "as" && marks[1] > 0 { return true }
+    let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
+    let root = toy_open(mut pen, "program", "", true)
+    let statement = toy_open(mut pen, "expression_statement", "", true)
+    let e = ToyExpression { signs: signs.clone(), shape: rest / 9, marks: marks.to_vec() }
+    toy_expression(mut pen, mut e, 0, 3, "")
+    toy_close(mut pen, statement)
+    toy_close(mut pen, root)
+    let tree = lower_script(toy_syntax(move pen), true) catch { ScriptDeep {} => return false }
+    if mutant { signs = [signs[2].clone(), signs[1].clone(), signs[0].clone()] }
+    let want = read_expression(signs, marks)
+    script_child(tree, 1, .Expression) is .Some(expression) && grouped(tree, expression) == want
+}
+
+test "operators group as the language says, whatever tree they came in" {
+    verify_script(.Operators, 11 * 11 * 11 * 9 * 6, "read the operators backwards")
+}
+
+// `function name(parameter) {` with the rows that are open now.
+priv fn toy_head(mut pen: ToyPen, name: str, parameter: str) -> (u64, u64) {
+    let item = toy_open(mut pen, "function_declaration", "", true)
+    toy_sign(mut pen, "function", "")
+    toy_word(mut pen, "identifier", "name", name)
+    let list = toy_open(mut pen, "formal_parameters", "parameters", true)
+    pen.source.push_byte('(')
+    if !parameter.is_empty() {
+        let given = toy_open(mut pen, "required_parameter", "", true)
+        toy_leaf(mut pen, "identifier", "pattern", parameter)
+        toy_close(mut pen, given)
+    }
+    pen.source.push_byte(')')
+    toy_close(mut pen, list)
+    let body = toy_open(mut pen, "statement_block", "body", true)
+    pen.source.push_str("{ ")
+    (item, body)
+}
+
+priv fn toy_tail(mut pen: ToyPen, rows: (u64, u64)) {
+    pen.source.push_str("} ")
+    toy_close(mut pen, rows.1)
+    toy_close(mut pen, rows.0)
+}
+
+priv fn toy_empty(mut pen: ToyPen, name: str) {
+    let rows = toy_head(mut pen, name, "")
+    toy_tail(mut pen, rows)
+}
+
+// `const g = () => {}`
+priv fn toy_arrow(mut pen: ToyPen, word: str) {
+    let statement = toy_open(mut pen, "lexical_declaration", "", true)
+    toy_sign(mut pen, word, "kind")
+    let bound = toy_open(mut pen, "variable_declarator", "", true)
+    toy_word(mut pen, "identifier", "name", "g")
+    toy_sign(mut pen, "=", "")
+    let arrow = toy_open(mut pen, "arrow_function", "value", true)
+    toy_word(mut pen, "formal_parameters", "parameters", "()")
+    toy_sign(mut pen, "=>", "")
+    toy_leaf(mut pen, "statement_block", "body", "{}")
+    toy_close(mut pen, arrow)
+    toy_close(mut pen, bound)
+    toy_close(mut pen, statement)
+    pen.source.push_byte(' ')
+}
+
+// `export { x } from './a'` or `import { x } from './a'`, or a star.
+priv fn toy_from(mut pen: ToyPen, word: str, name: str, path: str) {
+    let statement = toy_open(mut pen, if word == "import" { "import_statement" } else { "export_statement" }, "", true)
+    toy_sign(mut pen, word, "")
+    if name.is_empty() { toy_sign(mut pen, "*", "") }
+    else {
+        let clause = if word == "import" { toy_open(mut pen, "import_clause", "", true) } else { 0 }
+        let list = toy_open(mut pen, if word == "import" { "named_imports" } else { "export_clause" }, "", true)
+        pen.source.push_str("{ ")
+        let each = toy_open(mut pen, "${word}_specifier", "", true)
+        toy_leaf(mut pen, "identifier", "name", name)
+        toy_close(mut pen, each)
+        pen.source.push_str(" }")
+        toy_close(mut pen, list)
+        if word == "import" { toy_close(mut pen, clause) }
+        pen.source.push_byte(' ')
+    }
+    if !path.is_empty() {
+        toy_sign(mut pen, "from", "")
+        toy_leaf(mut pen, "string", "source", "'$path'")
+    }
+    toy_close(mut pen, statement)
+    pen.source.push_byte(' ')
+}
+
+priv fn toy_exported(mut pen: ToyPen, name: str) {
+    let statement = toy_open(mut pen, "export_statement", "", true)
+    toy_sign(mut pen, "export", "")
+    let item = toy_open(mut pen, "function_declaration", "declaration", true)
+    toy_sign(mut pen, "function", "")
+    toy_word(mut pen, "identifier", "name", name)
+    toy_word(mut pen, "formal_parameters", "parameters", "()")
+    toy_leaf(mut pen, "statement_block", "body", "{}")
+    toy_close(mut pen, item)
+    toy_close(mut pen, statement)
+    pen.source.push_byte(' ')
+}
+
+priv fn toy_invoked(mut pen: ToyPen, name: str, creates: bool) {
+    let statement = toy_open(mut pen, "expression_statement", "", true)
+    let call = toy_open(mut pen, if creates { "new_expression" } else { "call_expression" }, "", true)
+    if creates { toy_sign(mut pen, "new", "") }
+    toy_leaf(mut pen, "identifier", if creates { "constructor" } else { "function" }, name)
+    toy_leaf(mut pen, "arguments", "arguments", "()")
+    toy_close(mut pen, call)
+    toy_close(mut pen, statement)
+    pen.source.push_str("; ")
+}
+
+priv fn toy_rebound(mut pen: ToyPen) {
+    let statement = toy_open(mut pen, "expression_statement", "", true)
+    let row = toy_open(mut pen, "assignment_expression", "", true)
+    toy_word(mut pen, "identifier", "left", "g")
+    toy_sign(mut pen, "=", "")
+    toy_leaf(mut pen, "number", "right", "1")
+    toy_close(mut pen, row)
+    toy_close(mut pen, statement)
+    pen.source.push_str("; ")
+}
+
+// The rooms of all files, drawn as the job draws them.
+priv fn toy_scripts(move files: Vec<(str, ToyPen)>) -> Vec<Vec<FlowRoom>> {
+    let w = ScriptWorld { files: [], paths: Map.new(), globals: Map.new() }
+    let open: Vec<Vec<FlowRoom>> = []
+    for (path, pen) in move files {
+        let tree = lower_script(toy_syntax(move pen), script_typed(path)) catch { ScriptDeep {} => return [] }
+        let scopes = script_scopes(tree, path)
+        let (rooms, drawn) = script_definitions(path, tree)
+        w.paths.insert(path.clone(), w.files.len())
+        w.files.push(ScriptFile { path: move path, tree: move tree, scopes: move scopes, rooms: move rooms,
+            ids: [room.id.clone() for room in drawn], broken: false })
+        open.push(move drawn)
+    }
+    w.globals = script_globals(w.files)
+    mark_reassigned(mut w)
+    [script_file_rooms(w, i, open[i].clone(), false) for i in 0..open.len()]
+}
+
+// The only call in the room `f` of a file, as the room it leads to and whether
+// that is sure.
+priv fn toy_answer(rooms: [FlowRoom]) -> (str, Option<FlowBinding>) {
+    for room in rooms {
+        if room.name != "f" { continue }
+        for block in room.blocks { for step in block.steps { if step.kind == .Call { return (step.facts.target.clone(), step.facts.binding) } } }
+    }
+    ("", .None)
+}
+
+priv fn toy_named(rooms: [FlowRoom], name: str, owner: str) -> str {
+    for room in rooms { if room.name == name && room.owner == owner { return room.id.clone() } }
+    ""
+}
+
+// What the file calls `g`, what the function around the call does with the
+// name, who assigns to it, and whether the call creates.
+priv fn names_agree(code: u64, mutant: bool) -> bool {
+    let outer = code % 7
+    let inner = code / 7 % 5
+    let writes = code / 35 % 3
+    let creates = code / 105 % 2 == 1
+    let path = if code / 210 == 0 { "a.ts" } else { "a.js" }
+    let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
+    let root = toy_open(mut pen, "program", "", true)
+    match outer {
+        1 => toy_empty(mut pen, "g"),
+        4 => {
+            toy_empty(mut pen, "g")
+            toy_empty(mut pen, "g")
+        },
+        2 => toy_arrow(mut pen, "const"),
+        3 => toy_arrow(mut pen, "let"),
+        5 => toy_from(mut pen, "import", "g", "./b"),
+        6 => {
+            let class = toy_open(mut pen, "class_declaration", "", true)
+            toy_sign(mut pen, "class", "")
+            toy_word(mut pen, "type_identifier", "name", "g")
+            let body = toy_open(mut pen, "class_body", "body", true)
+            pen.source.push_str("{ ")
+            let made = toy_open(mut pen, "method_definition", "", true)
+            toy_leaf(mut pen, "property_identifier", "name", "constructor")
+            toy_word(mut pen, "formal_parameters", "parameters", "()")
+            toy_leaf(mut pen, "statement_block", "body", "{}")
+            toy_close(mut pen, made)
+            pen.source.push_str(" }")
+            toy_close(mut pen, body)
+            toy_close(mut pen, class)
+            pen.source.push_byte(' ')
+        },
+        _ => {},
+    }
+    let rows = toy_head(mut pen, "f", if inner == 1 { "g" } else { "" })
+    if writes == 2 { toy_rebound(mut pen) }
+    if inner == 2 { toy_arrow(mut pen, "const") }
+    let block = if inner == 4 { toy_open(mut pen, "statement_block", "", true) } else { 0 }
+    if inner == 4 {
+        pen.source.push_str("{ ")
+        toy_arrow(mut pen, "const")
+    }
+    toy_invoked(mut pen, "g", creates)
+    if inner == 4 {
+        pen.source.push_str("} ")
+        toy_close(mut pen, block)
+    }
+    if inner == 3 {
+        // A name in a block behind the call.
+        let behind = toy_open(mut pen, "statement_block", "", true)
+        pen.source.push_str("{ ")
+        toy_empty(mut pen, "g")
+        pen.source.push_str("} ")
+        toy_close(mut pen, behind)
+    }
+    toy_tail(mut pen, rows)
+    if writes == 1 {
+        let other = toy_head(mut pen, "h", "")
+        toy_rebound(mut pen)
+        toy_tail(mut pen, other)
+    }
+    toy_close(mut pen, root)
+    let second = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
+    let whole = toy_open(mut second, "program", "", true)
+    toy_exported(mut second, "g")
+    toy_close(mut second, whole)
+    let files = toy_scripts([(path.clone(), move pen), ("b.ts", move second)])
+    if files.len() != 2 { return false }
+
+    // Someone who reads the source. The nearest declaration counts, a value
+    // that can be another one by then is a guess, and only a function or a
+    // class creates.
+    let own = inner == 2 || inner == 4
+    let target = if own { toy_named(files[0], "g", "f") } else if inner == 1 { "" } else {
+        match outer {
+            1 | 2 | 3 => toy_named(files[0], "g", ""),
+            5 => toy_named(files[1], "g", ""),
+            6 => if creates { toy_named(files[0], "constructor", "g") } else { "" },
+            _ => "",
+        }
+    }
+    if creates && (own || outer == 2 || outer == 3) { target = "" }
+    let changes = if own { inner == 2 && writes == 2 } else { outer == 3 || writes > 0 }
+    if mutant { changes = false }
+    let want: FlowBinding = if target.is_empty() { .Unresolved } else if changes { .Candidate } else { .Resolved }
+    let (found, binding) = toy_answer(files[0])
+    found == target && binding == .Some(want)
+}
+
+test "a call through a name reaches what the reader of the source sees" {
+    verify_script(.Names, 420, "trust a name that changes")
+}
+
+// The module that a module names in place `which`.
+priv fn toy_other(module: u64, which: u64) -> u64 { (module + 1 + which) % 3 }
+
+// The modules behind the stars of a module, in their order.
+priv fn toy_stars(kind: u64, module: u64) -> Vec<u64> {
+    match kind {
+        4 | 5 | 6 | 7 => [toy_other(module, kind % 2)],
+        10 => [toy_other(module, 0), toy_other(module, 1)],
+        _ => [],
+    }
+}
+
+// The first module with a word of its own about the name, along every path of
+// stars in turn. Three modules leave no longer path that is worth a look.
+priv fn toy_speaker(kinds: [u64], module: u64, steps: u64) -> Option<u64> {
+    match kinds[module] { 1 | 2 | 3 | 6 | 7 | 8 | 9 => return .Some(module), _ => {} }
+    if steps == 0 { return .None }
+    for next in toy_stars(kinds[module], module) { if toy_speaker(kinds, next, steps - 1) is .Some(found) { return .Some(found) } }
+    .None
+}
+
+// Three modules that declare one name, take it from each other or pass on all
+// they have, and a fourth one that calls what the first of them gives it.
+priv fn exports_agree(code: u64, mutant: bool) -> bool {
+    let kinds = [code % 11, code / 11 % 11, code / 121]
+    let names = ["a", "b", "c"]
+    let files: Vec<(str, ToyPen)> = []
+    for i in 0..3u64 {
+        let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
+        let root = toy_open(mut pen, "program", "", true)
+        let kind = kinds[i]
+        let from = "./${names[toy_other(i, kind % 2)]}"
+        if kind == 2 || kind == 3 { toy_from(mut pen, "export", "x", from) }
+        for star in toy_stars(kind, i) { toy_from(mut pen, "export", "", "./${names[star]}") }
+        if kind == 1 || kind == 6 || kind == 7 { toy_exported(mut pen, "x") }
+        if kind == 8 || kind == 9 {
+            toy_from(mut pen, "import", "x", from)
+            toy_from(mut pen, "export", "x", "")
+        }
+        // Something that makes a module of a file without any of this.
+        toy_exported(mut pen, "y")
+        toy_close(mut pen, root)
+        files.push(("${names[i]}.ts", move pen))
+    }
+    let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
+    let root = toy_open(mut pen, "program", "", true)
+    toy_from(mut pen, "import", "x", "./a")
+    let rows = toy_head(mut pen, "f", "")
+    toy_invoked(mut pen, "x", false)
+    toy_tail(mut pen, rows)
+    toy_close(mut pen, root)
+    files.push(("d.ts", move pen))
+    let rooms = toy_scripts(move files)
+    if rooms.len() != 4 { return false }
+
+    let target = ""
+    let module: Option<u64> = .Some(0)
+    // More than three steps go in a circle.
+    let steps: u64 = if mutant { 1 } else { 4 }
+    for _ in 0..steps {
+        let .Some(at) = module else { break }
+        let .Some(speaker) = toy_speaker(kinds, at, 3) else { break }
+        match kinds[speaker] {
+            1 | 6 | 7 => {
+                target = toy_named(rooms[speaker], "x", "")
+                break
+            },
+            kind => module = .Some(toy_other(speaker, kind % 2)),
+        }
+    }
+    toy_answer(rooms[3]) == (target, .Some(if target.is_empty() { FlowBinding.Unresolved } else { .Resolved }))
+}
+
+test "a name that modules pass on leads to the function that declares it" {
+    verify_script(.Exports, 1331, "follow one step")
+}
