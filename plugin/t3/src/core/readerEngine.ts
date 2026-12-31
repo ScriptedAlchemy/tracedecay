@@ -165,7 +165,7 @@ export interface ReaderEngine extends CodeEngine, UsesEngine {
     shown?: Shown): Promise<Page<PageRows & Pick<CodeResult, 'matches'>>>;
   unusedCandidates(path?: string): Promise<{ readonly names: string[]; readonly withheld: boolean }>;
   unused(path: string, names: readonly string[], limit: number, shown?: Shown): Promise<Page>;
-  dependencies(path: string, direction: Direction, limit: number, shown?: Shown): Promise<Page>;
+  dependencies(path: string, direction: Direction, limit: number, shown?: Shown): Promise<Page<PageRows & Pick<CodeResult, 'edges'>>>;
   impact(path: string, symbol?: string): Promise<Impact>;
   map(fingerprint: string, files: readonly string[], streets: readonly string[], names?: readonly string[], shown?: Shown): Promise<MapAnswer>;
   places(path?: string, containing?: string): Promise<Places>;

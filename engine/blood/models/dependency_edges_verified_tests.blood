@@ -1,0 +1,58 @@
+namespace engine
+
+// Subjects: remember_dependency
+
+// Every ordered stream of at most two relationships among three files
+// covers duplicate import bindings, reversed sites, and both directions.
+priv fn dependency_model_site(choice: u64, ordinal: u64) -> DependencySite {
+    let pairs = [(0u64, 1u64), (0, 2), (1, 0), (2, 0), (0, 0), (1, 2)]
+    let kinds = [IMPORT_KIND, RELATION_CALLS, RELATION_USES]
+    let (from, to) = pairs[choice / 6]
+    DependencySite { from, to, kind: kinds[choice / 2 % 3], start: choice % 2 + 1, ordinal }
+}
+
+priv fn dependency_model_keeps(site: DependencySite, incoming: bool) -> bool {
+    if incoming { site.from != 0 && site.to == 0 } else { site.from == 0 && site.to != 0 }
+}
+
+priv fn dependency_model_pair(choices: [u64], incoming: bool) {
+    let links = dependency_links()
+    let expected = Vec.new<DependencySite>()
+    for i in 0..choices.len() {
+        let site = dependency_model_site(choices[i], i)
+        remember_dependency(site, 0, incoming, mut links)
+        if dependency_model_keeps(site, incoming) { expected.push(site) }
+    }
+    if expected.len() == 2 {
+        let first = expected[0]
+        let last = expected[1]
+        if first.from == last.from && first.to == last.to && first.kind == last.kind &&
+            (first.kind != IMPORT_KIND || first.start == last.start) {
+            if last.start < first.start { expected[0] = last }
+            let _duplicate = expected.pop() ?? last
+        }
+    }
+    assert links.sites.len() == expected.len()
+    for i in 0..expected.len() {
+        let kept = links.sites[i]
+        let wanted = expected[i]
+        assert kept.ordinal == wanted.ordinal
+        assert kept.from == wanted.from && kept.to == wanted.to && kept.kind == wanted.kind && kept.start == wanted.start
+        let neighbor = if incoming { kept.from } else { kept.to }
+        let .Some(slots) = links.files.get_view(neighbor) else { assert false; return }
+        assert slots.contains(i)
+    }
+    let grouped = 0u64
+    for slots in links.files.values_view() { grouped += slots.len() }
+    assert grouped == expected.len()
+}
+
+test "dependency edges keep each import statement and the earliest call or use in the requested direction" {
+    for incoming in [false, true] {
+        dependency_model_pair([], incoming)
+        for first in 0..36 {
+            dependency_model_pair([first], incoming)
+            for second in 0..36 { dependency_model_pair([first, second], incoming) }
+        }
+    }
+}

@@ -16,6 +16,28 @@ function receivers(file, source) {
 const returned = file => file.types.filter(row => row.kind === 'returns')
   .map(({ node, name, promise }) => [file.owner(node).name, name, promise]);
 
+test('typed destructured parameters bind callback calls at their lexical use', async () => {
+  const source = `interface Props { onClose(): void; onOpen(): void }
+export function Panel({ onClose, onOpen: open }: Props) {
+  return <Stage onBack={() => onClose()} onPick={() => open()} />;
+}
+function shadowed({ onClose }: Props) {
+  return (onClose: () => void) => onClose();
+}
+function reassigned({ onClose }: Props) {
+  onClose = () => {};
+  onClose();
+}
+function fallback({ onClose = () => {} }: Props) { onClose(); }
+`;
+  const file = await extract('view.tsx', source);
+  assert.deepEqual(receivers(file, source), [
+    ['Panel', 'onClose', { by: 'property', name: 'Props', property: 'onClose' }],
+    ['Panel', 'open', { by: 'property', name: 'Props', property: 'onOpen' }],
+  ]);
+  assert.deepEqual(file.calls(file.node('Panel')), ['Stage', 'onClose', 'open']);
+});
+
 test('receiver_types_bind_stable_scopes_and_reject_rebinding', async () => {
   const source = `import { Worker as Real, createWorker as acquire } from './workers';
 export async function consume(param: Real, values: any[]) {
@@ -1152,13 +1174,18 @@ function other(rows) { rows.map(unknown); rows.map(Absent); }
   assert.deepEqual(file.calls().filter(name => ['render', 'arrange', 'byId'].includes(name)), []);
 });
 
-test('typescript_nested_parameter_bindings_shadow_calls', async () => {
-  const file = await extract('bindings.ts', `
+test('only direct typed parameter properties emit calls from a nested pattern', async () => {
+  const source = `
 function f({ left: left, right: right, nested: [deep], ...rest }: Props) {
     left(); right(); deep(); rest(); live();
 }
-`);
-  assert.deepEqual(file.calls(file.node('f')), ['live']);
+`;
+  const file = await extract('bindings.ts', source);
+  assert.deepEqual(file.calls(file.node('f')), ['left', 'right', 'live']);
+  assert.deepEqual(receivers(file, source), [
+    ['f', 'left', { by: 'property', name: 'Props', property: 'left' }],
+    ['f', 'right', { by: 'property', name: 'Props', property: 'right' }],
+  ]);
 });
 
 test('typescript_extraction_filters_shadowed_references_and_keeps_legitimate_nested_calls', async () => {
@@ -1744,4 +1771,58 @@ module.exports = class Exported {};
       ['kit/view.test.jsx::Panel::draw', { kind: 'instance_method' }],
     ],
   });
+});
+
+test('module_member_functions_are_methods_and_this_names_their_owner', async () => {
+  const source = `var res = Object.create(proto);
+module.exports = res;
+res.status = function status (code) {
+  this.statusCode = code;
+  return this;
+};
+res.sendStatus = function sendStatus (code) {
+  this.status(code);
+  const later = () => this.send(code);
+  setImmediate(function () { this.status(500); });
+  return { reply() { this.status(1); } };
+};
+res.contentType = res.type = function contentType (type) { return this.set('Content-Type', type); };
+function View (name) { this.path = this.lookup(name); }
+View.prototype.render = function render (options) { return this.lookup(options); };
+exports.helper = function helper () { return this.status(2); };
+class Panel {
+  static make() { return this.build(); }
+  size = () => this.measure();
+  draw() { this.measure(); }
+}
+`;
+  const file = await extract('response.js', source);
+  // Each member is a method of its object, and its body's calls are its own.
+  const methods = ['status', 'sendStatus', 'contentType', 'render'];
+  assert.deepEqual(file.callsByOwner().filter(([kind, name]) => kind === 'method' && methods.includes(name)), [
+    ['method', 'sendStatus', 6, ['this.status', 'this.send', 'setImmediate', 'this.status', 'this.status']],
+    ['method', 'contentType', 12, ['this.set']],
+    ['method', 'render', 14, ['this.lookup']],
+  ]);
+  assert.ok(file.callsByOwner().every(([kind, , , calls]) => kind !== 'init_block' || calls.every(call => !call.startsWith('this.'))));
+  assert.deepEqual(file.all('method').map(node => [node.name, node.qualifiedName]), [
+    ['status', 'response.js::res::status'],
+    ['sendStatus', 'response.js::res::sendStatus'],
+    ['contentType', 'response.js::res::contentType'],
+    ['render', 'response.js::View::render'],
+    ['make', 'response.js::Panel::make'],
+    ['draw', 'response.js::Panel::draw'],
+  ]);
+  // Only a \`this\` that the owner's own function or an arrow in it sees names the owner.
+  const sorted = rows => rows.map(row => JSON.stringify(row)).sort();
+  assert.deepEqual(sorted(receivers(file, source).filter(([, , receiver]) => receiver.this)), sorted([
+    ['contentType', 'this.set', { by: 'named', name: 'res', constructor: false, this: true }],
+    ['sendStatus', 'this.status', { by: 'named', name: 'res', constructor: false, this: true }],
+    ['sendStatus', 'this.send', { by: 'named', name: 'res', constructor: false, this: true }],
+    ['draw', 'this.measure', { by: 'named', name: 'Panel', constructor: false, this: true }],
+    ['View', 'this.lookup', { by: 'named', name: 'View', constructor: false, this: true }],
+    ['render', 'this.lookup', { by: 'named', name: 'View', constructor: false, this: true }],
+  ]));
+  // CommonJS exports keep their rows.
+  assert.deepEqual(file.names('const'), ['module.exports', 'exports.helper']);
 });

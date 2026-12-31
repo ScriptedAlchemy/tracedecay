@@ -3,6 +3,9 @@
 // All reservations fit in one hour. Start one failure short of the circuit breaker.
 // One task at a time, with arbitrary redelivery and crashes, no provider answer.
 // A reservation alone is enough to make repeating a request unsafe.
+// Reviews, losses and the circuit breaker follow summaryAccounting.ts.
+import { afterSkip, reviewHolds, sameSave } from '../src/lcm/summaryAccounting.ts';
+
 type Choice = 'pause' | 'save';
 type Writer = 'initial' | 'screen' | 'command';
 let savedBy: Writer = 'initial';
@@ -51,7 +54,7 @@ export const review = (action: Choice) => {
 export const plan = () => {
   if (screen !== 'reviewed') return;
   retryDue = false;
-  if (expectedSavedBy !== savedBy) {
+  if (!reviewHolds(expectedSavedBy, savedBy)) {
     screen = 'refused';
     return;
   }
@@ -127,10 +130,10 @@ export const crash = () => {
 // A save may race the final skip even after the recovery task read its mark.
 export const skip = () => {
   if (task !== 'recovering') return;
-  if (requestSettings === savedBy) {
-    failedInRow += 1;
-    if (failedInRow >= 3 && enabled) stopped = true;
-  }
+  const current = sameSave({ optIn: 1, changedAt: 0, savedBy }, { changedAt: 0, savedBy: requestSettings }, 1);
+  const after = afterSkip(failedInRow, current);
+  failedInRow = after.failedInRow;
+  if (after.halts && enabled) stopped = true;
   turn = 'no-answer';
   sentBy = false;
   sentSettings = 'initial';

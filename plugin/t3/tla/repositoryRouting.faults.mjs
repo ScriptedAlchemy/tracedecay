@@ -10,4 +10,11 @@ export default [
     'if (!rows.length || folder.git)', 'if (!rows.length)', 'anUnregisteredCheckoutAnswersForItself'),
   fault('a withdrawn ID falls back to the thread checkout',
     'if (repository !== undefined) {', 'if (repository !== undefined && rows.some(row => row.id === repository)) {', 'anExplicitIdIsExact'),
+  fault('a save is checked by bytes alone',
+    'answer.worktree === citation.worktree && answer.digest', 'answer.digest', 'anotherRepositoryWithTheSameBytesNeverSaves'),
+  fault('a save ignores an edit after the read',
+    ' && answer.digest === citation.digest ?', ' ?', 'anEditAfterTheReadIsRefused'),
+  fault('an engine that cannot answer accepts the save',
+    "answer.state === 'repository-required') return 'unavailable';", "answer.state === 'repository-required') return 'saved';",
+    'anUnnamedOrForeignSaveIsRefused'),
 ];

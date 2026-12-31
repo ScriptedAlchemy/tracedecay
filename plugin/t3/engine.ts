@@ -19,7 +19,9 @@ import { scriptProgram } from '../../dashboard/scripts/bramblewick-index/scripts
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.ts';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.ts';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.ts';
+import { sameCheckout } from './src/core/checkoutIdentity.ts';
 import { seekCheckout } from './src/core/seekCheckout.ts';
+import { roundDeadline } from './src/core/walkTime.ts';
 import { drain, generationCensus, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.ts';
 import { argumentBatches, listNames } from './src/core/checkoutListing.ts';
 import { CheckoutExclusionsUnavailable, HostFiles, HostSources, hostReader, submoduleSources } from './src/core/hostFiles.ts';
@@ -188,10 +190,6 @@ const lookup = (path: string) => repository(path).pipe(Effect.catchIf(error => !
 
 function sameCommonDirectory(a: Checkout, b: Checkout) {
   return a.projectId === b.projectId;
-}
-
-function sameCheckout(a: Pick<Checkout, 'checkoutId'>, b: Pick<Checkout, 'checkoutId'> | null) {
-  return a.checkoutId === b?.checkoutId;
 }
 
 // Only disclose file presence for canonical paths admitted by the same Git
@@ -1756,7 +1754,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (!fresh.length || full()) { stopped = undefined; break; }
       for (const row of fresh) seen.add(key(row));
       // A rebuild costs about as much per byte as the last one did.
-      const until = asked + (empty() ? wordMs : walkMs);
+      const until = roundDeadline(asked, empty(), { walkMs, wordMs });
       const affordable = Effect.map(Clock.currentTimeMillis, now => now > until ? 0 : rate ? held + (until - now) / rate : Infinity);
       const bytes = yield* affordable;
       if (bytes <= size) { stopped = 'time'; break; }

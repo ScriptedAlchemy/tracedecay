@@ -1,16 +1,24 @@
+const rule = '../../../dashboard/src/workspaces/agents/squad/village/walkDestination.ts';
 export default [
   {
     name: 'a door counts only once its street is on the map',
-    file: 'guidedWalk.tla.ts',
-    find: '(onMap || read)',
-    replace: 'onMap',
+    file: rule,
+    find: ' || focused(to)',
+    replace: '',
     breaks: 'aWalkEndsAtItsDestinationOrWithoutOne',
   },
   {
-    name: 'a refresh keeps only walks to an open door',
-    file: 'guidedWalk.tla.ts',
-    find: 'walking = walking && stands();',
-    replace: 'walking = walking && to === \'door\' && (onMap || read);',
+    name: 'a gate stands without its project',
+    file: rule,
+    find: 'gates.includes(to)',
+    replace: "to.startsWith('gate:')",
+    breaks: 'noWalkLeadsNowhere',
+  },
+  {
+    name: 'the square loses its landmarks',
+    file: rule,
+    find: 'civic.has(to) || ',
+    replace: '',
     breaks: 'aWalkEndsAtItsDestinationOrWithoutOne',
   },
   {

@@ -169,6 +169,7 @@ priv fn module_query(index: ModuleIndex, world: ModuleWorld, file: u64, row: Sto
     if row.kind != RELATION_CALLS || row.ambiguous { return .None }
     let name = module_text(world, file, row.name)
     let language = world.scopes[file].language
+    if language == MODULE_GO && name.contains("::") { return go_method_call(index.go, world, file, name) }
     let absolute = language == MODULE_RUBY && name.starts_with("::")
     if absolute { name = name[2..].clone() }
     let segments = if language == MODULE_RUBY { name.replace("::", ".").split(".") } else { name.split(".") }

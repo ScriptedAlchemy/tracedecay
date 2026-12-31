@@ -1,6 +1,6 @@
 namespace engine
 
-// Subjects: file_leads, lead_text, text_part, imported_module, without_script_ending, package_name, read_leads
+// Subjects: file_leads, imported_module, without_script_ending, package_name, read_leads, lead_text
 
 // What a file says about other modules: every form of a statement in every
 // spelling of its gaps, quotes and paths, paths against a stack of folders,
@@ -80,7 +80,7 @@ priv fn leads_script(code: u64, mutant: u64) -> bool {
     found.len() == rows.len() && std.slice.all(rows.items_view(), { row => found.contains(row) })
 }
 
-// Subjects: file_leads, lead_text, text_part
+// Subjects: file_leads
 test "every form of an import or export says the same in any spelling" {
     verify_resolution(LEADS_FORMS * 60, leads_script, ["an import for its effects is ignored"])
 }
@@ -150,7 +150,7 @@ priv fn leads_rust(code: u64, mutant: u64) -> bool {
     found.len() == expected.len() && std.slice.all(expected.items_view(), { row => found.contains(row) })
 }
 
-// Subjects: file_leads, lead_text
+// Subjects: file_leads
 test "a Rust import says what it renames and how far up it takes names over" {
     verify_resolution(84, leads_rust, ["only the first name of a list counts"])
 }
@@ -173,7 +173,7 @@ priv fn leads_python(code: u64, mutant: u64) -> bool {
     found.len() == expected.len() && std.slice.all(expected.items_view(), { row => found.contains(row) })
 }
 
-// Subjects: file_leads, lead_text
+// Subjects: file_leads
 test "a Python import ends with its line, its parentheses or its last backslash" {
     verify_resolution(96, leads_python, ["a backslash ends the import"])
 }
@@ -219,7 +219,7 @@ priv fn leads_text(code: u64, mutant: u64) -> bool {
     true
 }
 
-// Subjects: lead_text, read_leads
+// Subjects: read_leads, lead_text
 test "leads come back from their text as they were" {
     verify_resolution(99 * 99, leads_text, ["the order is lost"])
 }

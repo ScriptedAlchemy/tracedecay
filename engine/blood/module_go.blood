@@ -88,3 +88,32 @@ priv fn go_module_call(index: GoPackageIndex, world: ModuleWorld, file: u64, seg
     let .Some(dir) = go_import_dir(index, specifier) else { return .None }
     go_package_function(index, world, dir, .None, segments[1])
 }
+
+// A call that extraction typed as `T::method` reaches the one method that its
+// package declares with receiver `T`. A promoted, interface or twice-declared
+// method stays open.
+priv fn go_method_call(index: GoPackageIndex, world: ModuleWorld, file: u64, name: str) -> Option<FileRow> {
+    let parts = name.split("::")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return .None }
+    let .Some(sources) = index.dirs.get_view_str(world.scopes[file].dir) else { return .None }
+    let package = module_package(world, file)
+    let found: Option<FileRow> = .None
+    for source in sources {
+        if module_package(world, source) != package { continue }
+        let rows = Shared.with(world.files[source], { stored =>
+            let symbols = Vec.new<u32>()
+            for row in stored.methods {
+                if row.kind == IT_GO_RECEIVER && stored_is(stored, .Some(row.receiver), parts[0]) &&
+                   stored_is(stored, .Some(row.name), parts[1]) && !symbols.contains(row.symbol) {
+                    symbols.push(row.symbol)
+                }
+            }
+            symbols
+        })
+        for symbol in rows {
+            if found.is_some() { return .None }
+            found = .Some(FileRow { file: source.to_u32(), row: symbol })
+        }
+    }
+    found
+}

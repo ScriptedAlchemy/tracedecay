@@ -1,3 +1,4 @@
+import { claimHolds } from './summaryDispatch.ts';
 import { summaryRetry } from './summaryPolicy.ts';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
@@ -102,7 +103,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
             return yield* refused('automation-disabled');
           if (!(yield* Effect.suspend(() => config.summaryConsent(key)))) return yield* refused(consentWithdrawn);
           const row = yield* queue.read(claim);
-          if (row?.claimId !== claim.claimId || row.revision !== claim.revision) return yield* refused('sources-changed');
+          if (!claimHolds(row, claim)) return yield* refused('sources-changed');
           yield* prepared.assertCurrent;
           yield* checkWriter;
         }).pipe(Effect.catchTag('AutomationError', () => Effect.fail(new GenerationFailure({

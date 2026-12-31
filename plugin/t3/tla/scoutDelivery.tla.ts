@@ -3,6 +3,9 @@
 // Workspace, checkout binding and decision can change independently, once
 // each. The host fences the request. This checks the authorization returned
 // to the host, not a subsequent send or revocation after authorization.
+// The checks are those of contextFence.ts, on the shapes T3 hands them.
+import { deliveredElsewhere, sameCheckout, sameItem, sameWorkspace } from '../src/contextFence.ts';
+
 type Phase = 'lookup' | 'check' | 'journal' | 'reread' | 'allowed' | 'refused';
 type Receipt = 'other' | 'current' | 'accepted' | 'uncertain' | 'unsent';
 type Citation = { evidence: number; binding: number; decision: number };
@@ -18,6 +21,19 @@ let secondPage = false;
 let mustRefuse = false;
 let readTooLate = false;
 let mismatch = false;
+
+const workspace = (revision: number) => ({ revision, cwd: '/work', workspaceRoot: '/work', worktreePath: undefined, branch: 'main' });
+const identity = (bound: number) => ({ digest: 'worktree', binding: `binding ${bound}` });
+const item = (c: Citation) => ({
+  localId: 'scout-decision', sourceId: `decisions/${c.decision}`,
+  sourceRevision: `project:${c.evidence}:binding ${c.binding}:worktree:edit`, text: 'decision',
+});
+const request = { messageId: 'message', runId: 'run', attemptId: 'attempt', phase: 'final' };
+const receiptOf = (receipt: Receipt) => ({
+  contributorId: 'recall', messageId: receipt === 'other' ? 'another message' : 'message', runId: 'run',
+  attemptId: receipt === 'current' ? 'attempt' : 'earlier attempt', phase: 'final',
+  sources: receipt === 'unsent' ? [] : ['decisions/0'], status: receipt === 'accepted' ? 'accepted' : 'uncertain',
+});
 
 const active = () => phase !== 'allowed' && phase !== 'refused';
 export function evidenceChanges() { if (active()) evidence = 1; }
@@ -41,7 +57,8 @@ export function lookup() {
 export function finishRead() {
   if (phase !== 'check') return;
   mismatch = candidate.binding !== binding || candidate.evidence !== evidence;
-  if (candidate.evidence !== evidence || candidate.binding !== binding) {
+  if (!sameWorkspace(workspace(evidence), workspace(candidate.evidence)) ||
+    !sameCheckout(identity(binding), identity(candidate.binding))) {
     phase = 'refused';
     return;
   }
@@ -50,9 +67,7 @@ export function finishRead() {
     phase = 'journal';
     return;
   }
-  const sameSource = candidate.evidence === selected.evidence &&
-    candidate.binding === selected.binding && candidate.decision === selected.decision;
-  phase = sameSource ? 'allowed' : 'refused';
+  phase = sameItem(item(candidate), item(selected)) ? 'allowed' : 'refused';
 }
 
 // 'current' is the host's own uncertain send. 'other' is a different
@@ -61,7 +76,8 @@ export function history(receipt: Receipt, cursor: 'end' | 'more' | 'expired') {
   if (phase !== 'journal') return;
   mustRefuse = !['other', 'current', 'unsent'].includes(receipt) ||
     cursor === 'expired' || (secondPage && cursor !== 'end');
-  if (cursor === 'expired' || receipt === 'accepted' || receipt === 'uncertain') {
+  const page = { coverage: cursor === 'expired' ? 'expired' : 'complete', items: [{ receipt: receiptOf(receipt) }] };
+  if (deliveredElsewhere(page, request, 'recall')) {
     phase = 'refused';
   } else if (cursor === 'end') {
     phase = 'reread';

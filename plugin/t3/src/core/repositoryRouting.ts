@@ -1,4 +1,4 @@
-// Which registered checkout a thread read answers for. Pure, so the
+// Which registered checkout a thread read answers for, and whether a decision may be saved against it. Pure, so the
 // TLA model in plugin/t3/tla/repositoryRouting.tla.ts checks this exact code.
 
 export type RegisteredCheckout = { readonly id: string; readonly root: string; readonly physical: string };
@@ -30,4 +30,20 @@ export function chooseRepository(
   if (!rows.length || folder.git) return { state: 'selected', repository: undefined, root: folder.path, reason: 'thread' };
   if (rows.length === 1) return { state: 'selected', repository: rows[0]!.id, root: rows[0]!.root, reason: 'only' };
   return { state: 'ambiguous' };
+}
+
+type Answer =
+  | { readonly state: 'ready'; readonly worktree: string; readonly digest: string }
+  | { readonly state: string };
+
+/**
+ * Whether a decision may cite these bytes. The answer comes from the checkout the decision names, so another
+ * repository's file at the same path can never vouch for it. An engine that cannot answer refuses the save.
+ */
+export function citationVerdict(
+  answer: Answer, citation: { readonly worktree: string; readonly digest: string },
+): 'saved' | 'conflict' | 'unavailable' {
+  if (answer.state === 'unavailable' || answer.state === 'unindexed' || answer.state === 'repository-required') return 'unavailable';
+  if (answer.state !== 'ready' || !('worktree' in answer)) return 'conflict';
+  return answer.worktree === citation.worktree && answer.digest === citation.digest ? 'saved' : 'conflict';
 }

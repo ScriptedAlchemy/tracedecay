@@ -1,6 +1,6 @@
 namespace engine
 
-// Subjects: receiver_pattern, show_selection, nothing_picked, short_length, pick_selection, fit_selection, draw_selection, next_limit
+// Subjects: receiver_pattern, show_selection, short_length, fit_selection, next_limit
 
 // Finished selections: receivers of a Rust method, the guesses that join an
 // answer, short identifiers, and what gives way in a small frame.
@@ -80,7 +80,7 @@ priv fn selections_guesses(code: u64, mutant: u64) -> bool {
     same
 }
 
-// Subjects: show_selection, nothing_picked
+// Subjects: show_selection
 test "a guess joins its caller while there is room and never one of another language" {
     verify_resolution(512 * 5, selections_guesses, ["any receiver counts"])
 }
@@ -168,7 +168,7 @@ priv fn selections_frame(code: u64, mutant: u64) -> bool {
     found == expected && (sizes[0] <= frame.bytes) == shown.notes.is_empty() && (!whole_with_note || shown.notes.is_empty())
 }
 
-// Subjects: pick_selection, fit_selection, draw_selection
+// Subjects: fit_selection
 test "a frame takes references, repeated sites, descriptions and digests in this order" {
     verify_resolution(1300, selections_frame, ["the smallest form is always shown"])
 }
