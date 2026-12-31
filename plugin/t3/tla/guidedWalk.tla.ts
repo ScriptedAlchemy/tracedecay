@@ -3,7 +3,9 @@
 // Projects refresh while it is under way, and either refresh can withdraw the
 // project it leads to. A walk may end early only when its destination is gone.
 // The page that holds a door is read before the door's street is on the map, and
-// a refresh can land between the two.
+// a refresh can land between the two. Each refresh of useRegionWalk() keeps a walk whose destinationStands().
+import { destinationStands } from '../../../dashboard/src/workspaces/agents/squad/village/walkDestination.ts';
+
 type Destination = 'landmark' | 'gate' | 'door';
 let to: Destination;
 let left = 2;
@@ -14,7 +16,13 @@ let onMap: boolean;
 let doorStands = true; // the truth about the door, which the page and the map have to follow
 let walking = true;
 
-const stands = () => to === 'landmark' || (to === 'gate' && listed) || (to === 'door' && (onMap || read));
+const address = () => (to === 'landmark' ? 'well' : to === 'gate' ? 'gate:home' : 'door:home/main.ts');
+const stands = () => destinationStands(address(), {
+  civic: new Set(['well']),
+  gates: listed ? ['gate:home'] : [],
+  streets: onMap ? [{ sites: [{ key: 'door:home/main.ts' }] }] : [],
+  focused: (at: string) => read && at === 'door:home/main.ts',
+});
 export const step = () => {
   if (!walking || left === 0) return;
   left -= 1;
@@ -46,6 +54,6 @@ export const withdrawProject = () => {
   refresh();
 };
 
-const destinationStands = () => to === 'landmark' || (to === 'gate' ? listed : doorStands);
-export const aWalkEndsAtItsDestinationOrWithoutOne = () => walking || left === 0 || !destinationStands();
-export const noWalkLeadsNowhere = () => !walking || destinationStands();
+const stillThere = () => to === 'landmark' || (to === 'gate' ? listed : doorStands);
+export const aWalkEndsAtItsDestinationOrWithoutOne = () => walking || left === 0 || !stillThere();
+export const noWalkLeadsNowhere = () => !walking || stillThere();

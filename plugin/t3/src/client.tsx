@@ -19,6 +19,7 @@ import { requireOpened } from './hostUi.ts';
 import { openingProject, ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { heldRoster, readPages } from './readPages.ts';
+import { requestRead, type RefreshPlan } from './refreshPlan.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
@@ -233,31 +234,25 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
     const scope = { type: 'project' as const, environmentId, projectId };
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let scheduledAt = Infinity;
-    let busy = false;
+    let plan: RefreshPlan = { busy: false, dirty: false };
     let revision: number | undefined;
     const held = heldRoster();
-    let dirty = false;
     let updatingSince: number | undefined;
     // Whether this mount has read a current roster. Until then, saved threads are of unknown age.
     let confirmed = false;
     function schedule(delay: number) {
       if (abort.signal.aborted || doc.hidden) return;
-      if (busy) {
-        dirty = true;
-        return;
+      const next = requestRead(plan, performance.now(), delay);
+      if (next.due !== plan.due) {
+        clearTimeout(timer);
+        timer = setTimeout(refresh, delay);
       }
-      const due = performance.now() + delay;
-      if (scheduledAt <= due) return;
-      clearTimeout(timer);
-      scheduledAt = due;
-      timer = setTimeout(refresh, delay);
+      plan = next;
     }
     async function refresh() {
-      scheduledAt = Infinity;
+      plan = { ...plan, due: undefined };
       if (doc.hidden || abort.signal.aborted) return;
-      busy = true;
-      dirty = false;
+      plan = { busy: true, dirty: false };
       let waiting: string | undefined;
       function waitForUpdate(message: string) {
         waiting = message;
@@ -337,8 +332,8 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         if (!abort.signal.aborted) setWarning(offline);
       } finally {
         if (!abort.signal.aborted) setProgress(waiting ?? null);
-        busy = false;
-        schedule(dirty ? 250 : 5000);
+        plan = { ...plan, busy: false };
+        schedule(plan.dirty ? 250 : 5000);
       }
     }
     noticeActivity.current = () => schedule(250);

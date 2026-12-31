@@ -1,22 +1,30 @@
+const evidence = '../src/core/listingEvidence.ts';
 export default [
   {
     name: 'an ignored folder counts as the listed file',
-    file: 'checkoutListing.tla.ts',
-    find: 'const present = fileOrLink();',
-    replace: "const present = entry !== 'missing';",
+    file: evidence,
+    find: 'entry.isFile() || entry.isSymbolicLink()',
+    replace: 'entry.isFile() || entry.isSymbolicLink() || entry.isDirectory()',
     breaks: 'aListedPathStillNamesAFileOrLink',
+  },
+  {
+    name: 'stamps match by count alone',
+    file: evidence,
+    find: ' && kept.every((stamp, at) => stamp === seen[at])',
+    replace: '',
+    breaks: 'noTransientRuleInCache',
   },
   {
     name: 'info/exclude exists only while Git reads the checkout',
     file: 'checkoutListing.tla.ts',
-    find: ' && before.info === info',
+    find: ' && sameStamps(before.rules, rules())',
     replace: '',
     breaks: 'noTransientRuleInCache',
   },
   {
     name: 'the outside stamp is ignored on a cache hit',
     file: 'checkoutListing.tla.ts',
-    find: ' && kept.stamp.exclude === exclude && kept.stamp.info === info',
+    find: ' && sameStamps(kept.stamp.rules, rules())',
     replace: '',
     breaks: 'theOutsideRuleMatchesTheAnswer',
   },
