@@ -6,6 +6,7 @@ import type { Generation, SampleFile } from './codeEngines.ts';
 import { listNames, type Listing } from './checkoutListing.ts';
 import { git, type ProcessError } from './git.ts';
 import { manifestsFor, usesOf, type RunNative, type UsesEngine } from './nameUses.ts';
+import { isRequested, unreadRequested } from './graphCoverage.ts';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
 import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes, type Read, type SourceFailure } from './sourceReader.ts';
 import type { EditorDocuments } from './standaloneQuerySession.ts';
@@ -516,8 +517,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     score: scores.get(name) ?? 0, rank: rank(name),
   })).sort((a, b) => a.priority - b.priority || b.score - a.score || a.tier - b.tier || byRank(a, b));
   if (visiblePaths) {
-    const groups = [...new Set(visiblePaths)].sort().map(path => candidates.filter(({ name }) =>
-      name === path || name.startsWith(path + '/')));
+    const groups = [...new Set(visiblePaths)].sort().map(path => candidates.filter(({ name }) => isRequested(name, [path])));
     const ordered: typeof candidates = [], seen = new Set<string>();
     for (let offset = 0; groups.some(group => offset < group.length); offset++) {
       for (const group of groups) {
@@ -614,10 +614,8 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
       files.push({ path, source: document.text, size: document.size, sha: document.digest, editor: true });
     }
   }
-  // A graph asks only about its visible paths. Files elsewhere in the checkout were never wanted,
-  // so only a visible file left unread makes that graph incomplete. Count before other checkouts' files drop out.
-  const taken = new Set(files.map(file => file.path));
-  const unreadVisible = visiblePaths ? candidates.filter(({ name }) => !taken.has(name)).length : undefined;
+  const unreadVisible = visiblePaths
+    ? unreadRequested(candidates.map(({ name }) => name), new Set(files.map(file => file.path))) : undefined;
   // The index can still name files of a folder that became another checkout.
   if (own) files = yield* own(files);
   if (own && !allowMissing && [path, other].some(name => name && !files.some(file => file.path === name))) return null;

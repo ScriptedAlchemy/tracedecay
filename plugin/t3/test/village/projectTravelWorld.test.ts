@@ -232,8 +232,9 @@ test('graph reads keep each planted relation in its direction and refuse a rever
   }
   const checkout = { id: orchard.id, paths: orchard.paths, head, links: orchard.links, calls: orchard.calls };
   checkGraphReads(checkout, reads);
-  // The root and src streets are complete samples. Each shows the import and the call from main.ts.
-  assert.deepEqual(reads.map(({ result: { value } }) => value.coverage.truncated), [false, false, true]);
+  // Both endpoints are in src/app. Files outside that request cannot truncate its graph.
+  assert.deepEqual(reads[2]!.input.paths.slice().sort(), ['src/app/main.ts', 'src/app/routes.ts']);
+  assert.deepEqual(reads.map(({ result: { value } }) => value.coverage.truncated), [false, false, false]);
   const pathOf = (value: Graph, id: string) => value.nodes.find(node => node.id === id)?.path;
   const changed = (change: (value: MutableGraph, index: number, input: Awaited<ReturnType<typeof graph>>['input']) => void) => reads.map((read, index) => {
     const value = read.result.value;
