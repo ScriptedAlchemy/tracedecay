@@ -132,20 +132,53 @@ const table: readonly Row[] = [
     'vite.config.ts': "export default { resolve: { alias: { store: path.resolve(__dirname, 'kit') } } };\n" }, []],
   ['an alias of a scope', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': "import * as s from '@app/shop';\ns[name]();\n", 'tsconfig.json': '{"compilerOptions":{"paths":{"@app/*":["lib/*"]}}}' }, []],
   ['a mapping for every name', { 'src/shop.ts': text, 'src/anchor.ts': anchor, 'use.ts': "import * as s from 'shop';\ns[name]();\n", 'tsconfig.json': '{"compilerOptions":{"paths":{"*":["./src/*"]}}}' }, []],
-  // An alias changes the start of a path. Its end still names the file or a folder around it.
+  ...['import(`@far/kit/build/${d}.js`).then(use);\n', "use(require('far-kit/lib/' + d));\n"].map((use, at) => dead(script(`a computed path below a package from outside ${at}`, use))),
+  ...['import(`@far/${d}`).then(use);\n', 'import(`@far/kit/${d}`).then(use);\n', 'import(`far/${d}`).then(use);\n'].map((use, at) => script(`a computed name behind what can be an alias ${at}`, use)),
+  dead(script('a test that spells no folder', "import { anchor } from './shop';\nanchor();\n", { 'tests/a.ts': 'import(`@/${d}`).then(use);\n' })),
+  dead(script('a package that code finds by its whole name', "const more = createRequire(require.resolve('@far/cli/package.json'));\nconst m = await import(pathToFileURL(more.resolve('@far/load')).href);\nuse(m);\n")),
+  script('a module that code finds by its whole path', "const m = await import(pathToFileURL(path.resolve('./shop.ts')).href);\nuse(m);\n"), script('a path from the folder that a program starts in', "const m = await import(path.join('lib', 'shop'));\nuse(m);\n"),
+  // A setting that nobody knows can give an alias any target, whatever it is called.
   ...[["import * as s from '@/parts/other';\ns[name]();\n", 'an alias that no setting names'], ["import * as s from 'far/parts/other';\ns[name]();\n", 'an alias without a target'], ["const { a } = await import('far/other');\nimport('far/other').then(use);\n", 'a remote module']]
-    .map(([use, name]) => dead(script(`${name} for a module that nothing here is called`, use!, { 'webpack.config.js': 'module.exports = { resolve: { alias: { far: find() } } };\n' }))),
+    .map(([use, name]) => script(`${name} for a module that nothing here is called`, use!, { 'webpack.config.js': 'module.exports = { resolve: { alias: { far: find() } } };\n' })),
   ...['@/parts/shop', 'far/parts/shop', '@/shop'].map(from => script(`\`${from}\` with the name of a module`, `import * as s from '${from}';\ns[name]();\n`, { 'webpack.config.js': 'module.exports = { resolve: { alias: { far: find() } } };\n' })),
   ...['kit/shop/src/main.ts', 'kit/shop/main.ts', 'kit/shop.part.ts'].map((file): Row => [`an alias for a pattern that leads to ${file}`, { [file]: text, 'anchor.ts': `import { anchor } from './${file.slice(0, -3)}';\nanchor();\n`,
     'use.ts': "import * as s from '@kit/shop';\ns[name]();\n" }, []]),
   script('an alias for a whole path without a target', "import * as s from 'far/other';\ns[name]();\n", { 'webpack.config.js': "module.exports = { resolve: { alias: { 'far/other': find() } } };\n" }),
   script('an alias without a path', "import * as s from '#other';\ns[name]();\n"),
+  // What code completes behind an alias can be any file below that folder, whatever its name.
+  ...([["import(`@/locales/${lang}`).then(m => Object.values(m));\n"], ["import(`@/locales/messages-${lang}`).then(use);\n", 'src/locales/messages-en.ts'], ["import(`@/pages/${n}/index`).then(use);\n", 'src/pages/a/index.ts'],
+    ["import(`@/${d}/cart`).then(use);\n", 'src/shop/cart.ts'], ["use(require('@/locales/' + d));\n"], ["const folder = '@/locales';\nuse(require(`${folder}/${d}`));\n"], ["require.context('@/locales', true, /\\.ts$/).keys().map(use);\n"],
+    ["use(import.meta.glob('@/locales/*.ts'));\n"], ["use(import.meta.glob(['@/locales/*.ts']));\n"], ["use(import.meta.glob('@/**/cart.ts'));\n", 'src/shop/cart.ts'], ["import * as all from '@/locales/';\nuse(all);\n", 'src/locales/index.ts'],
+    ["export * from '@/locales/';\n", 'src/locales/index.ts'], ["use(require(`~/locales/${d}`));\n"], ["use(require(`src/locales/${d}`));\n"], ["use(require(`@site/src/locales/${d}`));\n"],
+  ] as [string, string?][]).flatMap(([use, file = 'src/locales/en.ts'], at): Row[] => ['src/main.js', 'app/main.js'].map(main => [`a computed path behind an alias ${at} in ${main}`,
+    { 'package.json': '{"private":true}', [file]: text, 'src/x.ts': `import { anchor } from './${file.slice(4, -3)}';\nanchor();\n`, [main]: use, 'app/jsconfig.json': '{"compilerOptions":{"paths":{"other/*":["./src/*"]}}}' }, []])),
+  // A setting can give a whole import any file.
+  ...([['vite.config.ts', "export default { resolve: { alias: [{ find: /^@\\/api\\/client$/, replacement: path.resolve(__dirname, 'src/http/axios') }] } };\n"], ['vite.config.ts', 'export default { resolve: { alias: [{ find: /^@\\/api\\/client$/, replacement: find() }] } };\n'],
+    ['build.mjs', "build({ plugins: [{ setup(b) { b.onResolve({ filter: /^@\\/api\\/client$/ }, () => ({ path: find() })); } }] });\n"], ['scripts/build.mjs', "build({ alias: { '@/api/client': './src/http/axios.ts' } });\n"],
+    ['quasar.conf.js', "module.exports = { alias: { '@/api/client': find() } };\n"], ['gulpfile.js', "bundle({ alias: { '@/api/client': find() } });\n"], ['config/index.js', "module.exports = { alias: { '@/api/client': find() } };\n"],
+  ] as const).flatMap(([file, setting], at): Row[] => [{}, { 'src/client/more.ts': '', 'src/old/client.ts': '' }].map((more, also) => [`a setting for a whole path ${at}${also ? ' beside its last name' : ''}`,
+    { 'src/http/axios.ts': text, 'src/x.ts': "import { anchor } from './http/axios';\nanchor();\n", 'src/main.ts': "import * as all from '@/api/client';\nuse(all);\n", [file]: setting, ...more }, []])),
+  ...([['@/feature-shop', { '@/feature-*': ['./libs/features/*/src/index.ts'] }], ['@shop', { '@*': ['./libs/features/*/src/index.ts'] }]] as const).flatMap(([from, paths]): Row[] => [
+    [`a pattern that ends inside of a name for ${from}`, { 'libs/features/shop/src/index.ts': text, 'libs/features/shop/x.ts': "import { anchor } from './src';\nanchor();\n", 'main.ts': `import * as all from '${from}';\nuse(all);\n`, 'tsconfig.json': JSON.stringify({ compilerOptions: { paths } }) }, []],
+    [`dead twin: a pattern that ends inside of a name for ${from}`, { 'libs/features/shop/src/index.ts': 'export const other = 1;\n', 'libs/more.ts': text, 'libs/x.ts': "import { anchor } from './more';\nanchor();\n", 'main.ts': `import * as all from '${from}';\nuse(all);\n`, 'tsconfig.json': JSON.stringify({ compilerOptions: { paths } }) }, ['libs/more.ts hit']]]),
+  ...([['metro.config.js', "module.exports = { resolver: { resolveRequest(context, name) { switch (name) { case 'store': return { filePath: path.resolve(__dirname, 'src/shop') + '.ts' }; } } } };\n"],
+    ['metro.config.js', "module.exports = { resolver: { resolveRequest(context, name) { if (name === 'store') return find(); } } };\n"], ['metro.config.js', "module.exports = { resolver: { resolveRequest(context, name) { if ('store' === name) return find(); } } };\n"],
+    ['modulefederation.config.js', "module.exports = { shared: { store: { import: path.resolve(__dirname, 'src/shop') } } };\n"], ['modulefederation.config.js', 'const shared = { store: { singleton: true, import: find() } };\n'],
+    ['config/next.config.base.js', "module.exports = { turbopack: { resolveAlias: { store: { browser: './src/shop.ts' } } } };\n"], ['webpack.config.js', 'module.exports = { resolve: { alias: { store: (() => find())() } } };\n'],
+    ['webpack.config.js', "const store = require('path').resolve(find());\nmodule.exports = { resolve: { alias: { store } } };\n"], ['webpack.config.js', "const { store } = require('./paths');\nmodule.exports = { resolve: { alias: { store } } };\n"],
+    ['webpack.config.js', 'module.exports = { resolve: { alias: { store: object } } };\n'], ['webpack.config.test.js', 'module.exports = { resolve: { alias: { store: find() } } };\n'], ['webpack.config.js', "const store = require('./paths');\nmodule.exports = { resolve: { alias: { store } } };\n"],
+  ] as const).map(([file, setting], at): Row => [`a setting that names a package in another way ${at}`, { 'src/shop.ts': text, 'src/x.ts': "import { anchor } from './shop';\nanchor();\n", 'src/main.ts': "import * as all from 'store';\nuse(all);\n", [file]: setting }, []]),
+  ...['fixtures', 'spec', 'testdata'].map((folder): Row => [`code of the project in a folder called ${folder}`, { 'src/shop.ts': text, 'src/x.ts': "import { anchor } from './shop';\nanchor();\n", [`src/${folder}/a.ts`]: "import * as all from '#store';\nuse(all);\n", 'src/main.ts': `import './${folder}/a';\n` }, []]),
+  ...['expose-loader?exposes=x!./shop', '!!raw-loader!./shop', 'bundle-loader?lazy!./shop.ts'].map(from => script(`a loader in front of a path in \`${from}\``, `use(require('${from}'));\n`)),
+  workspace('an entry of a package that is built from another file', { exports: { './shop': './dist/odd.js' } }, "import * as s from '@w/ui/shop';\nuse(s);\n"),
+  workspace('dead twin: a folder with the name of an entry', { exports: { './shop': './dist/odd.js' } }, "import * as s from '@w/ui/shop';\nuse(s);\n", { 'app/shop/more.ts': text, 'app/shop/x.ts': "import { anchor } from './more';\nanchor();\n" }, ['app/shop/more.ts hit']),
+  workspace('a computed path below a package', { exports: { './parts/*': './src/*.ts' } }, 'import(`@w/ui/parts/${d}`).then(use);\n'),
   // A value that can be no path gives no package another place.
   ...([['webpack.config.js', 'module.exports = { shared: { store: { singleton: true, version: deps.store } } };\n'], ['next.config.js', 'module.exports = { store: (config, { dev }) => find(config) };\n'],
     ['next.config.mjs', 'export default { a: 1, store: async config => find(config) };\n'], ['webpack.config.js', 'module.exports = { store: function (config) { return find(config); } };\n'],
     ['webpack.config.js', "const store = require('store');\nmodule.exports = { plugins: [new store.Plugin(find())] };\n"], ['webpack.config.js', "module.exports = { mode: store => find(store), b: find(a ? 'store' : 'b') };\n"],
-    ['webpack.config.ts', "interface Options {\n  a: number\n  /** The store. */\n  store: any\n}\nswitch (find()) { case 'store': case 'x': find(); }\nif (store == find()) find();\n"],
-    ['src/webpack_config.rs', 'pub fn go() { let store = find(); store::go(); }\n'], ['webpack.config.test.js', 'test({ store: find() });\n'],
+    ['webpack.config.ts', "interface Options {\n  a: number\n  /** The store. */\n  store: any\n}\n"],
+    ['src/webpack_config.rs', 'pub fn go() { let store = find(); store::go(); }\n'], ['webpack.config.js', 'module.exports = { plugins: [new Share({ shared: { a, store: { eager: true, requiredVersion: a.store } } })] };\n'],
   ] as const).map(([file, setting], at) => dead(script(`a setting without a path ${at}`, "import * as s from 'store';\ns[name]();\n", { [file]: setting }))),
   ...([['webpack.config.js', 'module.exports = { resolve: { alias: { store: find() } } };\n'], ['webpack.config.js', "module.exports = { resolve: { alias: { a: 'b', store: dev ? find('a') : find('b') } } };\n"],
     ['webpack.config.js', 'config.resolve.alias.store = find();\n'], ['webpack.config.js', "config.resolve.alias['store'] = find();\n"], ['webpack.config.js', "config.resolve.alias.set('store', find());\n"],
@@ -232,6 +265,12 @@ const table: readonly Row[] = [
   module('getattr on a package', 'import pkg.mod\ngetattr(pkg.mod, n)\n'), module('import_module', "import importlib\nimportlib.import_module('pkg.mod')\n"),
   module('__import__', "__import__('pkg.mod', fromlist=['*'])\n"), module('an import behind another one', 'import sys; import pkg.mod as m\nm.__dict__[n]\n'),
   module('an import behind a condition', 'if x: import pkg.mod as m\nvars(m)\n'), module('a module from its package', 'from pkg import mod\nvars(mod)\n'),
+  ...[['setup.py', "from setuptools import setup\nsetup(package_dir={'': 'lib', 'acme': 'src'})\n"], ['setup.cfg', '[options]\npackage_dir =\n    = lib\n    acme = src\n'], ['pyproject.toml', '[tool.setuptools.package-dir]\nacme = "src"\n\n[tool.x]\nacme = "docs"\n']].flatMap(([file, setup]): Row[] =>
+    ['import acme.mod as m\nall(vars(m))\n', 'from acme import mod\nall(vars(mod))\n', "import importlib\nall(vars(importlib.import_module('acme.mod')))\n", "import importlib\nall(vars(importlib.import_module(f'acme.{n}')))\n"].map((use, at) => [`a Python package in a folder of another name in ${file} ${at}`,
+      { [file!]: setup!, 'src/__init__.py': '', 'src/mod.py': python, 'src/x.py': 'from .mod import anchor\nanchor()\n', 'run.py': use }, []])),
+  ['dead twin: a Python package from outside with the last name of a folder', { 'src/utils/mod.py': python, 'src/x.py': 'from utils.mod import anchor\nanchor()\n', 'run.py': 'import more.utils as m\nall(vars(m))\n' }, ['src/utils/mod.py hit']],
+  ...['spec = importlib.util.spec_from_file_location(f.stem, f)\n    all(importlib.util.module_from_spec(spec))\n', 'all(SourceFileLoader(f.stem, str(f)).load_module())\n'].flatMap((load, at): Row[] => ['main.py', 'app/main.py'].map(main => [`Python files that ${main} loads by their path ${at}`,
+    { 'plugins/mod.py': python, 'plugins/x.py': 'from plugins.mod import anchor\nanchor()\n', [main]: `import importlib.util\nfrom pathlib import Path\nfor f in Path('plugins').glob('*.py'):\n    ${load}` }, []])),
   // A folder with the name of a package from outside.
   ...['import redis.asyncio as r\nall(vars(r))\n', 'import redis as r\nall(vars(r))\n', 'from redis import *\n'].map((use, at) => module(`dead twin: a package with the name of a folder ${at}`, use, { 'docs/redis/setup.py': '' }, ['pkg/mod.py hit'])),
   ...['import app.pkg.mod as r\nall(vars(r))\n', 'import app.mod as r\nall(vars(r))\n', 'import app.pkg as r\nall(vars(r))\n'].map((use, at) => module(`a package that a setting renames ${at}`, use, { 'app/more.py': '' })),
@@ -554,6 +593,21 @@ test('a review that uses up the work budget of the engine does not blame Git', a
       assert.deepEqual(await worker.query({ worktreePath: null, input: { projectCode: { operation: 'dead-code' } } }), { state: 'unavailable', cause: 'timeout', retryable: true });
     } finally { await worker.close(); }
   } finally { mock.mockRestore(); }
+});
+
+test('a slow scan of a large checkout leaves the command line enough time for one file', async () => {
+  await using shop = await checkout({ 'shop.ts': text, 'anchor.ts': anchor });
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  // The scan takes longer than all of a question from T3 may.
+  const now = Date.now, scan = CodeEngine.prototype.declarationNames;
+  let late = 0;
+  const clock = rs.spyOn(Date, 'now').mockImplementation(() => now() + late);
+  const mock = rs.spyOn(CodeEngine.prototype, 'declarationNames').mockImplementation(function (this: unknown, ...given: unknown[]) { late = 30_000; return scan.apply(this, given); });
+  try {
+    const answer = await Effect.runPromise(Effect.scoped(Effect.flatMap(openStandaloneQueries!({ root: shop.root }),
+      queries => queries.projectCode({ operation: 'dead-code', filePath: 'shop.ts' })))) as unknown as ProjectCodeAnswer;
+    assert.deepEqual(answer.nodes.map(row => row.name), ['hit']);
+  } finally { mock.mockRestore(); clock.mockRestore(); }
 });
 
 test('a review counts the hints that did not fit and says which files hold most of them', async () => {

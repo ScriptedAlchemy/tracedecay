@@ -10,7 +10,10 @@ priv fn add_path(mut r: LeadReader, path: str, name: str) {
     // The code itself, or an address.
     if std.slice.any(["data:", "blob:", "http:", "https:"], { scheme => path.starts_with(scheme) }) { return }
     if path.starts_with(".") || path.starts_with("/") || path.starts_with("*") { r.leads.push(review_lead(.Open, loaded_path(module_parent(r.path), path), name)) }
-    else { r.leads.push(review_lead(.Open, path[0..std.bytes.find_byte(path, 0, path.len(), '*')].clone(), START)) }
+    else {
+        let end = std.bytes.find_byte(path, 0, path.len(), '*')
+        r.leads.push(review_lead(.Open, path[0..end].clone(), if end < path.len() { START } else { "" }))
+    }
 }
 
 // What each name of a file can stand for: what it is assigned, what a loop or a

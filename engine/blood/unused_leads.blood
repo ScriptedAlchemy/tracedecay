@@ -25,7 +25,11 @@ priv const PROJECT: str = "^/"
 priv const COMPUTED: str = "computed"
 
 // Like `imported_module`, with whatever the import adds to the path of a file.
-priv fn spelled_module(path: str, text: str) -> str { if relative_text(text) { "./${joined_path(module_parent(path), text)}" } else { text.clone() } }
+priv fn spelled_module(path: str, given: str) -> str {
+    // What webpack finds in front of a `!` loads the file behind it.
+    let text = given[after_last(given, "!")..given.len()].clone()
+    if relative_text(text) { "./${joined_path(module_parent(path), text)}" } else { text.clone() }
+}
 
 priv struct LeadReader {
     path: str
@@ -230,6 +234,11 @@ priv fn read_python_call(mut r: LeadReader, text: [u8], node: TSNode) needs { Sy
     match name {
         "import_module" | "__import__" | "import_string" => r.loads.push(cpp_named(given, 0)),
         "iter_modules" | "walk_packages" => r.loose = true,
+        // These load a file by its path.
+        "spec_from_file_location" | "SourceFileLoader" | "load_source" | "run_path" => {
+            let path = cpp_named(given, if name == "run_path" { 0u32 } else { 1 })
+            if !recovery_kind(path, "string") || cpp_named_count(path) > 3 { r.loose = true }
+        },
         "globals" | "vars" | "locals" | "dir" => if cpp_named_count(given) == 0 { keep_itself(mut r) },
         "getmembers" => keep_itself(mut r),
         _ => {},

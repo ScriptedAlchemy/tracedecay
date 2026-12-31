@@ -46,8 +46,10 @@ const manifest = /(?:^|\/)(?:package\.json|Cargo\.toml|go\.mod)$/;
 const unparsed = /\.(?:vue|astro|svelte|mdx|html?|ipynb)$/i;
 const locked = /(?:[-.]lock|shrinkwrap)\.[^/]+$/i;
 /** These can give a module another name, or name modules for a tool to load. */
-const setting = (path: string) => /\.(?:jsonc?|ya?ml|toml)$|(?:configs?|(?:^|[/._-])(?:alias(?:es)?|rc|knexfile|data-?source|webpack|rspack|rsbuild|vite|vitest|rollup|esbuild|babel|metro|jest))[._-][^/]*$|(?:^|\/)\.\w+rc\b[^/]*$/i.test(path) &&
-  !locked.test(path) && !/\.(?:rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php|(?:test|spec)\.\w+)$/i.test(path);
+const setting = (path: string) => /\.(?:jsonc?|ya?ml|toml)$|(?:conf(?:ig)?s?|(?:^|[/._-])(?:alias(?:es)?|rc|knexfile|data-?source|webpack|rspack|rsbuild|vite|vitest|rollup|esbuild|babel|metro|jest))[._-][^/]*$|(?:^|\/)\.\w+rc\b[^/]*$|(?:^|\/)(?:configs?\/[^/]+|(?:build|gulpfile|gruntfile)\b[^/]*)\.[cm]?[jt]s$/i.test(path) &&
+  !locked.test(path) && !/\.(?:rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php)$/i.test(path);
+/** These can give the folder of a Python package another name. */
+const pythonSetup = /(?:^|\/)(?:setup\.(?:py|cfg)|pyproject\.toml)$/;
 /** What a setting spells that gives names to modules. A name such as `@/` has no word to look for. */
 const aliasWords = ['paths', 'baseUrl', 'alias', 'imports', 'moduleNameMapper', 'modules', 'modulePaths', 'moduleDirectories', 'root'];
 /** Keys whose folders and patterns a tool loads by itself, see `unused_settings.blood`. */
@@ -268,8 +270,7 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   const settle = (rows: readonly (readonly string[])[]) => waiting || !exports.length ? Effect.succeed([]) : native(engine => engine.unusedExports([
     ['listed', ...uses.listed], ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]), ...links, ...rows]));
   const sought = (yield* settle([]))[0]?.slice(1) ?? [];
-  const settings = [...new Set((exports.length ? yield* text.find([...loadedWords, ...sought.length ? [...sought.map(longestWord).filter(Boolean), ...aliasWords] : []]) : []).flatMap(files => [...files.keys()]))]
-    .filter(path => setting(path) && tier(path) < 2);
+  const settings = [...new Set((exports.length ? yield* text.find([...loadedWords, ...sought.length ? [...sought.map(longestWord).filter(Boolean), ...aliasWords] : []]) : []).flatMap(files => [...files.keys()]).filter(setting).concat(exports.length ? [...uses.listed].filter(path => pythonSetup.test(path)) : []))].filter(path => tier(path) < 2);
   yield* uses.prepare(settings);
   const settled = yield* settle([...yield* Effect.forEach(settings, path => Effect.map(uses.read(path), text => ['setting', path, text ?? ''])),
     ...exports.map(({ path, name }, at) => ['wanted', path, name, ...holders[functions.length + at]!.keys()])]);

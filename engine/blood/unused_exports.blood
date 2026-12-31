@@ -40,6 +40,10 @@ priv struct ModuleGraph {
     outside: Set<str>
     aliases: Map<str, Vec<ModuleAlias>>
     folders: Set<str>
+    // The folders of Python packages that go by another name.
+    homes: Map<str, Vec<str>>
+    // Files that look like tests and that other code imports by their path.
+    product: Set<str>
     // Whole imports that nobody can place, with how many files they keep.
     unplaced: Vec<Vec<str>>
     spans: ReviewSpans
@@ -128,12 +132,8 @@ priv fn script_files(g: ModuleGraph, from: str, text: str) -> Option<Vec<str>> {
     }
     let package = package_of_import(text)
     let rest = text[std.num.min(package.len() + 1, text.len())..text.len()].clone()
-    for folder in folders_above(from) {
-        let .Some(named) = g.packages.lookup(pair_key(folder, package)) else { continue }
-        // Without its manifest nobody can say what it is.
-        return package_files(g, g.packages.lookup(named) ?? named, .Some(rest))
-    }
-    if g.packages.lookup(package) is .Some(manifest) && manifest.ends_with("package.json") { return package_files(g, manifest, .Some(rest)) }
+    // Without its manifest nobody can say what it is.
+    if local_manifest(g, from, package) is .Some(manifest) { return package_files(g, manifest, .Some(rest)) }
     if alias_name(package) || undeclared(g, text) || alias_lost(g, from, text) { .None } else { .Some([]) }
 }
 
@@ -175,7 +175,15 @@ priv fn aliased_names(g: ModuleGraph, check: () -> bool) -> Option<Set<str>> {
     .Some(move names)
 }
 
-priv fn named_modules(g: ModuleGraph, from: str, text: str) -> Vec<str> { [file.clone() for file in files_of(g.names, base_name(text), from) if "/${file_modules(file)[0]}".ends_with("/$text")] }
+// The files that Python can find by these names of packages.
+priv fn named_modules(g: ModuleGraph, from: str, text: str) -> Vec<str> {
+    let found: Vec<str> = [file.clone() for file in files_of(g.names, base_name(text), from) if "/${file_modules(file)[0]}".ends_with("/$text")]
+    for package in g.homes.keys_view() {
+        if text != package && !text.starts_with("$package/") { continue }
+        for folder in g.homes.get_cloned(package) ?? [] { found.append_move(files_of(g.modules, joined_path(folder, text[package.len()..text.len()]), from)) }
+    }
+    found
+}
 
 // A Python module goes by the names of its folders, whatever folder a program
 // starts in. A name that no file or folder has comes from outside.
@@ -229,38 +237,68 @@ priv fn matching_files(g: ModuleGraph, pattern: str, from: str, glob: bool) -> V
     found
 }
 
-// Whether this file is a test or what one reads. The project runs without it.
-priv fn test_input(path: str) -> bool { test_file(path) || std.slice.any(folder_of(path).split("/"), { folder => folder.contains("fixture") || folder == "testdata" }) }
+// Whether this file is a test or what one reads, and no code of the project
+// imports it by its path. The project runs without it.
+priv fn test_input(g: ModuleGraph, path: str) -> bool { reads_like_test(path) && !g.product.contains(path) }
 
-// Whether a setting has this whole import as a name.
-priv fn whole_alias(g: ModuleGraph, text: str) -> bool {
-    if g.aliases.get_view(first_part(text)) is .Some(known) { std.slice.any(known.view_of(), { alias => alias.key == text }) } else { false }
+priv fn reads_like_test(path: str) -> bool { test_file(path) || std.slice.any(folder_of(path).split("/"), { folder => folder.contains("fixture") || folder == "testdata" }) }
+
+// The manifest of the package of this checkout that an import names.
+priv fn local_manifest(g: ModuleGraph, from: str, package: str) -> Option<str> {
+    for folder in folders_above(from) { if g.packages.lookup(pair_key(folder, package)) is .Some(named) { return .Some(g.packages.lookup(named) ?? named) } }
+    if g.packages.lookup(package) is .Some(manifest) && manifest.ends_with("package.json") { .Some(manifest) } else { .None }
 }
 
-// The files that an import can mean that nobody can place. A setting changes the
-// start of a path, so its last name still is that of the file or of a folder
-// around it. Only an alias for a whole import can mean any file of its project.
-// A single name that can be a package keeps no folder, or `three` would keep them
-// all.
-priv fn possible_files(mut g: ModuleGraph, from: str, text: str) -> Vec<u64> {
+// The files that an import can mean that nobody can place: those with its last
+// name, those in a folder of that name, and `name.part`. When an alias can stand
+// for the whole import or no file has the name, any file of the project can be
+// meant, but not by a test. `begun` is an import that code completes, so that it
+// has no last name yet. An alias leaves the folders behind it as they are, so a
+// package without a file below them comes from outside. A single name that can be a package keeps no folder, or
+// `three` would keep them all.
+priv fn possible_files(mut g: ModuleGraph, from: str, text: str, begun: bool) -> Vec<u64> {
     let plain = plain_import(text)
     let path = without_script_ending(plain)
     if path.ends_with("/index") { path = path[0..path.len() - 6].clone() }
+    if !begun { while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() } }
     let last = base_name(path)
-    let found: Vec<u64> = [name_span(mut g, last, from)]
     // A relative path leads to a form of that file or into that folder.
-    if text.starts_with("./") { found.push(folder_span(mut g, "$path/", from)); return found }
-    let deep = path.contains("/")
-    if deep || from.ends_with(".py") { found.push(part_span(mut g, last, from)) }
-    if from.ends_with(".py") { return found }
-    if script_file(from) {
-        for path in alias_paths(g, from, text, false, false) { found.push(module_span(mut g, without_script_ending(path), from)); found.push(folder_span(mut g, "./$path", from)) }
-        if !alias_name(package_of_import(path)) && !alias_lost(g, from, text) { return found }
+    if text.starts_with("./") { return [name_span(mut g, last, from), folder_span(mut g, "$path/", from)] }
+    let runs = !test_input(g, from)
+    let package = package_of_import(path)
+    // A package of this checkout gives one of its own files, whatever builds it.
+    if script_file(from) && local_manifest(g, from, package) is .Some(manifest) {
+        let named = name_span(mut g, last, from)
+        return if runs { [named, folder_span(mut g, "./${folder_of(manifest)}", from)] } else { [named] }
     }
-    if test_input(from) || (deep && !(empty_spans(g, found) && whole_alias(g, plain))) { return found }
+    if begun {
+        let known = alias_name(package) || alias_lost(g, from, text)
+        // An alias can be the scope of a name or all of it.
+        let rests = [path[std.num.min(front.len() + 1, path.len())..path.len()].clone() for front in [first_part(path), package]]
+        if !runs || (!known && !rests[1].is_empty()) { return [within_span(mut g, [rest.clone() for rest in rests if !rest.is_empty()], from)] }
+    } else {
+        let found: Vec<u64> = [name_span(mut g, last, from)]
+        if script_file(from) && runs {
+            for path in alias_paths(g, from, text, false, false) { found.push(module_span(mut g, without_script_ending(path), from)); found.push(folder_span(mut g, "./$path", from)) }
+        }
+        let certain = !runs || !script_file(from) || (!alias_name(package) && !alias_lost(g, from, text)) || (package != path && !empty_spans(g, found) && !whole_alias(g, plain))
+        if path.contains("/") || from.ends_with(".py") { found.push(within_span(mut g, ["$last/", "$last."], from)) }
+        if certain { return found }
+    }
     let home = ""
     for folder in folders_above(from) { if g.listed.contains("${folder}package.json") { home = folder.clone(); break } }
     [folder_span(mut g, home, from)]
+}
+
+// The same pattern below the folders of a package that goes by another name.
+priv fn renamed_patterns(g: ModuleGraph, pattern: str) -> Vec<str> {
+    let found = Vec.new<str>()
+    for package in g.homes.keys_view() {
+        let front = "$ANY/$package"
+        if !pattern.starts_with(front) || !(grammar_at(pattern, front.len()) is '/' | '*' | 0) { continue }
+        for folder in g.homes.get_cloned(package) ?? [] { found.push("$folder${pattern[front.len()..pattern.len()]}") }
+    }
+    found
 }
 
 priv fn follow_open(mut g: ModuleGraph, from: str, lead: Lead) {
@@ -273,18 +311,23 @@ priv fn follow_open(mut g: ModuleGraph, from: str, lead: Lead) {
             for folder in folders_above(from) {
                 if folder.is_empty() || folder == folder_of(from) || g.listed.contains("${folder}package.json") { spans.push(pattern_span(mut g, completed_path(folder, lead.module[PROJECT.len()..lead.module.len()]), from, placed)) }
             }
-        } else if !lead.module.is_empty() { spans.push(pattern_span(mut g, lead.module, from, placed)) }
+        } else if !lead.module.is_empty() {
+            spans.push(pattern_span(mut g, lead.module, from, placed))
+            if from.ends_with(".py") { for pattern in renamed_patterns(g, lead.module) { spans.push(pattern_span(mut g, pattern, from, placed)) } }
+        }
     } else if lead.name == START {
         let paths = if script_file(from) { alias_paths(g, from, lead.module, true, true) } else { [] }
         if lead.module.starts_with("./") || from.ends_with(".py") { spans.push(folder_span(mut g, lead.module, from)) }
         else if !paths.is_empty() { for path in paths { spans.push(folder_span(mut g, "./$path", from)) } }
-        else if script_files(g, from, lead.module).is_none() { spans = possible_files(mut g, from, lead.module); placed = false }
+        // What a package of this checkout gives for such a path is not known.
+        else if local_manifest(g, from, package_of_import(lead.module)) is .Some(manifest) { spans.push(folder_span(mut g, "./${folder_of(manifest)}", from)) }
+        else if script_files(g, from, lead.module).is_none() { spans = possible_files(mut g, from, lead.module, true); placed = false }
     // Most texts name no module, and nobody asks why.
     } else if lead.name == EXACT && from.ends_with(".py") && !lead.module.starts_with("./") { files = named_modules(g, from, lead.module) }
     else if imported_files(g, from, lead.module) is .Some(found) { files = found }
     // Nothing imports a text that leads nowhere.
     else if lead.name == EXACT { return }
-    else { spans = possible_files(mut g, from, lead.module); placed = false }
+    else { spans = possible_files(mut g, from, lead.module, false); placed = false }
     if !placed { let _new = g.unsure.insert(from.clone()) }
     let user: Option<str> = if placed && !runner_file(from) { .Some(from.clone()) } else { .None }
     // A module with a default export gives only that.
@@ -403,7 +446,7 @@ priv fn offer_package(mut g: ModuleGraph, manifest: str) {
 priv fn read_graph(rows: [Vec<str>], check: () -> bool) -> Option<ModuleGraph> {
     let g = ModuleGraph { listed: Set.new(), leads: Map.new(), modules: Map.new(), names: Map.new(), order: path_order([]), places: path_order([]), defaults: Set.new(), packages: Map.new(), pairs: Set.new(), imported: Set.new(),
         passed: Map.new(), open: Map.new(), unsure: Set.new(), given: Set.new(),
-        outside: Set.new(), aliases: Map.new(), folders: Set.new(), unplaced: [], spans: new_spans() }
+        outside: Set.new(), aliases: Map.new(), folders: Set.new(), homes: Map.new(), product: Set.new(), unplaced: [], spans: new_spans() }
     for row in rows {
         if !check() { return .None }
         if row[0] == "listed" {
@@ -438,6 +481,15 @@ priv fn read_graph(rows: [Vec<str>], check: () -> bool) -> Option<ModuleGraph> {
     }
     // SvelteKit has this alias without a setting.
     for path in files { if base_name(path) == "package.json" && g.folders.contains("${folder_of(path)}src/lib") { g.aliases.push_entry("$$lib", ModuleAlias { folder: folder_of(path), key: "$$lib", paths: ["${folder_of(path)}src/lib"], certain: true }) } }
+    for path in files {
+        if reads_like_test(path) || !script_file(path) { continue }
+        for lead in g.leads.get_cloned(path) ?? [] {
+            if !check() { return .None }
+            if !lead.module.starts_with("./") || lead.name == START { continue }
+            let module = lead.module[2..lead.module.len()].clone()
+            for file in files_of(g.modules, without_script_ending(module), path) { if reads_like_test(file) { let _new = g.product.insert(file.clone()) } }
+        }
+    }
     let automatic = Vec.new<str>()
     for path in g.listed.items_view() { if (std.slice.any(["nuxt.config.", "nitro.config.", "wxt.config."], { name => base_name(path).starts_with(name) })) || (base_name(path) == "package.json" && brings_in(g, folder_of(path), AUTO_IMPORTS)) { automatic.push(folder_of(path)) } }
     for path in files {

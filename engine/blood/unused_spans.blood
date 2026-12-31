@@ -104,12 +104,12 @@ priv fn folder_span(mut g: ModuleGraph, start: str, from: str) -> u64 {
     g.spans.asked.lookup(question) ?? add_span(mut g, question, files_below(g, start, from))
 }
 
-// The files with this name in their path, which more can follow behind a dot.
-priv fn part_span(mut g: ModuleGraph, part: str, from: str) -> u64 {
-    let question = span_question("part", part, from)
+// The files that have one of these folders, or the start of a name, in their path.
+priv fn within_span(mut g: ModuleGraph, starts: [str], from: str) -> u64 {
+    let question = span_question("within", std.text.join(starts.to_vec(), " "), from)
     if g.spans.asked.lookup(question) is .Some(at) { return at }
     let files = Vec.new<str>()
-    for start in ["$part/", "$part."] { for module in paths_within(g.order, start, false) { files.append_move(files_of(g.modules, module, from)) } }
+    for start in starts { for module in paths_within(g.order, start, false) { files.append_move(files_of(g.modules, module, from)) } }
     add_span(mut g, question, files)
 }
 

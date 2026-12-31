@@ -541,23 +541,28 @@ An export stays out of the answer unless all of this holds:
 - **Each import can be placed.** It leads to a listed file, to a module of the
   language or of Node by its exact name, or to a package that a manifest of the
   checkout declares. For any other name the review reads the settings that spell
-  it: JSON, YAML and TOML files, and scripts with `config`, `alias`, `rc` or the name
-  of a bundler in theirs. If a quoted path behind the name leads to a listed file or
-  folder, so does the import. The path has to start at a text, `__dirname`,
-  `import.meta`, `process.cwd()` or a `path.join`, `path.resolve` or `new URL` of
-  those. An object, a function, a type or a `require` behind the name is no place.
-  Behind any other value the import is not placed. A setting only counts for
-  files below its folder. `baseUrl` and a `"*"` mapping place names below their
-  folder, and `$lib` is `src/lib` without a setting. A link leads to its target.
+  it: JSON, YAML and TOML files, scripts with `conf`, `config`, `alias`, `rc` or the
+  name of a bundler in theirs, build scripts, and scripts in a folder `config`. If a
+  quoted path behind the name leads to a listed file or folder, so does the import.
+  The path has to start at a text, `__dirname`, `import.meta`, `process.cwd()` or a
+  `path.join`, `path.resolve` or `new URL` of those. Behind any other value the import
+  is not placed. The same holds for a name that code compares, as in
+  `case 'store':`, and for the filter of an esbuild plugin. Only a function, a type, a
+  `require` of a package and sharing options such as `{ singleton: true }` name no
+  place. A setting only counts for files below its folder. `baseUrl` and a `"*"`
+  mapping place names below their folder, and `$lib` is `src/lib` without a setting. A
+  link leads to its target. Python packages can have a folder of another name in
+  `package_dir`.
 - **No import that cannot be placed can mean the module.** One that does not spell
-  what it takes keeps the modules with its last name. A setting or a Python package
-  can change the start of a path but not its end, so `@/shop` and `far/shop` also
-  keep what stands below a folder `shop`, and `shop.part.ts`. `import redis.asyncio`
-  keeps nothing when no file or folder is called `asyncio`. Only a whole import
-  without a path can mean any file: `$lib`, `#db` and `@store`, which can be no
-  package, or a name whose setting gives a value that nobody can follow. That keeps
-  everything below its nearest manifest, but not from a test or a folder of fixtures.
-  The answer lists such imports with how many files they keep.
+  what it takes keeps the modules with its last name, those in a folder of that name,
+  and `name.part`. It keeps everything below its nearest manifest when it can be an
+  alias and no module has the last name, when a setting names the whole import, and
+  when code completes it, as in `` import(`@/locales/${lang}`) ``. One that can be a
+  package has to spell a folder of the checkout for that. An entry that nobody can
+  place keeps everything below its own package of the checkout. A test or a fixture
+  keeps only what it names, and so does Python: `import redis.asyncio` keeps nothing
+  when no file or folder is called `asyncio`. The answer lists such imports with how
+  many files they keep.
 - **Nothing can load the module by a path or a name that code computes.** The
   review follows what the code spells, also through variables, loops and calls in the
   same file. `path.join(__dirname, 'shop')` and `` `./${dir}/shop` `` keep the modules

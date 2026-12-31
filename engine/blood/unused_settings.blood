@@ -10,13 +10,32 @@ priv struct ModuleAlias { folder: str, key: str, paths: Vec<str>, certain: bool 
 
 priv const ENTRY_BYTES: u64 = 512
 
-// `@/*`, `^@/(.*)$` and `store$` say `@` and `store`.
-priv fn alias_key(text: str) -> str {
+// `@/*`, `^@/(.*)$` and `store$` say `@` and `store`. A star stays behind a name
+// that the rest of an import completes, as in `@/part-*`.
+priv fn alias_key(given: str) -> str {
+    let text = given.replace("\\/", "/")
     let start = if text.starts_with("^") { 1u64 } else { 0 }
     let end = start
     while end < text.len() && (end == start || !(text.byte(end) is '*' | '(' | '$' | '\\' | '?')) { end += 1 }
-    text[start..end].clone().trim_matches("/")
+    let key = text[start..end].clone().trim_matches("/")
+    if end < text.len() && text.byte(end) is '*' | '(' && text.byte(end - 1) != '/' { "$key*" } else { key }
 }
+
+// Whether the rest of an import completes this name. A star alone is no name.
+priv fn begun_key(key: str) -> bool { key.len() > 1 && key.ends_with("*") }
+
+// Where the aliases with this key stand. One with a star can begin any import.
+priv fn alias_bucket(key: str) -> str { if begun_key(key) { "" } else { first_part(key) } }
+
+// The aliases that this import can mean.
+priv fn import_aliases(g: ModuleGraph, text: str) -> Vec<ModuleAlias> {
+    let found = Vec.new<ModuleAlias>()
+    for bucket in [first_part(text), ""] { if g.aliases.get_view(bucket) is .Some(known) { for alias in known.view_of() { if alias_starts(alias, text) { found.push(alias.clone()) } } } }
+    found
+}
+
+// Whether a setting has this whole import as a name.
+priv fn whole_alias(g: ModuleGraph, text: str) -> bool { std.slice.any(import_aliases(g, text), { alias => alias.key == text }) }
 
 // Words of code that say where the folder of a setting or of its project is.
 priv const PLACE_WORDS: str = " __dirname __filename import meta url dirname filename process cwd fileURLToPath URL new path posix resolve join normalize href pathname toString require true false null undefined "
@@ -130,35 +149,130 @@ priv fn keep_loaded(mut g: ModuleGraph, setting: str, from: Vec<str>, entry: Set
     }
 }
 
-priv const TYPE_WORDS: str = " any string boolean number unknown never void object undefined "
+priv const TYPE_WORDS: str = " any string boolean number unknown never void undefined "
+// How applications share a package. None of these says where it stands.
+priv const SHARE_KEYS: str = " singleton eager requiredVersion version strictVersion shareScope shareKey packageName layer "
+
+// Whether the object at `at` only says how a package is shared.
+priv fn shares_package(text: [u8], from: u64) -> bool {
+    let end = std.bytes.find_byte(text, from, text.len(), '}')
+    let at = from + 1
+    let before: u8 = '{'
+    let any = false
+    while at < end {
+        at = past_gaps(text, at)
+        if at >= end { break }
+        let next = code_word_end(text, at)
+        if text[at] == '{' { return false }
+        if before is '{' | ',' {
+            if next == at || !SHARE_KEYS.contains(" ${std.text.from_utf8_lossy(text[at..next])} ") { return false }
+            any = true
+        }
+        before = text[at]
+        at = if next > at { next } else if setting_text(text, at) is .Some((_, end, _)) { end } else { scalar_end(text, at) }
+    }
+    any
+}
 
 // Whether code puts something at `at`, a `:` or `=` behind a word, that can be no
 // path. `before` is the character in front of the word. The function of a
 // `pattern` can give one.
-priv fn pathless(text: [u8], at: u64, before: u8, pattern: bool) -> bool {
+priv fn pathless(text: [u8], at: u64, before: u8, pattern: bool, typed: bool) -> bool {
     let start = past_gaps(text, at + 1)
     let end = code_word_end(text, start)
     let word = std.text.from_utf8_lossy(text[start..end])
     if text[at] == '=' {
-        // A comparison, a parameter or a module.
-        return grammar_at(text, at + 1) is '=' | '>' || (!(before is '.' | '[') && word == "require" && grammar_at(text, past_gaps(text, end)) == '(')
+        if grammar_at(text, at + 1) == '>' { return true }
+        // A whole package in a variable.
+        let open = past_gaps(text, end)
+        if before is '.' | '[' || word != "require" || grammar_at(text, open) != '(' { return false }
+        let .Some((module, close, _)) = setting_text(text, past_gaps(text, open + 1)) else { return false }
+        let after = past_gaps(text, close)
+        return !module.starts_with(".") && !module.starts_with("/") && grammar_at(text, after) == ')' && grammar_at(text, past_gaps(text, after + 1)) != '.'
     }
-    // A `case`, a choice or a type.
-    if !(before is '{' | ',' | '[') || (end > start && TYPE_WORDS.contains(" $word ")) { return true }
+    // The branch of a choice.
+    if before == '?' || (typed && end > start && TYPE_WORDS.contains(" $word ")) { return true }
     let mark = grammar_at(text, start)
-    if mark == '{' { return true }
+    if mark == '{' { return shares_package(text, start) }
     if pattern { return false }
-    let close = if mark == '(' { std.num.min(std.bytes.find_byte(text, start, text.len(), ')') + 1, text.len()) } else { end }
-    word is "function" | "async" || std.bytes.starts_with(text[past_gaps(text, close)..], "=>")
+    let close = end
+    if mark == '(' {
+        close = std.num.min(std.bytes.find_byte(text, start, text.len(), ')') + 1, text.len())
+        // `(() => path)()`
+        if std.bytes.find_byte(text, start + 1, close, '(') < close { return false }
+    }
+    word == "function" || (word == "async" && grammar_at(text, past_gaps(text, end)) != ',') || std.bytes.starts_with(text[past_gaps(text, close)..], "=>")
+}
+
+// Whether code compares the text between `start` and `end` with something, or
+// takes it for the name of an entry whose value stands elsewhere.
+priv fn compared(text: [u8], start: u64, end: u64) -> bool {
+    let from = start
+    while from > 0 && text[from - 1] == ' ' { from -= 1 }
+    (from > 1 && text[from - 1] == '=' && text[from - 2] == '=') || std.bytes.starts_with(text[past_gaps(text, end)..], "==")
+}
+
+// Whether the word between `start` and `end` stands alone in an object that is a
+// value, as in `alias: { store }`.
+priv fn short_entry(text: [u8], start: u64, end: u64) -> bool {
+    if !(grammar_at(text, past_gaps(text, end)) is ',' | '}') { return false }
+    let depth = 0u64
+    let at = start
+    while at > 0 && start - at < ENTRY_BYTES {
+        at -= 1
+        if text[at] is '}' | ')' | ']' { depth += 1; continue }
+        if !(text[at] is '{' | '(' | '[') { continue }
+        if depth > 0 { depth -= 1; continue }
+        if text[at] != '{' { return false }
+        while at > 0 && text[at - 1] is ' ' | '\n' | '\t' | '\r' { at -= 1 }
+        return at > 0 && text[at - 1] is ':' | '='
+    }
+    false
+}
+
+// Where setuptools finds a Python package whose folder has another name:
+// `package_dir={'acme': 'src'}`, or the same below `package-dir` in TOML.
+priv fn read_package_dirs(mut g: ModuleGraph, path: str, text: [u8]) {
+    for word in ["package_dir", "package-dir"] {
+        let at = std.bytes.find(text, 0, text.len(), word) + word.len()
+        let key = ""
+        let last = ""
+        while at < text.len() {
+            at = past_gaps(text, at)
+            if at >= text.len() || text[at] is '}' | ')' | '[' { break }
+            let end = at
+            while end < text.len() && (word_byte(text[end]) || text[end] is '.' | '/' | '-') { end += 1 }
+            let given = ""
+            if setting_text(text, at) is .Some((quoted, next, _)) { given = quoted.clone(); end = next } else { given = std.text.from_utf8_lossy(text[at..end]) }
+            if end == at {
+                key = if text[at] is ':' | '=' { last.clone() } else { "" }
+                last = ""
+                at = scalar_end(text, at)
+                continue
+            }
+            if key.is_empty() { last = given } else {
+                let (package, home) = (key.replace(".", "/"), joined_path(module_parent(path), given))
+                if !(g.homes.get_cloned(package) ?? []).contains(home) { g.homes.push_entry(package, home) }
+                key = ""
+            }
+            at = end
+        }
+    }
+}
+
+priv fn wanted_key(names: Set<str>, key: str) -> bool {
+    if !begun_key(key) { return names.contains(key) }
+    std.slice.any(names.items_view(), { name => name.starts_with(key[0..key.len() - 1]) })
 }
 
 // Adds the targets of every name in `names` that this setting has as a key, as
 // the first of a pair or behind `find:`. A base folder has an empty name.
 priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>) {
+    if base_name(path) is "setup.py" | "setup.cfg" | "pyproject.toml" { read_package_dirs(mut g, path, text) }
     let folder = folder_of(path)
     let from: Vec<str> = [module_parent(path)]
     for above in folders_above(path) { if g.listed.contains("${above}package.json") { from.push(joined_path("", above)); break } }
-    for alias in g.aliases.get_cloned("") ?? [] { if alias.folder == folder { from.append_cloned([base.replace("*", "") for base in alias.paths]) } }
+    for alias in g.aliases.get_cloned("") ?? [] { if alias.key.is_empty() && alias.folder == folder { from.append_cloned([base.replace("*", "") for base in alias.paths]) } }
     let word = ""
     let before = 0u8
     let at = 0u64
@@ -167,11 +281,15 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
         if at >= text.len() { return }
         let key = ""
         let pattern = false
-        if setting_text(text, at) is .Some((given, end, _)) { key = alias_key(given); pattern = given.starts_with("^"); at = end }
+        let begun = at
+        let quoted = false
+        if setting_text(text, at) is .Some((given, end, _)) { key = alias_key(given); pattern = given.starts_with("^"); quoted = true; at = end }
         else if std.bytes.starts_with(text[at..], "/^") {
             let end = std.bytes.find_byte(text, at, text.len(), ',')
             key = alias_key(std.text.from_utf8_lossy(text[at + 1..end]))
-            at = end
+            // A plugin of a bundler can load whatever its filter takes.
+            if word == "filter" && wanted_key(names, key) { g.aliases.push_entry(alias_bucket(key), ModuleAlias { folder: folder.clone(), key: key.clone(), paths: [], certain: false }) }
+            at = std.num.min(end, grammar_line_end(text, at))
         } else {
             let end = code_word_end(text, at)
             if end == at { before = text[at]; at = scalar_end(text, at); continue }
@@ -185,7 +303,13 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
         let value = grammar_at(text, closed) is ':' | '='
         let base = value && (key is "modules" | "modulePaths" | "moduleDirectories" | "root" || (key is "*" | "baseUrl" && base_name(path).contains("sconfig")))
         if value && LOADED_KEYS.contains(" $key ") { keep_loaded(mut g, path, from, read_entry(text, closed + 1, false)) }
-        let named = names.contains(key) && !(value && script_file(path) && pathless(text, closed, before, pattern))
+        let known = wanted_key(names, key)
+        if known && script_file(path) && (if quoted { compared(text, begun, at) } else { before is '{' | ',' && short_entry(text, begun, at) }) {
+            g.aliases.push_entry(alias_bucket(key), ModuleAlias { folder: folder.clone(), key: key.clone(), paths: [], certain: false })
+            before = text[at - 1]
+            continue
+        }
+        let named = known && !(value && script_file(path) && pathless(text, closed, before, pattern, !path.ends_with("js")))
         if (base || named) && (value || (before is '[' | '(' && grammar_at(text, next) == ',') || (before == ':' && word == "find")) {
             // `replacement:` can stand on either side of `find:`.
             let start = if value { closed + 1 } else if before == ':' { (std.bytes.rfind_byte(text[0..at], '{') ?? 0) + 1 } else { at }
@@ -197,22 +321,23 @@ priv fn read_setting(mut g: ModuleGraph, path: str, text: [u8], names: Set<str>)
             // A path that leads nowhere can still be a built file.
             let lost = paths.is_empty() && !base && (!entry.certain || std.slice.any(entry.texts, { text => text.contains("/") && !text.contains(" ") && !text.contains("://") && !text.contains("node_modules") }))
             if base { key = "" }
-            if lost || !paths.is_empty() { g.aliases.push_entry(first_part(key), ModuleAlias { folder: folder.clone(), key: key.clone(), paths, certain: certain && !lost }) }
+            if lost || !paths.is_empty() { g.aliases.push_entry(alias_bucket(key), ModuleAlias { folder: folder.clone(), key: key.clone(), paths, certain: certain && !lost }) }
         }
         before = text[at - 1]
     }
 }
 
 // Whether an import can mean this alias.
-priv fn alias_starts(alias: ModuleAlias, text: str) -> bool { text == alias.key || text.starts_with(if alias.key.is_empty() { "" } else { "${alias.key}/" }) }
+priv fn alias_starts(alias: ModuleAlias, text: str) -> bool { text == alias.key || text.starts_with(alias_front(alias)) }
+
+// What an import has in front of the part that an alias hands on.
+priv fn alias_front(alias: ModuleAlias) -> str { if alias.key.is_empty() { "" } else if begun_key(alias.key) { alias.key[0..alias.key.len() - 1].clone() } else { "${alias.key}/" } }
 
 // Whether a setting gives an import a target that nobody knows, and no other
 // setting a known one.
 priv fn alias_lost(g: ModuleGraph, from: str, import: str) -> bool {
     let text = plain_import(import)
-    if g.aliases.get_view(first_part(text)) is .Some(known) {
-        std.slice.any(known.view_of(), { alias => !alias.certain && alias.paths.is_empty() && alias_starts(alias, text) }) && alias_paths(g, from, import, false, true).is_empty()
-    } else { false }
+    std.slice.any(import_aliases(g, text), { alias => !alias.certain && alias.paths.is_empty() }) && alias_paths(g, from, import, false, true).is_empty()
 }
 
 // The paths that an import means by its aliases: those of a setting above the
@@ -229,7 +354,7 @@ priv fn alias_paths(g: ModuleGraph, from: str, import: str, above: bool, certain
 priv fn add_alias_paths(g: ModuleGraph, known: [ModuleAlias], below: str, text: str, certain: bool, mut found: Vec<str>) {
     for alias in known {
         if (!below.is_empty() && !below.starts_with(alias.folder)) || (certain && !alias.certain) || !alias_starts(alias, text) { continue }
-        let start = if alias.key.is_empty() { "" } else { "${alias.key}/" }
+        let start = alias_front(alias)
         let rest = text[std.num.min(start.len(), text.len())..text.len()].clone()
         for path in alias.paths {
             if path.contains("*") && text == alias.key && !alias.key.is_empty() { continue }
