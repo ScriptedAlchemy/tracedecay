@@ -923,6 +923,19 @@ test('rust_safe_modifiers_preserve_foreign_signatures_and_byte_offsets', async (
   assert.equal(name?.kind, 'identifier');
 });
 
+test('safe modifier recovery crosses nested modules and preserves unrelated errors', async () => {
+  const source = `mod a { mod b { unsafe extern "C" {
+    pub safe fn f();
+    fn g();
+    safe static S: u8;
+} } }
+fn clean() { let _ = 1; }
+unsafe extern "C" { /* c */ safe /* d */ fn h(); }
+`;
+  assert.equal((await extract('src/lib.rs', source)).lost, null);
+  assert.match((await read('src/lib.rs', source + 'fn broken() { @ }\n')).lost, /SyntaxErrors/);
+});
+
 test('rust_safe_modifier_recovery_leaves_other_errors_visible', async () => {
   // Each error is the place of the word that the repair must not accept, except
   // the last: an open function keeps the whole file from being repaired.
