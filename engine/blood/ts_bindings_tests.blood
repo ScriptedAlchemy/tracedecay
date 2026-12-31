@@ -66,3 +66,22 @@ test "a lexical receiver shadows an import and its rows must be unique" {
     release_files(move files)
     assert calls == "0:- 1.0;0:- 1.1;2:-;"
 }
+
+test "a destructured TypeScript parameter resolves the original member at its call site" {
+    let file = fixture_file("view.tsx", "tsx")
+    let from = fixture_symbol(mut file, "Panel", "function")
+    let _ = fixture_symbol(mut file, "Props", "interface")
+    let method = fixture_symbol(mut file, "Props::onClose", "method")
+    module_fixture_call(mut file, from, "close")
+    module_fixture_call(mut file, from, "close")
+    let ty = fact_text(mut file.text, "Props")
+    let property = fact_text(mut file.text, "onClose")
+    file.types.push(StoredType { symbol: from, kind: IT_TS_PROPERTY, flag: false, name: ty,
+                                imported: property, start: 0, end: 1 })
+    file.types.push(StoredType { symbol: method, kind: IT_TS_INSTANCE, flag: false, name: ty,
+                                imported: property, start: 0, end: 0 })
+    let files = share_files([move file])
+    let calls = shown_table(typescript_bindings(files.view_linear(), false, { _ => true }))
+    release_files(move files)
+    assert calls == "0:- 0.2;0:-;"
+}

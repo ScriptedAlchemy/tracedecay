@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 // source, and package-standalone.ts refuses a hook bundle that holds any other.
 export const captureModules = [
   'hookCapture.ts',
+  'src/captureSettled.ts',
   'src/core/checkoutRoot.ts',
   'src/core/exitStatus.ts',
   'src/core/git.ts',

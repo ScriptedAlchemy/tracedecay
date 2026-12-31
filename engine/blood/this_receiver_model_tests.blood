@@ -1,0 +1,70 @@
+namespace engine
+
+// Subjects: typescript_bindings, file_select
+
+// One shape of a `this` call in `a.ts`. `main` calls `this.<member>` and a
+// receiver row names `owner`, marked as a `this` or as an ordinary type name.
+// `status` is declared as a member of `res`, in `a.ts` or another file, once or
+// twice, as an instance member or a static one.
+@derive(Copy)
+priv struct ThisCase { owner: u64, member: u64, marked: bool, instance: bool, twice: bool, elsewhere: bool }
+
+priv const THIS_CASES: u64 = 64
+
+priv fn this_case(code: u64) -> ThisCase {
+    ThisCase { owner: code & 1, member: code >> 1 & 1, marked: code & 4 != 0, instance: code & 8 != 0,
+               twice: code & 16 != 0, elsewhere: code & 32 != 0 }
+}
+
+// `status` as a member of `res`, marked as an instance member or not.
+priv fn declare_status(mut file: StoredFile, instance: bool) {
+    let row = fixture_symbol(mut file, "res::status", "method")
+    if !instance { return }
+    file.types.push(StoredType { symbol: row, kind: IT_TS_INSTANCE, flag: false,
+        name: fact_text(mut file.text, ""), imported: fact_text(mut file.text, ""), start: 0, end: 0 })
+}
+
+// The row of `a.ts` that the call binds, or `-`.
+priv fn this_binding(case: ThisCase) -> str {
+    let caller = fixture_file("a.ts", "typescript")
+    let main = fixture_symbol(mut caller, "main", "function")
+    module_fixture_call(mut caller, main, if case.member == 0 { "this.status" } else { "this.other" })
+    let marker = if case.marked { "this" } else { "" }
+    caller.types.push(StoredType { symbol: main, kind: IT_TS_NAMED, flag: false,
+        name: fact_text(mut caller.text, if case.owner == 0 { "res" } else { "View" }),
+        imported: fact_text(mut caller.text, marker), start: 0, end: 1 })
+    let home = fixture_file("b.ts", "typescript")
+    for _ in 0..(if case.twice { 2u64 } else { 1u64 }) {
+        if case.elsewhere { declare_status(mut home, case.instance) } else { declare_status(mut caller, case.instance) }
+    }
+    let files = share_files([move caller, move home])
+    let calls = shown_table(typescript_bindings(files.view_linear(), false, { _ => true }))
+    release_files(move files)
+    calls
+}
+
+// Subjects: typescript_bindings
+test "a marked this binds only the one instance member of its owner in its own file" {
+    for code in 0..THIS_CASES {
+        let case = this_case(code)
+        let binds = case.marked && case.owner == 0 && case.member == 0 && case.instance && !case.twice && !case.elsewhere
+        assert this_binding(case) == (if binds { "0:- 0.1;" } else { "0:-;" })
+    }
+}
+
+// Every kind of TypeScript target, spelled bare or through a receiver.
+priv fn bare_target(kind: u32, name: str) -> str {
+    let symbols: Vec<FileSymbol> = [selection_symbol(IT_FUNCTION, 0, 9), selection_symbol(kind, 10, 19)]
+    let call = FileRef { caller: 0, name, kind: RELATION_CALLS, line: 0, column: 0, arguments: .None, unmodeled: 0 }
+    selected(LOCAL_TYPESCRIPT, symbols, [1], call, no_imports())
+}
+
+// Subjects: file_select
+test "a bare TypeScript name never binds a method, and a receiver changes nothing else" {
+    for kind in [IT_FUNCTION, IT_ARROW_FUNCTION, IT_METHOD, IT_CONST, IT_CLASS, IT_VAR_FIELD, IT_INTERFACE] {
+        let through = bare_target(kind, "this.work")
+        assert bare_target(kind, "box.work") == through
+        assert bare_target(kind, "work") == (if kind == IT_METHOD { "missing" } else { through })
+    }
+    assert bare_target(IT_METHOD, "this.work") == "1 "
+}

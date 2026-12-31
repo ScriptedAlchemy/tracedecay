@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { advertisedTargets, checkedPin, downloadPackage, manifestName, matches, npmRegistry, packageName, packageVersion, pinShape }
   from '../plugin/t3/companion-release.ts';
+import { companionState } from './companion-state.mjs';
 import { integrityOf, registryDocument } from './publish-npm-packages.mjs';
 
 const run = promisify(execFile);
@@ -145,13 +146,28 @@ export async function resolvePublication(tag, requestedRun, api = services) {
   const { content } = await api.github(`contents/version.txt?ref=${commit}`);
   if (Buffer.from(content, 'base64').toString().trim() !== version) throw new Error(`The commit of ${tag} has another version.`);
 
-  const waiting = reason => ({ state: 'waiting', reason });
   // This lookup never returns a draft.
   const release = await api.github(`releases/tags/${tag}`, { missing: true });
-  if (!release) return waiting(`${tag} is not public yet. Its standalone release starts this workflow again.`);
-  if (release.assets.some(({ name, state }) => name === companionAsset && state === 'uploaded'))
+  if (release?.assets.some(({ name, state }) => name === companionAsset && state === 'uploaded'))
     return { state: 'done', reason: `${tag} already has ${companionAsset}, which is added last.` };
+  const { qualified, running, exact } = release ? await qualifiedRun(api, tag, releaseId, version, commit, requestedRun)
+    : { running: false };
+  switch (companionState(Boolean(release), Boolean(qualified), running)) {
+    case 'ready':
+      return { state: 'ready', commit, ...qualified };
+    case 'waiting':
+      return { state: 'waiting', reason: release
+        ? `${tag} has no qualified companion run yet. "TraceDecay T3 remotes" starts this workflow again when it ends.`
+        : `${tag} is not public yet. Its standalone release starts this workflow again.` };
+  }
+  if (exact) throw new Error(`Run ${exact} is not a qualified companion run of ${tag} that still has its packages.`);
+  throw new Error(`The T3 companion of ${tag} is not published: no "TraceDecay T3 remotes" run qualified it, and none is running. Start that workflow on the tag.`);
+}
 
+// The newest remotes run of this commit that qualified it, and whether another
+// can still qualify it. A requested or npm-recorded run is the only candidate,
+// and it cannot be waited for.
+async function qualifiedRun(api, tag, releaseId, version, commit, requestedRun) {
   // Resume from the run attested by npm. While an accepted package is hidden,
   // the publisher checks the first package's bytes before uploading any others.
   let recorded;
@@ -173,12 +189,10 @@ export async function resolvePublication(tag, requestedRun, api = services) {
     if (item.path !== `.github/workflows/${remotes}` || item.event !== 'workflow_dispatch' || item.head_sha !== commit
       || item.head_repository?.full_name !== repository || ![tag, 'master'].includes(item.head_branch)) continue;
     const attempt = await qualifiedAttempt(api, item, recorded && Number(recorded.attempt));
-    if (attempt) return { state: 'ready', commit, run_id: item.id, attempt };
+    if (attempt) return { qualified: { run_id: item.id, attempt }, running, exact };
     running ||= await canStillQualify(api, item);
   }
-  if (exact) throw new Error(`Run ${exact} is not a qualified companion run of ${tag} that still has its packages.`);
-  if (running) return waiting(`${tag} has no qualified companion run yet. "TraceDecay T3 remotes" starts this workflow again when it ends.`);
-  throw new Error(`The T3 companion of ${tag} is not published: no "TraceDecay T3 remotes" run qualified it, and none is running. Start that workflow on the tag.`);
+  return { running: running && !exact, exact };
 }
 
 // npm and its attestations say what the previous release was. A version that

@@ -4,7 +4,10 @@
 // `admit` is the body of `attempt` in captureHistory() (standaloneHistory.ts), which holds the writer lock. `commit` is
 // the end of historyTransaction(). `giveUp` is savedElsewhere(). `row` is what a reopened history holds. A draft is lost
 // with its process. `move` stands for a changed Git topology or history file. Git cannot be locked, so a change in the
-// instant between the last check and COMMIT is outside this model.
+// instant between the last check and COMMIT is outside this model. Both admit() and giveUp() judge a saved row by
+// fillsGap(), which savedElsewhere() applies to what another delivery saved.
+import { fillsGap } from '../src/captureSettled.ts';
+
 type Input = 'text' | 'damaged';
 type Who = 0 | 1;
 type Phase = 'idle' | 'checked' | 'written' | 'committed';
@@ -33,7 +36,7 @@ export const deliver = (who: Who, sent: Input) => {
 
 export const admit = (who: Who) => {
   if (phase[who] !== 'checked' || locked()) return;
-  const fills = row === 'gap' && input[who] === 'text';
+  const fills = row !== 'none' && fillsGap(row, input[who] === 'text');
   if (row === 'none' || fills) {
     phase[who] = 'written';
   } else {
@@ -66,7 +69,7 @@ export const acknowledge = (who: Who) => {
 /** The wait for the lock ended. A reader can still see what is saved. */
 export const giveUp = (who: Who) => {
   if (phase[who] !== 'checked' || !locked()) return;
-  const settled = row !== 'none' && !(row === 'gap' && input[who] === 'text');
+  const settled = row !== 'none' && !fillsGap(row, input[who] === 'text');
   phase[who] = 'idle';
   answer[who] = settled ? 'stale' : 'conflict';
 };

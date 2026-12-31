@@ -1,6 +1,6 @@
 namespace engine
 
-// Subjects: execute_slot, transition
+// Subjects: execute_slot, transition, close_engine
 
 // Every history of indexes, outlines, samples and reads over at most six
 // generations, each of which can fail after it was built or before. The oracle
@@ -139,7 +139,7 @@ impl verify.Model<SlotState, SlotAction> for SlotModel {
     }
 }
 
-// Subjects: execute_slot, transition
+// Subjects: execute_slot, transition, close_engine
 test "outlines and samples always show the last answer and release every generation once" {
     let space = verify.spec<SlotModel, SlotState, SlotAction>(SlotModel {}).explore(.{})
     assert space.is_exhausted() && space.states_len() > 400

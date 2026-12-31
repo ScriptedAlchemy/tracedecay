@@ -15,8 +15,14 @@ needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     defer close_file(move parsed)
     let text = if parsed.script.is_empty() { source } else { parsed.script.view_of() }
     let facts = extract_facts(parsed.tree, dialect, path, text, telemetry)?
-    let lost = incomplete_reason(language.id, parsed, facts)?
+    // A Go module file is read line by line, so the Go grammar's errors in it lose nothing.
+    let lost: Option<str> = if go_manifest_file(language, path) && parsed.cut == .None { .None }
+                            else { incomplete_reason(language.id, parsed, facts)? }
     ReadDocument { facts, lost, leads: if review { tree_leads(path, text, parsed.tree, lost.is_some() || !facts.errors.is_empty())? } else { [] } }
+}
+
+priv fn go_manifest_file(language: ParserLanguage, path: str) -> bool {
+    language.name == "Go" && (path == "go.mod" || path.ends_with("/go.mod"))
 }
 
 priv fn declaration_dialect(language: ParserLanguage) -> u32 {

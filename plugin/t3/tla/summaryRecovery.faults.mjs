@@ -1,8 +1,9 @@
 const file = 'summaryRecovery.tla.ts';
+const rules = '../src/lcm/summaryAccounting.ts';
 export default [
   {
-    file, name: 'settingsPlan accepts a stale command on replan',
-    find: 'if (expectedSavedBy !== savedBy)', replace: 'if (false)',
+    file: rules, name: 'settingsPlan accepts a stale command on replan',
+    find: 'expectedSavedBy === savedBy', replace: 'true',
     breaks: 'staleReviewCannotWin',
   },
   {
@@ -32,8 +33,8 @@ export default [
     breaks: 'aNewSaveStartsClean',
   },
   {
-    file, name: 'only changedAt and optIn distinguish saves of the same model',
-    find: 'if (requestSettings === savedBy)', replace: 'if (originalOptIn)',
+    file: rules, name: 'only changedAt and optIn distinguish saves of the same model',
+    find: ' && settings.savedBy === request.savedBy', replace: '',
     breaks: 'aNewSaveStartsClean',
   },
   {
@@ -42,8 +43,8 @@ export default [
     breaks: 'currentLossCounts',
   },
   {
-    file, name: 'recovery never counts a lost answer',
-    find: 'failedInRow += 1;', replace: 'failedInRow += 0;',
+    file: rules, name: 'recovery never counts a lost answer',
+    find: 'failedInRow + Number(counts)', replace: 'failedInRow',
     breaks: 'currentLossCounts',
   },
   {
@@ -62,8 +63,8 @@ export default [
     breaks: 'onlyLostRequestsAreSkippedOnce',
   },
   {
-    file, name: 'the third lost request leaves summaries running',
-    find: 'failedInRow >= 3', replace: 'failedInRow > 3',
+    file: rules, name: 'the third lost request leaves summaries running',
+    find: 'failed >= maxFailuresInRow', replace: 'failed > maxFailuresInRow',
     breaks: 'onlyTheThirdConsecutiveLossStopsSummaries',
   },
   {

@@ -18,14 +18,14 @@ needs { SyntaxWalkTree } {
 }
 
 priv fn ts_function(s: ItemSink, source: [u8], node: TSNode, callable: TSNode,
-                    kind: u32, name: str, visibility: u32, mut ctx: TsState) -> bool
+                    kind: u32, name: str, visibility: u32, path: str, mut ctx: TsState) -> bool
 needs { SyntaxWalkTree } {
     let arrow = kind == IT_ARROW_FUNCTION
     let flags = visibility | IT_SIGNATURE
     if arrow { flags |= IT_END_BODY }
     if ts_has(s, callable, "async") { flags |= IT_ASYNC }
     let signature = ts_signature(source, node, callable, arrow)
-    let owner = ts_decl(s, kind, flags, [node, callable], name, signature, mut ctx)
+    let owner = ts_decl_at(s, kind, flags, [node, callable], name, signature, path, mut ctx)
     if owner == 0 || !ts_type_refs(s, source, callable, owner) ||
        !ts_callable(s, source, callable, owner, kind == IT_METHOD, mut ctx.receivers) { return false }
     let scan = callable
@@ -68,7 +68,7 @@ needs { SyntaxWalkTree } {
         let name = ts_name(source, item_find_child(s, binding, ["identifier"]))
         let arrow = item_find_child(s, binding, ["arrow_function"])
         if arrow.id != 0 {
-            if !ts_function(s, source, binding, arrow, IT_ARROW_FUNCTION, name, visibility, mut ctx) {
+            if !ts_function(s, source, binding, arrow, IT_ARROW_FUNCTION, name, visibility, "", mut ctx) {
                 return false
             }
             continue
@@ -160,7 +160,7 @@ needs { SyntaxWalkTree } {
     }
     if method {
         let kind = if name == "constructor" { IT_CONSTRUCTOR } else { IT_METHOD }
-        return ts_function(s, source, node, node, kind, name, visibility, mut ctx)
+        return ts_function(s, source, node, node, kind, name, visibility, "", mut ctx)
     }
     let flags = visibility | IT_SIGNATURE | IT_ANNOTATED
     let signature = item_text(source, node)
@@ -198,7 +198,7 @@ needs { SyntaxWalkTree } {
     let name = ts_name(source, cpp_field(node, "name"))
     let kind = match complexity_child_kind(node) {
         "function_declaration" | "generator_function_declaration" =>
-            return ts_function(s, source, node, node, IT_FUNCTION, name, visibility, mut ctx),
+            return ts_function(s, source, node, node, IT_FUNCTION, name, visibility, "", mut ctx),
         "type_alias_declaration" => {
             let signature = item_text(source, node)
             return ts_decl(s, IT_ALIAS, visibility | IT_SIGNATURE, [node], name, signature, mut ctx) != 0

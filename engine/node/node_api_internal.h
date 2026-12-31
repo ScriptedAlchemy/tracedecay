@@ -82,8 +82,9 @@ extern void td_control_close(uint64_t);
   X(napi_get_boolean)                        \
   X(napi_typeof)
 
+// Derive the pointer type from the address because MSVC decays bare function names in __typeof__.
 typedef struct {
-#define TD_NODE_API_DECLARE(name) __typeof__(name) *name;
+#define TD_NODE_API_DECLARE(name) __typeof__(&name) name;
   TD_NODE_API_FUNCTIONS(TD_NODE_API_DECLARE)
 #undef TD_NODE_API_DECLARE
 } TdNodeApi;

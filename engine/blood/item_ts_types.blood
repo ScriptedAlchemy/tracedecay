@@ -50,6 +50,7 @@ priv struct TsLookup {
     hoisted: Set<TsScopedName>
     parameters: Set<TsScopedName>
     modules: TsModuleNames
+    parameter_properties: Map<u64, Map<str, Option<TSNode>>>
 }
 
 priv fn ts_function_scope(kind: str) -> bool {
@@ -254,7 +255,19 @@ priv fn ts_index(s: ItemSink, source: [u8], mut lookup: TsLookup) needs { Syntax
         if opens_scope { pending.push(.LeaveScope(writes.previous.len(), locals.len())) }
         match kind {
             "required_parameter" | "optional_parameter" => {
-                ts_bind_pattern(s, source, scope, cpp_field(node, "pattern"), node, mut lookup, mut locals)
+                let pattern = cpp_field(node, "pattern")
+                ts_bind_pattern(s, source, scope, pattern, node, mut lookup, mut locals)
+                if kind == "required_parameter" && cpp_field(node, "type").id != 0 &&
+                   recovery_kind(pattern, "object_pattern") && !cpp_damaged(node) {
+                    let properties = Map.new<str, Option<TSNode>>()
+                    for child in item_children(s, pattern) {
+                        let .Some((key, local)) = ts_direct_property(child) else { continue }
+                        let name = cpp_text(source, local)
+                        let property: Option<TSNode> = if properties.contains(name) { .None } else { .Some(key) }
+                        properties.insert(move name, property)
+                    }
+                    lookup.parameter_properties.insert(node.id, move properties)
+                }
             },
             "catch_clause" => {
                 ts_bind_pattern(s, source, scope, cpp_field(node, "parameter"), node, mut lookup, mut locals)
@@ -407,20 +420,22 @@ priv fn ts_member_proof(s: ItemSink, source: [u8], callee: TSNode, owner: u32, e
     true
 }
 
+// A direct property binds a name without a nested pattern or a default value.
+priv fn ts_direct_property(child: TSNode) -> Option<(TSNode, TSNode)> needs { SyntaxWalkTree } {
+    if recovery_kind(child, "shorthand_property_identifier_pattern") { return .Some((child, child)) }
+    if !recovery_kind(child, "pair_pattern") { return .None }
+    let key = cpp_field(child, "key")
+    let local = cpp_field(child, "value")
+    if (!recovery_kind(key, "property_identifier") && !recovery_kind(key, "string")) ||
+       !recovery_kind(local, "identifier") { return .None }
+    .Some((key, local))
+}
+
 // Every plain name that an object pattern takes from a module.
 priv fn ts_register_names(s: ItemSink, source: [u8], node: TSNode, pattern: TSNode,
                           specifier: str, mut table: TsModuleNames) needs { SyntaxWalkTree } {
     for child in item_children(s, pattern) {
-        let key = child
-        let local = child
-        if recovery_kind(child, "pair_pattern") {
-            key = cpp_field(child, "key")
-            local = cpp_field(child, "value")
-            if (!recovery_kind(key, "property_identifier") && !recovery_kind(key, "string")) ||
-               !recovery_kind(local, "identifier") { continue }
-        } else if !recovery_kind(child, "shorthand_property_identifier_pattern") {
-            continue
-        }
+        let .Some((key, local)) = ts_direct_property(child) else { continue }
         let .Some(imported) = ts_binding_name(s, source, key) else { continue }
         ts_record_export(mut table, cpp_text(source, local), node.id, specifier, imported)
     }
@@ -456,26 +471,87 @@ needs { SyntaxWalkTree } {
     ts_register_names(s, source, node, pattern, module, mut lookup.modules)
 }
 
-// Whether a name taken from a module binds the callee. `.None` stops the walk.
-priv fn ts_module_receiver(s: ItemSink, source: [u8], node: TSNode, owner: u32, lookup: TsLookup) -> Option<bool>
+priv fn ts_parameter_property(s: ItemSink, source: [u8], declaration: TSNode, local: str,
+                              lookup: TsLookup) -> Option<(str, str)> needs { SyntaxWalkTree } {
+    let .Some(properties) = lookup.parameter_properties.get_view(declaration.id) else { return .None }
+    let .Some(.Some(key)) = properties.lookup_str(local) else { return .None }
+    let name = ts_module_type(source, cpp_field(declaration, "type"), lookup)?
+    let property = ts_binding_name(s, source, key)?
+    .Some((move name, move property))
+}
+
+// Whether a name taken from a module or a typed parameter binds the callee.
+priv fn ts_name_receiver(s: ItemSink, source: [u8], node: TSNode, owner: u32, mut lookup: TsLookup) -> Option<bool>
 needs { SyntaxWalkTree } {
-    if lookup.modules.names.is_empty() { return .Some(false) }
+    ts_index(s, source, mut lookup)
+    if lookup.modules.names.is_empty() && lookup.parameter_properties.is_empty() { return .Some(false) }
     let name = cpp_text(source, node)
     let .Declared(_, declaration) = ts_resolve(node, name, false, lookup) else { return .Some(false) }
-    let .Some(export) = ts_module_export(lookup.modules, name, declaration.id, cpp_end(declaration), cpp_start(node))
-        else { return .Some(false) }
-    if ts_ref(s, node, owner, IT_TS_MODULE, export.module, export.imported) { .Some(true) } else { .None }
+    if cpp_end(declaration) > cpp_start(node) { return .Some(false) }
+    if ts_module_export(lookup.modules, name, declaration.id, cpp_end(declaration), cpp_start(node)) is .Some(export) {
+        return if ts_ref(s, node, owner, IT_TS_MODULE, export.module, export.imported) { .Some(true) } else { .None }
+    }
+    let .Some((ty, property)) = ts_parameter_property(s, source, declaration, name, lookup) else { return .Some(false) }
+    if ts_ref(s, node, owner, IT_TS_PROPERTY, ty, property) { .Some(true) } else { .None }
+}
+
+// What a `this` at `node` stands for: the top-level class of an instance
+// method, `O` of a module's `O.P = function`, or a top-level function, which
+// binds only where its prototype declares the member. An arrow function keeps
+// the `this` around it. Any other function, a static member and a field have their own.
+priv fn ts_this_owner(s: ItemSink, source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    let at = cpp_parent(node)
+    while at.id != 0 {
+        let kind = complexity_child_kind(at)
+        match kind {
+            "arrow_function" => (),
+            "method_definition" => {
+                if item_find_child(s, at, ["static"]).id != 0 { return .None }
+                let class = cpp_parent(cpp_parent(at))
+                if !recovery_kind(class, "class_declaration") && !recovery_kind(class, "abstract_class_declaration") {
+                    return .None
+                }
+                let holder = cpp_parent(class)
+                if recovery_kind(holder, "export_statement") { holder = cpp_parent(holder) }
+                if !recovery_kind(holder, "program") { return .None }
+                return .Some(cpp_text(source, cpp_field(class, "name")))
+            },
+            "function_expression" | "generator_function" => {
+                let top = cpp_parent(at)
+                while recovery_kind(cpp_parent(top), "assignment_expression") { top = cpp_parent(top) }
+                let .Some(member) = ts_module_member(s, source, cpp_parent(top)) else { return .None }
+                if member.function.id != at.id { return .None }
+                return .Some(cpp_text(source, member.object))
+            },
+            "function_declaration" => {
+                let holder = cpp_parent(at)
+                if recovery_kind(holder, "export_statement") { holder = cpp_parent(holder) }
+                if !recovery_kind(holder, "program") { return .None }
+                return .Some(cpp_text(source, cpp_field(at, "name")))
+            },
+            "class_body" | "class_static_block" | "program" => return .None,
+            _ => if kind.contains("function") { return .None },
+        }
+        at = cpp_parent(at)
+    }
+    .None
 }
 
 // Whether a local binding proves what the callee reaches. `.None` stops the walk.
 priv fn ts_receiver(s: ItemSink, source: [u8], node: TSNode, owner: u32, mut lookup: TsLookup) -> Option<bool>
 needs { SyntaxWalkTree } {
-    if recovery_kind(node, "identifier") { return ts_module_receiver(s, source, node, owner, lookup) }
+    if recovery_kind(node, "identifier") { return ts_name_receiver(s, source, node, owner, mut lookup) }
     if !recovery_kind(node, "member_expression") || cpp_damaged(node) ||
        ts_has(s, node, "optional_chain") { return .Some(false) }
     let property = cpp_field(node, "property")
     let object = cpp_field(node, "object")
     if !recovery_kind(property, "property_identifier") { return .Some(false) }
+    // The row spans the whole callee, names the owner and is marked as a
+    // `this`, which resolves only in its own file.
+    if recovery_kind(object, "this") {
+        let .Some(home) = ts_this_owner(s, source, node) else { return .Some(false) }
+        return if item_send(s, IT_TS_NAMED, 0, owner, [node], home, "this", "", "", []) { .Some(false) } else { .None }
+    }
     let evidence = if recovery_kind(object, "identifier") { node } else { property }
     ts_index(s, source, mut lookup)
     if ts_member_proof(s, source, node, owner, evidence, object, lookup) { .Some(false) } else { .None }

@@ -33,24 +33,53 @@ test('a page keeps its property order and says where a declaration stands for an
 
   const uses = await engine.dependencies('src/b.ts', 'imported-by', 50);
   assert.equal(uses.unresolvedImports, true);
-  assert.deepEqual(names(uses), ['caller', 'spare', 'a.ts', 'b.ts', './b', 'nowhere']);
-  // The import statement joins the two files, and the first call between them is a separate edge. Columns count UTF-16 units.
-  const link = { source: 'file:src/a.ts', target: 'file:src/b.ts', kind: 'imports', confidence: null, resolvedBy: 'module_resolved',
-    provenance: null, evidenceGrade: 'static-candidate', line: 1, column: 0, referenceName: './b', candidateTargets: [] };
-  const call = { ...link, kind: 'calls', resolvedBy: 'name_resolved', line: 3,
-    column: 'export function caller() { "😀"; return '.length, referenceName: 'greet' };
-  assert.deepEqual(uses.rows.edges, [link, call]);
-  const [caller, , file, , statement] = uses.rows.nodes;
+  assert.deepEqual(names(uses), ['b.ts', 'a.ts', 'caller', 'spare', './b', 'nowhere']);
+  const [, file, caller, , statement] = uses.rows.nodes;
   // Columns count UTF-16 units, and the first line starts behind the signature.
   assert.deepEqual([caller.startLine, caller.startColumn, caller.endColumn], [3, 7, 'export function caller() { "😀"; return greet(); }'.length]);
   assert.equal(json(file), json({ id: 'file:src/a.ts', name: 'a.ts', qualifiedName: 'src/a.ts', kind: 'file', language: 'typescript',
     path: 'src/a.ts', startLine: 1, startColumn: 0, endLine: 5, endColumn: 0, signature: null, isExported: false }));
   assert.equal(json(statement), json({ id: 'import:src/a.ts:3', kind: 'import', name: './b', qualifiedName: './b', path: 'src/a.ts',
     language: 'typescript', startLine: 1, startColumn: 0, endLine: 1, endColumn: 28, signature: null, isExported: false }));
-  const imports = await engine.dependencies('src/a.ts', 'imports', 50);
-  assert.deepEqual(names(imports), ['greet', 'greeting', 'b.ts', 'a.ts']);
-  assert.deepEqual(imports.rows.edges, [link, call]);
+  assert.deepEqual(names(await engine.dependencies('src/a.ts', 'imports', 50)), ['a.ts', 'b.ts', 'greet', 'greeting']);
   assert.equal((await engine.dependencies('src/none.ts', 'imports', 50)).rows, undefined);
+});
+
+test('a bounded dependency page keeps a connecting edge for every displayed file', async t => {
+  const engine = open(t);
+  const to = 'defs.ts';
+  await engine.index(files({
+    [to]: 'export function greet() {}\nexport function other() {}\n',
+    ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`use${i}.ts`,
+      'import { greet, other } from "./defs";\nimport "./defs";\nexport function here() { "😀"; greet(); other(); }\n'])),
+  }));
+  const edges = ({ rows }) => rows.edges;
+  const evidence = edge => [edge.kind, edge.line, edge.column, edge.referenceName, edge.resolvedBy, edge.evidenceGrade];
+  const outgoing = await engine.dependencies('use0.ts', 'imports', 10);
+  assert.deepEqual(edges(outgoing).map(evidence), [
+    ['imports', 1, 0, './defs', 'name_resolved', 'static-candidate'],
+    ['imports', 2, 0, './defs', 'name_resolved', 'static-candidate'],
+    ['calls', 3, 'export function here() { "😀"; '.length, 'greet', 'name_resolved', 'static-candidate'],
+  ]);
+  const read = (limit, frame) => engine.dependencies(to, 'imported-by', limit, { frame });
+  const whole = await read(200);
+  assert.deepEqual(edges(whole).slice(0, 8).map(edge => edge.source), whole.rows.nodes.slice(1, 9).map(node => node.id));
+  assert.deepEqual(edges(whole).filter(edge => edge.source === 'file:use0.ts'), edges(outgoing));
+  const host = 150;
+  const bytes = host + size(whole.rows);
+  const exact = await read(200, { bytes, host });
+  assert.deepEqual(exact.rows, whole.rows);
+  const tight = Math.floor(bytes * 0.45);
+  for (const { rows } of [await read(4), await read(200, { bytes: tight, host })]) {
+    assert.equal(rows.resultLimitReached, true);
+    assert.ok(rows.nodes.length > 1);
+    assert.equal(rows.nodes[0].id, 'file:' + to);
+    const neighbors = rows.nodes.filter(node => node.kind === 'file').slice(1);
+    assert.deepEqual(rows.edges.slice(0, neighbors.length).map(edge => edge.source), neighbors.map(node => node.id));
+    assert.ok(rows.edges.every(edge => edge.target === 'file:' + to && neighbors.some(node => node.id === edge.source)));
+    assert.deepEqual(rows.files.map(file => file.path), [to, ...neighbors.map(node => node.path)]);
+  }
+  assert.ok(host + size((await read(200, { bytes: tight, host })).rows) <= tight);
 });
 
 test('a page that has to share a frame is cut until all of it fits', async t => {

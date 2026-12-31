@@ -51,7 +51,8 @@ export const decisionCuration: FeatureDomainImplementation = {
       const saved = yield* decodeDecision(record.value).pipe(Effect.mapError(() => 'unavailable' as const));
       if (saved.revision !== command.decisionRevision || saved.revision > revision || !sameCitation(command, saved))
         return yield* Effect.fail('conflict' as const);
-      yield* validateCitation({ command: { ...saved, projectRevision: revision }, queryProjectWorker });
+      yield* validateCitation({ command: { ...saved, projectRevision: revision,
+        ...(command.repository !== undefined && { repository: command.repository }) }, queryProjectWorker });
     },
   ), ({ command }) => {
     const { feedbackRevision, decisionRevision, verdict, path, worktree, digest } = command;

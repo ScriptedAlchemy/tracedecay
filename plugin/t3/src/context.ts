@@ -14,6 +14,7 @@ import { readRecallSetting } from './facts/host.ts';
 import { recalledReceipts, recallFacts } from './facts/recall.ts';
 import { Decision } from './impact.ts';
 import { projectDecisionHistory } from './impactHost.ts';
+import { deliveredElsewhere, sameCheckout, sameItem, sameWorkspace } from './contextFence.ts';
 import { readMessage } from './messageRecord.ts';
 import { type ContextIntent, selectDecisionContext } from './recall/context.ts';
 import { recall } from './release.ts';
@@ -82,11 +83,8 @@ const selectContext = Effect.fn('TraceDecay.selectContext')(function* (request: 
   if (selected.state === 'none') return [];
   if (selected.state !== 'selected') return yield* new FeatureProjectStorageError({ reason: selected.state });
   const current = yield* evidence.readWorkspace;
-  if (!activeScope(current, request) || current.revision !== revision || current.cwd !== workspace.cwd ||
-    current.workspaceRoot !== workspace.workspaceRoot || current.worktreePath !== workspace.worktreePath ||
-    current.branch !== workspace.branch) return [];
-  const currentIdentity = yield* readCheckoutIdentity(revision);
-  if (currentIdentity.digest !== identity.digest || currentIdentity.binding !== identity.binding) return [];
+  if (!activeScope(current, request) || !sameWorkspace(current, workspace)) return [];
+  if (!sameCheckout(yield* readCheckoutIdentity(revision), identity)) return [];
 
   const { edit, projectRevision } = selected;
   const sourceRevision = `${projectRevision}:${selected.checkout.evidenceRevision}:${identity.binding}:${checkout.worktree}`;
@@ -134,10 +132,7 @@ export const decisionContext: FeatureContextImplementation = {
     let cursor: string | null = null;
     do {
       const history: FeatureContextDeliveryPage = yield* invocation.queryDeliveries({ messageId: request.messageId, ...(cursor && { cursor }) });
-      if (history.coverage === 'expired' || history.items.some(({ receipt }) =>
-        receipt.contributorId === recall.localId && receipt.messageId === request.messageId &&
-        (receipt.runId !== request.runId || receipt.attemptId !== request.attemptId || receipt.phase !== request.phase) &&
-        receipt.sources.length > 0 && (receipt.status === 'accepted' || receipt.status === 'uncertain'))) return false;
+      if (deliveredElsewhere(history, request, recall.localId)) return false;
       cursor = history.nextCursor;
       if (cursor !== null) {
         if (visited.has(cursor)) return false;
@@ -147,8 +142,6 @@ export const decisionContext: FeatureContextImplementation = {
 
     const current = yield* collect(request);
     // The coordinator may have omitted individual items to fit the remaining turn budget.
-    return items.every(item => current.some(candidate =>
-      candidate.localId === item.localId && candidate.sourceId === item.sourceId &&
-      candidate.sourceRevision === item.sourceRevision && candidate.text === item.text));
+    return items.every(item => current.some(candidate => sameItem(candidate, item)));
   }),
 };

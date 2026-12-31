@@ -567,7 +567,8 @@ func (b *Box[T]) Grow(by, to int) T {
 });
 
 test('a manifest has its module and nothing else', async () => {
-  // Manifests go through the Go grammar, so their parse always has errors.
+  // Manifests go through the Go grammar, so their parse always has errors. A go.mod is
+  // read line by line, so they lose nothing there.
   const lost = line => [`retained parse incomplete: [SyntaxErrors]; first Error at ${line}:1`];
   const file = await extract('kit/go.mod', '// The kit.\nmodule "example.com/kit" // v2\r\n\ngo 1.22\n');
   assert.deepEqual(file.everything(), {
@@ -576,7 +577,6 @@ test('a manifest has its module and nothing else', async () => {
       ['module', 'kit/go.mod::example.com/kit', 'example.com/kit', 'public', '1:0-1:30', 'module "example.com/kit" // v2'],
     ],
     edges: [['contains', 'kit/go.mod', 'kit/go.mod::example.com/kit', 1]],
-    lost: lost(2),
   });
   // Only a file named go.mod is a manifest.
   assert.deepEqual((await extract('kit/other.mod', 'module example.com/kit\n')).everything(), {

@@ -1,13 +1,16 @@
-const fault = (name, find, replace, breaks) => ({ name, file: 'scoutDelivery.tla.ts', find, replace, breaks });
+const fault = (name, find, replace, breaks, file = 'scoutDelivery.tla.ts') => ({ name, file, find, replace, breaks });
+const fence = '../src/contextFence.ts';
 export default [
-  fault('checkout rebound during selection', ' || candidate.binding !== binding', '', 'checkoutFence'),
-  fault('workspace changed during selection', 'candidate.evidence !== evidence || ', '', 'checkoutFence'),
+  fault('checkout rebound during selection', ' && a.binding === b.binding', '', 'checkoutFence', fence),
+  fault('workspace changed during selection', 'a.revision === b.revision && ', '', 'checkoutFence', fence),
   fault('expiration checked only on collection', 'if (expired)', 'if (expired && !selected)', 'freshnessAtLookup'),
-  fault('a different decision can pass', ' && candidate.decision === selected.decision', '', 'exactCitation'),
-  fault('a new binding can pass', 'candidate.binding === selected.binding && ', '', 'exactCitation'),
-  fault('a different evidence revision can pass', 'candidate.evidence === selected.evidence &&', 'true &&', 'exactCitation'),
-  fault('an uncertain prior send can repeat', " || receipt === 'uncertain'", '', 'journalDecision'),
-  fault('the pending send rejects itself', "receipt === 'accepted'", "receipt === 'current' || receipt === 'accepted'", 'journalDecision'),
+  fault('a different decision can pass', ' && a.sourceId === b.sourceId', '', 'exactCitation', fence),
+  fault('a new binding or evidence revision can pass', ' && a.sourceRevision === b.sourceRevision', '', 'exactCitation', fence),
+  fault('an uncertain prior send can repeat', " || receipt.status === 'uncertain'", '', 'journalDecision', fence),
+  fault('the pending send rejects itself',
+    '(receipt.runId !== request.runId || receipt.attemptId !== request.attemptId || receipt.phase !== request.phase) &&', '',
+    'journalDecision', fence),
+  fault('an expired history counts as complete', "page.coverage === 'expired' || ", '', 'journalDecision', fence),
   fault('a repeated cursor ends the scan successfully', 'else if (secondPage) {\n    phase = \'refused\';',
     "else if (secondPage) { phase = 'reread';", 'journalDecision'),
 ];

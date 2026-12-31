@@ -68,6 +68,8 @@ priv fn eligible_target(language: u32, reference: FileRef, imported: bool, targe
     let compatible = target.relations & reference.kind != 0
     if language == LOCAL_TYPESCRIPT {
         if target.role == .TestFunction || !(compatible || (call && target.role == .ModuleConstant)) { return false }
+        // A method needs its receiver, which a bare name does not spell.
+        if call && target.role == .Method && !reference.name.contains(".") { return false }
         // Only a declaration in an enclosing function can shadow a module import.
         return !imported || (target.parent is .Some(parent) && local_enclosing_scope(symbols[parent.to_u64()], caller))
     }

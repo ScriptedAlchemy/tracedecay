@@ -4,6 +4,8 @@ import { FileAccessError, type FileGate, type RepositorySurvey, type Squad } fro
 import { SquadView } from '../SquadView.tsx';
 import { districtRoute, type DistrictSite } from './coastalDistrict.ts';
 import { addresses, coastalRoute } from './coastalRoutes.ts';
+// Village loads the walk lazily. Loading it here keeps a cold load on a busy machine out of the first wait.
+import './CoastalWalk.tsx';
 
 vi.mock('./world.ts', () => ({
   mountWorld: () => ({

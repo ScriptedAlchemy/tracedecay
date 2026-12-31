@@ -208,6 +208,7 @@ repository_scripts() {
   done
   bash tests/pr_run_cleanup_test.sh
   python3 .github/tools/xyops/test-bridge.py
+  python3 .github/tools/xyops/bridge-models.py
   python3 .github/tools/xyops/test-fleet.py
   node --test scripts/publish-npm-packages.test.mjs scripts/companion-publication.test.mjs
   if [[ $EVENT_NAME == pull_request ]]; then
