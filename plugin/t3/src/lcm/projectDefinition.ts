@@ -38,7 +38,6 @@ export const maxHourlyLimit = 50;
 export const HourlyLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: maxHourlyLimit }));
 /** Turns one request for earlier turns may add. Each uses at least one model request. */
 export const maxEarlierTurns = 8;
-export const maxFailuresInRow = 3;
 
 /** Why summaries stopped by themselves. Only the user starts them again. */
 export const StopReason = Schema.Literals([

@@ -66,7 +66,8 @@ const clearRetractedReview = defineFeatureTask({
 export const knowledge: FeatureDomainImplementation = {
   declaration: decisionDomain, initialState: {}, state: Schema.Struct({}), tasks: [clearRetractedReview], events: [],
   commands: [implementValidatedFeatureDomainCommand(remember, validateCitation, ({ command, snapshot, logicalTime }) => {
-    const { projectRevision, ...citation } = command;
+    // The repository ID only routed validation. It is scoped to the thread, so the saved citation names its worktree.
+    const { projectRevision, repository: _routed, ...citation } = command;
     const revision = projectRevision + 1;
     const value = { ...citation, threadId: snapshot.scope.threadId, authoredAt: logicalTime, revision };
     const key = decisionKey(command.path, revision);

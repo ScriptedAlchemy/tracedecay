@@ -19,7 +19,7 @@ const ready = {
   },
 };
 
-async function validate(answer: unknown, cited = command) {
+async function validate(answer: unknown, cited: typeof command & { repository?: string } = command) {
   const calls: unknown[][] = [];
   const queryProjectWorker = (...args: unknown[]) => {
     calls.push(args);
@@ -33,6 +33,18 @@ test('a citation matching the engine checkout and source is accepted', async () 
   const { outcome, calls } = await validate(ready);
   assert.equal(outcome, 'saved');
   assert.deepEqual(calls, [['project', 'engine', { path: command.path }]]);
+});
+
+test('a named repository answers for a save, and another repository with the same bytes is a conflict', async () => {
+  const named = { ...command, repository: 'web' };
+  const { outcome, calls } = await validate(ready, named);
+  assert.equal(outcome, 'saved');
+  assert.deepEqual(calls, [['project', 'engine', { path: command.path }, 'web']]);
+  // T3 answers from the named repository. Its file can hold the cited bytes under another worktree.
+  assert.equal((await validate({ ...ready, worktree: 'c'.repeat(64) }, named)).outcome, 'conflict');
+  for (const state of ['unavailable', 'repository-required'])
+    assert.equal((await validate({ state }, named)).outcome, 'unavailable', state);
+  assert.equal((await validate(() => Effect.fail('unavailable'), named)).outcome, 'unavailable');
 });
 
 test('a forged or stale worktree or digest is a conflict', async () => {

@@ -31,7 +31,8 @@ export function selectableWorkspace(source: FeatureEvidence['Service'], reposito
 }
 
 const physical = (path: string) => Effect.promise(() => realpath(path).catch(() => resolve(path)));
-const hasGit = (path: string) => Effect.promise(() => lstat(join(path, '.git')).then(() => true, () => false));
+/** Whether a folder holds a Git directory or a worktree's `.git` file. */
+export const hasGit = (path: string) => Effect.promise(() => lstat(join(path, '.git')).then(() => true, () => false));
 
 /** The checkout a thread read answers for, as chooseRepository decides from the folder's physical paths. */
 export const selectRepository = Effect.fn('TraceDecay.selectRepository')(function* (

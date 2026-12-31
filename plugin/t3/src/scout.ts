@@ -79,7 +79,7 @@ export const findScoutEdit = Effect.fn('TraceDecay.findScoutEdit')(function* (
     if (item.type === 'file_change') edits.push(item);
     else if (item.type !== 'checkpoint') return;
   }
-  const latest = latestScoutItem(edits);
+  const latest = latestScoutItem(edits, edit => DateTime.toEpochMillis(edit.updatedAt));
   if (!latest || latest.status !== 'completed' || latest.completedAt === null || latest.nodeId === null ||
     latest.providerThreadId !== request.providerThreadId || latest.toolNonExecutionKind !== undefined ||
     latest.deferredWork !== undefined || latest.operation === 'delete' || latest.operation === 'move' ||
