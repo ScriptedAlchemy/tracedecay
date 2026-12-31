@@ -16,7 +16,7 @@ priv struct TsModules {
 priv struct TsMapping { dir: str, source: str, output: str }
 priv struct TsPackage { dir: str, entries: Vec<str>, exports: Vec<TsPattern> }
 priv struct TsPattern { pattern: str, targets: Vec<str> }
-priv struct TsConfig { parents: Vec<str>, aliases: Vec<TsPattern>, base: Option<str> }
+priv struct TsConfig { parents: Vec<str>, has_paths: bool, aliases: Vec<TsPattern>, base: Option<str> }
 priv struct TsCompile { source: str, output: str }
 
 @derive(Copy)
