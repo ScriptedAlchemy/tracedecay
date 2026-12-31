@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from '@rstest/core';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
-import { standaloneConversation } from '../../standalone.mjs';
+import { standaloneConversation } from '../../standalone.ts';
 import { conversationHistory } from '../../src/standaloneHistory.ts';
 import { installStandalone, runCli } from '../standaloneFixture.mjs';
 

@@ -8,7 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
-import { standaloneAutomation } from '../../standalone.mjs';
+import { standaloneAutomation } from '../../standalone.ts';
 import { automationHostLayer, automationStoreLayer, withAutomationLease } from '../../src/automation/runtime.ts';
 import { SummaryQueue, type SummaryQueueShape } from '../../src/automation/summaryQueue.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';

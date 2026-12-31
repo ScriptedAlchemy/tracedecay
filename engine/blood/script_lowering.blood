@@ -512,7 +512,7 @@ priv fn lower_using(t: FlowSyntax, mut p: ScriptPen, node: u64, value: u64) fail
     pen_close(mut p, statement, flow_end(t, node))
 }
 
-priv fn flow_word_at(source: [u8], start: u64) -> [u8] { source[start..skip_name(source, start)] }
+priv fn flow_word_at(source: [u8], start: u64) -> [u8] { source[start..skip_script_name(source, start)] }
 
 priv fn lower_attributes(t: FlowSyntax, mut p: ScriptPen, node: u64) fails { ScriptDeep } {
     let .Some(clause) = flow_find(t, node, "import_attribute") else { return }

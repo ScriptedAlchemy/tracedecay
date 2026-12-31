@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, rs, type TestContext } from '@rstest/core';
 import * as Schema from "effect/Schema";
-import { bundleWorker } from "../../bundleWorker.mjs";
+import { bundleWorker } from "../../bundleWorker.ts";
 import { createReader } from "../../engine.mjs";
 import { ProjectCodeQuery, ProjectCodeQueryResult } from "../../src/core/projectCode.ts";
 import { queryFrameBytes, queryResultBytes } from "../../src/core/queryFrame.ts";

@@ -1,7 +1,7 @@
 # Who owns each workflow?
 
 TraceDecay runs one Effect v4 application in two environments. The
-[standalone entry point](standalone.mjs) resolves a physical Git checkout
+[standalone entry point](standalone.ts) resolves a physical Git checkout
 and opens files selected by the operator. [The T3 server](src/server.ts)
 takes scope, storage, evidence, and tasks from the host. Neither environment
 starts a TraceDecay daemon. The [caller matrix](CALLER-MATRIX.md) links each
@@ -151,3 +151,11 @@ agent profiles, sync Remote Brain, or expose daemon administration.
 Standalone decisions replace manual knowledge notes. Automatic extraction,
 reflection and scheduled skill writing have been retired. See
 [automation and recovery](AUTOMATION.md) for the jobs and providers that run.
+
+## Type checking
+
+The plugin checks its TypeScript sources, entry points and packaging scripts.
+It allows JavaScript imports without enabling `checkJs` globally because that
+would also check the engine worker, search helpers, dashboard index, test
+fixtures and repository scripts. The npm launcher stays in JavaScript so it
+can explain the Node version requirement before loading TypeScript.

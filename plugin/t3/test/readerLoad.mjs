@@ -9,7 +9,7 @@ import { chmod, copyFile, cp, mkdtemp, readFile, realpath, rm, writeFile } from 
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { bundleWorker } from '../bundleWorker.mjs';
+import { bundleWorker } from '../bundleWorker.ts';
 import { nativeAddon } from './engineResources.mjs';
 
 const repository = process.env.TD_LOAD_REPOSITORY;

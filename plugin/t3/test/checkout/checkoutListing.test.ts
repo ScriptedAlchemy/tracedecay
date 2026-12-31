@@ -9,8 +9,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import { createReader } from '../../engine.mjs';
-import { listNames } from '../../src/core/checkoutListing.mjs';
-import { HostFiles } from '../../src/core/hostFiles.mjs';
+import { listNames } from '../../src/core/checkoutListing.ts';
+import { HostFiles } from '../../src/core/hostFiles.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 

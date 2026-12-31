@@ -11,7 +11,7 @@ import type { Service } from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import { createReader, createWorker } from '../../engine.mjs';
-import { HostSources } from '../../src/core/hostFiles.mjs';
+import { HostSources, type SourceHost, type SourceQuery } from '../../src/core/hostFiles.ts';
 import type { Places } from '../../src/core/survey.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import { loadNativeEngine, type NativeEngine } from '../nativeFixture.ts';
@@ -98,11 +98,11 @@ test.skipIf(!process.env.T3_ROOT)('T3 rechecks a missing file before publishing 
   await Effect.runPromise(Effect.gen(function* () {
     const fs = yield* workspaceFiles;
     const reads: string[] = [];
-    const read = (query: FeatureCheckoutBytesQuery) => fs.readCheckoutBytes(root, query).pipe(Effect.tap(rows => Effect.sync(() => {
+    const read = (query: SourceQuery) => fs.readCheckoutBytes(root, query as FeatureCheckoutBytesQuery).pipe(Effect.tap(rows => Effect.sync(() => {
       reads.push(...rows.map(row => row.state));
     })));
     const request = worker.read({ worktreePath: null, input }) as Effect.Effect<typeof Places.Type, unknown>;
-    const query = request.pipe(Effect.provideService(HostSources, { root, read }));
+    const query = request.pipe(Effect.provideService(HostSources, { root, read } as SourceHost));
     const deleted = yield* query;
     assert.equal(deleted.state, 'change');
     assert.equal(deleted.after, null);

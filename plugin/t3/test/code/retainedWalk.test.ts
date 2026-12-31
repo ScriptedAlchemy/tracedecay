@@ -8,7 +8,7 @@ import { rs, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import { createReader } from '../../engine.mjs';
 import type { ProjectCodeQuery } from '../../src/core/projectCode.ts';
-import { sample } from '../../src/core/workerSources.mjs';
+import { sample } from '../../src/core/workerSources.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 

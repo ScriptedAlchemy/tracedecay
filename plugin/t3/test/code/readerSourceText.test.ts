@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import { createReader, createWorker } from '../../engine.mjs';
-import { hostReader } from '../../src/core/hostFiles.mjs';
+import { hostReader } from '../../src/core/hostFiles.ts';
 import type { ProjectCodeQuery } from '../../src/core/projectCode.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import { hostReadFrames } from '../hostGitFixture.mjs';

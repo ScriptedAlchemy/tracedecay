@@ -6,8 +6,8 @@ import { makeSourceLookup } from './codeSource.ts';
 import { queryFailure } from './queryFailure.ts';
 import { makeReadPolicy } from './readPolicy.ts';
 import { readSourceRange } from './sourceRange.ts';
-import { readSource, sourceHost } from './sourceReader.mjs';
-import { readHead } from './workerSources.mjs';
+import { readSource, sourceHost } from './sourceReader.ts';
+import { readHead } from './workerSources.ts';
 
 const denied = queryFailure('unreadable');
 
@@ -21,7 +21,7 @@ export const workerSource = Effect.fn('TraceDecay.workerSource')(function* (
   if (!(yield* sourceHost(root))) return denied;
   const head = yield* readHead(root);
   const policy = yield* makeReadPolicy(root);
-  let observed: { path: string; stamp: string; source: Uint8Array } | undefined;
+  let observed: { path: string; stamp: string; source: Uint8Array } | null | undefined;
   const readFile = Effect.fnUntraced(function* (path: string) {
     const file = join(root, path);
     const physical = yield* Effect.tryPromise(() => realpath(file));
