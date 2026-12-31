@@ -16,16 +16,19 @@ int32_t blood_last_trap_code(void);
 void ts_set_allocator(void *(*malloc)(size_t), void *(*calloc)(size_t, size_t), void *(*realloc)(void *, size_t),
                       void (*free)(void *));
 
-#ifdef TEST_GRAMMAR_REFUSAL
+#ifdef TEST_NATIVE_REFUSALS
 // Exercise installation failure with a real, parseable grammar. Only the
 // test executable intercepts this call. Normal reads still use Tree-sitter.
 typedef struct TSParser TSParser;
 typedef struct TSLanguage TSLanguage;
+extern const size_t td_grammar_count;
+size_t td_test_grammar_count;
+void check_native_refusals(void);
 static bool refuse_install;
-bool __real_ts_parser_set_language(TSParser *, const TSLanguage *);
-bool __wrap_ts_parser_set_language(TSParser *parser, const TSLanguage *language) {
+bool ts_parser_set_language(TSParser *, const TSLanguage *);
+bool td_test_set_language(TSParser *parser, const TSLanguage *language) {
     if (refuse_install && language) return false;
-    return __real_ts_parser_set_language(parser, language);
+    return ts_parser_set_language(parser, language);
 }
 #endif
 
@@ -170,7 +173,9 @@ int main(void) {
         { "markdown", "inline.md", "# Title\n\n[ref](a.rs) text\n" },
     };
     size_t base = live;
-#ifdef TEST_GRAMMAR_REFUSAL
+#ifdef TEST_NATIVE_REFUSALS
+    check_native_refusals();
+    td_test_grammar_count = td_grammar_count;
     refuse_install = true;
     Answer refused = read_file(&files[0], false, SIZE_MAX);
     refuse_install = false;
