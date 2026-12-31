@@ -495,6 +495,48 @@ needs { SyntaxWalkTree } {
     if ts_ref(s, node, owner, IT_TS_PROPERTY, ty, property) { .Some(true) } else { .None }
 }
 
+// What a `this` at `node` stands for: the top-level class of an instance
+// method, `O` of a module's `O.P = function`, or a top-level function, which
+// binds only where its prototype declares the member. An arrow function keeps
+// the `this` around it. Any other function, a static member and a field have their own.
+priv fn ts_this_owner(s: ItemSink, source: [u8], node: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    let at = cpp_parent(node)
+    while at.id != 0 {
+        let kind = complexity_child_kind(at)
+        match kind {
+            "arrow_function" => (),
+            "method_definition" => {
+                if item_find_child(s, at, ["static"]).id != 0 { return .None }
+                let class = cpp_parent(cpp_parent(at))
+                if !recovery_kind(class, "class_declaration") && !recovery_kind(class, "abstract_class_declaration") {
+                    return .None
+                }
+                let holder = cpp_parent(class)
+                if recovery_kind(holder, "export_statement") { holder = cpp_parent(holder) }
+                if !recovery_kind(holder, "program") { return .None }
+                return .Some(cpp_text(source, cpp_field(class, "name")))
+            },
+            "function_expression" | "generator_function" => {
+                let top = cpp_parent(at)
+                while recovery_kind(cpp_parent(top), "assignment_expression") { top = cpp_parent(top) }
+                let .Some(member) = ts_module_member(s, source, cpp_parent(top)) else { return .None }
+                if member.function.id != at.id { return .None }
+                return .Some(cpp_text(source, member.object))
+            },
+            "function_declaration" => {
+                let holder = cpp_parent(at)
+                if recovery_kind(holder, "export_statement") { holder = cpp_parent(holder) }
+                if !recovery_kind(holder, "program") { return .None }
+                return .Some(cpp_text(source, cpp_field(at, "name")))
+            },
+            "class_body" | "class_static_block" | "program" => return .None,
+            _ => if kind.contains("function") { return .None },
+        }
+        at = cpp_parent(at)
+    }
+    .None
+}
+
 // Whether a local binding proves what the callee reaches. `.None` stops the walk.
 priv fn ts_receiver(s: ItemSink, source: [u8], node: TSNode, owner: u32, mut lookup: TsLookup) -> Option<bool>
 needs { SyntaxWalkTree } {
@@ -504,6 +546,12 @@ needs { SyntaxWalkTree } {
     let property = cpp_field(node, "property")
     let object = cpp_field(node, "object")
     if !recovery_kind(property, "property_identifier") { return .Some(false) }
+    // The row spans the whole callee, names the owner and is marked as a
+    // `this`, which resolves only in its own file.
+    if recovery_kind(object, "this") {
+        let .Some(home) = ts_this_owner(s, source, node) else { return .Some(false) }
+        return if item_send(s, IT_TS_NAMED, 0, owner, [node], home, "this", "", "", []) { .Some(false) } else { .None }
+    }
     let evidence = if recovery_kind(object, "identifier") { node } else { property }
     ts_index(s, source, mut lookup)
     if ts_member_proof(s, source, node, owner, evidence, object, lookup) { .Some(false) } else { .None }

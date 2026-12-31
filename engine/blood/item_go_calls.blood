@@ -67,6 +67,128 @@ needs { SyntaxWalkTree } {
     true
 }
 
+// The plain type name that a declared type states, through one pointer. A
+// predeclared type declares no methods of its own.
+priv fn go_local_type(source: [u8], ty: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    let node = ty
+    if recovery_kind(node, "pointer_type") { node = cpp_named(node, 0) }
+    if !recovery_kind(node, "type_identifier") { return .None }
+    let name = cpp_text(source, node)
+    match name {
+        "bool" | "byte" | "complex64" | "complex128" | "error" | "float32" | "float64" | "int" | "int8" | "int16" |
+        "int32" | "int64" | "rune" | "string" | "uint" | "uint8" | "uint16" | "uint32" | "uint64" | "uintptr" |
+        "any" | "comparable" => .None,
+        _ => .Some(name),
+    }
+}
+
+// The type that a value states outright: an assertion `x.(*T)` or a composite
+// literal `T{}` or `&T{}`. A call or any other expression states none.
+priv fn go_value_type(source: [u8], value: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    match complexity_child_kind(value) {
+        "type_assertion_expression" => go_local_type(source, cpp_field(value, "type")),
+        "composite_literal" => go_local_type(source, cpp_field(value, "type")),
+        "unary_expression" => {
+            let operand = cpp_field(value, "operand")
+            if cpp_text(source, cpp_field(value, "operator")) != "&" || !recovery_kind(operand, "composite_literal") {
+                return .None
+            }
+            go_local_type(source, cpp_field(operand, "type"))
+        },
+        _ => .None,
+    }
+}
+
+// What one declaration in a function says about the names it binds.
+priv fn go_declare(mut counts: Map<str, u64>, mut types: Map<str, str>, names: Set<str>, ty: Option<str>) {
+    for name in names.items_view() {
+        counts.insert(name.clone(), (counts.lookup_str(name) ?? 0) + 1)
+        if ty is .Some(stated) { types.insert(name.clone(), stated.clone()) }
+    }
+}
+
+// The stated type of each name that a function declares exactly once and
+// never assigns: a receiver, a parameter, `var c T`, or `c := ` an assertion
+// or a composite literal. A second declaration anywhere in the function,
+// including a closure, or any assignment leaves the name untyped.
+priv fn go_receiver_types(s: ItemSink, source: [u8], root: TSNode) -> Option<Map<str, str>> needs { SyntaxWalkTree } {
+    let counts = Map.new<str, u64>()
+    let types = Map.new<str, str>()
+    let assigned = Set.new<str>()
+    let pending: Vec<TSNode> = [root]
+    while pending.try_pop() is .Some(node) {
+        let kind = complexity_child_kind(node)
+        SyntaxWalkTree.reset(s.cursor, node)
+        let names = Set.new<str>()
+        match kind {
+            "parameter_declaration" | "var_spec" => {
+                if !item_record_field(s.cursor, source, "name", mut names) { return .None }
+                let stated = go_local_type(source, cpp_field(node, "type"))
+                let value = cpp_field(node, "value")
+                if stated.is_none() && kind == "var_spec" && names.len() == 1 && cpp_named_count(value) == 1 {
+                    stated = go_value_type(source, cpp_named(value, 0))
+                }
+                go_declare(mut counts, mut types, names, stated)
+            },
+            "variadic_parameter_declaration" | "const_spec" => {
+                if !item_record_field(s.cursor, source, "name", mut names) { return .None }
+                go_declare(mut counts, mut types, names, .None)
+            },
+            "short_var_declaration" => {
+                let left = cpp_field(node, "left")
+                let right = cpp_field(node, "right")
+                let pairs = cpp_named_count(left) == cpp_named_count(right)
+                // `c, ok := x.(*T)` states the type of `c` alone.
+                let checked = cpp_named_count(left) == 2 && cpp_named_count(right) == 1 &&
+                    recovery_kind(cpp_named(right, 0), "type_assertion_expression")
+                for i in 0..cpp_named_count(left) {
+                    let target = cpp_named(left, i)
+                    if !recovery_kind(target, "identifier") { continue }
+                    let one = Set.new<str>()
+                    one.insert(cpp_text(source, target))
+                    let stated: Option<str> = if pairs { go_value_type(source, cpp_named(right, i)) }
+                                 else if checked && i == 0 { go_value_type(source, cpp_named(right, 0)) }
+                                 else { .None }
+                    go_declare(mut counts, mut types, one, stated)
+                }
+            },
+            "range_clause" | "receive_statement" => {
+                if !item_record_field(s.cursor, source, "left", mut names) { return .None }
+                go_declare(mut counts, mut types, names, .None)
+            },
+            "type_switch_statement" => {
+                if !item_record_field(s.cursor, source, "alias", mut names) { return .None }
+                go_declare(mut counts, mut types, names, .None)
+            },
+            // Writing a field or an element through a name leaves the name itself alone.
+            "assignment_statement" => {
+                let left = cpp_field(node, "left")
+                for i in 0..cpp_named_count(left) {
+                    let target = cpp_named(left, i)
+                    if recovery_kind(target, "identifier") { assigned.insert(cpp_text(source, target)) }
+                }
+            },
+            "inc_dec_statement" => {
+                let target = cpp_named(node, 0)
+                if recovery_kind(target, "identifier") { assigned.insert(cpp_text(source, target)) }
+            },
+            _ => (),
+        }
+        SyntaxWalkTree.reset(s.cursor, node)
+        let _ = item_scan(s.cursor) { child =>
+            if SyntaxWalkTree.node_named(child) && cpp_count(child) != 0 { pending.push(child) }
+            true
+        }
+    }
+    let proven = Map.new<str, str>()
+    for name in types.keys_view() {
+        if counts.lookup_str(name) == .Some(1u64) && !assigned.contains(name) {
+            proven.insert(name.clone(), types.lookup_str(name) ?? "")
+        }
+    }
+    .Some(move proven)
+}
+
 priv fn go_call(s: ItemSink, source: [u8], site: TSNode, bare: Set<str>,
                 mut hidden: Vec<GoHiddenPackage>, mut hidden_until: Map<str, u64>) -> bool
 needs { SyntaxWalkTree } {
@@ -101,7 +223,26 @@ needs { SyntaxWalkTree } {
         return false
     }
     let hidden_until = Map.new<str, u64>()
+    let typed = Map.new<str, str>()
+    if !initializer {
+        let .Some(found) = go_receiver_types(s, source, root) else { return false }
+        typed = move found
+    }
     item_walk(s, body, [], { site, kind =>
-        kind != "call_expression" || go_call(s, source, site, bare, mut hidden, mut hidden_until)
+        kind != "call_expression" || (go_call(s, source, site, bare, mut hidden, mut hidden_until) &&
+                                      go_typed_call(s, source, site, typed))
     })
+}
+
+// A method call through a name of one stated type is also spelled `T::method`,
+// which binds only the method that the package declares with that receiver.
+priv fn go_typed_call(s: ItemSink, source: [u8], site: TSNode, typed: Map<str, str>) -> bool needs { SyntaxWalkTree } {
+    if typed.len() == 0 { return true }
+    let callee = cpp_field(site, "function")
+    if !recovery_kind(callee, "selector_expression") { return true }
+    let operand = cpp_field(callee, "operand")
+    let field = cpp_field(callee, "field")
+    if !recovery_kind(operand, "identifier") || !recovery_kind(field, "field_identifier") { return true }
+    let .Some(ty) = typed.lookup_str(cpp_text(source, operand)) else { return true }
+    item_call(s, site, "$ty::${cpp_text(source, field)}")
 }

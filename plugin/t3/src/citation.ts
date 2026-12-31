@@ -7,6 +7,7 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import { citedRepository } from './core/citedCheckout.ts';
+import { citationVerdict } from './core/repositoryRouting.ts';
 import { CitedFiles, citationSource, maxCitedFiles, type CitationSource, type Decision, type RememberInput } from './core/impact.ts';
 import { isQueryFailure } from './core/queryFailure.ts';
 import { Analysis, CodeAnalysis } from './impact.ts';
@@ -23,12 +24,16 @@ const worktreeOf = (root: string) => createHash('sha256').update(resolve(root)).
 const ask = (worker: ProjectWorker, input: Json, repository?: string) =>
   repository === undefined ? worker('project', 'engine', input) : worker('project', 'engine', input, repository);
 
-export const codeAnalysis = (worker: ProjectWorker | undefined, repository?: Repository) => CodeAnalysis.of({
+/** A validator names a repository by ID alone. T3 resolves its root, so only a read knows it to check the answer. */
+type Named = Pick<Repository, 'id'> & Partial<Pick<Repository, 'root'>>;
+
+export const codeAnalysis = (worker: ProjectWorker | undefined, repository?: Named) => CodeAnalysis.of({
   read: request => worker
     ? ask(worker, { ...request }, repository?.id).pipe(
       Effect.flatMap(decodeAnalysis),
       Effect.map(value => value.state === 'ready' &&
-        (value.path !== request.path || (repository && value.worktree !== worktreeOf(repository.root))) ? unavailable : value),
+        (value.path !== request.path || (repository?.root !== undefined && value.worktree !== worktreeOf(repository.root)))
+        ? unavailable : value),
       Effect.catch(() => Effect.succeed(unavailable)),
     )
     : Effect.succeed(unavailable),
@@ -81,14 +86,13 @@ export const citedStates = Effect.fn('TraceDecay.citedStates')(function* <Citati
   return states;
 });
 
+/** A decision is saved only against the bytes of the checkout it names. A named repository is read through T3. */
 export const validateCitation = Effect.fn('TraceDecay.validateCitation')(function* (
-  { command, queryProjectWorker }: FeatureDomainValidationInput<typeof RememberInput.Type>,
+  { command, queryProjectWorker }: FeatureDomainValidationInput<typeof RememberInput.Type & { readonly repository?: string }>,
 ) {
-  const analysis = yield* codeAnalysis(queryProjectWorker).read({ path: command.path });
-  if (analysis.state === 'unavailable' || analysis.state === 'unindexed')
-    return yield* Effect.fail('unavailable' as const);
-  if (analysis.state !== 'ready' || analysis.worktree !== command.worktree || analysis.digest !== command.digest)
-    return yield* Effect.fail('conflict' as const);
+  const repository = command.repository === undefined ? undefined : { id: command.repository };
+  const verdict = citationVerdict(yield* codeAnalysis(queryProjectWorker, repository).read({ path: command.path }), command);
+  if (verdict !== 'saved') return yield* Effect.fail(verdict);
 });
 
 /**

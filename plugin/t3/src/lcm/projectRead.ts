@@ -15,6 +15,7 @@ import { recordReader } from '../recordReader.ts';
 import { digest, readWhole, workspaceFor } from './turnEvidence.ts';
 import { omittedRange, summaryExcerpt, visibleParts } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
+import { continuation, fenceStep, touchedBy } from './summaryPage.ts';
 import {
   maxEarlierTurns, maxListed, maxListedExcerpt, projectSummaryCollection, projectSummaryDomain,
   type ProjectSummaryRecord, ProjectSummaryState, type ThreadSearchSource, threadReadEvidence,
@@ -184,15 +185,15 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
   let { summaries, used } = yield* fill;
   for (let pass = 0; summaries.length; pass++) {
     changes = yield* project.readChanges({ cursor: changes.cursor, limit: 100 });
-    if (changes.completeness !== 'complete') return conflict;
-    const affected = summaries.filter(row => changes.items.some(item => item.subject === 'project' || item.threadId === row.threadId));
-    if (!affected.length) break;
-    if (pass > 0) return conflict;
+    const affected = touchedBy(summaries, changes.items);
+    const step = fenceStep(changes.completeness === 'complete', affected.length, pass);
+    if (step === 'conflict') return conflict;
+    if (step === 'publish') break;
     for (const row of affected) checked.delete(row.id);
     ({ summaries, used } = yield* fill);
   }
-  const end = offset + used;
-  return { ...answer, summaries, hidden: used - summaries.length, next: end < matches.length ? { offset: end, revision } : null };
+  const { hidden, next } = continuation(offset, used, summaries.length, matches.length);
+  return { ...answer, summaries, hidden, next: next === null ? null : { offset: next, revision } };
 }).pipe(Effect.catch(({ reason }) => Effect.succeed(reason === 'conflict' ? conflict : unavailable))));
 
 export const projectSummaryReader = implementFeatureOperation(readProjectSummary, ({ id: given, threadId, runId, source, offset = 0, maxChars = 8_000 }) => Effect.gen(function* () {

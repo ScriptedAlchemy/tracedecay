@@ -10,7 +10,8 @@ export { Analysis, Decision } from './core/impact.ts';
 
 export const remember = defineFeatureCommand({
   localId: 'remember', version: '2',
-  input: RememberInput,
+  // `repository` is the ID impact read the file from. It routes validation only and is never saved.
+  input: Schema.Struct({ ...RememberInput.fields, repository: Schema.optionalKey(checkoutRepositoryId) }),
   output: Schema.Record(Schema.String, Schema.Unknown)
     .check(Schema.makeFilter(value => Object.keys(value).length === 1))
     .pipe(Schema.decodeTo(Schema.Struct({

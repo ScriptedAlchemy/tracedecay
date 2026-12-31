@@ -22,8 +22,10 @@ const verdicts = [
 ] as const;
 const uncertain = 'Feedback status unknown. Retry the same feedback to recover its receipt.';
 
-export function Review({ report, scope, container, disabled, retracting, openFile, lockInspection, invalidateInspection }: {
+export function Review({ report, scope, container, disabled, retracting, openFile, lockInspection, invalidateInspection, repository }: {
   report: Report;
+  /** The repository impact read from. Feedback is validated against the same one. */
+  repository?: string;
   scope: WorkspacePanelProps['scope'];
   container: RefObject<HTMLDetailsElement | null>;
   disabled: boolean;
@@ -186,6 +188,7 @@ export function Review({ report, scope, container, disabled, retracting, openFil
       if (!verified || !binding || !current || pending) return;
       void submit({ id: crypto.randomUUID(), input: {
         ...binding, decisionRevision: item.revision, feedbackRevision: current.feedbackRevision, verdict,
+        ...(repository && { repository }),
       } });
     }
     return <article key={item.revision}>

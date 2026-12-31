@@ -7,22 +7,37 @@
 // there exactly once, and `breaks` names the rule that must then fail. The
 // changed text is checked from memory, so the checkout is never written.
 //
+// A model checks production code, not a description of it. At least one fault
+// of every model must change production source that the model imports, and a
+// rule must catch it. Production source lies outside the directory of the
+// model and outside any test directory. A plain TLA+ module cannot import
+// production code, so a directory with models holds none.
+//
 // A model and what it imports must use relative imports with an extension.
 // Only type imports may name a package.
 //
-// Run `node plugin/t3/tla/checkModels.mjs [directory...]`.
+// Run `node plugin/t3/tla/checkModels.mjs [directory or model...]`. Without
+// arguments it checks every model of the repository, tracked or new.
+import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
 const MODEL = '.tla.ts';
 const FAULTS = '.faults.mjs';
+const PLAIN = /\.(?:tla|cfg)$/;
+const TEST = /(?:^|\/)(?:test|tests|__tests__)\/|\.test\.[cm]?[jt]sx?$/;
 const IMPORT = /(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g;
 
 const isFile = path => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+
+/** Whether a source the model reaches is production code rather than part of the model or its tests. */
+const isProduction = (model, path) =>
+  dirname(path) !== dirname(model) && basename(path) !== 'package.json' && !path.endsWith(MODEL) &&
+  !TEST.test(path.split('\\').join('/'));
 
 /** The model, every file it reaches by relative imports, and the manifests above them. */
 function sourcesOf(model) {
@@ -99,6 +114,9 @@ async function verify(model) {
     report.problems.push(`explores only ${result.distinctStates} state(s) at depth ${result.depth}, so its actions never ran`);
   }
 
+  const importsProduction = [...sources.keys()].some(path => isProduction(model, path));
+  if (!importsProduction) report.problems.push('imports no production code');
+  let productionCaught = false;
   for (const fault of faults) {
     const fail = why => report.problems.push(`fault "${fault.name}": ${why}`);
     const file = resolve(dirname(model), fault.file);
@@ -114,14 +132,27 @@ async function verify(model) {
     }
     try {
       const changed = await run(new Map(sources).set(file, parts.join(fault.replace)));
-      if (changed.status === 'invariant-violation' && changed.violation?.name === fault.breaks) report.caught += 1;
-      else if (changed.status === 'success') fail(`not caught, ${fault.breaks} still holds`);
+      if (changed.status === 'invariant-violation' && changed.violation?.name === fault.breaks) {
+        report.caught += 1;
+        productionCaught ||= isProduction(model, file);
+      } else if (changed.status === 'success') fail(`not caught, ${fault.breaks} still holds`);
       else fail(`expected ${fault.breaks} to fail, got ${changed.status} ${changed.violation?.name ?? ''}${counterexample(changed.violation)}`.trimEnd());
     } catch (error) {
       fail(`the changed model does not run: ${error.message}`);
     }
   }
+  if (importsProduction && !productionCaught) report.problems.push('no rule catches a fault in the production code it imports');
   return report;
+}
+
+/** Every directory of the repository with a model or a plain TLA+ module, including files not yet committed. */
+function modelDirectories() {
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+    `*${MODEL}`, '*.tla'], { cwd: root, encoding: 'utf8' });
+  // A deleted file stays listed until its removal is staged.
+  const modules = listed.split('\0').filter(path => path && isFile(join(root, path)));
+  return [...new Set(modules.map(path => join(root, dirname(path))))].sort();
 }
 
 /**
@@ -157,23 +188,33 @@ export function createChecker() {
   });
 }
 
-/** Prints a verdict for every model in these directories, and returns whether all of them hold. */
-export async function checkModels(directories, checkers, print) {
+/**
+ * Prints a verdict for every model in these directories, or for these models, and returns whether all of
+ * them hold. A directory may not hold a plain TLA+ module.
+ */
+export async function checkModels(paths, checkers, print) {
   const models = [];
   const orphans = [];
-  for (const directory of directories) {
-    const names = readdirSync(directory).sort();
+  const plain = [];
+  for (const path of paths) {
+    if (path.endsWith(MODEL) && isFile(path)) {
+      models.push(path);
+      continue;
+    }
+    const names = readdirSync(path).sort();
     for (const name of names) {
-      if (name.endsWith(MODEL)) models.push(join(directory, name));
+      if (name.endsWith(MODEL)) models.push(join(path, name));
+      if (PLAIN.test(name)) plain.push(join(path, name));
       if (name.endsWith(FAULTS) && !names.includes(name.slice(0, -FAULTS.length) + MODEL)) {
-        orphans.push(join(directory, name));
+        orphans.push(join(path, name));
       }
     }
   }
   const shown = path => relative(process.cwd(), path);
-  let failed = orphans.length > 0 || models.length === 0;
+  let failed = orphans.length > 0 || plain.length > 0 || models.length === 0;
   for (const path of orphans) print(`FAIL ${shown(path)}: no model has this name`);
-  if (!models.length) print(`FAIL no ${MODEL} models in ${directories.map(shown).join(', ')}`);
+  for (const path of plain) print(`FAIL ${shown(path)}: plain TLA+ cannot import production code, write a ${MODEL} model`);
+  if (!models.length) print(`FAIL no ${MODEL} models in ${paths.map(shown).join(', ')}`);
 
   let next = 0;
   const drain = async check => {
@@ -199,9 +240,7 @@ if (!isMainThread && workerData?.checksModels) {
     parentPort.postMessage(report);
   });
 } else if (import.meta.main) {
-  const here = dirname(fileURLToPath(import.meta.url));
-  const given = process.argv.slice(2);
-  const directories = given.length ? given.map(path => resolve(path)) : [here, resolve(here, '../test/model')];
+  const given = process.argv.slice(2).map(path => resolve(path));
   const checkers = Array.from({ length: availableParallelism() }, createChecker);
-  process.exitCode = await checkModels(directories, checkers, console.log) ? 0 : 1;
+  process.exitCode = await checkModels(given.length ? given : modelDirectories(), checkers, console.log) ? 0 : 1;
 }

@@ -3,6 +3,9 @@
 // A fixed summary revision pins rank across pages. At most two changes
 // per traversal. Archives and digest mismatches only remove visibility,
 // so cached negatives stay negative, even on the unfenced empty path.
+// The fence and the continuation are those of summaryPage.ts.
+import { continuation, fenceStep, touchedBy } from '../src/lcm/summaryPage.ts';
+
 type Row = 0 | 1 | 2 | 3;
 type Flags = [boolean, boolean, boolean, boolean];
 type Check = 'pending' | 'visible' | 'hidden';
@@ -69,7 +72,10 @@ export const verify = () => {
   used++;
 };
 
-const affected = (i: number) => i !== -1 && (project || dirty[thread(i)]);
+// The listings of the page, and the feed since it began, as T3 reports them.
+const listed = () => [first, second].filter(i => i !== -1).map(i => ({ row: i, threadId: `thread ${thread(i)}` }));
+const feed = () => (project ? [{ subject: 'project' }]
+  : [0, 1, 2, 3].filter(t => dirty[t]).map(t => ({ subject: 'thread', threadId: `thread ${t}` })));
 export const fence = (complete: boolean) => {
   if (phase !== 'fill' || !done()) return;
   // The feed contract applies only to nonempty pages. A change to a
@@ -81,17 +87,14 @@ export const fence = (complete: boolean) => {
   else required = relevant ? 'fill' : 'ready';
 
   if (first !== -1) {
-    if (!complete) {
+    const affected = touchedBy(listed(), feed());
+    const step = fenceStep(complete, affected.length, pass);
+    if (step === 'conflict') {
       phase = 'conflict';
       return;
     }
-    if (affected(first) || affected(second)) {
-      if (pass > 0) {
-        phase = 'conflict';
-        return;
-      }
-      if (affected(first)) checked[first] = 'pending';
-      if (affected(second)) checked[second] = 'pending';
+    if (step === 'refill') {
+      for (const { row } of affected) checked[row] = 'pending';
       dirty = [false, false, false, false];
       project = false;
       pass++;
@@ -101,9 +104,9 @@ export const fence = (complete: boolean) => {
       return;
     }
   }
-  const end = offset + used;
-  hidden = used - (first === -1 ? 0 : full() ? 2 : 1);
-  next = end < 4 ? end : -1;
+  const rest = continuation(offset, used, first === -1 ? 0 : full() ? 2 : 1, 4);
+  hidden = rest.hidden;
+  next = rest.next === null ? -1 : rest.next;
   phase = 'ready';
 };
 
