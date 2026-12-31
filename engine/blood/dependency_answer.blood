@@ -63,10 +63,17 @@ priv fn guessed_module(view: SealedView, ordinal: u64, index: Map<str, Vec<u64>>
     if files.len() == 1 { .Some(files[0]) } else { .None }
 }
 
-priv fn relate_file(from: u64, to: u64, subject: u64, incoming: bool, mut related: Set<u64>) {
-    if from == to { return }
-    if incoming && to == subject { let _related = related.insert(from) }
-    if !incoming && from == subject { let _related = related.insert(to) }
+// What first relates two files: an import statement, by its ordinal, or a
+// relation. `start` is a byte of the importing or using file.
+@derive(Copy)
+priv struct FileLink { from: u64, to: u64, start: u64, import: bool, ordinal: u64 }
+
+// Each related file keeps the first link that names it.
+priv fn relate_file(link: FileLink, subject: u64, incoming: bool, mut related: Set<u64>, mut links: Map<u64, FileLink>) {
+    if link.from == link.to { return }
+    let (near, other) = if incoming { (link.to, link.from) } else { (link.from, link.to) }
+    if near != subject { return }
+    if related.insert(other) { links.insert(other, link) }
 }
 
 // Whether an import of a listed file leads to no file.
@@ -78,10 +85,13 @@ priv fn open_import(view: SealedView, targets: [ImportTarget], listed: PageFiles
 }
 
 // The related files in the order in which an import and then a relation first
-// names them.
+// names them, with that first link.
+priv struct RelatedFiles { files: Set<u64>, links: Map<u64, FileLink> }
+
 priv fn related_files(view: SealedView, targets: [ImportTarget], listed: PageFiles, subject: u64, incoming: bool,
-                      check: () -> bool) -> Option<Set<u64>> {
+                      check: () -> bool) -> Option<RelatedFiles> {
     let related = Set.new<u64>()
+    let links = Map.new<u64, FileLink>()
     let index = module_index(view, listed)
     for i in 0..view.imports.len() {
         if i % 1024 == 0 && !check() { return .None }
@@ -90,7 +100,10 @@ priv fn related_files(view: SealedView, targets: [ImportTarget], listed: PageFil
         let to: Option<u64> = .None
         if targets[i].file is .Some(record) { to = .Some(view.places[record.to_u64()].to_u64()) }
         else if !targets[i].checked { to = guessed_module(view, i, index) }
-        if to is .Some(file) && listed.admitted[file] { relate_file(from, file, subject, incoming, mut related) }
+        let .Some(file) = to else { continue }
+        if !listed.admitted[file] { continue }
+        let start = if import_shown(view, i, targets[i]) is .Some(span) { span.start } else { import_row(view, i).start }
+        relate_file(FileLink { from, to: file, start, import: true, ordinal: i }, subject, incoming, mut related, mut links)
     }
     for i in 0..view.edges.len() {
         if i % 1024 == 0 && !check() { return .None }
@@ -98,9 +111,41 @@ priv fn related_files(view: SealedView, targets: [ImportTarget], listed: PageFil
         if !proven(edge) || (edge.kind != RELATION_CALLS && edge.kind != RELATION_USES) { continue }
         let from = view.anchors[edge.from.to_u64()].file.to_u64()
         let to = view.anchors[edge.to.to_u64()].file.to_u64()
-        if listed.admitted[from] && listed.admitted[to] { relate_file(from, to, subject, incoming, mut related) }
+        if listed.admitted[from] && listed.admitted[to] {
+            relate_file(FileLink { from, to, start: edge.start, import: false, ordinal: i }, subject, incoming, mut related, mut links)
+        }
     }
-    .Some(move related)
+    .Some(RelatedFiles { files: move related, links: move links })
+}
+
+// The edge between two file nodes at the link that relates them. An import
+// names the module that it spells. A guessed module is a heuristic.
+priv fn put_file_link(view: SealedView, sources: [Shared<SourceFile>], targets: [ImportTarget], link: FileLink,
+                      mut out: TapeList, mut w: RowWriter) {
+    let source = node_cell(view, link.from * 2 + 1, mut w)
+    let target = node_cell(view, link.to * 2 + 1, mut w)
+    let none = list_cell(mut w.tape, new_list())
+    let guess = link.import && targets[link.ordinal].file.is_none()
+    let authority = CELL_NULL
+    let kind = IMPORT_KIND
+    let site = NO_SITE
+    if link.import {
+        let record = view.imports[link.ordinal].file.to_u64()
+        let specifier = import_row(view, link.ordinal).specifier
+        let shown = specifier.len > 0 && Shared.with(view.records[record], { file => units_fit(fact_bytes(file.text, specifier), NAME_UNITS) })
+        let name = if shown { record_cell(mut w.tape, view, record, .Some(specifier)) } else { CELL_NULL }
+        if !guess { authority = text_cell(mut w.tape, "module_resolved") }
+        site = placed_site(sources, link.from, link.start, name, mut w)
+    } else {
+        let edge = view.edges[link.ordinal]
+        kind = edge.kind
+        authority = authority_cell(w.words, edge.authority)
+        site = relation_site(view, sources, edge, mut w)
+    }
+    let provenance = if guess { text_cell(mut w.tape, "heuristic") } else { CELL_NULL }
+    let grade = text_cell(mut w.tape, if guess { "heuristic-candidate" } else { "static-candidate" })
+    put_record(mut out, SHAPE_EDGE, [source, target, text_cell(mut w.tape, map_kind(kind)), CELL_NULL, authority, provenance, grade,
+        site.line, site.column, site.name, none])
 }
 
 // One statement that a related file imports with. The first binding names it.
@@ -145,30 +190,46 @@ priv fn page_statement(view: SealedView, sources: [Shared<SourceFile>], row: Imp
         number_cell(start.line), number_cell(start.column), number_cell(end.line), number_cell(end.column), CELL_NULL, flag_cell(false)])
 }
 
-// What the page can show: the related files and the statements in them.
+// What the page can show: the related files, how each is linked and the
+// statements in them.
 priv struct Dependencies {
     subject: u64
-    related: Set<u64>
+    related: RelatedFiles
+    targets: Vec<ImportTarget>
     statements: Vec<ImportStatement>
 }
 
-// Declarations come first, then the files and then their import statements.
+// Declarations come first, then the related files, the file asked about and
+// their import statements. One edge joins the two file nodes of each related
+// file that the page shows.
 priv fn dependency_rows(view: SealedView, sources: [Shared<SourceFile>], found: Dependencies, limit: u64, file_limit: u64,
                         identity: bool) -> (Tape, Vec<u64>) {
     let out = new_page(limit)
     let form = NodeForm { identity, signature: .Whole }
-    out.cut = found.related.len() > file_limit
+    let related = found.related.files
+    out.cut = related.len() > file_limit
     let shown = Set.new<u64>()
     let _subject = out.files.insert(found.subject)
-    for file in found.related.items_view()[0..std.num.min(file_limit, found.related.len())] {
+    for file in related.items_view()[0..std.num.min(file_limit, related.len())] {
         shown.insert(file)
         out.files.insert(file)
     }
     for row in view.declarations {
         if shown.contains(row.file.to_u64()) { let _fits = page_symbol(view, sources, row.id.to_u64(), form, mut out) }
     }
+    let placed = Set.new<u64>()
     for file in shown.items_view() {
-        if admits(mut out) { put_file_node(view, sources, file, mut out.nodes, mut out.w) }
+        if admits(mut out) {
+            put_file_node(view, sources, file, mut out.nodes, mut out.w)
+            placed.insert(file)
+        }
+    }
+    if !shown.is_empty() && admits(mut out) {
+        put_file_node(view, sources, found.subject, mut out.nodes, mut out.w)
+        for file in placed.items_view() {
+            let .Some(link) = found.related.links.lookup(file) else { continue }
+            put_file_link(view, sources, found.targets, link, mut out.edges, mut out.w)
+        }
     }
     for row in found.statements {
         if shown.contains(row.file) { page_statement(view, sources, row, mut out) }
@@ -202,7 +263,8 @@ priv fn answer_dependencies(view: SealedView, sources: [Shared<SourceFile>], ask
     if subject.is_none() || !listed.admitted[(subject ?? 0).to_u64()] { return .Some(page_tape(view, listed.left, open, new_tape(), [])) }
     let place = (subject ?? 0).to_u64()
     let related = related_files(view, targets, listed, place, ask.incoming, check)?
-    let statements = related_statements(view, targets, related, check)?
-    let (tape, rows) = fit_dependencies(view, sources, Dependencies { subject: place, related: move related, statements: move statements }, ask)
+    let statements = related_statements(view, targets, related.files, check)?
+    let found = Dependencies { subject: place, related: move related, targets: move targets, statements: move statements }
+    let (tape, rows) = fit_dependencies(view, sources, found, ask)
     .Some(page_tape(view, listed.left, open, move tape, rows))
 }

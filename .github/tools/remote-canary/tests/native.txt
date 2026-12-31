@@ -10,6 +10,7 @@ plugin/t3/test/village/dashboardMap.test.ts
 plugin/t3/test/village/districtPlan.test.ts
 plugin/t3/test/evidence/evidenceFreshnessNative.test.ts
 plugin/t3/test/code/graphSelection.test.ts
+plugin/t3/test/code/moduleTests.test.ts
 plugin/t3/test/providers/hookAdmission.test.ts
 plugin/t3/test/workers/invocationDeadlineNative.test.ts
 plugin/t3/test/village/archivedLand.test.ts

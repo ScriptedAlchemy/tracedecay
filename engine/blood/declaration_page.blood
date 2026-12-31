@@ -23,17 +23,18 @@ priv fn page_files(view: SealedView, targets: [ImportTarget], check: () -> bool)
 }
 
 // One answer under construction. Its rows are a SHAPE_ROWS record. No caller
-// lists a node twice.
+// lists a node twice. Edges join nodes of the page and count toward no limit.
 priv struct Page {
     w: RowWriter
     limit: u64
     nodes: TapeList
+    edges: TapeList
     files: Set<u64>
     cut: bool
 }
 
 priv fn new_page(limit: u64) -> Page {
-    Page { w: row_writer(), limit, nodes: new_list(), files: [], cut: false }
+    Page { w: row_writer(), limit, nodes: new_list(), edges: new_list(), files: [], cut: false }
 }
 
 // Whether there is room for another node. One that does not fit cuts the page.
@@ -56,11 +57,12 @@ priv fn page_symbol(view: SealedView, sources: [Shared<SourceFile>], id: u64, fo
 }
 
 priv fn page_rows(view: SealedView, move out: Page, move matches: Option<TapeList>) -> (Tape, Vec<u64>) {
-    let Page { w, nodes, files, cut, .. } = move out
+    let Page { w, nodes, edges, files, cut, .. } = move out
     let (cited, digests) = cite_files(view, files.items_view(), mut w)
     let matched = if move matches is .Some(list) { list_cell(mut w.tape, move list) } else { CELL_ABSENT }
+    let linked = if edges.count == 0 { CELL_ABSENT } else { list_cell(mut w.tape, move edges) }
     let rows = Vec.new<u64>()
-    push_record(mut rows, SHAPE_ROWS, [list_cell(mut w.tape, move nodes), cited, digests, flag_cell(cut), matched])
+    push_record(mut rows, SHAPE_ROWS, [list_cell(mut w.tape, move nodes), cited, digests, flag_cell(cut), matched, linked])
     (move w.tape, move rows)
 }
 

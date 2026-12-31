@@ -89,7 +89,7 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         SHAPE_ASKED => ["paths", "words", "ahead", "files"],
         SHAPE_USERS => ["asked", "files", "direct", "support"],
         SHAPE_ACCOUNT => ["truncated", "places", "morePlaces", "unreadable"],
-        SHAPE_PLACE => ["path", "line", "name", "form"],
+        SHAPE_PLACE => ["path", "line", "name", "form", "column"],
         SHAPE_SYNTAX => ["state", "names", "nodes", "digest"],
         SHAPE_DISCOVERY => ["path", "names", "partial", "language"],
         SHAPE_CATALOG => ["revision", "languages"],
@@ -118,7 +118,7 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         SHAPE_EDGE => ["source", "target", "kind", "confidence", "resolvedBy", "provenance", "evidenceGrade", "line", "column",
             "referenceName", "candidateTargets"],
         SHAPE_OPEN => ["from", "name", "kind", "filePath", "language", "line", "column", "candidates"],
-        SHAPE_ROWS => ["nodes", "files", "sourceDigests", "resultLimitReached", "matches"],
+        SHAPE_ROWS => ["nodes", "files", "sourceDigests", "resultLimitReached", "matches", "edges"],
         _ => [],
     }
 }
