@@ -24,12 +24,14 @@ import { sameProviderChoice } from '../generationModel.ts';
 import { digest, readRunSources, readSummaryRun, scopeKey, threadActivity, workspaceFor } from './turnEvidence.ts';
 import { halveSummarySources, promptMessage, selectSummarySources, summaryExcerpt } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
+import { afterRefusal } from './summaryRefusal.ts';
 import {
-  conversationSummariesScreen, deleteProjectSummaries, maxFailuresInRow, prepareProjectSummary, ProjectSummaryChange,
+  conversationSummariesScreen, deleteProjectSummaries, prepareProjectSummary, ProjectSummaryChange,
   projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, ProjectSummaryRecord, saveConversationSummaries, SummaryCleanupIds,
   ProjectSummarySettings, ProjectSummaryState, ProjectSummaryUsage, setProjectSummaries, type StopReason, SummaryId, SummaryOutput,
   summarizeEarlierTurns, writeProjectSummary,
 } from './projectDefinition.ts';
+import { afterSkip, reviewHolds, sameSave } from './summaryAccounting.ts';
 
 type Settings = typeof ProjectSummarySettings.Type;
 type Usage = typeof ProjectSummaryUsage.Type;
@@ -222,8 +224,7 @@ const writeTurn = defineFeatureTask({
       let halt: Stop | undefined;
       const now = yield* Clock.currentTimeMillis;
       const took = (usage: Usage, at: number) => sentAt ? [...usage.took, at - sentAt].slice(-keptDurations) : usage.took;
-      const currentChoice = (choice: Settings | undefined) =>
-        choice?.optIn === optIn && choice.changedAt === requestSettings?.changedAt && choice.savedBy === requestSettings.savedBy;
+      const currentChoice = (choice: Settings | undefined) => sameSave(choice, requestSettings, optIn);
       const halted = (rows: Rows, reason: Stop | undefined, at: number) => reason && currentChoice(rows.settings) && runs(rows.settings)
         ? { settings: { ...rows.settings, stopped: { reason, at: DateTime.formatIso(DateTime.makeUnsafe(at)) } } } : {};
       const stop = Effect.fnUntraced(function* (reason: Stop) {
@@ -242,8 +243,8 @@ const writeTurn = defineFeatureTask({
           if (rows.record?.status !== 'prepared') return undefined;
           const { sentBy: _sent, sentSettings: _settings, halved: _halved, leftOut: _leftOut, ...record } = rows.record;
           const inRow = currentChoice(rows.settings) ? options.inRow : undefined;
-          const failedInRow = rows.usage.failedInRow + Number(inRow !== undefined);
-          halt = options.stop ?? (failedInRow >= maxFailuresInRow ? inRow : undefined);
+          const { failedInRow, halts } = afterSkip(rows.usage.failedInRow, inRow !== undefined);
+          halt = options.stop ?? (halts ? inRow : undefined);
           return { record: { ...record, status: 'skipped', reason, triedAt: at },
             usage: { ...rows.usage, took: took(rows.usage, at), failedInRow, skipped: rows.usage.skipped + 1 }, ...halted(rows, halt, at) };
         });
@@ -349,21 +350,18 @@ const writeTurn = defineFeatureTask({
         });
         return once(retry === 'retry' || undefined);
       }
-      if (outcome.state === 'refused' && !outcome.claimed) return yield* stop('model-failed');
-      if (outcome.state === 'uncertain' && code !== undefined && code !== 'stale') return yield* skip('failed', { stop: 'model-failed' });
-      // T3 dropped an answer because the thread changed. The model did nothing wrong.
-      if (outcome.state === 'uncertain' && sentAt) return yield* skip('no-answer');
-      // Nothing was sent. Remove this task's mark if it got that far.
-      yield* commit(id, mutation('unsend-'), ({ record: saved }) => {
+      const after = afterRefusal(outcome, { reserved: sentAt > 0, again: again === true, lastAttempt });
+      if (after.kind === 'stop') return yield* stop('model-failed');
+      if (after.kind === 'failed') return yield* skip('failed', { stop: 'model-failed' });
+      if (after.kind === 'no-answer') return yield* skip('no-answer');
+      yield* commit(id, mutation('unsend-'), ({ record: saved, usage }) => {
         if (saved?.status !== 'prepared' || saved.sentBy !== claim.taskId) return undefined;
         const { sentBy: _sent, sentSettings: _settings, ...rest } = saved;
-        return { record: rest };
+        const counted = after.refund ? usage.sent.indexOf(sentAt) : -1;
+        return { record: rest, ...(counted >= 0 && { usage: { ...usage, sent: usage.sent.filter((_, index) => index !== counted) } }) };
       });
-      if (outcome.state === 'refused') {
-        const retry = summaryRetry({ sent: 'no', code: outcome.code, retryable: true, retried: again });
-        return retry === 'retry' ? once(true) : wait;
-      }
-      return lastAttempt || outcome.state === 'uncertain' ? wait : yield* stale();
+      if (after.next === 'again') return once(true);
+      return after.next === 'wait' ? wait : yield* stale();
     })).pipe(modelSlot.withPermits(1));
   }),
 });
@@ -376,7 +374,7 @@ const settingsPlan = (
   const [row, usageRow] = records ?? [];
   const previous = settingsOf(row);
   // T3 replans on any collection conflict. Only another settings save invalidates the reviewed choice.
-  if (command.expectedSavedBy !== (previous?.savedBy ?? null)) {
+  if (!reviewHolds(command.expectedSavedBy, previous?.savedBy ?? null)) {
     return Result.fail({ message: 'Summary settings changed. Review the current settings and try again.' });
   }
   const savedBy = allocatedIds[0]!;

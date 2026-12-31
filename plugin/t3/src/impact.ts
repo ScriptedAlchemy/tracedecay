@@ -4,12 +4,14 @@ import { defineFeatureCommand, type FeatureTaskDeclaration } from '@t3tools/plug
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import { Decision, ImpactQuery, ImpactResult, makeImpact, RememberInput } from './core/impact.ts';
+import { checkoutRepositoryId } from './schema.ts';
 
 export { Analysis, Decision } from './core/impact.ts';
 
 export const remember = defineFeatureCommand({
   localId: 'remember', version: '2',
-  input: RememberInput,
+  // `repository` is the ID impact read the file from. It routes validation only and is never saved.
+  input: Schema.Struct({ ...RememberInput.fields, repository: Schema.optionalKey(checkoutRepositoryId) }),
   output: Schema.Record(Schema.String, Schema.Unknown)
     .check(Schema.makeFilter(value => Object.keys(value).length === 1))
     .pipe(Schema.decodeTo(Schema.Struct({
@@ -82,7 +84,7 @@ export const boatChecks = defineFeatureOperation({
 const { decisions: citedDecisions, ...impactFields } = ImpactResult.fields;
 export const readImpact = defineFeatureOperation({
   localId: 'impact', version: '1', scope: 'thread', access: 'read',
-  input: Schema.Struct({ ...ImpactQuery.fields, linkedPullRequest: Schema.optionalKey(ThreadPullRequestKey) }),
+  input: Schema.Struct({ ...ImpactQuery.fields, repository: Schema.optionalKey(checkoutRepositoryId), linkedPullRequest: Schema.optionalKey(ThreadPullRequestKey) }),
   output: Schema.Struct({
     ...impactFields, linkedChecks: Schema.optionalKey(checks), decisions: citedDecisions,
   }),

@@ -12,10 +12,12 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import { drain, retainedCheckouts } from './codeEngines.ts';
 import { git, gitCommand, gitLines } from './git.ts';
+import { stampHolds } from './heldStamps.ts';
 import { queryFailure } from './queryFailure.ts';
 import { hostSourceBatches, localStamps, sourceHost } from './sourceReader.ts';
 import type { SourceHost } from './hostFiles.ts';
 import { readerIdleTime } from './standaloneQuerySession.ts';
+import { searchFits } from './walkTime.ts';
 
 /** The unsaved text of open files. Null hides a file that the read policy refuses. */
 type OpenTexts = ReadonlyMap<string, { readonly text: string } | null>;
@@ -218,7 +220,7 @@ const recall = Effect.fnUntraced(function* ({ root, searched }: SearchHost) {
   const last = answers.get(root), stamps = (yield* localStamps(root, paths)).map((stamp, at) => stamp ?? (gone(join(root, paths[at]!)) ? 'gone' : null)); // One stamp for each path.
   // A folder that T3 stops excluding shows up in a new search only.
   if (last && paths.length && now - last.since < Duration.toMillis(readerIdleTime)) {
-    const changed = paths.filter((path, at) => !last.unsearched.has(path) && (!stamps[at] || last.stamps.get(path) !== stamps[at]));
+    const changed = paths.filter((path, at) => !last.unsearched.has(path) && !stampHolds(last.stamps.get(path), stamps[at]));
     if (changed.length <= mostChanged) {
       for (const path of changed) last.unsearched.add(path);
       // Whoever reads this question's answers already holds these two.
@@ -246,7 +248,7 @@ const askHost = Effect.fnUntraced(function* (host: SearchHost, names: readonly s
   const ask = Effect.gen(function* () {
     for (let at = 0; !searched.failed && at < terms.length; at += mostTerms) {
       const batch = terms.slice(at, at + mostTerms), began = yield* Clock.currentTimeMillis;
-      if (budget !== undefined && began - asked + (searched.took ?? 0) > budget) return yield* Effect.fail(new Cause.TimeoutError('No time for another search'));
+      if (!searchFits(began, asked, searched.took ?? 0, budget)) return yield* Effect.fail(new Cause.TimeoutError('No time for another search'));
       const reply = yield* search(batch.map(({ term }) => term));
       searched.took = (yield* Clock.currentTimeMillis) - began;
       if (!reply) searched.failed = true;
@@ -365,7 +367,7 @@ export const readWordSources = Effect.fnUntraced(function* (root: string, paths:
   // T3 sends no text for a version that it is told, so what the addon forgot must be forgotten here too.
   for (const [path, file] of versions) if (turn - file.turn >= heldTurns) versions.delete(path);
   const known = paths.filter(path => versions.has(path)), stamps = yield* localStamps(root, known);
-  const same = new Set(known.filter((path, at) => versions.get(path).host === host || stamps[at] && stamps[at] === versions.get(path).stamp));
+  const same = new Set(known.filter((path, at) => versions.get(path).host === host || stampHolds(versions.get(path).stamp, stamps[at])));
   for (const path of paths) same.has(path) ? files.push(versions.get(path)) : wanted.push(path);
   const left = () => host.left?.() ?? { reads: Infinity, bytes: Infinity };
   for (let at = 0; at < wanted.length && left().reads > reserve.reads && left().bytes > reserve.bytes; at += batchFiles) {

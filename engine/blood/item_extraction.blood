@@ -107,6 +107,7 @@ priv const IT_TS_NAMED: u32 = 111
 priv const IT_TS_FACTORY: u32 = 112
 priv const IT_TS_MODULE: u32 = 113
 priv const IT_TS_LITERAL_ERROR: u32 = 114
+priv const IT_TS_PROPERTY: u32 = 115
 priv const IT_RS_ATTRS: u32 = 33554432
 priv const IT_BLOCK_GLOB: u32 = 67108864
 priv const IT_MODULE_GLOB: u32 = 134217728

@@ -3,6 +3,7 @@ import { defineFeatureCommand } from '@t3tools/plugin-api/feature-domain';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import * as Schema from 'effect/Schema';
 import { Decision, FeedbackVerdict, ImpactResult } from '../core/impact.ts';
+import { checkoutRepositoryId } from '../schema.ts';
 import { strictStruct } from '../strictStruct.ts';
 
 const { path, worktree, digest, revision } = Decision.fields;
@@ -10,8 +11,10 @@ const binding = { path, worktree, digest };
 const decisionRevision = revision.check(Schema.isGreaterThan(0));
 const feedback = { decisionRevision, verdict: Schema.NullOr(FeedbackVerdict) };
 const receipt = Schema.Struct({ ...feedback, feedbackRevision: decisionRevision });
+// `repository` is the ID impact read the decision's file from. It routes validation only and is never saved.
 const command = Schema.Struct({
   ...binding, ...feedback, feedbackRevision: revision.check(Schema.isLessThan(Number.MAX_SAFE_INTEGER)),
+  repository: Schema.optionalKey(checkoutRepositoryId),
 });
 const review = Schema.Struct({ ...binding, projectRevision: Schema.optionalKey(revision) });
 export const maxFeedbackRows = 4;

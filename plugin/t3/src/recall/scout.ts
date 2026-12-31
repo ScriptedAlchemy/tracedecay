@@ -1,23 +1,23 @@
-import * as DateTime from 'effect/DateTime';
-
+// Which edit Context Scout may cite. Times are epoch milliseconds.
+// plugin/t3/tla/scoutSelection.tla.ts checks both rules over ordered pages of edits.
 const maxEditAge = 30 * 60 * 1000;
 
-export function latestScoutItem<Item extends { readonly updatedAt: DateTime.Utc }>(items: readonly Item[]) {
+/** The item updated last. Two items updated at that instant leave no latest item. */
+export function latestScoutItem<Item>(items: readonly Item[], updatedAt: (item: Item) => number) {
   let latest: Item | undefined;
   let tied = false;
   for (const item of items) {
-    if (!latest || DateTime.isGreaterThan(item.updatedAt, latest.updatedAt)) {
+    if (!latest || updatedAt(item) > updatedAt(latest)) {
       latest = item;
       tied = false;
-    } else if (DateTime.toEpochMillis(item.updatedAt) === DateTime.toEpochMillis(latest.updatedAt)) {
+    } else if (updatedAt(item) === updatedAt(latest)) {
       tied = true;
     }
   }
   return tied ? undefined : latest;
 }
 
-export function recentScoutEdit(completedAt: DateTime.Utc, requestedAt: DateTime.Utc, now: DateTime.Utc) {
-  const completed = DateTime.toEpochMillis(completedAt);
-  const elapsed = DateTime.toEpochMillis(now) - completed;
-  return completed <= DateTime.toEpochMillis(requestedAt) && elapsed >= 0 && elapsed < maxEditAge;
+export function recentScoutEdit(completed: number, requested: number, now: number) {
+  const elapsed = now - completed;
+  return completed <= requested && elapsed >= 0 && elapsed < maxEditAge;
 }

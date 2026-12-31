@@ -49,7 +49,9 @@ export const selectDecisionContext = Effect.fn('TraceDecay.selectDecisionContext
       if (!edit) return { state: 'none' };
       if (edit.checkout.worktree !== checkout.worktree || edit.checkout.evidenceRevision !== checkout.evidenceRevision)
         return { state: 'stale' };
-      if (!recentScoutEdit(edit.completedAt, intent.requestedAt, yield* DateTime.now)) return { state: 'none' };
+      const now = yield* DateTime.now;
+      if (!recentScoutEdit(DateTime.toEpochMillis(edit.completedAt), DateTime.toEpochMillis(intent.requestedAt),
+        DateTime.toEpochMillis(now))) return { state: 'none' };
       path = edit.path;
     } else {
       path = intent.path;

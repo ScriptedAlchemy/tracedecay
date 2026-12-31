@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: name_prefix
+
 // Three name lengths (0..2), four split points into two files (0..3),
 // overhead (0..1), and budget (0..9).
 priv fn correct_discovery(state: u64) -> bool {

@@ -16,6 +16,28 @@ function receivers(file, source) {
 const returned = file => file.types.filter(row => row.kind === 'returns')
   .map(({ node, name, promise }) => [file.owner(node).name, name, promise]);
 
+test('typed destructured parameters bind callback calls at their lexical use', async () => {
+  const source = `interface Props { onClose(): void; onOpen(): void }
+export function Panel({ onClose, onOpen: open }: Props) {
+  return <Stage onBack={() => onClose()} onPick={() => open()} />;
+}
+function shadowed({ onClose }: Props) {
+  return (onClose: () => void) => onClose();
+}
+function reassigned({ onClose }: Props) {
+  onClose = () => {};
+  onClose();
+}
+function fallback({ onClose = () => {} }: Props) { onClose(); }
+`;
+  const file = await extract('view.tsx', source);
+  assert.deepEqual(receivers(file, source), [
+    ['Panel', 'onClose', { by: 'property', name: 'Props', property: 'onClose' }],
+    ['Panel', 'open', { by: 'property', name: 'Props', property: 'onOpen' }],
+  ]);
+  assert.deepEqual(file.calls(file.node('Panel')), ['Stage', 'onClose', 'open']);
+});
+
 test('receiver_types_bind_stable_scopes_and_reject_rebinding', async () => {
   const source = `import { Worker as Real, createWorker as acquire } from './workers';
 export async function consume(param: Real, values: any[]) {
@@ -907,6 +929,86 @@ test('test_requires_resolve_only_the_bound_call', async () => {
   ]);
 });
 
+test('awaited_literal_imports_bind_the_calls_in_their_scope', async () => {
+  const source = `
+    async function first() {
+      const { run } = await import("./a")
+      run(1)
+      { const run = () => 3; run() }
+      return () => run(2)
+    }
+    async function second() { const { run: exec, "odd-name": odd } = await import('./b'); exec(2); odd() }
+    async function space() { const mod = await import("./c"); mod.run(1); (await import("./d")).stop() }
+    async function other() { run(1) }
+    async function path(name) { const { run } = await import(name); run(1) }
+    async function pending() { const { run } = import("./e"); run(1) }
+    async function mutable() { let { run } = await import("./e"); run(1) }
+    async function reassigned() { const { run } = await import("./e"); run = other; run(1) }
+    async function early() { run(1); const { run } = await import("./e") }
+    async function twice() { const { run } = await import("./e"); const { run } = await import("./f"); run(1) }
+    async function fallback() { const { run = other, ...rest } = await import("./e"); run(1); rest.run() }
+    async function parameter(mod) { mod.run(1) }
+`;
+  const file = await extract('src/lazy.ts', source);
+  const module = (name, imported = 'run') => ({ by: 'module', name, imported });
+  const sorted = rows => rows.map(row => JSON.stringify(row)).sort();
+  assert.deepEqual(sorted(receivers(file, source)), sorted([
+    ['first', 'run', module('./a')], ['first', 'run', module('./a')],
+    ['second', 'exec', module('./b')], ['second', 'odd', module('./b', 'odd-name')],
+    ['space', 'mod.run', module('./c')], ['space', 'stop', module('./d', 'stop')],
+  ]));
+  // A row for the file would let every function in it claim a name that only one body sees.
+  assert.deepEqual(file.imports.filter(row => row.local !== null), []);
+});
+
+test('awaited_imports_at_module_scope_reach_later_functions', async () => {
+  const source = 'const { run } = await import("./a");\nconst mod = await import("./b");\n' +
+    'export function use() { run(1); mod.stop(); }\nexport const now = run(2);\nfunction own(run) { run(3); }\n';
+  assert.deepEqual(receivers(await extract('src/top.mjs', source), source).map(row => JSON.stringify(row)).sort(), [
+    ['now', 'run', { by: 'module', name: './a', imported: 'run' }],
+    ['use', 'mod.stop', { by: 'module', name: './b', imported: 'stop' }],
+    ['use', 'run', { by: 'module', name: './a', imported: 'run' }],
+  ].map(row => JSON.stringify(row)));
+});
+
+// Runs every small program of a grammar and compares the calls that reach the module with the calls that extraction
+// binds to it. The program is the oracle, so no rule about scopes is stated twice.
+test('awaited_imports_agree_with_running_every_small_program', async () => {
+  const BIND = 'const { run } = await load("./a");', RENAMED = 'const { stop: run } = await load("./a");';
+  const SPACE = 'const mod = await load("./a");', OWN = 'const run = own;', CALL = 'try { run(#) } catch {}', MEMBER = 'try { mod.run(#) } catch {}';
+  const items = [BIND, RENAMED, SPACE, OWN, CALL, MEMBER];
+  const lists = (from, length) => length === 0 ? [[]] : [[], ...from.flatMap(item => lists(from, length - 1).map(rest => [item, ...rest]))];
+  const distinct = rows => [...new Map(rows.map(row => [JSON.stringify(row), row])).values()];
+  const inner = distinct(lists(items, 2)).filter(list => list.some(item => item === CALL || item === MEMBER));
+  const nested = inner.flatMap(list => [`{ ${list.join(' ')} }`, `await (async () => { ${list.join(' ')} })();`]);
+  const programs = distinct(lists([...items, '@'], 3)).filter(list => list.filter(item => item === '@').length < 2)
+    .flatMap(list => list.includes('@') ? nested.map(block => list.map(item => item === '@' ? block : item)) : [list]);
+
+  let checked = 0, bound = 0;
+  const check = async list => {
+    let sites = 0;
+    const body = list.join(' ').replaceAll('#', () => ++sites);
+    if (!sites) return;
+    const reached = new Set();
+    const own = () => {}, run = site => { reached.add(site); };
+    let program;
+    try {
+      program = new Function('load', 'own', `return (async () => { ${body} })()`);
+    } catch { return; } // The language refuses a name that is declared twice.
+    await program(async () => ({ run, stop: run }), own);
+    const source = `async function main() { ${body.replaceAll('await load(', 'await import(')} }\n`;
+    const file = await extract('src/main.mjs', source);
+    const bytes = Buffer.from(source);
+    const found = file.types.filter(row => row.kind === 'receiver' && row.by === 'module')
+      .map(row => Number(/^\((\d+)/.exec(bytes.toString('utf8', row.endByte))[1])).sort((a, b) => a - b);
+    assert.deepEqual(found, [...reached].sort((a, b) => a - b), source);
+    checked += 1;
+    bound += found.length;
+  };
+  for (let at = 0; at < programs.length; at += 256) await Promise.all(programs.slice(at, at + 256).map(check));
+  assert.deepEqual([checked, bound], [4118, 1610], 'every program of the grammar was read');
+});
+
 test('require_destructure_is_a_named_import_row', async () => {
   const file = await extract('factory.js', 'const { URLImportPlugin: Plugin } = require("./webpack");\n');
   assert.deepEqual(imports(file), [['./webpack', 'URLImportPlugin', 'Plugin', 'value', '8-31', '0:8', relative]]);
@@ -1072,13 +1174,18 @@ function other(rows) { rows.map(unknown); rows.map(Absent); }
   assert.deepEqual(file.calls().filter(name => ['render', 'arrange', 'byId'].includes(name)), []);
 });
 
-test('typescript_nested_parameter_bindings_shadow_calls', async () => {
-  const file = await extract('bindings.ts', `
+test('only direct typed parameter properties emit calls from a nested pattern', async () => {
+  const source = `
 function f({ left: left, right: right, nested: [deep], ...rest }: Props) {
     left(); right(); deep(); rest(); live();
 }
-`);
-  assert.deepEqual(file.calls(file.node('f')), ['live']);
+`;
+  const file = await extract('bindings.ts', source);
+  assert.deepEqual(file.calls(file.node('f')), ['left', 'right', 'live']);
+  assert.deepEqual(receivers(file, source), [
+    ['f', 'left', { by: 'property', name: 'Props', property: 'left' }],
+    ['f', 'right', { by: 'property', name: 'Props', property: 'right' }],
+  ]);
 });
 
 test('typescript_extraction_filters_shadowed_references_and_keeps_legitimate_nested_calls', async () => {
@@ -1664,4 +1771,58 @@ module.exports = class Exported {};
       ['kit/view.test.jsx::Panel::draw', { kind: 'instance_method' }],
     ],
   });
+});
+
+test('module_member_functions_are_methods_and_this_names_their_owner', async () => {
+  const source = `var res = Object.create(proto);
+module.exports = res;
+res.status = function status (code) {
+  this.statusCode = code;
+  return this;
+};
+res.sendStatus = function sendStatus (code) {
+  this.status(code);
+  const later = () => this.send(code);
+  setImmediate(function () { this.status(500); });
+  return { reply() { this.status(1); } };
+};
+res.contentType = res.type = function contentType (type) { return this.set('Content-Type', type); };
+function View (name) { this.path = this.lookup(name); }
+View.prototype.render = function render (options) { return this.lookup(options); };
+exports.helper = function helper () { return this.status(2); };
+class Panel {
+  static make() { return this.build(); }
+  size = () => this.measure();
+  draw() { this.measure(); }
+}
+`;
+  const file = await extract('response.js', source);
+  // Each member is a method of its object, and its body's calls are its own.
+  const methods = ['status', 'sendStatus', 'contentType', 'render'];
+  assert.deepEqual(file.callsByOwner().filter(([kind, name]) => kind === 'method' && methods.includes(name)), [
+    ['method', 'sendStatus', 6, ['this.status', 'this.send', 'setImmediate', 'this.status', 'this.status']],
+    ['method', 'contentType', 12, ['this.set']],
+    ['method', 'render', 14, ['this.lookup']],
+  ]);
+  assert.ok(file.callsByOwner().every(([kind, , , calls]) => kind !== 'init_block' || calls.every(call => !call.startsWith('this.'))));
+  assert.deepEqual(file.all('method').map(node => [node.name, node.qualifiedName]), [
+    ['status', 'response.js::res::status'],
+    ['sendStatus', 'response.js::res::sendStatus'],
+    ['contentType', 'response.js::res::contentType'],
+    ['render', 'response.js::View::render'],
+    ['make', 'response.js::Panel::make'],
+    ['draw', 'response.js::Panel::draw'],
+  ]);
+  // Only a \`this\` that the owner's own function or an arrow in it sees names the owner.
+  const sorted = rows => rows.map(row => JSON.stringify(row)).sort();
+  assert.deepEqual(sorted(receivers(file, source).filter(([, , receiver]) => receiver.this)), sorted([
+    ['contentType', 'this.set', { by: 'named', name: 'res', constructor: false, this: true }],
+    ['sendStatus', 'this.status', { by: 'named', name: 'res', constructor: false, this: true }],
+    ['sendStatus', 'this.send', { by: 'named', name: 'res', constructor: false, this: true }],
+    ['draw', 'this.measure', { by: 'named', name: 'Panel', constructor: false, this: true }],
+    ['View', 'this.lookup', { by: 'named', name: 'View', constructor: false, this: true }],
+    ['render', 'this.lookup', { by: 'named', name: 'View', constructor: false, this: true }],
+  ]));
+  // CommonJS exports keep their rows.
+  assert.deepEqual(file.names('const'), ['module.exports', 'exports.helper']);
 });

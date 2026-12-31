@@ -5,6 +5,7 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
+import { fillsGap } from './captureSettled.ts';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, ledgerPresent, requireCaptureLedger } from './historyCapture.ts';
 import { abandonedHooks, forgetWithdrawn, lostRunId, markHook, removeHooks, type Marker } from './hookMarkers.ts';
@@ -485,7 +486,8 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
       if (!enabled) return 'withdrawn' as const;
       const row = yield* findRun(db, scope, runId);
       if (!row) return undefined;
-      if (row.record !== null && isGap(yield* loadRun(scope, row)) && hasText) return undefined;
+      const saved = row.record === null ? 'redacted' : isGap(yield* loadRun(scope, row)) ? 'gap' : 'text';
+      if (fillsGap(saved, hasText)) return undefined;
       yield* database(() => db.exec('COMMIT'));
       return row.revision as string;
     });

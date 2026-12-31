@@ -94,8 +94,14 @@ priv fn ts_resolve_receiver(world: TsWorld, file: u64, row: u64, reference: str,
         let target = world.scopes[file].required.lookup(row.to_u32()) ?? .None
         return ts_export_value(world, target, name, RELATION_CALLS, admit)?
     }
+    // A `this` reaches an instance member of its owner, declared in the same file.
+    if Shared.with(world.files[file], { source => stored_is(source, .Some(receiver.imported), "this") }) {
+        let dot = std.text.rfind(reference, ".") catch { std.NotFound { .. } => return .None }
+        let owner = "${stored_path(world.files, file)}::$name"
+        return ts_member(world, file, owner, reference[dot + 1..reference.len()].clone(), .None)
+    }
     // A constructor or a factory is called. Any other name is a type.
-    let named = receiver.kind == IT_TS_NAMED && !receiver.flag
+    let named = (receiver.kind == IT_TS_NAMED && !receiver.flag) || receiver.kind == IT_TS_PROPERTY
     let kind = if named { RELATION_TYPE_OF } else { RELATION_CALLS }
     let .Some(owner) = ts_receiver_declaration(world, file, name, kind, admit)? else { return .None }
     if receiver.kind == IT_TS_FACTORY {
@@ -105,9 +111,13 @@ priv fn ts_resolve_receiver(world: TsWorld, file: u64, row: u64, reference: str,
         let .Some(returned) = ts_receiver_declaration(world, home, result.0, RELATION_TYPE_OF, admit)? else { return .None }
         owner = returned
     }
-    let dot = std.text.rfind(reference, ".") catch { std.NotFound { .. } => return .None }
+    let method = if receiver.kind == IT_TS_PROPERTY {
+        Shared.with(world.files[file], { source => stored_word(source, receiver.imported) })
+    } else {
+        let dot = std.text.rfind(reference, ".") catch { std.NotFound { .. } => return .None }
+        reference[dot + 1..reference.len()].clone()
+    }
     let home = owner.file.to_u64()
     let .Some(class) = Shared.with(world.files[home], { source => ts_class(source, owner.row) }) else { return .None }
-    let method = reference[dot + 1..reference.len()].clone()
     ts_member(world, home, class, method, .None)
 }

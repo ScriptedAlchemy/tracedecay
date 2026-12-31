@@ -1,7 +1,9 @@
 // Check with `node plugin/t3/tla/checkModels.mjs`.
 // The standalone release and the remotes run of a tag end in either order. Each
-// then starts the companion release, which decides as `resolvePublication` does
-// in scripts/companion-publication.mjs.
+// then starts the companion release, whose resolvePublication() in
+// scripts/companion-publication.mjs decides with companionState().
+import { companionState } from '../../../scripts/companion-state.mjs';
+
 let isPublic = false;
 let remotes: 'running' | 'qualified' | 'failed' = 'running';
 let releaseTold = false;
@@ -10,9 +12,8 @@ let companion: 'not started' | 'waiting' | 'published' | 'failed' = 'not started
 
 const start = () => {
   if (companion === 'published') return;
-  if (!isPublic) companion = 'waiting';
-  else if (remotes === 'qualified') companion = 'published';
-  else companion = remotes === 'running' ? 'waiting' : 'failed';
+  const state = companionState(isPublic, remotes === 'qualified', remotes === 'running');
+  companion = state === 'ready' ? 'published' : state;
 };
 export const releaseBecomesPublic = () => { isPublic = true; };
 export const remotesPass = () => { if (remotes === 'running') remotes = 'qualified'; };

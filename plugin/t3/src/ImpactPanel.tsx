@@ -7,6 +7,7 @@ import { maxDecisionPathLength } from './core/path.ts';
 import { openImpactSource } from './impactSource.ts';
 import { Review } from './curation/Review.tsx';
 import { Retraction } from './Retraction.tsx';
+import { readRepositories } from './codeQueryDefinition.ts';
 import { decisionDomain, readImpact, remember } from './impact.ts';
 import { identity } from './schema.ts';
 import './ImpactPanel.css';
@@ -15,7 +16,9 @@ type Report = typeof readImpact.output.Type;
 type Pending = { id: string; input: typeof remember.input.Type };
 type Ready = Extract<Report['analysis'], { state: 'ready' }>;
 type InspectionOwner = 'review' | 'retraction';
-type Inspection = { report: Report; token: object; owner?: InspectionOwner };
+/** `repository` is the ID impact read from. A save and its feedback name the same one. */
+type Inspection = { report: Report; token: object; owner?: InspectionOwner; repository?: string };
+type Choice = { id: string; name: string };
 
 const status = {
   'invalid-path': 'Use a path relative to the repository root.',
@@ -23,6 +26,7 @@ const status = {
   unavailable: 'Native analysis is unavailable for this checkout.',
   missing: 'The source is missing, excluded or outside the supported file limits.',
   unindexed: 'This file could not be indexed.',
+  'repository-required': 'This project holds several repositories. Choose the repository that contains this file.',
 };
 type OpenFile = (path: string, line?: number, sha256?: string) => void;
 
@@ -91,6 +95,8 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const [pending, setPending] = useState<Pending>();
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState<'read' | 'save'>();
+  const [repository, setRepository] = useState<string>();
+  const [choices, setChoices] = useState<readonly Choice[]>();
   const active = useRef<AbortController | null>(null);
   const currentInspection = useRef<Inspection>(undefined);
   const latestJump = useRef(0);
@@ -126,7 +132,8 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     if (!current || current.token !== inspection?.token || (take ? current.owner !== undefined : current.owner !== owner))
       return false;
     if (take) latestJump.current++;
-    publishInspection({ report: current.report, token: current.token, ...(take && { owner }) });
+    publishInspection({ report: current.report, token: current.token, ...(take && { owner }),
+      ...(current.repository && { repository: current.repository }) });
     return true;
   }
   async function open(path: string, line?: number, sha256?: string, current = false) {
@@ -167,13 +174,21 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     void inspect(file, selected);
   });
 
-  function readReport(file: string, query: string, signal: AbortSignal) {
+  function readReport(file: string, query: string, signal: AbortSignal, chosen: string | undefined) {
     return client.invoke(identity, readImpact,
-      { path: file.trim(), ...(query.trim() && { symbol: query.trim() }), ...(pr && { linkedPullRequest: pr }) },
+      { path: file.trim(), ...(query.trim() && { symbol: query.trim() }), ...(pr && { linkedPullRequest: pr }),
+        ...(chosen && { repository: chosen }) },
       { scope, signal, deadlineMs: 30000 });
   }
 
-  async function inspect(file = path, query = symbol) {
+  // The folder's repositories are listed only once a read asks which one to use.
+  async function listRepositories(signal: AbortSignal) {
+    if (choices) return;
+    const listed = await client.invoke(identity, readRepositories, {}, { scope, signal });
+    if (!signal.aborted && listed.ok) setChoices(listed.value.repositories);
+  }
+
+  async function inspect(file = path, query = symbol, chosen = repository) {
     if (!container.current?.open || active.current || pending || currentInspection.current?.owner) return;
     const controller = new AbortController();
     active.current = controller;
@@ -181,11 +196,12 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     clearInspection();
     setMessage('Inspecting the current worktree…');
     try {
-      const response = await readReport(file, query, controller.signal);
+      const response = await readReport(file, query, controller.signal, chosen);
       if (controller.signal.aborted) return;
       if (response.ok) {
-        publishInspection({ report: response.value, token: {} });
+        publishInspection({ report: response.value, token: {}, ...(chosen && { repository: chosen }) });
         setMessage('');
+        if (response.value.analysis.state === 'repository-required') await listRepositories(controller.signal);
       } else setMessage(response.code === 'invalid-input' ? status['invalid-path'] : 'Unable to read this worktree. Try again.');
     } catch {
       if (!controller.signal.aborted) setMessage('The connection was interrupted. Try again.');
@@ -203,7 +219,8 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     const request = pending ?? {
       id: crypto.randomUUID(),
       input: { path: analysis.path, digest: analysis.digest, worktree: analysis.worktree,
-        note: note.trim(), projectRevision: report.projectRevision },
+        note: note.trim(), projectRevision: report.projectRevision,
+        ...(inspection?.repository && { repository: inspection.repository }) },
     };
     const controller = new AbortController();
     active.current = controller;
@@ -228,14 +245,15 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
           return;
         }
         setMessage(saved + ' Refreshing project decisions…');
-        const refreshed = await readReport(request.input.path, symbol, controller.signal);
+        const refreshed = await readReport(request.input.path, symbol, controller.signal, request.input.repository);
         if (controller.signal.aborted) return;
         if (!refreshed.ok || refreshed.value.analysis.state !== 'ready' ||
           refreshed.value.analysis.worktree !== request.input.worktree) {
           setMessage(refreshNeeded);
           return;
         }
-        publishInspection({ report: refreshed.value, token: {} });
+        publishInspection({ report: refreshed.value, token: {},
+          ...(request.input.repository && { repository: request.input.repository }) });
         setMessage(refreshed.value.decisions.some(item => item.revision === result.value.decisionRevision)
           ? saved : saved + ' This decision is unavailable in the current history.');
       } else if (result.uncertain || (pending && result.code === 'unavailable')) setMessage(uncertain);
@@ -285,6 +303,17 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     {analysis && (analysis.state === 'ready'
       ? !stale && <Candidates analysis={analysis} open={actions.openSource && open} />
       : <p>{status[analysis.state]}</p>)}
+    {!!choices?.length && <label>
+      Repository
+      <select value={repository ?? ''} disabled={!!busy || !!pending} onChange={event => {
+        const chosen = event.target.value || undefined;
+        setRepository(chosen);
+        if (chosen) void inspect(path, symbol, chosen);
+      }}>
+        <option value="">Choose a repository</option>
+        {choices.map(choice => <option key={choice.id} value={choice.id}>{choice.name}</option>)}
+      </select>
+    </label>}
     {checks && <section>
       <strong>Linked pull request checks</strong>
       {checks.state === 'observed' ? <>
@@ -307,6 +336,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
       <strong>Project decisions</strong>
       {!stale && <>
         <Review report={report} scope={scope} container={container} disabled={!!busy || !!pending}
+          {...(inspection?.repository && { repository: inspection.repository })}
           retracting={inspection?.owner === 'retraction'} openFile={open}
           lockInspection={take => lockInspection('review', take)} invalidateInspection={invalidateInspection} />
         <Retraction report={report} scope={scope} disabled={!!busy || !!pending || locked}

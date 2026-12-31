@@ -1,0 +1,81 @@
+namespace engine
+
+// Subjects: module_bindings
+
+// One declaration of a method for `run` in `svc/main.go` to call as `T::m`:
+// its receiver and name match or not, and it stands in the caller's file, a
+// sibling of its package, the external test package of the same directory, or
+// another directory. `twice` declares the same method again in the caller's
+// package: in the sibling, or in the caller's file when the first is the sibling's.
+@derive(Copy)
+priv struct GoMethodCase { receiver: bool, name: bool, place: u64, twice: bool }
+
+priv const GO_METHOD_CASES: u64 = 32
+
+priv fn go_method_case(code: u64) -> GoMethodCase {
+    GoMethodCase { receiver: code & 1 != 0, name: code & 2 != 0, place: code >> 2 & 3, twice: code & 16 != 0 }
+}
+
+priv fn go_declare_method(mut file: StoredFile, receiver: str, name: str) {
+    let row = fixture_symbol(mut file, name, "struct_method")
+    file.methods.push(StoredMethod { symbol: row, start: 0, end: 1, kind: IT_GO_RECEIVER, generic: false, parameters: 0,
+        name: fact_text(mut file.text, name), receiver: fact_text(mut file.text, receiver),
+        signature: fact_text(mut file.text, ""), first: 0, limit: 0 })
+}
+
+// What `run`'s typed call binds, as a binding table row.
+priv fn go_method_binding(case: GoMethodCase) -> str {
+    let manifest = fixture_file("svc/go.mod", "go")
+    let _ = fixture_symbol(mut manifest, "example.com/svc", "module")
+    let main = fixture_file("svc/main.go", "go")
+    let _ = fixture_symbol(mut main, "main", "go_package")
+    let from = fixture_symbol(mut main, "run", "function")
+    module_fixture_call(mut main, from, "Context::reset")
+    let sibling = fixture_file("svc/other.go", "go")
+    let _ = fixture_symbol(mut sibling, "main", "go_package")
+    let external = fixture_file("svc/main_test.go", "go")
+    let _ = fixture_symbol(mut external, "main_test", "go_package")
+    let util = fixture_file("svc/util/util.go", "go")
+    let _ = fixture_symbol(mut util, "util", "go_package")
+    let receiver = if case.receiver { "Context" } else { "Engine" }
+    let name = if case.name { "reset" } else { "Reset" }
+    match case.place {
+        0 => go_declare_method(mut main, receiver, name),
+        1 => go_declare_method(mut sibling, receiver, name),
+        2 => go_declare_method(mut external, receiver, name),
+        _ => go_declare_method(mut util, receiver, name),
+    }
+    if case.twice {
+        if case.place == 1 { go_declare_method(mut main, receiver, name) } else { go_declare_method(mut sibling, receiver, name) }
+    }
+    let files = share_files([move manifest, move main, move sibling, move external, move util])
+    let calls = shown_table(module_bindings(files.view_linear(), false, { _ => true }))
+    release_files(move files)
+    calls
+}
+
+test "a typed Go call binds only the one method of its receiver in its own package" {
+    for code in 0..GO_METHOD_CASES {
+        let case = go_method_case(code)
+        // The second declaration always stands in the caller's package.
+        let inside = (if case.place < 2 { 1u64 } else { 0u64 }) + (if case.twice { 1u64 } else { 0u64 })
+        let binds = case.receiver && case.name && inside == 1
+        let in_caller = case.place == 0 && !case.twice
+        let shown = go_method_binding(case)
+        if !binds { assert shown == "1:-;" }
+        else if in_caller { assert shown == "1:- 1.2;" }
+        else { assert shown == "1:- 2.1;" }
+    }
+}
+
+test "a typed Go call needs one receiver and one method" {
+    let main = fixture_file("svc/main.go", "go")
+    let _ = fixture_symbol(mut main, "main", "go_package")
+    let from = fixture_symbol(mut main, "run", "function")
+    for name in ["reset", "Context::", "::reset", "a::b::reset"] { module_fixture_call(mut main, from, name) }
+    go_declare_method(mut main, "Context", "reset")
+    let files = share_files([move main])
+    let calls = shown_table(module_bindings(files.view_linear(), false, { _ => true }))
+    release_files(move files)
+    assert calls == "0:-;0:-;0:-;0:-;"
+}
