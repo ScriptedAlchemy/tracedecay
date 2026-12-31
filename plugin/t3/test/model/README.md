@@ -1,27 +1,27 @@
-# Summary dispatch safety
+# Models of the summary queue and the scanner
 
-With the `tla` CLI from [tla-ts 0.0.22](https://github.com/aidenybai/tla-ts/tree/b4b4eda4d855bceedcb71a73c81e2450c77d8e2c)
-on PATH, run `cd plugin/t3/test/model && tla SummaryDispatch.tla`.
-The checker reads the adjacent configuration. The model uses native TLA+ input.
+Check them with `node plugin/t3/tla/checkModels.mjs plugin/t3/test/model`.
+The checker also runs every model of `plugin/t3/tla`, then breaks each one
+with the faults beside it. See `plugin/t3/tla/checkModels.mjs` for the rules
+that every model follows.
 
-The model follows one summary target for up to two admissions. Two processes
-use the same checkout and a third uses a different checkout. The model lets
-them all see an unbound store, then acquire a lease at different times. A
-crash releases the holder and leaves the durable phase for recovery.
+## Summary dispatch safety
+
+`summaryDispatch.tla.ts` follows one summary target for up to two admissions.
+Two processes use the same checkout and a third uses a different checkout.
+They all see an unbound store, then acquire a lease at different times. A
+crash releases the holder and leaves the durable phase for recovery. The
+model calls the rules of `src/automation/summaryDispatch.ts`, which the
+summary queue and worker use.
 
 | Rule | Production boundary | Behavioral check |
 | --- | --- | --- |
-| Only the bound checkout may recover a claim | `verifyHistory` and `acquireAutomationLease` | [Ownership change after preflight](../summaries/summaryScopeAdversarial.test.ts) |
-| Admission and publication must each use current evidence | `convergeOnce` checks again after reservation. The history writer checks the revision before commit. | [Withdrawal and erasure during a tick](../summaries/summaryErasureAdversarial.test.ts) |
-| No second admission after an uncertain attempt without acknowledgement | `releaseAbandoned` parks a reservation. A saved answer resumes publication. | [Interrupted dispatch and publication](../automation/automationStandalone.test.ts) |
-
-To challenge a rule, omit the second owner check in `Acquire`, the
-`Current` guard in `Admit` or `Publish`, or return an admitted claim to
-`pending` during `Recover`. Check one change at a time. Each should produce
-a counterexample.
+| Only the bound checkout may recover a claim | `ownerAdmits` in `verifyOwner`, called by `verifyHistory` and `acquireAutomationLease` | [Ownership change after preflight](../summaries/summaryScopeAdversarial.test.ts) |
+| Admission and publication must each use current evidence | `claimHolds` in `convergeOnce`, checked again after reservation. The history writer checks the revision before commit. | [Withdrawal and erasure during a tick](../summaries/summaryErasureAdversarial.test.ts) |
+| No second admission after an uncertain attempt without acknowledgement | `abandonedState` in `releaseAbandoned` parks a reservation. A saved answer resumes publication. | [Interrupted dispatch and publication](../automation/automationStandalone.test.ts) |
 
 The dispatch point represents the final authorization decision. A later
 revocation cannot recall bytes already handed to a transport. The model
 abstracts file identity, lease renewal, matching the exact acknowledgement
 generation, SQLite locking and the network. It checks bounded safety. It
-does not prove progress or that the TypeScript implements each transition.
+does not prove progress.

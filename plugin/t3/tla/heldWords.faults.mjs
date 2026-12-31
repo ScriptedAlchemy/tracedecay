@@ -27,4 +27,11 @@ export default [
     replace: "  stamps = ['none', 'none'];\n  stamps[target] = noted;\n",
     breaks: 'everyQuestionBringsTheAnswerCloser',
   },
+  {
+    name: 'any kept stamp counts as current',
+    file: '../src/core/heldStamps.mjs',
+    find: ' && now === kept',
+    replace: '',
+    breaks: 'reusedWordsMatchTheFiles',
+  },
 ];

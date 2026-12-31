@@ -2,8 +2,11 @@
 // Start without info/exclude so it can appear only for Git's read. Replacing
 // a file with an ignored build/ directory changes the checkout folder stamp.
 // Bound both directories to two mutations. Stamps stand for settled observations.
+// `sameStamps` and `listable` are the checks of checkoutListing.mjs.
+import { listable, sameStamps } from '../src/core/listingEvidence.mjs';
+
 type Entry = 'file' | 'link' | 'folder' | 'missing';
-type Stamp = { folder: number; exclude: boolean; info: number };
+type Stamp = { folder: number; rules: number[] };
 type Names = { build: boolean; local: boolean };
 type Listing = { names: Names; stamp: Stamp };
 
@@ -19,7 +22,12 @@ let answer: Names | null = null;
 
 const fileOrLink = () => entry === 'file' || entry === 'link';
 const git = (): Names => ({ build: fileOrLink(), local: !exclude });
-const stamp = (): Stamp => ({ folder, exclude, info });
+const rules = () => [exclude ? 1 : 0, info];
+const stamp = (): Stamp => ({ folder, rules: rules() });
+// What a directory entry looks like to readdir.
+const dirent = () => ({
+  isFile: () => entry === 'file', isSymbolicLink: () => entry === 'link', isDirectory: () => entry === 'folder',
+});
 
 export const replaceEntry = (next: Entry) => {
   if (next === entry || folder >= 2) return;
@@ -39,11 +47,11 @@ export const changeExclude = () => {
 
 export const ask = () => {
   if (before) return;
-  if (kept && kept.stamp.exclude === exclude && kept.stamp.info === info) {
+  if (kept && sameStamps(kept.stamp.rules, rules())) {
     if (kept.stamp.folder !== folder) {
-      const present = fileOrLink();
+      const present = listable(dirent());
       const missing = kept.names.build && !present;
-      const unlisted = !kept.names.build && fileOrLink();
+      const unlisted = !kept.names.build && present;
       kept = { names: missing || unlisted ? git() : kept.names, stamp: stamp() };
     }
     answer = kept.names;
@@ -62,7 +70,7 @@ export const readGit = () => {
 
 export const retain = () => {
   if (!before || !pending) return;
-  if (before.folder === folder && before.exclude === exclude && before.info === info) {
+  if (before.folder === folder && sameStamps(before.rules, rules())) {
     kept = { names: pending, stamp: stamp() };
   }
   before = null;
@@ -73,5 +81,5 @@ export const retain = () => {
 // read whenever its stamps authorize reuse, even if nobody asks again yet.
 export const aListedPathStillNamesAFileOrLink = () => !answer || answer.build === git().build;
 export const theOutsideRuleMatchesTheAnswer = () => !answer || answer.local === git().local;
-export const noTransientRuleInCache = () => !kept || kept.stamp.info !== info || kept.names.local === !exclude;
+export const noTransientRuleInCache = () => !kept || kept.stamp.rules[1] !== info || kept.names.local === !exclude;
 export const stableReadsAreReusable = () => !stable || before !== null || kept !== null;

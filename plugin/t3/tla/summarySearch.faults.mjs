@@ -1,4 +1,5 @@
 const file = 'summarySearch.tla.ts';
+const page = '../src/lcm/summaryPage.ts';
 export default [
   {
     name: 'the original search publishes without a feed fence',
@@ -10,8 +11,8 @@ export default [
   {
     name: 'the earlier citation survives an archive or edit during the later read',
     file,
-    find: "if (affected(first)) checked[first] = 'pending';",
-    replace: '',
+    find: "for (const { row } of affected) checked[row] = 'pending';",
+    replace: "for (const { row } of affected) if (row === second) checked[row] = 'pending';",
     breaks: 'noStaleOrSkippedMatches',
   },
   {
@@ -24,8 +25,15 @@ export default [
   {
     name: 'a hidden match does not advance the continuation',
     file,
-    find: 'const end = offset + used;',
-    replace: 'const end = offset + (first === -1 ? 0 : full() ? 2 : 1);',
+    find: 'const rest = continuation(offset, used,',
+    replace: 'const rest = continuation(offset, first === -1 ? 0 : full() ? 2 : 1,',
+    breaks: 'continuationAccountsForEveryCandidate',
+  },
+  {
+    name: 'hidden matches are not counted',
+    file: page,
+    find: 'hidden: used - shown',
+    replace: 'hidden: 0',
     breaks: 'continuationAccountsForEveryCandidate',
   },
   {
@@ -44,30 +52,30 @@ export default [
   },
   {
     name: 'a feed gap is treated as complete',
-    file,
-    find: 'if (!complete) {',
-    replace: 'if (false) {',
+    file: page,
+    find: "if (!complete) return 'conflict';",
+    replace: '',
     breaks: 'feedAndRevisionDecideTheOutcome',
   },
   {
     name: 'a second affected pass retries again',
-    file,
-    find: 'if (pass > 0) {',
-    replace: 'if (pass > 1) {',
+    file: page,
+    find: 'pass > 0 ?',
+    replace: 'pass > 1 ?',
     breaks: 'feedAndRevisionDecideTheOutcome',
   },
   {
     name: 'the first affected pass refuses instead of refilling',
-    file,
-    find: 'if (pass > 0) {',
-    replace: 'if (pass >= 0) {',
+    file: page,
+    find: 'pass > 0 ?',
+    replace: 'pass >= 0 ?',
     breaks: 'feedAndRevisionDecideTheOutcome',
   },
   {
     name: 'project changes miss the affected listings',
-    file,
-    find: 'project || dirty[thread(i)]',
-    replace: 'dirty[thread(i)]',
+    file: page,
+    find: "item.subject === 'project' || ",
+    replace: '',
     breaks: 'feedAndRevisionDecideTheOutcome',
   },
   {

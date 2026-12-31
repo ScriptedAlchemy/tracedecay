@@ -4,6 +4,9 @@
 // question. T3 has searched once for the declaration when the walk starts. Each round takes some searches and then adds
 // its files to the graph. T3 finishes every search that it starts, and here each takes as long as the first. A user can
 // already stand in the first sample. T3 waits 18 seconds, and needs up to 2 of them for its own checks of the answer.
+// Both stop by the rules of walkTime.mjs.
+import { roundDeadline, searchFits } from '../src/core/walkTime.mjs';
+
 type Clock = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24;
 type Index = 0 | 1 | 2;
 const walkSeconds = 11, wordSeconds = 14, waits = 18, checks = 2;
@@ -16,7 +19,7 @@ let phase: 'declaration' | 'walk' | 'searching' | 'answered' | 'timeout' = 'decl
 let latest: Clock = 0; // when the last look at the clock let a walk with a user go on
 
 const empty = () => rounds === 0 && !userInSample;
-const late = () => clock > (empty() ? wordSeconds : walkSeconds);
+const late = () => clock > roundDeadline(0, empty(), { walkMs: walkSeconds, wordMs: wordSeconds });
 const stop = () => {
   phase = empty() ? 'timeout' : 'answered';
 };
@@ -36,7 +39,7 @@ export const round = () => {
 
 export const search = () => {
   if (phase !== 'searching') return;
-  if (clock + took > wordSeconds) { stop(); return; }
+  if (!searchFits(clock, 0, took, wordSeconds)) { stop(); return; }
   clock = (clock + took) as Clock;
 };
 

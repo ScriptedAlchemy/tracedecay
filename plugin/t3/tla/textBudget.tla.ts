@@ -2,7 +2,10 @@
 //
 // The text budget of one file, for three rooms drawn in order. `spend` is spend() in syntaxFlow.mjs, called by site()
 // before it keeps a step. `finish` is the end of drawRoom. `TooLarge` empties the room in graph.mjs draw().
-// Limit 3 stands for 5 MiB. Every room wants 0 to 5 units, one step at a time.
+// Limit 3 stands for 5 MiB. Every room wants 0 to 5 units, one step at a time. `withinText` and `textAfterRoom` are the
+// rules of textBudget.mjs that syntaxInteriors() keeps the total with.
+import { textAfterRoom, withinText } from '../../../dashboard/scripts/bramblewick-index/textBudget.mjs';
+
 type Size = 0 | 1 | 2 | 3 | 4 | 5;
 type State = 'waiting' | 'drawn' | 'emptied';
 const limit = 3;
@@ -18,11 +21,11 @@ let peak = 0;
 
 export const spend = () => {
   if (room === 3 || kept[room] >= wants[room]) return;
-  if (text + 1 > limit) {
+  if (!withinText(text + 1, limit)) {
     states[room] = 'emptied';
     reasons[room] = true;
     kept[room] = 0;
-    text = spent;
+    text = textAfterRoom(text, spent, false);
     room = (room + 1) as 0 | 1 | 2 | 3;
     spent = text;
     return;
@@ -35,6 +38,7 @@ export const spend = () => {
 export const finish = () => {
   if (room === 3 || kept[room] < wants[room]) return;
   states[room] = 'drawn';
+  text = textAfterRoom(text, spent, true);
   spent = text;
   room = (room + 1) as 0 | 1 | 2 | 3;
 };

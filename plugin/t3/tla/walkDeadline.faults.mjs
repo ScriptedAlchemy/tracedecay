@@ -1,11 +1,12 @@
 const file = 'walkDeadline.tla.ts';
+const time = '../src/core/walkTime.mjs';
 export default [
   { name: 'a walk without a user is answered', file, find: "phase = empty() ? 'timeout' : 'answered';", replace: "phase = 'answered';",
     breaks: 'noAnswerWithoutLooking' },
-  { name: 'the first round stops with the later ones', file, find: '(empty() ? wordSeconds : walkSeconds)', replace: 'walkSeconds',
+  { name: 'the first round stops with the later ones', file: time, find: '(empty ? wordMs : walkMs)', replace: 'walkMs',
     breaks: 'onlyALateWalkFails' },
-  { name: 'every round may start as late as the first', file, find: '(empty() ? wordSeconds : walkSeconds)', replace: 'wordSeconds',
+  { name: 'every round may start as late as the first', file: time, find: '(empty ? wordMs : walkMs)', replace: 'wordMs',
     breaks: 'aWalkWithAUserEndsEarly' },
-  { name: 'a search starts that ends too late', file, find: 'if (clock + took > wordSeconds) { stop(); return; }',
-    replace: 'if (clock > wordSeconds) { stop(); return; }', breaks: 'everyReplyIsInTime' },
+  { name: 'a search starts that ends too late', file: time, find: 'began - asked + took <= budget',
+    replace: 'began - asked <= budget', breaks: 'everyReplyIsInTime' },
 ];

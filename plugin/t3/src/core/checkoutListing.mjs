@@ -15,6 +15,7 @@ import { physicalPath } from './checkoutRoot.ts';
 import { retainedCheckouts } from './codeEngines.mjs';
 import { git, gitLines } from './git.mjs';
 import { HostFiles, hostNames } from './hostFiles.mjs';
+import { listable, sameStamps } from './listingEvidence.mjs';
 import { readerIdleTime } from './standaloneQuerySession.ts';
 
 /** Listing a large checkout on a busy machine can take over 5 seconds. T3 gives a whole code query 18. */
@@ -134,7 +135,7 @@ const strangers = Effect.fn('TraceDecay.unlistedEntries')(function* (root, folde
         }
         const path = inside(folder, entry.name);
         if (entry.isDirectory()) { if (!known.has(path) && !modules.has(path)) unknown.push(path); }
-        else if (entry.isFile() || entry.isSymbolicLink()) {
+        else if (listable(entry)) {
           present.add(path);
           if (!listed.has(path)) files.push(path);
         }
@@ -151,7 +152,7 @@ const strangers = Effect.fn('TraceDecay.unlistedEntries')(function* (root, folde
 const stillHolds = Effect.fn('TraceDecay.listingStillHolds')(function* (root, kept) {
   const now = yield* Clock.currentTimeMillis;
   const seen = yield* observe(root, kept.folders, kept.files);
-  if (seen.rules.some((stamp, at) => stamp !== kept.rules[at])) return undefined;
+  if (!sameStamps(kept.rules, seen.rules)) return undefined;
   const changed = kept.folders.keys().filter(at => seen.folders[at] !== kept.stamps[at]).toArray();
   if (!changed.length) return kept;
   // A save that replaces a file changes its folder, and still lists the same names.
@@ -180,7 +181,7 @@ const keep = Effect.fn('TraceDecay.keepListing')(function* (root, listing, befor
   }
   const folders = [...known], seen = yield* observe(root, folders, files), top = seen.stats[0];
   // Deleting an outside rule leaves no change time for the folder scan to see.
-  if (rules.some((stamp, at) => stamp !== seen.rules[at])) return;
+  if (!sameStamps(rules, seen.rules.slice(0, rules.length))) return;
   // Nothing changed since before Git started, or this listing can already be old.
   if (!seen.plain || seen.newest >= BigInt(started - settledMs) * 1_000_000n) return;
   if (seen.stats.some(stat => stat && stat.dev !== top.dev)) return;
@@ -222,7 +223,7 @@ const unindexed = Effect.fn('TraceDecay.unindexedEntries')(function* (root, fold
           const path = inside(folder, entry.name);
           if (path === '.git' || modules.has(path)) continue;
           if (entry.isDirectory()) (tracked.has(path) ? next : unknown).push(path);
-          else if ((entry.isFile() || entry.isSymbolicLink()) && !cached.has(path)) files.push(path);
+          else if (listable(entry) && !cached.has(path)) files.push(path);
         }
       })), { concurrency: 16, discard: true });
     level = deep ? next : [];

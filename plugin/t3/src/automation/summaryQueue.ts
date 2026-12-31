@@ -10,6 +10,7 @@ import {
   type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
 } from './contracts.ts';
 import { requireLease } from './runLedger.ts';
+import { abandonedState, ownerAdmits } from './summaryDispatch.ts';
 import { openAutomationStore, sql, transactions } from './sqlite.ts';
 
 type SourceChange = { readonly newestSourceId: number; readonly erasedFromSourceId: number };
@@ -201,7 +202,8 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
     const current = yield* required(key);
     if (current.state !== 'claimed' || current.claimId !== claimId) return yield* fail('stale');
     const dispatched = current.dispatchedAtMs !== null;
-    if (dispatched && (yield* readAnswer(claimOf(current))) !== null) return current;
+    const state = abandonedState(dispatched, dispatched && (yield* readAnswer(claimOf(current))) !== null);
+    if (state === 'claimed') return current;
     if (dispatched) yield* sql(() => db.prepare(
       "UPDATE summary_receipts SET disposition='uncertain', billing='uncertain' WHERE claimId=?",
     ).run(claimId));
@@ -210,13 +212,13 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       billing=CASE WHEN ? THEN 'uncertain' ELSE billing END,
       acknowledgedAtMs=CASE WHEN ? THEN NULL ELSE acknowledgedAtMs END, invalidatedFromSourceId=NULL,
       generation=generation+1 WHERE provider=? AND sessionId=?`)
-      .run(dispatched ? 'uncertain' : 'pending', +dispatched, +dispatched, +dispatched, key.provider, key.sessionId));
+      .run(state, +dispatched, +dispatched, +dispatched, key.provider, key.sessionId));
     return yield* required(key);
   });
 
   const verifyOwner = (owner: string | null) => sql(() =>
     db.prepare("SELECT owner, drained FROM summary_owner WHERE name='history'").get(),
-  ).pipe(Effect.flatMap(row => row === undefined ? Effect.succeed(null) : row.owner !== owner ? fail('denied')
+  ).pipe(Effect.flatMap(row => !ownerAdmits(row && { owner: row.owner }, owner) ? fail('denied') : row === undefined ? Effect.succeed(null)
     : Number.isSafeInteger(row.drained) ? Effect.succeed(row.drained as number) : fail('invalid-record')));
 
   const indexScopePage = (checkoutId: string) => Effect.gen(function* () {

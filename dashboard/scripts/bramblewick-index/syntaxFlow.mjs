@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { callBinding, reaches, staticAuthorities } from './callLink.mjs';
 import { flowGraph, TooLarge } from './graph.mjs';
 import { languages } from './languages.mjs';
+import { maxTextBytes, textAfterRoom, withinText } from './textBudget.mjs';
 
 /** @typedef {import('../../src/workspaces/agents/squad/village/program.ts').Definition} Definition */
 
 // One huge or odd file must not hold the reader. A definition is drawn whole
 // or not at all, and every one left out says why.
 const maxMilliseconds = 4_000;
-const maxTextBytes = 5 * 1024 * 1024;
 // A finalizer is drawn once per completion, so nested ones multiply. The
 // largest hand-written functions stay far below this.
 const maxOperations = 20_000;
@@ -391,10 +391,9 @@ export function syntaxInteriors({ path, source, language: id, syntax, declaratio
     language, source, rooms, file, lineAt: lineIndex(source), imports: language.imports(root), settled: new Set(), steps: [],
     symbols: new Map(declarations.map(({ row }) => [row.id, row])),
     calls: Map.groupBy(relations.filter(edge => edge.kind === 'calls'), edge => edge.startByte + ':' + edge.endByte),
-    // Nested expressions repeat their source at every level, so one body can pass the limit on its own.
     spend(bytes) {
       text += bytes;
-      if (text > maxTextBytes) throw new TooLarge('This body repeats more source text than this file can show. None of its steps are shown.');
+      if (!withinText(text, maxTextBytes)) throw new TooLarge('This body repeats more source text than this file can show. None of its steps are shown.');
     },
   };
   const added = [];
@@ -418,11 +417,9 @@ export function syntaxInteriors({ path, source, language: id, syntax, declaratio
     }
     const spent = text, steps = shared.steps.length;
     drawRoom(frame, shared);
-    // An emptied room keeps no text, and leaves room for the bodies after it.
-    if (!definition.blocks.length) {
-      text = spent;
-      shared.steps.length = steps;
-    }
+    const drawn = definition.blocks.length > 0;
+    text = textAfterRoom(text, spent, drawn);
+    if (!drawn) shared.steps.length = steps;
   }
   explainSigns(declarations, shared.steps);
   if (root.kind === 'ERROR' || syntax.names.includes('ERROR') || syntax.names.includes('MISSING'))

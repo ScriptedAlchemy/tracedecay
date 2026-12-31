@@ -1,33 +1,9 @@
 // Check with `node plugin/t3/tla/checkModels.mjs`.
 //
-// Every way a call's name can be bound, with every set of edges the engine can offer for it. The two functions below
-// are copied word for word from dashboard/scripts/bramblewick-index/callLink.mjs, because an import is too slow to
-// check. interiors.test.mjs fails when the copies differ. `binding`, `hidden` and `declaredAs` in syntaxFlow.mjs feed
-// them, as `hidden` and `declared` do here.
-
-/**
- * Whether one edge of the engine can be real. It matches a bare name across the
- * whole file, so the name must be free in the caller and the file must declare
- * it as this target. A call through a receiver or a path is the engine's to name.
- * @param {boolean} bare
- * @param {boolean} hidden
- * @param {boolean} declared
- * @returns {boolean}
- */
-function reaches(bare, hidden, declared) {
-  return !bare || (!hidden && declared);
-}
-
-/**
- * A call resolves only to one target, and only with static proof.
- * @param {number} targets
- * @param {boolean} proven
- * @returns {'resolved' | 'candidate' | 'unresolved'}
- */
-function callBinding(targets, proven) {
-  if (targets !== 1) return 'unresolved';
-  return proven ? 'resolved' : 'candidate';
-}
+// Every way a call's name can be bound, with every set of edges the engine can offer for it. `reaches` and
+// `callBinding` come from dashboard/scripts/bramblewick-index/callLink.mjs. `binding`, `hidden` and `declaredAs` in
+// syntaxFlow.mjs feed them, as `hidden` and `declared` do here.
+import { callBinding, reaches } from '../../../dashboard/scripts/bramblewick-index/callLink.mjs';
 
 type InCaller = 'free' | 'parameter' | 'local' | 'captured' | 'localImport'; // what the caller binds the name to
 type Outside = 'function' | 'twice' | 'reassigned' | 'builtin' | 'conversion'; // what the name is outside it

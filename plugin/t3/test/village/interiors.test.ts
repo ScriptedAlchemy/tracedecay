@@ -230,15 +230,6 @@ test('a name the file declares twice is not linked to the one declaration the en
   assert.deepEqual(callsIn(await interiors('beside.rs', beside), 'caller'), [['rate()', 'resolved', 3]]);
 });
 
-test('the call model checks the shipped rule', async () => {
-  const read = (path: string) => readFile(join(import.meta.dirname, '..', path), 'utf8');
-  const rule = await read('../../../dashboard/scripts/bramblewick-index/callLink.mjs');
-  const [, ...functions] = rule.split(/^(?=export function)/m);
-  const model = await read('../tla/callLink.tla.ts');
-  assert.equal(functions.length, 2);
-  for (const text of functions) assert.ok(model.includes(text.split('\n}\n')[0]!.replace('export ', '') + '\n}\n'), text);
-});
-
 test("Rust's Self builds the type around it", async () => {
   const drawn = await interiors('own.rs', 'struct Id(u8);\n\nimpl Id {\n    fn first() -> Self { Self(1) }\n}\n');
   assert.deepEqual(callsIn(drawn, 'first'), [['Self(1)', 'resolved', 1]]);
