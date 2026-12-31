@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const inputs = ['.github/actions/build-engine', 'engine', 'patches', 'scripts/bazel', 'scripts/BUILD.bazel', 'BUILD.bazel', 'MODULE.bazel', 'MODULE.bazel.lock',
-  '.bazelrc', '.bazelversion', '.cargo', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml'];
+  '.bazelrc', '.bazelversion'];
 const files = execFileSync('git', ['ls-files', '-z', '--', ...inputs], { encoding: 'utf8' }).split('\0').filter(Boolean).sort();
 const hash = createHash('sha256');
 for (const file of files) hash.update(`${file}\0`).update(readFileSync(file)).update('\0');

@@ -19,9 +19,7 @@ on:
       - "dashboard/package.json"
       - "plugin/t3/**"
       - "MODULE.bazel*"
-      - "Cargo.*"
       - ".bazel*"
-      - "rust-toolchain.toml"
       - "package.json"
       - "pnpm-*.yaml"
   workflow_dispatch:

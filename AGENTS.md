@@ -70,8 +70,6 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 ## Layout
 
-- The Cargo workspace at the repository root has no members. Only an agent
-  evaluation and a script test still compile Rust, through Bazel.
 - `plugin/t3/` owns the shared Effect application, hosted integration and
   standalone entry point. See `plugin/t3/OWNERSHIP.md` for data boundaries.
 - `engine/node/` builds the Node-API addon, `//engine/node:addon`, from the
@@ -99,7 +97,7 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
 
 - Bazel is the sole workspace build, test, check, run, benchmark, and
   code-generation authority. Run `bazel build //...` and
-  `bazel test //... --test_output=errors`. Never invoke `cargo` directly; route
+  `bazel test //... --test_output=errors`. Route
   every build, test, check, run, bench, and codegen through Bazel.
 - For remote-brain retirement and unused tool context, run `bazel test` on
   `//scripts:remote_brain_retirement_check_test` and
@@ -111,16 +109,6 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
   Verify with `pnpm --dir dashboard run contracts:check`.
 - Dashboard: `pnpm --dir dashboard run build` (rsbuild), `pnpm --dir dashboard run typecheck` (`tsc --noEmit`),
   `pnpm --dir dashboard test` (vitest).
-- libtest `--exact` requires the full module path and exits 0 when a filter
-  matches nothing. That is a vacuous "0 passed" green. For name-filtered runs prefer
-  the ad-hoc anti-vacuity helper `scripts/require-exact-test.sh`; it is not a
-  reason to ossify CI or test names. Otherwise pass the full path
-  (`module::path::test_name`) and confirm the reported count is non-zero before
-  treating a run as evidence.
-- Before pushing Rust changes, confirm `git config core.hooksPath` points to
-  `.githooks` for staged formatting. Set it up with `scripts/install-git-hooks.sh`
-  if needed. Run `bazel build //:rustfmt_check` and
-  `bazel build --config=clippy //...`.
 - The standalone CLI runs without the dashboard. Verify dashboard consumers
   with the standalone package and `//dashboard:npm_package` installed
   together in a disposable directory. Never point a test at the operator's
@@ -246,8 +234,6 @@ nothing enforces, enforce it in the same change instead of adding prose.
 | Rule | Enforced by |
 | --- | --- |
 | The T3 companion release rejects unregistered npm names before it rehearses or publishes. The npm owner connects the trusted publisher shortly before the first publication. | `scripts/publish-npm-packages.mjs` shares preflight between check and publish. `scripts/check-sdk-publish-workflow.py` enforces tokenless publication. |
-| Committed Bazel BUILD files match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Repository gates check fails a PR that commits stale ones. |
-| A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
 | Nothing records a companion release by hand. Its identity comes from the tested packages, and the previous release from npm's attestations. | `scripts/companion-publication.mjs` derives both, and `scripts/release-draft.py attach` refuses a different `t3-companion.json`. |
 | Every Blood model test (`*_model_tests.blood`, `engine/blood/models/`) calls the shipped engine code it models and keeps its own independent expected answer. Each model file names that code in a `// Subjects:` line, and in a file with several subjects each test names its own above it. A copy of production logic is not a subject, even beside an unrelated production call or another subject of its file. | `//engine/blood:model_subjects_test` reads the Blood compiler's call graph. Each test must reach every subject it names through test code alone, every file subject must be a production function that some test names, and no test function may repeat a production body. Its fixture proves that a copy, a copy beside a fixture call or beside another subject, an uncalled helper and an unnamed test are refused. |
 | A panel mount, reconnect or unmount resolves after React commits the change. | `createPanelRenderer` in `plugin/t3/test/hostSurface.mjs` owns both the panel and project navigation roots. `panelOperatorPresence.test.ts` checks that withdrawing a session removes its marker before the mount resolves. |
