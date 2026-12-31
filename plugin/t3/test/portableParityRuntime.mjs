@@ -59,7 +59,7 @@ export async function parityStandalone(scratch, installation, developmentResourc
   }
   // The hosted worker bundles the host's Effect. Package the standalone worker
   // with its own stock dependency, keeping the native bytes identical.
-  await run(process.execPath, [resolve(import.meta.dirname, '../package-standalone.mjs'),
+  await run(process.execPath, [resolve(import.meta.dirname, '../package-standalone.ts'),
     root, '--addon', addon, '--addon-sha256', pin], {
     env: { ...env, NODE_PATH: process.env.NODE_PATH, RAYON_NUM_THREADS: process.env.RAYON_NUM_THREADS },
   });

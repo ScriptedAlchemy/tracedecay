@@ -1,6 +1,6 @@
 // Check with `node plugin/t3/tla/checkModels.mjs`.
 //
-// What a hosted reader keeps from one question for the next, in wordIndex.mjs. Two files change at any moment, and each
+// What a hosted reader keeps from one question for the next, in wordIndex.ts. Two files change at any moment, and each
 // content has a stamp of its own. `ask`, `read` and `index` are readWordSources() and openWords(), with room for one file
 // in a question. The addon can evict one hosted row or replace it with an editor buffer.
 type Content = 0 | 1 | 2;

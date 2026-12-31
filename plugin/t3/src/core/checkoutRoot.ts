@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { toUSVString } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { git, gitLines } from './git.mjs';
+import { git, gitLines } from './git.ts';
 
 // A standalone command names its checkout explicitly. The checkout is the
 // working-tree top level itself: a path inside a checkout is refused with the
@@ -42,6 +42,10 @@ export type Checkout = {
 
 type Problem = typeof CheckoutProblem.Type;
 
+declare const __TRACEDECAY_STANDALONE_VERSION__: string;
+/** The file to run. The packed application has it under its .mjs name. */
+const command = typeof __TRACEDECAY_STANDALONE_VERSION__ === 'undefined' ? 'standalone.ts' : 'standalone.mjs';
+
 const quote = (path: string) => JSON.stringify(path);
 
 const refuse = (searched: string, problem: Problem, recovery: string, root?: string) => new CheckoutRootError({
@@ -50,7 +54,7 @@ const refuse = (searched: string, problem: Problem, recovery: string, root?: str
 });
 
 const gitUnavailable = (searched: string) => refuse(searched, 'git-unavailable',
-  `Run \`git -C ${quote(searched)} rev-parse --show-toplevel\` to see why Git could not read the checkout, then rerun standalone.mjs ${quote(searched)}.`);
+  `Run \`git -C ${quote(searched)} rev-parse --show-toplevel\` to see why Git could not read the checkout, then rerun ${command} ${quote(searched)}.`);
 
 const revParse = (cwd: string, args: ReadonlyArray<string>) =>
   git(cwd, ['rev-parse', ...args], { maxBuffer: 1 << 20, requireUtf8: true }).pipe(Effect.match({
@@ -87,7 +91,7 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
     reason,
     diagnostic: {
       searched: named, problem: 'missing',
-      recovery: `Run standalone.mjs with the path of an existing checkout directory in place of ${quote(named)}.`,
+      recovery: `Run ${command} with the path of an existing checkout directory in place of ${quote(named)}.`,
     },
   });
   if (!valid) return yield* missing('invalid-input');
@@ -97,26 +101,26 @@ export const resolveCheckout = Effect.fn('TraceDecay.resolveCheckout')(function*
   }));
   const entry = yield* Effect.tryPromise({ try: () => lstat(searched), catch: () => missing('unavailable') });
   if (!entry.isDirectory()) return yield* refuse(searched, 'not-directory',
-    `Run standalone.mjs with the checkout directory that contains ${quote(searched)}, not the file itself.`);
+    `Run ${command} with the checkout directory that contains ${quote(searched)}, not the file itself.`);
 
   const kind = yield* revParse(searched, [
     '--is-bare-repository', '--is-inside-git-dir', '--path-format=absolute', '--git-common-dir',
   ]);
   if (kind.code === 128 && /not a git repository/i.test(kind.stderr)) return yield* refuse(searched, 'not-git',
-    `Run \`git init\` in ${quote(searched)} or run standalone.mjs with the root of an existing Git checkout.`);
+    `Run \`git init\` in ${quote(searched)} or run ${command} with the root of an existing Git checkout.`);
   const [bare, insideGitDirectory, common] = gitLines(kind.stdout);
   if (kind.code !== 0 || !common) return yield* gitUnavailable(searched);
   if (bare === 'true') return yield* refuse(searched, 'bare',
-    `Run \`git -C ${quote(searched)} worktree add <path>\` and then run standalone.mjs <path>; a bare repository has no working tree.`);
+    `Run \`git -C ${quote(searched)} worktree add <path>\` and then run ${command} <path>; a bare repository has no working tree.`);
   if (insideGitDirectory === 'true') return yield* refuse(searched, 'inside-checkout',
-    `Run standalone.mjs with the working tree that owns the Git directory ${quote(searched)}, not the Git directory itself.`);
+    `Run ${command} with the working tree that owns the Git directory ${quote(searched)}, not the Git directory itself.`);
 
   const top = yield* revParse(searched, ['--path-format=absolute', '--show-toplevel']);
   const toplevel = gitLines(top.stdout)[0];
   if (top.code !== 0 || !toplevel) return yield* gitUnavailable(searched);
   const root = yield* canonical(toplevel).pipe(Effect.mapError(() => gitUnavailable(searched)));
   if (root !== searched) return yield* refuse(searched, 'inside-checkout',
-    `Run standalone.mjs ${quote(root)} with the same arguments; ${quote(searched)} is inside that checkout.`, root);
+    `Run ${command} ${quote(root)} with the same arguments; ${quote(searched)} is inside that checkout.`, root);
   const commonDirectory = yield* canonical(common).pipe(Effect.mapError(() => gitUnavailable(searched)));
 
   const current = yield* revParse(root, ['--verify', '--quiet', '--end-of-options', 'HEAD^{commit}']);
@@ -136,7 +140,7 @@ export const resolveRevision = Effect.fn('TraceDecay.resolveRevision')(function*
     reason: 'invalid-input',
     diagnostic: {
       checkoutPath, ref: String(ref),
-      recovery: `Run standalone.mjs ${quote(checkoutPath)} with a branch, tag or commit id of at most ${maxRefBytes} bytes that has no whitespace and does not start with "-".`,
+      recovery: `Run ${command} ${quote(checkoutPath)} with a branch, tag or commit id of at most ${maxRefBytes} bytes that has no whitespace and does not start with "-".`,
     },
   });
   const found = yield* revParse(checkoutPath, ['--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
@@ -145,7 +149,7 @@ export const resolveRevision = Effect.fn('TraceDecay.resolveRevision')(function*
     reason: 'unresolved-revision',
     diagnostic: {
       checkoutPath, ref,
-      recovery: `Revision ${quote(ref)} is not a commit in the checkout ${quote(checkoutPath)}; run standalone.mjs again with the checkout that contains that commit.`,
+      recovery: `Revision ${quote(ref)} is not a commit in the checkout ${quote(checkoutPath)}; run ${command} again with the checkout that contains that commit.`,
     },
   });
   if (found.code !== 0 || !objectId.test(oid)) return yield* gitUnavailable(checkoutPath);

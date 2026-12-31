@@ -8,7 +8,7 @@ import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import { createWorker } from '../../engine.mjs';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
-import { maxMembers } from '../../src/core/memberCheckouts.mjs';
+import { maxMembers } from '../../src/core/memberCheckouts.ts';
 import type { Members } from '../../src/core/survey.ts';
 import { nativeAddon } from '../engineResources.mjs';
 

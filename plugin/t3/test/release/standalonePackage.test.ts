@@ -14,7 +14,7 @@ import { loadedModules, moduleRecorder } from '../hookModules.mjs';
 import { lspClient } from '../lspClient.mjs';
 import { runCli } from '../standaloneFixture.mjs';
 
-const packer = resolve(import.meta.dirname, '../../package-standalone.mjs');
+const packer = resolve(import.meta.dirname, '../../package-standalone.ts');
 const tarball = process.env.TD_STANDALONE_TARBALL;
 const npmCli = process.env.TD_NPM_CLI ?? join(dirname(process.execPath), process.platform === 'win32'
   ? 'node_modules/npm/bin/npm-cli.js' : '../lib/node_modules/npm/bin/npm-cli.js');

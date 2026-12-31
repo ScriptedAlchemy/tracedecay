@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { windowsGit } from '../../src/core/git.mjs';
+import { windowsGit } from '../../src/core/git.ts';
 import { currentFixtureHost } from '../fixtureHost.mjs';
 import { cancelParity, reachEnumeration, withEnumerationGate } from '../portableParityCancellation.mjs';
 import { parityStandalone } from '../portableParityRuntime.mjs';

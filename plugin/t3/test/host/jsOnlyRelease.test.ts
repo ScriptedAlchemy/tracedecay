@@ -7,17 +7,17 @@ import { test } from '@rstest/core';
 import { promisify } from 'node:util';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
-import { companionName, decodeRelease, hostTarget, publish, sha256, stageSelection } from '../../distribution.mjs';
-import { featureSdk } from '../../sdk.mjs';
+import { companionName, decodeRelease, hostTarget, publish, sha256, stageSelection } from '../../distribution.ts';
+import { featureSdk } from '../../sdk.ts';
 
 const run = promisify(execFile);
 
-// package.mjs refuses a build without native resources. Assemble one through T3's
+// package.ts refuses a build without native resources. Assemble one through T3's
 // artifact store, so its installer verifies and activates it like any companion.
 async function packageJsOnly(root: string, t3: string) {
   const dist = join(root, 'js-dist');
   await run(process.execPath,
-    [resolve(import.meta.dirname, '../../build.mjs'), t3, '--dist', dist], { maxBuffer: 16 * 1024 * 1024 });
+    [resolve(import.meta.dirname, '../../build.ts'), t3, '--dist', dist], { maxBuffer: 16 * 1024 * 1024 });
   const release = decodeRelease(JSON.parse(await readFile(join(dist, 'release.json'), 'utf8')), 'The release descriptor changed.');
   assert.ok(release.projectWorkers?.every(worker => !worker.resources?.length), 'The build must carry no native engine.');
   const files = join(root, 'files');

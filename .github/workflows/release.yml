@@ -93,10 +93,10 @@ jobs:
           fi
           git merge-base --is-ancestor "$source_sha" "$GITHUB_SHA"
           # This workflow packages and verifies the standalone application. A
-          # tag built as the Rust CLI keeps its published assets; recover it
-          # with the workflow revision that built it.
-          if [[ ! -f plugin/t3/package-standalone.mjs ]]; then
-            echo "::error::${tag} predates the standalone package; dispatch the release workflow from the revision that built it"
+          # tag built as the Rust CLI or by the JavaScript packer keeps its
+          # published assets; recover it with the workflow revision that built it.
+          if [[ ! -f plugin/t3/package-standalone.ts ]]; then
+            echo "::error::${tag} predates plugin/t3/package-standalone.ts; dispatch the release workflow from the revision that built it"
             exit 1
           fi
           {

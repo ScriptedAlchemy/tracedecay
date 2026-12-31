@@ -38,7 +38,7 @@ async function fixture(t: TestContext) {
 
 test('a hook loads only the hook modules, with or without a receipt', async t => {
   const { root, history, event, command } = await fixture(t);
-  const expected = ['effect', ...hookSourceModules, 'standalone.mjs'].sort();
+  const expected = ['effect', ...hookSourceModules, 'standalone.ts'].sort();
   const receipt = command([root, '--history', history, '--hook', 'codex']);
   assert.equal(receipt.status, 0, receipt.stderr);
   assert.equal(JSON.parse(receipt.stdout).runId, 'Stop:id:' + event.turn_id);
@@ -56,7 +56,7 @@ test('a hook loads only the hook modules, with or without a receipt', async t =>
 
 test('a hook without a history file refuses before it loads effect or the capture code', async t => {
   const { root, command } = await fixture(t);
-  const expected = [...unconfiguredHookModules, 'standalone.mjs'].sort();
+  const expected = [...unconfiguredHookModules, 'standalone.ts'].sort();
   // An event larger than a pipe holds, which the host must still be able to write in full.
   const large = { padding: 'x'.repeat(1 << 20) };
   for (const [provider, env, input] of [['claude', {}], ['claude', {}, large], ['codex', {}], ['codex', { TRACEDECAY_HOOK_HISTORY: '' }]] as const) {
@@ -89,7 +89,7 @@ test('any other use of --hook runs the full command, which reports usage errors 
     assert.equal(result.status, 2, JSON.stringify(args));
     assert.equal(result.stdout, '');
     assert.match(result.stderr, /^Usage: /);
-    assert.ok(result.modules.includes('application.mjs'), JSON.stringify(args));
+    assert.ok(result.modules.includes('application.ts'), JSON.stringify(args));
   }
   const help = command([root, '--hook', 'codex', '--help']);
   assert.equal(help.status, 0);

@@ -63,7 +63,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            plugin/t3/companion-release.mjs
+            plugin/t3/companion-release.ts
             scripts/companion-publication.mjs
             scripts/publish-npm-packages.mjs
 
@@ -114,7 +114,7 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
-            plugin/t3/companion-release.mjs
+            plugin/t3/companion-release.ts
             scripts/companion-publication.mjs
             scripts/publish-npm-packages.mjs
 
@@ -147,7 +147,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... \
             --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...
-          node ../plugin/t3/build.mjs "$T3_ROOT" --prepare
+          node ../plugin/t3/build.ts "$T3_ROOT" --prepare
 
       - name: Download each target with its Node and Electron receipts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -169,16 +169,16 @@ jobs:
           done
           # Assembly compares these with the source each producer recorded.
           GITHUB_SHA="$COMMIT" GITHUB_RUN_ID="$RUN_ID" GITHUB_RUN_ATTEMPT="$ATTEMPT" T3_PIN_SHA="$T3_REVISION" \
-            node plugin/t3/release-candidate.mjs assemble "$T3_ROOT" "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/candidate" \
+            node plugin/t3/release-candidate.ts assemble "$T3_ROOT" "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/candidate" \
             > "$RUNNER_TEMP/assembled.json"
-          node plugin/t3/release-candidate.mjs pack "$(jq -er .directory "$RUNNER_TEMP/assembled.json")" \
+          node plugin/t3/release-candidate.ts pack "$(jq -er .directory "$RUNNER_TEMP/assembled.json")" \
             "$RUNNER_TEMP/release" "$(jq -er .companionSha256 "$RUNNER_TEMP/assembled.json")"
 
       - name: Check the packages and compare them with the registry
         id: state
         run: |
           release="$RUNNER_TEMP/release"
-          node .release-automation/plugin/t3/companion-release.mjs check "$release/pin.json" "$release" | tee state
+          node .release-automation/plugin/t3/companion-release.ts check "$release/pin.json" "$release" | tee state
           cat state >> "$GITHUB_OUTPUT"
           {
             echo "Companion of $RELEASE_TAG from run $RUN_ID, attempt $ATTEMPT:"
@@ -242,7 +242,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             .github/actions/publish-npm
-            plugin/t3/companion-release.mjs
+            plugin/t3/companion-release.ts
             scripts/publish-npm-packages.mjs
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -261,7 +261,7 @@ jobs:
           PIN: ${{ needs.candidate.outputs.pin }}
         run: |
           printf '%s' "$PIN" > "$RUNNER_TEMP/pin.json"
-          node plugin/t3/companion-release.mjs check "$RUNNER_TEMP/pin.json" "$RUNNER_TEMP/release"
+          node plugin/t3/companion-release.ts check "$RUNNER_TEMP/pin.json" "$RUNNER_TEMP/release"
 
       - uses: ./.github/actions/publish-npm
         env:

@@ -9,12 +9,12 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import type * as Scope from 'effect/Scope';
-import { dashboardProjectMethods } from '../../src/core/dashboardProjectData.mjs';
+import { dashboardProjectMethods, type DashboardReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects, type DashboardProjectError } from '../../src/core/dashboardProjects.ts';
 import { Places, RepositoryGraph, type StandaloneSurvey } from '../../src/core/survey.ts';
 import { createReader } from '../../engine.mjs';
 import type { ReadLimits } from '../../src/core/readLimits.ts';
-import { openStandaloneQueries as openQueries } from '../../standalone.mjs';
+import { openStandaloneQueries as openQueries } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 type StandaloneReader = {
@@ -214,8 +214,8 @@ test.skipIf(process.platform === 'win32')('a dashboard names a timeout in its ow
       const reader = yield* openStandaloneQueries({ root });
       const reads: unknown[] = [];
       const counted = { ...reader, worldPlaces: (input: unknown) => { reads.push(input); return reader.worldPlaces(input); } };
-      const methods = dashboardMethods(dashboardProjectMethods(projects, (_root: unknown, use: (reader: StandaloneReader) => unknown) => use(counted),
-        <A>(operation: A) => operation, () => new Error('invalid'), undefined));
+      const methods = dashboardMethods(dashboardProjectMethods(projects, (_place, use) => use(counted as unknown as DashboardReader),
+        (<A>(operation: A) => operation) as unknown as Parameters<typeof dashboardProjectMethods>[2], () => new Error('invalid'), undefined));
       const { projectId, checkoutId } = projects.main;
       const address = { projectId, checkoutId };
       assert.deepEqual(yield* held(methods.places({ ...address, head, ...span })), { ...timedOut, ...address });

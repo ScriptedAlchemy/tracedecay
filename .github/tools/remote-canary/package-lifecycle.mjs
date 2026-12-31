@@ -3,8 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { workerResources } from '../../../plugin/t3/distribution.mjs';
-import { packageRelease } from '../../../plugin/t3/package.mjs';
+import { workerResources } from '../../../plugin/t3/distribution.ts';
+import { packageRelease } from '../../../plugin/t3/package.ts';
 
 const { T3_ROOT, FEATURE_SDK, TRACEDECAY_ENGINE_ADDON } = process.env;
 for (const name of ['T3_ROOT', 'FEATURE_SDK', 'TRACEDECAY_ENGINE_ADDON'])
@@ -37,9 +37,9 @@ try {
   await writeFile(join(cwd, schema), fixture, { flag: 'wx' });
 
   const sdk = resolve(FEATURE_SDK);
-  execFileSync(process.execPath, ['plugin/t3/build.mjs', sdk, '--engine', '--addon',
+  execFileSync(process.execPath, ['plugin/t3/build.ts', sdk, '--engine', '--addon',
     resolve(TRACEDECAY_ENGINE_ADDON), '--addon-sha256', addon.gzip.sha256], { cwd, stdio: 'inherit' });
-  const prior = JSON.parse(execFileSync(process.execPath, ['plugin/t3/package.mjs', sdk, previous],
+  const prior = JSON.parse(execFileSync(process.execPath, ['plugin/t3/package.ts', sdk, previous],
     { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }));
   console.log(`Candidate ${release.releaseId} SHA-256 ${companion.sha256}`);
   console.log(`Prior test fixture ${priorId} SHA-256 ${prior.sha256}`);

@@ -6,9 +6,9 @@
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as Effect from 'effect/Effect';
-import { git } from './git.mjs';
+import { git } from './git.ts';
 import { loadersOf } from './nameUses.mjs';
-import { source } from './workerSources.mjs';
+import { source } from './workerSources.ts';
 
 const mostHolders = 400, placesShown = 10;
 /** Files whose bytes can spell a name only by chance. */

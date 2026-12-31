@@ -1,6 +1,6 @@
 // Check with `node plugin/t3/tla/checkModels.mjs`.
 //
-// When followWalk() in engine.mjs and askHost() in wordIndex.mjs stop for time. The clock counts seconds from the
+// When followWalk() in engine.mjs and askHost() in wordIndex.ts stop for time. The clock counts seconds from the
 // question. T3 has searched once for the declaration when the walk starts. Each round takes some searches and then adds
 // its files to the graph. T3 finishes every search that it starts, and here each takes as long as the first. A user can
 // already stand in the first sample. T3 waits 18 seconds, and needs up to 2 of them for its own checks of the answer.

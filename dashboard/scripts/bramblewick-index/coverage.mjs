@@ -5,7 +5,7 @@ import { extname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Group } from 'three';
 import { createReader } from '../../../plugin/t3/engine.mjs';
-import { runGit } from '../../../plugin/t3/src/core/git.mjs';
+import { runGit } from '../../../plugin/t3/src/core/git.ts';
 import { fileHouse } from '../../src/workspaces/agents/squad/village/fileHouse.ts';
 import { functionRoom } from '../../src/workspaces/agents/squad/village/functionRoom.ts';
 import { readPlace } from '../../src/workspaces/agents/squad/village/program.ts';

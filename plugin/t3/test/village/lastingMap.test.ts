@@ -8,22 +8,18 @@ import { join } from 'node:path';
 import { afterEach, test, rs, type TestContext } from '@rstest/core';
 import { districtSurvey, type DistrictStreet, type DistrictSurvey } from '../../../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { createWorker } from '../../engine.mjs';
-import * as mapApi from '../../src/core/lastingMap.mjs';
+import * as mapApi from '../../src/core/lastingMap.ts';
 import type { Survey } from '../../src/core/survey.ts';
 import type { FeatureProjectStorageCommit, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
-import { memberKey } from '../../src/core/repositoryMark.mjs';
+import { memberKey } from '../../src/core/repositoryMark.ts';
 import { mapNotice, readingMap } from '../../src/mapNotice.ts';
 import { changesFile, writeJson } from '../../src/core/mapFiles.ts';
 import { headsIn, mapHost, noRecords } from '../mapHost.mjs';
 
 afterEach(() => { rs.restoreAllMocks(); });
 
-type MapHead = mapApi.LastingMap['head'] & {
-  stamp: string; salt: string; next: number; peak: number; turn: number;
-  files: string[]; streets: string[]; ground: string[];
-  checkout: { commits: string[]; clone?: number };
-};
-type Lot = number | [number, number, ...unknown[]];
+type MapHead = mapApi.MapHead & { readonly checkout: { readonly commits: readonly string[]; readonly clone?: number } };
+type Lot = number | readonly [number, number, ...unknown[]];
 type Lots = ReadonlyMap<string, number>;
 type MapPart = {
   files: Record<string, Lot>;
@@ -31,7 +27,7 @@ type MapPart = {
   ground: Record<string, { puddles?: number }>;
   note?: string;
 };
-type MapSnapshot = mapApi.LastingMap & { head: MapHead; files: ReadonlyMap<string, Lot> };
+type MapSnapshot = mapApi.LastingMap;
 type PackedMap = MapHead & { parts: Record<string, MapPart>; season?: unknown };
 type Placement = { map: MapSnapshot; survey: DistrictSurvey };
 const { changesTo, nameIn, namesOwner, openMap, packMap, partsOf, placeOn, resembles, stampOf, unpackMap } =
@@ -106,7 +102,7 @@ test('fields of a later release survive every save, and its formats are never op
   ground.ground[block].puddles = 2;
   const { parts, ...head } = packed;
   const moved = new Map(([[part, later], [lane, street], [land, ground]] as const).map(([old, value]) => [old, [stampOf(value), value]] as const));
-  const swap = (stamps: string[]) => stamps.map(stamp => moved.get(stamp)?.[0] ?? stamp);
+  const swap = (stamps: readonly string[]) => stamps.map(stamp => moved.get(stamp)?.[0] ?? stamp);
   const saved = JSON.stringify({ ...restamped(head, { files: swap(head.files), streets: swap(head.streets), ground: swap(head.ground), season: { kind: 'autumn' },
     checkout: { id: 'x', commits: [], clone: 7 } }),
     parts: { ...parts, ...Object.fromEntries(moved.values()) } });

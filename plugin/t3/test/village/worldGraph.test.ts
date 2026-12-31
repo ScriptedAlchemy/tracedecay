@@ -183,7 +183,10 @@ test('visible folders share the source budget and graph rows stay inside the wor
   const captured = index.mock.calls[0]![0];
   assert.equal(captured.length, 64);
   assert.ok(!captured.some(file => file.path === 'a/00-large.ts'));
-  assert.ok(captured.reduce((size, row) => size + Buffer.byteLength(row.source), 0) <= 512 * 1024);
+  assert.ok(captured.reduce((size, row) => {
+    assert.ok(row.source !== undefined);
+    return size + Buffer.byteLength(row.source);
+  }, 0) <= 512 * 1024);
   const counts = ['a', 'b', 'c', 'd'].map(folder => captured.filter(row => row.path.startsWith(folder + '/')).length);
   assert.ok(Math.max(...counts) - Math.min(...counts) <= 1);
   assert.ok(graph.nodes.length > 100 && graph.nodes.length <= 200 && graph.edges.length > 0 && graph.edges.length <= 200);

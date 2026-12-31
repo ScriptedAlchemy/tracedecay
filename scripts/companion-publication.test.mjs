@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { advertisedTargets, checkedPin, manifestName } from '../plugin/t3/companion-release.mjs';
+import { advertisedTargets, checkedPin, manifestName } from '../plugin/t3/companion-release.ts';
 import { companionAsset, compareVersions, previousPin, requiredJobs, resolvePublication } from './companion-publication.mjs';
 import { integrityOf } from './publish-npm-packages.mjs';
 
