@@ -29,13 +29,15 @@ type Review = {
   readonly api: WordAddon; readonly editorDocuments?: EditorDocuments | undefined; readonly own: Own; readonly asked: number;
 };
 
-/** How many files one Git command searches. Those that the word index left out are large. */
-const mostSearched = { indexed: 500, large: 4 };
-/** An index takes 512 files and 8 MiB. */
-const mostIndexed = { files: 512, bytes: 8 * maxSourceBytes };
+/** What one Git command searches. The files that the word index left out can be large. */
+const mostSearched = { files: 500, bytes: 32 * maxSourceBytes };
+/** Files to search, and the only names that they can hold. */
+type Batch = { readonly paths: readonly string[]; readonly names?: readonly string[] };
+/** An index takes 512 files and 8 MiB, and gives 200 rows at once. */
+const mostIndexed = { files: 512, bytes: 8 * maxSourceBytes, rows: 200 };
 const noteLength = 2048;
-/** Git refuses a pattern of more than 64 KiB, in which a letter takes two bytes and each name three more. */
-const patternBytes = 24 * 1024;
+/** Git refuses a pattern of more than 64 KiB, in which a letter takes two bytes and each name at most ten more. */
+const patternBytes = 48 * 1024;
 /** What says which packages a file can import. */
 const manifest = /(?:^|\/)(?:package\.json|Cargo\.toml|go\.mod)$/;
 /** These can import a module in ways that no parser here follows. */
@@ -56,7 +58,7 @@ const moduleName = (path: string) => posix.basename(path.replace(/\/mod\.rs$/, '
 const spellsModule = (name: string, text: string, path: string) => new RegExp(path.endsWith('.ipynb') ? `\\b${RegExp.escape(name)}\\b` :
   `[/"'\`=]${RegExp.escape(name)}(?:\\.\\w+)*["'\`?#\\s>]`).test(text);
 /** What the engine follows in a manifest or the setting of a compiler, or what only lists files there. */
-const followed = ['main', 'module', 'types', 'typings', 'browser', 'react-native', 'source', 'bin', 'exports', 'publishConfig', 'files', 'sideEffects', 'include', 'exclude'];
+const followed = ['main', 'module', 'types', 'typings', 'browser', 'react-native', 'source', 'bin', 'exports', 'typesVersions', 'publishConfig', 'files', 'sideEffects', 'include', 'exclude'];
 /** The text of a setting without what the engine follows. One with comments stays whole. */
 function unfollowed(path: string, text: string) {
   if (!/(?:^|\/)(?:package|[jt]sconfig[^/]*)\.json$/.test(path)) return text;
@@ -75,13 +77,22 @@ function commands(text: string, path: string) {
     return before === undefined ? !!ending : before === folder || /^\.{0,2}$|^(?:dist|build|lib|out|esm|cjs)$|[${}]/.test(before);
   });
 }
+/** A pattern for any of these names. Those that begin alike share that part, because Git compares each word with every branch. */
+function anyName(names: readonly string[]): string {
+  const next = [...Map.groupBy(names.filter(Boolean), name => String.fromCodePoint(name.codePointAt(0)!))].map(([first, names]) =>
+    (/\w/.test(first) ? first : RegExp.escape(first)) + anyName(names.map(name => name.slice(first.length))));
+  const ends = names.includes('');
+  return next.length > 1 || (ends && next.length) ? `(?:${next.join('|')})${ends ? '?' : ''}` : next.join('');
+}
+/** Every file that Git shows. */
+const everyFile: Batch = { paths: [] };
 /** What an import of a script has around the name of a module. */
 const quoted = ['(?<=["\'`/])', '(?=(?:\\.\\w+)*["\'`?#])'] as const;
 /**
- * How often each file spells each of these names as a whole word, in all text that Git shows or only in `batches` of files.
+ * How often each file spells each of these names as a whole word, in all text that Git shows or only in `batches`.
  * `options` say which text of those files counts, and `edges` what stands around a name.
  */
-const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, paths: readonly string[], names: readonly string[], batches?: readonly (readonly string[])[],
+const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, paths: readonly string[], names: readonly string[], batches?: readonly Batch[],
   { options = ['--untracked', '--exclude-standard'], edges = ['(?<![A-Za-z0-9_])', '(?![A-Za-z0-9_])'] }: { readonly options?: readonly string[]; readonly edges?: readonly [string, string] } = {},
 ) {
   const found = new Map(names.map(name => [name, new Map<string, number>()]));
@@ -90,18 +101,20 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
     git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options, '--threads=4', '--no-color', '--no-line-number', '--no-column',
       '-I', '-z', '-o', ...match, '-f', '-', '--', ...paths], { patterns });
   // At each match, Git searches the rest of the file again for every other pattern. One pattern reads a file once.
-  // `-w` would drop a word that begins with another name. Names with one first letter stand together, or every word would be compared with them all.
-  const parts: string[][] = [];
-  let size = Infinity;
-  for (const name of found.keys()) {
-    const more = 2 * Buffer.byteLength(name) + 3;
-    if (size + more > patternBytes) { parts.push([]); size = 0; }
-    parts.at(-1)!.push(name);
-    size += more;
-  }
-  const word = (names: readonly string[]) => `${edges[0]}(?:${[...Map.groupBy(names, name => name[0]!)].map(([first, names]) =>
-    `${RegExp.escape(first)}(?:${names.map(name => RegExp.escape(name.slice(1))).join('|')})`).join('|')})${edges[1]}`;
-  const count = (options: readonly string[], paths: readonly string[] = []) => Effect.forEach(parts, names => grep(['-P'], [word(names)], options, paths).pipe(
+  // `-w` would drop a word that begins with another name.
+  const split = (names: readonly string[]) => {
+    const parts: string[][] = [];
+    let size = Infinity;
+    for (const name of names.toSorted()) {
+      const more = 2 * Buffer.byteLength(name) + 10;
+      if (size + more > patternBytes) { parts.push([]); size = 0; }
+      parts.at(-1)!.push(name);
+      size += more;
+    }
+    return parts;
+  };
+  const parts = split([...found.keys()]);
+  const count = (options: readonly string[], batches: readonly Batch[]) => Effect.forEach(batches.flatMap(({ paths, names }) => (names ? split(names) : parts).map(names => ({ paths, names }))), ({ paths, names }) => grep(['-P'], [edges[0] + anyName(names) + edges[1]], options, paths).pipe(
     // Git can be built without these patterns.
     Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], names, options, paths)),
     Effect.map(output => {
@@ -110,34 +123,33 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
         files?.set(path, (files.get(path) ?? 0) + 1);
       }
     }),
-    Effect.catchIf(error => error.code === 1, () => Effect.void)), { discard: true });
-  const each = (batches: readonly (readonly string[])[]) => Effect.forEach(batches, batch => count(options, batch), { concurrency: 2, discard: true });
-  if (batches) yield* each(batches);
+    Effect.catchIf(error => error.code === 1, () => Effect.void)), { concurrency: 2, discard: true });
+  if (batches) yield* count(options, batches);
   else if (yield* HostFiles) {
     const { others } = yield* listNames(root, paths);
-    yield* count([]);
-    yield* each(argumentBatches(others));
-  } else yield* count(options);
+    yield* count([], [everyFile]);
+    yield* count(options, argumentBatches(others).map(paths => ({ paths })));
+  } else yield* count(options, [everyFile]);
   return found;
 });
 
 /**
  * Which of these names and modules stand in code that the checkout does not hold: tracked files that a sparse checkout
- * leaves out, whose text Git still has, and submodules. `unsearched` are those that Git could not search.
+ * leaves out, whose text Git still has, and submodules. Each comes with the file. `unsearched` are those that Git could not search.
  */
 const beyond = Effect.fn('TraceDecay.beyondCheckout')(function* (root: string, submodules: readonly string[], names: readonly string[], modules: readonly string[], budget: number | undefined) {
-  const spelled = new Set<string>(), imported = new Set<string>(), unsearched: string[] = [];
+  const spelled = new Map<string, string>(), imported = new Map<string, string>(), unsearched: string[] = [];
   // Only scripts quote what they import.
   const inQuotes = modules.filter(path => /\.[cm]?[jt]sx?$/.test(path)).map(moduleName), asWords = modules.filter(path => !/\.[cm]?[jt]sx?$/.test(path)).map(moduleName);
-  const look = Effect.fnUntraced(function* (root: string, batches: readonly (readonly string[])[], options?: readonly string[]) {
-    const read = (names: readonly string[], more: { readonly edges?: readonly [string, string] } = {}) => Effect.map(spellings(root, [], [...new Set(names)].filter(Boolean), batches, { ...more, ...(options && { options }) }),
-      found => [...found].filter(([, files]) => files.size).map(([name]) => name));
-    for (const name of yield* read(names)) spelled.add(name);
-    for (const name of [...yield* read(inQuotes, { edges: quoted }), ...yield* read(asWords)]) imported.add(name);
+  const look = Effect.fnUntraced(function* (folder: string, batches: readonly Batch[], options?: readonly string[]) {
+    const read = (names: readonly string[], more: { readonly edges?: readonly [string, string] } = {}) => Effect.map(spellings(join(root, folder), [], [...new Set(names)].filter(Boolean), batches, { ...more, ...(options && { options }) }),
+      found => [...found].flatMap(([name, files]) => files.size ? [[name, posix.join(folder, first(files))] as const] : []));
+    for (const [name, file] of yield* read(names)) spelled.set(name, file);
+    for (const [name, file] of [...yield* read(inQuotes, { edges: quoted }), ...yield* read(asWords)]) imported.set(name, file);
   });
   const left = (yield* git(root, ['ls-files', '-t', '-z'])).split('\0').filter(row => row.startsWith('S ')).map(row => row.slice(2));
-  const places = [...left.length ? [{ name: count(left.length, 'file') + ' of a sparse checkout', look: look(root, chunks(left, mostSearched.indexed).flatMap(argumentBatches), ['--cached']) }] : [],
-    ...submodules.map(path => ({ name: path, look: Effect.andThen(Effect.tryPromise(() => lstat(join(root, path, '.git'))), look(join(root, path), [[]])) }))];
+  const places = [...left.length ? [{ name: count(left.length, 'file') + ' of a sparse checkout', look: look('', inBatches(left), ['--cached']) }] : [],
+    ...submodules.map(path => ({ name: path, look: Effect.andThen(Effect.tryPromise(() => lstat(join(root, path, '.git'))), look(path, [everyFile])) }))];
   for (const { name, look } of places) {
     const searched = budget === undefined ? look : Effect.timeout(look, budget);
     if ((yield* Effect.result(searched))._tag === 'Failure') unsearched.push(name);
@@ -145,15 +157,30 @@ const beyond = Effect.fn('TraceDecay.beyondCheckout')(function* (root: string, s
   return { spelled, imported, unsearched };
 });
 
-const total = (files: ReadonlyMap<string, number> | undefined) => files?.values().reduce((sum, count) => sum + count, 0) ?? 0;
+const first = (files: ReadonlyMap<string, unknown>) => files.keys().next().value!;
+const sum = (counts: ReadonlyMap<string, number>) => counts.values().reduce((sum, count) => sum + count, 0);
 
 /** Of these names, the ones that all Git-visible text spells once as a whole word. */
 export const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root: string, paths: readonly string[], names: readonly string[]) {
   const found = yield* spellings(root, paths, names);
-  return names.filter(name => total(found.get(name)) === 1);
+  return names.filter(name => sum(found.get(name)!) === 1);
 });
 
 const chunks = <Row>(rows: readonly Row[], size: number) => Array.from({ length: Math.ceil(rows.length / size) }, (_, at) => rows.slice(at * size, (at + 1) * size));
+const inBatches = (paths: readonly string[]): Batch[] => chunks(paths, mostSearched.files).flatMap(argumentBatches).map(paths => ({ paths }));
+
+/** The same for files of any size. */
+const bySize = Effect.fnUntraced(function* (root: string, paths: readonly string[]) {
+  const sizes = yield* Effect.forEach(paths, path => Effect.promise(() => lstat(join(root, path)).then(file => file.size, () => 0)), { concurrency: 16 });
+  const batches: string[][] = [];
+  let bytes = Infinity;
+  for (const [at, path] of paths.entries()) {
+    if (bytes + sizes[at]! > mostSearched.bytes) { batches.push([]); bytes = 0; }
+    batches.at(-1)!.push(path);
+    bytes += sizes[at]!;
+  }
+  return batches.flatMap(inBatches);
+});
 const count = (number: number, one: string, more = one + 's') => `${number} ${number === 1 ? one : more}`;
 const stem = (path: string) => posix.basename(path).replace(/\.[^.]*$/, '');
 
@@ -171,6 +198,26 @@ function listed(start: string, paths: readonly string[], room = noteLength) {
 function joined(pages: readonly Rows[], more: boolean): Rows {
   return { nodes: pages.flatMap(page => page.nodes), files: pages.flatMap(page => page.files), sourceDigests: pages.flatMap(page => page.sourceDigests),
     resultLimitReached: more || pages.some(page => page.resultLimitReached) };
+}
+
+/** Each file with its count, most first. */
+const mostFirst = (counts: ReadonlyMap<string, number>) => [...counts].sort(([a, one], [b, other]) => other - one || (a < b ? -1 : 1)).map(([file, count]) => `${file} (${count})`);
+
+/** A manifest, or nothing when it is no JSON. */
+function parsed(text: string): { readonly name?: string; readonly private?: boolean; readonly exports?: unknown; readonly publishConfig?: { readonly exports?: unknown } } | undefined {
+  try { return JSON.parse(text) ?? undefined; } catch { return undefined; }
+}
+
+/** What to say about an answer with only these rows of a review. `path` is the file that was asked for. */
+export function shownNotes({ rows, over, uncounted, published }: Pick<Effect.Success<ReturnType<typeof reviewUnused>>, 'rows' | 'over' | 'uncounted' | 'published'>, nodes: Rows['nodes'], path?: string) {
+  const left = new Map(over), notes: string[] = [];
+  for (const { path } of rows.nodes.slice(nodes.length)) left.set(path, (left.get(path) ?? 0) + 1);
+  const all = sum(left);
+  if (all) notes.push(path ? `${count(all, 'more hint')} did not fit in this answer.` : listed(`${uncounted ? 'At least ' : ''}${count(all, 'more hint')} did not fit in this answer. ` +
+    'To see those of one file, ask with its `filePath`: ', mostFirst(left), 1024));
+  const packages = [...new Set(nodes.flatMap(node => published.get(node.path) && node.isExported ? [published.get(node.path)!] : []))].sort();
+  if (packages.length) notes.push(listed('Reported exports of these packages can be imported from outside this checkout, because they are not private and have no `exports`: ', packages, 1024));
+  return notes;
 }
 
 export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
@@ -225,45 +272,58 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   const settled = yield* settle([...yield* Effect.forEach(settings, path => Effect.map(uses.read(path), text => ['setting', path, text ?? ''])),
     ...exports.map(({ path, name }, at) => ['wanted', path, name, ...holders[functions.length + at]!.keys()])]);
   const unplaced = Map.groupBy(settled.slice(1).filter(row => row[0] === ''), row => row[2]!);
-  const alone = new Set<string>(), apart = new Map<string, { harmless: ReadonlySet<string>; ways: readonly string[] }>(), hints = [...lone];
+  const alone = new Set<string>(), causes = new Map<string, number>(), apart = new Map<string, { harmless: ReadonlySet<string>; ways: readonly string[] }>(), hints = [...lone];
   for (const [path, name, state, ...files] of settled.filter(row => row[0])) {
     if (state === 'alone') alone.add(path!);
+    if (state === 'whole') causes.set(files[0]!, (causes.get(files[0]!) ?? 0) + 1);
     if (state !== 'unused') continue;
     const end = files.indexOf('');
     apart.set(path + '\n' + name, { harmless: new Set(files.slice(end + 1).filter(whole)), ways: files.slice(0, end) });
     hints.push({ path: path!, name: name! });
   }
 
-  const names = [...new Set(hints.map(row => row.name))];
-  // The index takes a letter beyond ASCII for part of a word and Git does not, so any word with the name in it counts.
-  const holding = 'rank' in text ? names.length ? [text.rank(names.map(name => name.toLowerCase()))] : [] : yield* text.find(names);
-  const within = [...new Set(holding.flatMap(files => [...files.keys()]))];
+  const hinted = [...new Set(hints.map(row => row.name))], doubtful = new Map<string, string>();
+  // The index knows most of the files that spell a name, so Git is only asked about a name that still has a chance.
+  const exact = 'mentions' in text, holding = new Map((exact ? text.mentions(hinted) : yield* text.find(hinted)).map((files, at) => [hinted[at]!, files]));
+  const open = hints.filter(({ path, name }) => {
+    const exported = apart.get(path + '\n' + name);
+    const other = exact && holding.get(name)!.keys().find(other => other !== path && !exported?.harmless.has(other));
+    if (other && exported && !waiting) doubtful.set(name, other);
+    return !other;
+  });
+  const names = [...new Set(open.map(row => row.name))], spelling = new Map<string, string[]>();
+  for (const name of names) for (const file of holding.get(name)!.keys()) spelling.get(file)?.push(name) ?? spelling.set(file, [name]);
   const spelled = yield* spellings(root, path ? [path] : [], names, text.pending ? undefined :
-    [...chunks(within, mostSearched.indexed).flatMap(argumentBatches), ...chunks(text.leftOut, mostSearched.large)]);
+    [...inBatches([...spelling.keys()]).map(({ paths }) => ({ paths, names: [...new Set(paths.flatMap(path => spelling.get(path)!))] })), ...yield* bySize(root, text.leftOut)]);
   // Nobody parses the imports of a page, a notebook or a source that the index left out. One that never spells a module
   // cannot import it, but `.` in a page beside an index file can.
-  const ways = [...new Set([...apart.values()].flatMap(({ ways }) => ways))], modules = [...new Set(ways.map(moduleName))];
+  const reachable = open.flatMap(({ path, name }) => { const exported = apart.get(path + '\n' + name); return exported ? [{ name, ...exported }] : []; });
+  const ways = [...new Set(reachable.flatMap(({ ways }) => ways))], modules = [...new Set(ways.map(moduleName))];
   const away = names.length ? yield* beyond(root, uses.submodules, names, ways, yield* left(sample.wordMs)) : undefined;
   // A broken script still says what it quotes. Python, Rust and Go do not quote what they import.
   const large = [...known.values().filter(file => file.partial && /\.(?:py|rs|go)$/.test(file.path)).map(file => file.path),
     ...text.leftOut.filter(name => /\.(?:[cm]?[jt]sx?|py|rs|go)$/.test(name) || unparsed.test(name))].filter(name => tier(name) < 2);
-  const inPages = new Set<string>(), commanded = new Set<string>();
+  const inPages = new Map<string, string>(), commanded = new Map<string, string>();
   for (const [at, files] of (waiting || !modules.length ? [] : yield* text.find(modules.map(longestWord))).entries()) {
     const paths = [...files.keys()].filter(path => unparsed.test(path) && tier(path) < 2);
     yield* uses.prepare(paths);
-    for (const path of paths) if (spellsModule(modules[at]!, (yield* uses.read(path)) ?? '', path)) { inPages.add(modules[at]!); break; }
+    for (const path of paths) if (spellsModule(modules[at]!, (yield* uses.read(path)) ?? '', path)) { inPages.set(modules[at]!, path); break; }
     const named = ways.filter(path => moduleName(path) === modules[at]), orders = [...files.keys()].filter(path => commanding.test(path) && !locked.test(path) && tier(path) < 2);
     yield* uses.prepare(orders);
     for (const path of orders) {
       const text = unfollowed(path, (yield* uses.read(path)) ?? '');
-      for (const way of named) if (!commanded.has(way) && commands(text, way)) commanded.add(way);
+      for (const way of named) if (!commanded.has(way) && commands(text, way)) commanded.set(way, path);
     }
   }
-  const inLarge = large.length ? yield* spellings(root, [], [...new Set(modules.map(longestWord))].filter(name => /^\w+$/.test(name)), chunks(large, mostSearched.large)) : undefined;
-  const hidden = (path: string) => inPages.has(moduleName(path)) || commanded.has(path) || !!away?.imported.has(moduleName(path)) || (!!inLarge && inLarge.get(longestWord(moduleName(path)))?.size !== 0) ||
-    (/(?:^|\/)index\.[^/]+$/.test(path) && [...uses.listed].some(name => unparsed.test(name) && name.startsWith(path.slice(0, path.lastIndexOf('/') + 1))));
+  const inLarge = large.length ? yield* spellings(root, [], [...new Set(modules.map(longestWord))].filter(name => /^\w+$/.test(name)), yield* bySize(root, large)) : undefined;
+  /** The file whose text can lead to this one in a way that nobody follows. */
+  const hidden = (path: string) => {
+    const module = moduleName(path), word = longestWord(module), holders = inLarge && (inLarge.get(word) ?? new Map([[large[0]!, 1]]));
+    return inPages.get(module) ?? commanded.get(path) ?? away?.imported.get(module) ?? (holders?.size ? first(holders) : undefined) ??
+      (/(?:^|\/)index\.[^/]+$/.test(path) ? [...uses.listed].find(name => unparsed.test(name) && name.startsWith(path.slice(0, path.lastIndexOf('/') + 1))) : undefined);
+  };
   // A file that spells a name in a text can hand that text to whatever loads the module.
-  const namesakes = [...new Set([...apart].flatMap(([key, { harmless }]) => [...spelled.get(key.slice(key.indexOf('\n') + 1))!.keys()].filter(path => harmless.has(path))))];
+  const namesakes = [...new Set(reachable.flatMap(({ name, harmless }) => [...spelled.get(name)!.keys()].filter(path => harmless.has(path))))];
   const quotes = new Map<string, string>();
   yield* uses.prepare(namesakes);
   for (const paths of waiting ? [] : chunks(namesakes, 64)) {
@@ -272,23 +332,27 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     for (const [at, words] of (yield* native(engine => engine.texts(files))).entries()) if (files[at]![1]) quotes.set(paths[at]!, words);
   }
   const quoting = (name: string, path: string) => new RegExp(`(?<!\\w)${RegExp.escape(name)}(?!\\w)`).test(quotes.get(path) ?? name);
-  const doubtful = new Set<string>(), kept = new Map<string, string[]>();
-  for (const { path, name } of hints) {
+  const kept = new Map<string, string[]>();
+  for (const { path, name } of open) {
     const files = spelled.get(name), exported = apart.get(path + '\n' + name);
     if (files?.get(path) !== 1 || (exported && waiting)) continue;
-    if (away?.spelled.has(name) || exported?.ways.some(hidden) || !files.keys().every(other => other === path || (exported?.harmless.has(other) && !quoting(name, other)))) { if (exported) doubtful.add(name); continue; }
+    const text = away?.spelled.get(name) ?? exported?.ways.map(hidden).find(Boolean) ??
+      files.keys().find(other => other !== path && !(exported?.harmless.has(other) && !quoting(name, other)));
+    if (text) { if (exported) doubtful.set(name, text); continue; }
     kept.set(path, [...kept.get(path) ?? [], name]);
   }
 
   // The answer comes from a graph of only the files that hold a hint. It knows tests, marks and escaped names.
   const files: (SampleFile & { readonly size: number })[] = [], pages: Rows[] = [], lost = new Set<string>();
   const ranked = rankedSources([...path ? new Set([path, ...kept.keys()]) : kept.keys()].map(path => ({ path })));
+  const over = new Map<string, number>();
   let shown = 0, at = 0;
-  while (at < ranked.length && shown < limit) {
+  // The rest is only counted. In T3 there can be no time for that.
+  while (at < ranked.length && (shown < limit || (yield* left(sample.scanMs)) !== 0)) {
     const chunk: { path: string; source: string; pathRank: number }[] = [];
-    let bytes = 0, wanted = 0;
+    let bytes = 0;
     yield* uses.prepare(ranked.slice(at, at + mostIndexed.files).map(file => file.path));
-    for (; at < ranked.length && chunk.length < mostIndexed.files && wanted < 2 * limit; at++) {
+    for (; at < ranked.length && chunk.length < mostIndexed.files; at++) {
       const { path, pathRank } = ranked[at]!, file = yield* uses.load(path);
       if (!file?.source || file.sha !== known.get(path)?.sha) {
         // A file that changed since it was listed can hold other names now.
@@ -298,7 +362,6 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
       }
       if (bytes + file.size > mostIndexed.bytes) break;
       bytes += file.size;
-      wanted += kept.get(path)?.length ?? 0;
       files.push(file);
       chunk.push({ path, source: String(file.source), pathRank });
     }
@@ -306,9 +369,16 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     const { coverage, partialPaths } = yield* native(engine => engine.index(chunk, uses.head));
     const gaps = [...partialPaths, ...coverage.notRead.map(file => file.path)];
     for (const path of gaps) lost.add(path);
-    const page = yield* native(engine => engine.unused(chunk.flatMap(({ path }) => (kept.get(path) ?? []).map(name => [path, name] as const)), limit - shown, { identity }));
-    if (page.withheld) for (const { path } of chunk) if (kept.has(path)) lost.add(path);
-    if (page.rows) { pages.push(page.rows); shown += page.rows.nodes.length; }
+    const wanted = chunk.flatMap(({ path }) => (kept.get(path) ?? []).map(name => [path, name] as const));
+    for (const names of chunks(wanted, mostIndexed.rows)) {
+      const page = yield* native(engine => engine.unused(names, mostIndexed.rows, { identity }));
+      if (page.withheld) for (const [path] of names) lost.add(path);
+      if (!page.rows) continue;
+      const nodes = page.rows.nodes.slice(0, limit - shown);
+      for (const { path } of page.rows.nodes.slice(nodes.length)) over.set(path, (over.get(path) ?? 0) + 1);
+      if (nodes.length) pages.push({ ...page.rows, nodes });
+      shown += nodes.length;
+    }
   }
 
   const { failed } = scan;
@@ -349,9 +419,25 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   if (failed) notes.push(`${count(failed, 'file')} could not be read. A name that stands there is not reported.`);
   if (away?.unsearched.length) notes.push(listed('Code in these places could not be searched and can use what is reported: ', away.unsearched, 512));
   if (doubtful.size) notes.push(listed(`${count(doubtful.size, 'export')} had no import that leads to a use, but text that was not followed spells the name or the module: `,
-    [...doubtful].sort(), 512));
+    [...doubtful].sort(([a], [b]) => a < b ? -1 : 1).map(([name, file]) => `${name} (${file})`), 1024));
+  if (causes.size) {
+    const all = sum(causes), offered = causes.get('.');
+    causes.delete('.');
+    const start = `${count(all, 'export')} without a use by name ${all === 1 ? 'was' : 'were'} kept, because something takes, loads or offers the whole module.` + (offered ? ` Packages offer ${offered} of them.` : '');
+    notes.push(causes.size ? listed(`${start} These files keep ${offered ? 'the others' : 'them'}: `, mostFirst(causes), 1024) : start);
+  }
   const read = [...known.values()];
-  return { rows: joined(pages, at < ranked.length), files, notes, failed: failed + partial.length, partial: partial.length,
+  // Without an entry that a package names for it, any of its files can be imported.
+  const published = new Map<string, string>();
+  for (const { path, isExported } of pages.flatMap(page => page.nodes)) {
+    if (!isExported || published.has(path) || !/\.[cm]?[jt]sx?$/.test(path)) continue;
+    for (let folder = posix.dirname(path); ; folder = posix.dirname(folder)) {
+      const manifest = parsed(uses.listed.has(posix.join(folder, 'package.json')) ? (yield* uses.read(posix.join(folder, 'package.json'))) ?? '' : '');
+      if (manifest?.name && !manifest.private && !manifest.exports && !manifest.publishConfig?.exports) published.set(path, manifest.name);
+      if (manifest?.name || manifest?.private || folder === '.') break;
+    }
+  }
+  return { rows: joined(pages, at < ranked.length || over.size > 0), over, uncounted: at < ranked.length, published, files, notes, failed: failed + partial.length, partial: partial.length,
     indexed: read.length - partial.length, languages: [...new Set(read.map(file => file.language).filter(language => language !== undefined))].sort() };
 });
 

@@ -2,13 +2,15 @@
 // way that is easy to miss and must never be reported. Its twin is the same checkout without that use, or with one that
 // spells what it takes. There `hit` is really dead, so a rule that keeps everything fails.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { test } from '@rstest/core';
+import { rs, test } from '@rstest/core';
+import * as Effect from 'effect/Effect';
 import { createWorker } from '../../engine.ts';
+import { openStandaloneQueries } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 import { frame } from './replies.ts';
@@ -24,8 +26,8 @@ const python = 'def hit(): pass\ndef anchor(): pass\n';
 const script = (name: string, use: string, more: Files = {}): Row => [name, { 'shop.ts': text, 'anchor.ts': anchor, 'use.ts': use, ...more }, []];
 const dead = ([name, files]: Row, more: Files = {}, rows = ['shop.ts hit']): Row => [`dead twin: ${name}`, { ...files, ...more }, rows];
 /** `src/shop.ts` in a package with this manifest. */
-const offered = (name: string, manifest: object | string, rows: readonly string[] = []): Row => [name, {
-  'package.json': typeof manifest === 'string' ? manifest : JSON.stringify(manifest, null, 2), 'src/shop.ts': text, 'src/anchor.ts': anchor }, rows];
+const offered = (name: string, manifest: object | string, rows: readonly string[] = [], more: Files = {}): Row => [name, {
+  'package.json': typeof manifest === 'string' ? manifest : JSON.stringify(manifest, null, 2), 'src/shop.ts': text, 'src/anchor.ts': anchor, ...more }, rows];
 /** `pkg/mod.py` with one plain import, and one more file. */
 const module = (name: string, use: string, more: Files = {}, rows: readonly string[] = []): Row => [name, {
   'pkg/__init__.py': '', 'pkg/mod.py': python, 'anchor.py': 'from pkg.mod import anchor\nanchor()\n', 'use.py': use, ...more }, rows];
@@ -180,6 +182,17 @@ const table: readonly Row[] = [
   offered('an entry with a star', { name: 'store', exports: { './*': './src/*' } }), offered('a built entry', { name: 'store', exports: { './shop': { import: './dist/shop.js' } } }),
   offered('an entry that nobody can place', { name: 'store', exports: { './shop': './dist/bundle.js' } }), offered('a manifest on one line', '{"name":"store","version":"1.0.0","main":"./src/shop.ts"}'),
   offered('a manifest that is no JSON', '{"name":"store",,}'),
+  // A folder needs a slash behind both the key and the target. Anything else is its index file.
+  ...[{ exports: { './src/': './src/' } }, { exports: { '.': './src/index.ts', './': './' } }, { exports: { './code/': { import: './src/' } } }]
+    .map((manifest, at) => offered(`an entry for a folder ${at}`, { name: 'store', ...manifest }, [], { 'src/index.ts': '' })),
+  ...[{ main: './src/' }, { exports: { './src': './src' } }, { exports: { './src': './src/' } }, { exports: { './src/': './src' } }, { exports: { './lib/': './lib/' } }]
+    .map((manifest, at) => offered(`dead twin: an entry for a folder ${at}`, { name: 'store', ...manifest }, ['src/shop.ts hit'], { 'src/index.ts': '', 'lib/x.ts': '' })),
+  ...[{ '*': { '*': ['./src/*'] } }, { '>=4': { more: ['src/anchor.ts', './src/shop.ts'] } }, { '*': { '*': ['./dist/ts4/*'] } }]
+    .map((typesVersions, at) => offered(`types for others ${at}`, { name: 'store', main: './src/anchor.ts', typesVersions })),
+  ...[{ typesVersions: { '*': { '*': ['./types/*'], x: ['./types/x.ts'] } } }, { private: true, typesVersions: { '*': { '*': ['./src/shop.ts', './src/*'] } } }]
+    .map((manifest, at) => offered(`dead twin: types for others ${at}`, { name: 'store', main: './src/anchor.ts', ...manifest }, ['src/shop.ts hit'], { 'types/x.ts': '' })),
+  workspace('a package whose types for others stand elsewhere', { main: './src/main.ts', typesVersions: { '*': { '*': ['./src/other.ts'] } } }, "import * as ui from '@w/ui';\nui[name]();\n",
+    { 'ui/src/other.ts': text, 'ui/src/late.ts': "import { anchor } from './other';\nanchor();\n" }, ['ui/src/other.ts hit']),
   offered('dead twin: an entry for another file', { name: 'store', main: './src/anchor.ts' }, ['src/shop.ts hit']),
   offered('dead twin: a private package', { name: 'store', private: true, main: './src/shop.ts' }, ['src/shop.ts hit']),
 
@@ -273,6 +286,11 @@ const table: readonly Row[] = [
   ['dead twin: other paths in JSON', { 'package.json': '{"private":true,"scripts":{"go":"node src/shops.js other/shop.css"},"files":["src/shop.ts"]}', 'texts.json': '{"shop":"shop","a":"/shop/all","b":"@x/shop","c":"other/shop"}', 'src/shop.ts': text, 'src/anchor.ts': anchor }, ['src/shop.ts hit']],
   script('a path from the root of the project in a text', "run('./x', 'src/lib/more.ts');\n", { 'src/lib/more.ts': text, 'src/lib/late.ts': "import { anchor } from './more';\nanchor();\n", 'shop.ts': 'export function anchor() {}\n' }),
 
+  // Git takes only ASCII letters, digits and `_` for a word.
+  ...['über hit', 'hit漢', 'überühitü', 'a.hit$b', '(hit)'].map(words => script(`a name in the text \`${words}\``, '', { 'notes.md': words + '\n' })),
+  dead(script('a name in a text', '', { 'notes.md': 'hits _hit hit_ hit2 übhit hitü2x Hit\n'.replace('hitü2x', 'xhitü2x') })),
+  ['names that begin alike', { 'shop.ts': text + 'export const hi = 1;\nexport const hits = 1;\nexport const hit_2 = 1;\n', 'anchor.ts': anchor, 'notes.md': 'hits\n' }, ['shop.ts hit', 'shop.ts hi', 'shop.ts hit_2']],
+
   // An alias whose target stands behind a value.
   ...(["path.join(where, 'shop')", '`${where}/shop`', 'where', "where('./shop')"]).flatMap(target => ["import * as s from 'store';\ns[name]();\n", "import { hit } from 'store';\nhit();\n"].map((use, at) =>
     script(`an alias for \`${target}\` ${at}`, use, { 'vite.config.ts': `export default { resolve: { alias: { store: ${target} } } };\n` }))),
@@ -286,6 +304,10 @@ const table: readonly Row[] = [
   ['an included Rust file', { 'Cargo.toml': '[package]\nname = "store"\n', 'src/lib.rs': 'mod api;\nmod more { include!("api.rs"); }\npub fn run() { api::anchor() }\n', 'src/api.rs': 'pub fn hit() {}\npub fn anchor() {}\n' }, []],
   ['dead twin: other files that Rust names', { 'Cargo.toml': '[package]\nname = "store"\n', 'src/lib.rs': 'mod api;\n#[path = "more.rs"]\nmod more;\nconst A: &str = include_str!("api.rs");\npub fn run() { api::anchor() }\n', 'src/more.rs': '', 'src/api.rs': 'pub fn hit() {}\npub fn anchor() {}\n' }, ['src/api.rs hit']],
   ['a type in a comment of JavaScript', { 'shop.ts': text, 'anchor.ts': anchor, 'use.js': "/** @type {import('@store').hit} */\nexport const a = 1;\n", 'tsconfig.json': '{"compilerOptions":{"paths":{"@store":["./shop.ts"]}}}' }, []],
+
+  // A file that says in its first lines that it is generated is not reviewed.
+  ...['// AUTO-GENERATED. DO NOT EDIT.', '/* Autogenerated - do not modify. */'].map(line => [`a header \`${line}\``, { 'shop.ts': `${line}\n${text}`, 'anchor.ts': anchor }, []] satisfies Row),
+  ...['// Generated reports. Do not edit the template.', '// Auto-generated. Do not edit the template.'].map(line => [`dead twin: a header \`${line}\``, { 'shop.ts': `${line}\n${text}`, 'anchor.ts': anchor }, ['shop.ts hit']] satisfies Row),
 
   // Names that a framework reads.
   script('a story', '', { 'Btn.stories.tsx': 'export const Primary = {};\n', 'list.ts': "import './Btn.stories';\n", 'shop.ts': 'export function anchor() {}\n' }),
@@ -335,8 +357,8 @@ async function checkout(files: Files) {
   git('init', '-q', '-b', 'main', '--template=');
   await put(files);
   const reader = createWorker({ projectId: 'test', workspaceRoot: root }, createRequire(import.meta.url)(nativeAddon));
-  const review = async (filePath?: string) => {
-    const answer = frame(await reader.query({ input: { projectCode: { operation: 'dead-code', limit: 200, ...(filePath && { filePath }) } } })) as unknown as ProjectCodeAnswer;
+  const review = async (filePath?: string, limit = 200) => {
+    const answer = frame(await reader.query({ input: { projectCode: { operation: 'dead-code', limit, ...(filePath && { filePath }) } } })) as unknown as ProjectCodeAnswer;
     return { rows: answer.nodes.map(row => `${row.path} ${row.name}`), notes: answer.coverage.limitations.join('\n') };
   };
   return { root, git, put, review, [Symbol.asyncDispose]: async () => { await reader.close(); await rm(root, { recursive: true, force: true }); } };
@@ -462,3 +484,113 @@ test('a review reads more text than one search for declarations', async () => {
     assert.deepEqual(rows, ['src/shop.ts hit'], notes);
   }
 }, 120_000);
+
+test('a review asks Git once about files of any size, and only for names that can still be unused', async () => {
+  const large = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`data/${i}.txt`, 'word '.repeat(220_000) + (i === 8 ? 'late' : '')]));
+  await using shop = await checkout({ ...large, 'shop.ts': `${text}export const late = 1;\nexport const told = 1;\n`, 'anchor.ts': anchor, 'notes.md': 'told\n' });
+  const asked: string[] = [], { execFile } = childProcess;
+  const mock = rs.spyOn(childProcess, 'execFile').mockImplementation(((file: string, args: string[], ...rest: unknown[]) => {
+    const child = (execFile as (...args: unknown[]) => childProcess.ChildProcess)(file, args, ...rest);
+    if (args.includes('grep')) {
+      const end = child.stdin!.end.bind(child.stdin) as (input: string) => childProcess.ChildProcess['stdin'];
+      child.stdin!.end = ((input: string) => { asked.push(input); return end(input); }) as never;
+    }
+    return child;
+  }) as never);
+  syncBuiltinESMExports();
+  try {
+    const { rows, notes } = await shop.review();
+    assert.deepEqual(rows, ['shop.ts hit'], notes);
+    assert.match(notes, /2 exports had no import [^\n]*: late \(data\/8\.txt\), told \(notes\.md\)\./);
+    // One for the files of the index and one for all of the others.
+    assert.equal(asked.length, 2);
+    assert.ok(asked.every(pattern => pattern.includes('late') && !pattern.includes('told')), 'the index has ruled this name out');
+  } finally {
+    mock.mockRestore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('a review that uses up the work budget of the engine does not blame Git', async () => {
+  await using shop = await checkout({ 'shop.ts': text, 'anchor.ts': anchor });
+  const { CodeEngine } = createRequire(import.meta.url)(nativeAddon);
+  const mock = rs.spyOn(CodeEngine.prototype, 'unusedExports').mockRejectedValue(new Error('code engine job exceeded its 30 second work budget'));
+  try {
+    const failure = await Effect.runPromise(Effect.scoped(Effect.flatMap(openStandaloneQueries!({ root: shop.root }),
+      queries => Effect.flip(queries.projectCode({ operation: 'dead-code' }))))) as unknown as { diagnostic: { cause: string; retryable: boolean; recovery: string } };
+    assert.deepEqual([failure.diagnostic.cause, failure.diagnostic.retryable], ['engine-timeout', true]);
+    assert.match(failure.diagnostic.recovery, /^The code engine used up its 30 second work budget/);
+    assert.doesNotMatch(failure.diagnostic.recovery, /Git/);
+  } finally { mock.mockRestore(); }
+});
+
+test('a review counts the hints that did not fit and says which files hold most of them', async () => {
+  // Names this long fill a frame before 200 rows do.
+  const functions = (from: string, many: number) => Array.from({ length: many }, (_, at) => `function ${from}${at}_${'x'.repeat(90)}() {}\n`).join('');
+  await using shop = await checkout({ 'src/a.ts': functions('a', 30), 'src/b.ts': functions('b', 260), 'src/c.ts': functions('c', 5) });
+  /** For each file, how many of its hints are shown and how many the note counts. */
+  const counted = ({ rows, notes }: Awaited<ReturnType<typeof shop.review>>) => {
+    const [, all, files] = /(\d+) more hints? did not fit in this answer\. To see those of one file, ask with its `filePath`: ([^\n]*)\./.exec(notes) ?? assert.fail(notes);
+    const left = new Map([...files!.matchAll(/(\S+) \((\d+)\)/g)].map(([, path, rows]) => [path!, Number(rows)]));
+    assert.equal(left.values().reduce((sum, rows) => sum + rows, 0), Number(all));
+    assert.deepEqual([...left.values()], [...left.values()].sort((a, b) => b - a));
+    return ['a', 'b', 'c'].map(name => rows.filter(row => row.startsWith(`src/${name}.ts `)).length + (left.get(`src/${name}.ts`) ?? 0));
+  };
+  const few = await shop.review(undefined, 10), full = await shop.review();
+  assert.equal(few.rows.length, 10);
+  assert.ok(full.rows.length > 10 && full.rows.length < 200, 'the frame has cut this one');
+  assert.deepEqual([counted(few), counted(full)], [[30, 260, 5], [30, 260, 5]]);
+  const file = await shop.review('src/b.ts');
+  assert.match(file.notes, new RegExp(`${260 - file.rows.length} more hints did not fit in this answer\\.`));
+  const small = await shop.review('src/c.ts');
+  assert.deepEqual([small.rows.length, /did not fit/.test(small.notes)], [5, false]);
+});
+
+test('a review says what keeps the exports that nothing uses by name', async () => {
+  for (const [files, note] of [
+    [{ 'pkg/mod.py': python, 'anchor.py': 'from pkg.mod import anchor\nanchor()\n', 'tools/load.py': "import importlib\nall(importlib.import_module('pkg.' + n))\n" }, /: tools\/load\.py \(1\)\./],
+    [{ 'lib/shop.ts': text, 'lib/cart.ts': 'export const one = 1;\nexport const two = 2;\n', 'anchor.ts': "import { anchor } from './lib/shop';\nanchor();\n", 'all.ts': "all(import.meta.glob('./lib/*.ts'));\n", 'one.ts': "import * as shop from './lib/shop';\nall(shop);\n" }, /: all\.ts \(3\)\./],
+    [{ 'drizzle.config.ts': "export default { schema: './src/db' };\n", 'src/db/shop.ts': text, 'src/db/anchor.ts': anchor }, /: drizzle\.config\.ts \(1\)\./],
+    [{ 'package.json': '{"name":"store","main":"src/shop.ts"}', 'src/shop.ts': text, 'src/anchor.ts': anchor, 'src/more.ts': text, 'src/all.ts': "import * as more from './more';\nall(more);\n", 'src/late.ts': "import { anchor } from './more';\nanchor();\n" }, /Packages offer 1 of them\. These files keep the others: src\/all\.ts \(1\)\./],
+    [{ 'pkg/__init__.py': python }, /2 exports [^\n]* Packages offer 2 of them\.$/m],
+  ] as const) {
+    await using shop = await checkout(files);
+    const { rows, notes } = await shop.review();
+    assert.deepEqual(rows, []);
+    assert.match(notes, /\d exports? without a use by name (?:was|were) kept, because something takes, loads or offers the whole module\./);
+    assert.match(notes, note);
+  }
+  // One that something uses by name needs no reason, and neither does one behind an import that is listed by itself.
+  for (const use of ["import * as shop from './shop';\nall(shop);\nimport { hit } from './shop';\nhit();\n", "import * as shop from '@store';\nall(shop);\n"]) {
+    await using shop = await checkout({ 'shop.ts': text, 'anchor.ts': anchor, 'use.ts': use });
+    const { rows, notes } = await shop.review();
+    assert.deepEqual(rows, []);
+    assert.doesNotMatch(notes, /without a use by name/);
+  }
+});
+
+test('a review names the text that keeps an export and the packages whose files anyone can import', async () => {
+  for (const [more, file] of [[{ 'notes.md': 'hit\n' }, 'notes.md'], [{ 'page.mdx': "import * as s from './shop'\n" }, 'page.mdx'], [{ 'run.sh': 'node ./shop.js\n' }, 'run.sh'],
+    [{ 'use.ts': "const hit = 1;\nuse(hit, 'shop.hit');\n" }, 'use.ts']] as const) {
+    await using shop = await checkout({ 'shop.ts': text, 'anchor.ts': anchor, ...more });
+    const { rows, notes } = await shop.review();
+    assert.deepEqual(rows, []);
+    assert.match(notes, new RegExp(`1 export had no import [^\\n]*: hit \\(${RegExp.escape(file)}\\)\\.`));
+  }
+  const open = /imported from outside this checkout, because they are not private and have no `exports`: ([^\n]*)\.$/m;
+  const files = { 'src/shop.ts': text, 'src/anchor.ts': anchor };
+  for (const [manifests, named] of [
+    [{ 'package.json': '{"name":"store"}' }, 'store'], [{ 'package.json': '{"name":"store","main":"./src/anchor.ts"}', 'src/package.json': '{"type":"module"}' }, 'store'],
+    [{ 'package.json': '{"name":"store","private":true}' }, undefined], [{ 'package.json': '{"name":"store","exports":"./src/anchor.ts"}' }, undefined],
+    [{ 'package.json': '{"name":"store"}', 'src/package.json': '{"private":true}' }, undefined], [{ 'package.json': '{"private":true}' }, undefined], [{}, undefined],
+  ] as const) {
+    await using shop = await checkout({ ...files, ...manifests });
+    const { rows, notes } = await shop.review();
+    assert.deepEqual(rows, ['src/shop.ts hit'], notes);
+    assert.equal(open.exec(notes)?.[1], named, JSON.stringify(manifests));
+  }
+  // A private function cannot be imported at all.
+  await using shop = await checkout({ 'package.json': '{"name":"store"}', 'src/shop.ts': 'function lone() {}\n' });
+  const { rows, notes } = await shop.review();
+  assert.deepEqual([rows, open.test(notes)], [['src/shop.ts lone'], false]);
+});

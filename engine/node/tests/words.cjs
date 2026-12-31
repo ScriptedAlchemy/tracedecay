@@ -296,6 +296,18 @@ test('checkout scans keep long word lists, escape suffixes and bare module uses'
     [[0], [0], [0], [0], [1], [1], [1], [1], [1], [1], [2]]);
 });
 
+test('mentions find a name wherever Git finds a word, and many names at once hold what each one does', async () => {
+  const texts = ['hit(); hit();', 'überhit', 'hit漢 mis\u00e9hit\u00e9d', 'hits _hit hit2', 'a.hit$b', 'export class hit {}', '\u00a0hit\u00b2', ''];
+  const buffers = texts.map((text, i) => ({ path: i + '.ts', text }));
+  const view = await new WordIndex().refresh('test', buffers.map(row => row.path), 1, buffers);
+  const git = texts.flatMap((text, i) => /(?<![A-Za-z0-9_])hit(?![A-Za-z0-9_])/.test(text) ? [i] : []);
+  assert.deepEqual([...view.mentions(['hit'])[0].files], git);
+  assert.deepEqual([...view.holders(['hit'])[0].files], [0, 4, 5]);
+  const names = ['hit', 'absent', 'hits', '_hit', 'hit', ...Array.from({ length: 80 }, (_, i) => 'none' + i)];
+  assert.deepEqual(view.holders(names), names.map(name => view.holders([name])[0]));
+  assert.deepEqual(view.mentions(names), names.map(name => view.mentions([name])[0]));
+});
+
 test('labels count a combining mark as part of a word, but not a superscript', async () => {
   const buffers = [
     { path: 'marked.ts', text: "import * as cafe\u0301 from './pkg';\nexport { cafe\u0301 };" },
@@ -338,7 +350,7 @@ test('word arguments fail synchronously before a ticket is registered', async ()
     code: 'StringExpected', message: 'Failed to convert JavaScript value `Number 1 ` into rust type `String` on Buffer.text',
   });
   const view = await index.refresh('test', [], 1);
-  for (const method of ['rank', 'holdingParts', 'holders']) {
+  for (const method of ['rank', 'holdingParts', 'holders', 'mentions']) {
     assert.throws(() => view[method]([1]), {
       code: 'StringExpected', message: 'Failed to convert JavaScript value `Number 1 ` into rust type `String`',
     });

@@ -232,6 +232,38 @@ needs { std.Unsafe } {
     if known { .Some(ids) } else { .None }
 }
 
+// The parts of a word between the characters beyond ASCII. Git takes only ASCII
+// letters, digits and `_` for a word, so it finds a name in `überhit`.
+priv fn ascii_parts(word: [u8], emit: ([u8]) -> ()) {
+    let start = 0u64
+    for at in 0..=word.len() {
+        if at < word.len() && word_byte(word[at]) { continue }
+        if at > start { emit(word[start..at]) }
+        start = at + 1
+    }
+}
+
+// Which of the first `count` spellings hold each name as Git finds words.
+priv fn mentioned_names(handle: u64, count: u64, names: [u8], ends: [u64]) -> Option<SpelledNames>
+needs { std.Unsafe } {
+    let spelled = spelled_names(count, word_ids(handle, count, names, ends)?)
+    let wanted = Map.new<Vec<u8>, Vec<u64>>()
+    for i in 0..ends.len() { wanted.push_entry(std.slice.to_vec(group_word(names, ends, i)), i) }
+    let id = 0u64
+    let complete = with_vocabulary(handle, { mut lex =>
+        spellings(lex, count, { mut word =>
+            if !std.bytes.is_ascii(word) {
+                ascii_parts(word) { part =>
+                    if wanted.get_view(std.slice.to_vec(part)) is .Some(rows) { for name in rows { spell_name(mut spelled, id, name) } }
+                }
+            }
+            id += 1
+            true
+        })
+    })
+    if complete { .Some(move spelled) } else { .None }
+}
+
 // Compare against the concatenated phrase without constructing a temporary
 // compact spelling for every identifier. Separators in the query are literal.
 priv fn compact_match(word: [u8], phrase: [u8]) -> u8 {

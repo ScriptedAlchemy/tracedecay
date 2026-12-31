@@ -117,6 +117,8 @@ const guidance: Readonly<Record<string, string | undefined>> = {
   internal: 'The code engine failed. Report the failure to TraceDecay.',
   unreadable: 'Check that Git can read the checkout and verify file permissions and encoding.',
   limit: 'Narrow the request or lower the result limit.',
+  'engine-timeout': 'The code engine used up its 30 second work budget before the answer was ready. ' +
+    'Retry when the machine is less busy, or narrow the request.',
 };
 // A Git or discovery timeout is not evidence about the selector, so it never
 // gets path or symbol advice.

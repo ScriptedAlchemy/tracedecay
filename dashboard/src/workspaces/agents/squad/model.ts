@@ -393,7 +393,7 @@ export interface PlaceHit {
 }
 export type PlaceResult =
   | { state: 'stale' }
-  | { state: 'unavailable'; cause?: 'timeout' | 'missing' | 'unreadable' | 'stale' | 'invalid-input' | 'limit' | 'internal'; retryable?: boolean }
+  | { state: 'unavailable'; cause?: 'timeout' | 'engine-timeout' | 'missing' | 'unreadable' | 'stale' | 'invalid-input' | 'limit' | 'internal'; retryable?: boolean }
   | FileChange
   | FileReach
   | (CheckoutAddress & { state: 'unchanged'; path: string; revision: string; checkpoint: SavedFileVersion | null })

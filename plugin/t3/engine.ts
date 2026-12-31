@@ -36,7 +36,7 @@ import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git, worktreeList } from './src/core/git.ts';
 import { readFileChange, readProposal } from './src/core/fileChange.ts';
 import { openMentions } from './src/core/mentions.ts';
-import { reviewLimitations, reviewUnused, spelledOnce } from './src/core/unusedCode.ts';
+import { reviewLimitations, reviewUnused, shownNotes, spelledOnce } from './src/core/unusedCode.ts';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.ts';
 import { CitedPaths } from './src/core/impact.ts';
@@ -102,15 +102,16 @@ const invalidInput = queryFailure('invalid-input');
 const checkoutChanged = queryFailure('stale');
 const tooLarge = queryFailure('limit');
 const timedOut = queryFailure('timeout');
+const engineTimedOut = queryFailure('engine-timeout');
 const missingFile = queryFailure('missing');
 const unreadable = queryFailure('unreadable');
 const errorFields = (error: unknown) => error as { code?: unknown; message?: string; reason?: unknown; stderr?: unknown } | undefined;
 const timedOutError = (error: unknown) => Cause.isTimeoutError(error) || errorFields(error)?.code === 'ETIMEDOUT';
 
-// A room can also run out of time in the queue or in the native engine, which
-// reports its own work budget as a plain failure.
-const slowPlace = (error: unknown) => timedOutError(error) || error instanceof DeadlineExceeded ||
-  /exceeded its \d+ second work budget/.test(errorFields(error)?.message ?? '');
+// The native engine reports its own work budget as a plain failure.
+const overBudget = (error: unknown) => /exceeded its \d+ second work budget/.test(errorFields(error)?.message ?? '');
+// A room can also run out of time in the queue or in the native engine.
+const slowPlace = (error: unknown) => timedOutError(error) || error instanceof DeadlineExceeded || overBudget(error);
 // Worker stdout is framed. Never print exception messages, stacks, paths or arbitrary error codes.
 function internalFailure(operation: string, kind: string) {
   console.error('TraceDecay worker failed', operation, kind);
@@ -122,7 +123,8 @@ function failedRead(input: ReaderInput, error: unknown) {
   const fields = errorFields(cause);
   const code = fields?.code;
   let failure;
-  if (slowPlace(cause) || slowPlace(error)) failure = timedOut;
+  // A room only says that it was slow. Every other answer names what was.
+  if (slowPlace(cause) || slowPlace(error)) failure = (overBudget(cause) || overBudget(error)) && !input?.worldPlaces ? engineTimedOut : timedOut;
   else if (cause instanceof CheckoutExclusionsUnavailable) failure = unavailable;
   else if (fields?.reason === 'out-of-range' || fields?.reason === 'invalid-input') failure = invalidInput;
   else if (code === 'ESTALE') failure = checkoutChanged;
@@ -1595,12 +1597,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       indexedLanguages: review.languages,
       indexed: { headCommit: uses.head, partialPaths: [], coverage: { filesListed: report.listed, filesIndexed: review.indexed, filesPartial: 0 } },
     });
-    answer.coverage.limitations.unshift(...review.notes);
-    answer.coverage.limitations.push(...reviewLimitations);
+    const always = [...answer.coverage.limitations, ...reviewLimitations];
     // The last rows give way when the answer is larger than a frame.
     const { rows } = review, cited = (nodes: typeof rows.nodes) => new Set([...nodes.map(row => row.path), ...filePath === undefined ? [] : [filePath]]);
     for (let left = rows.nodes.length; ; left--) {
       const nodes = rows.nodes.slice(0, left), paths = cited(nodes);
+      // The notes that say what is missing come first.
+      answer.coverage.limitations = [...review.notes, ...shownNotes(review, nodes, filePath), ...always].slice(0, mostNotes);
       const result = withRows(answer, { nodes, files: rows.files.filter(row => paths.has(row.path)), sourceDigests: rows.sourceDigests.filter(row => paths.has(row.path)),
         resultLimitReached: rows.resultLimitReached || left < rows.nodes.length });
       if (!left || Buffer.byteLength(JSON.stringify(result)) <= resultBytes) return result;
@@ -2446,7 +2449,8 @@ function unavailableGraph(query: GraphQuery, failure: Failure, filesListed = 0, 
   return { checkoutId: query.checkoutId, head: query.head, generation: null, observedAt: Date.now(),
     state, cause: failure.cause, retryable: failure.retryable, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
       ...(noCode && { noCode: true as const }),
-      limitations: [failure === timedOut ? 'Git did not finish reading this checkout in time.' : noCode ? 'These paths hold no code the engine can read.' :
+      limitations: [failure === timedOut ? 'Git did not finish reading this checkout in time.' :
+        failure === engineTimedOut ? 'The code engine used up its work budget before this map was ready.' : noCode ? 'These paths hold no code the engine can read.' :
         state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }

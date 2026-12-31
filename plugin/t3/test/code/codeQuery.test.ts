@@ -559,7 +559,7 @@ test('dead-code reports an export that is only named where nothing leads to it',
   const large = '//'.padEnd(1024 * 1024, 'x');
   await put({ 'src/large.ts': large + "\nimport * as all from './m';\nObject.values(all);\n" });
   assert.deepEqual((await ask()).rows, []);
-  assert.match((await ask()).notes, /spells the name or the module: batch\./);
+  assert.match((await ask()).notes, /spells the name or the module: batch \(src\/large\.ts\)\./);
   await put({ 'src/large.ts': large });
   assert.deepEqual((await ask()).rows, ['src/m.ts batch']);
 });
