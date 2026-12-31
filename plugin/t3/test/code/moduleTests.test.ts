@@ -77,6 +77,17 @@ test('the impact tool follows uses to the tests that reach a symbol through anot
   assert.equal(answer.coverage.testAttributionLimited, false);
 });
 
+test('repeated questions to the impact tool keep the index of an unchanged checkout', async t => {
+  const { query, impact } = await fixture(t);
+  const generation = async () => (await query({ operation: 'freshness' })).index.generation;
+  await query({ operation: 'callers', symbol: multiply });
+  const first = await generation();
+  for (const [path, symbol] of [['src/math.ts', 'multiply'], ['src/math.ts', 'multiply'], ['src/format.ts', 'formatArea']] as const) {
+    await impact(path, symbol);
+    assert.equal(await generation(), first, symbol);
+  }
+});
+
 test('dependencies link the two files at the import, and repeated calls stay separate sites', async t => {
   const { query } = await fixture(t);
   const edges = (answer: Awaited<ReturnType<typeof query>>) =>
