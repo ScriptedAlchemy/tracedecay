@@ -1,6 +1,6 @@
 namespace engine
 
-// Subjects: json_cell_size, place_at, score_name, order_hits, related_files, relative_module, review_candidates, fit_search
+// Subjects: json_cell_size, place_at, score_name, order_hits, related_links, relative_module, review_candidates, fit_search
 
 // Pages of declarations: the bytes of their JSON, the places of their rows, the
 // order of a search, the neighbors of a file, the candidates of a review and
@@ -222,15 +222,15 @@ priv fn pages_neighbors(code: u64, mutant: u64) -> bool {
     let .Some(graph) = pages_graph(move files, move edges, 0) else { return false }
     let view = sealed_view(graph.generation, graph.index)
     let listed = PageFiles { admitted: [hidden != 0, hidden != 1, hidden != 2], left: [] }
-    let found = related_files(view, targets, listed, 0, incoming, { => true })
-    let same = if hidden == 0 { true } else if found is .Some(files) {
-        files.len() == expected.len() && !std.slice.any(files.items_view(), { file => !expected.contains(file) })
+    let found = related_links(view, targets, listed, 0, incoming, { => true })
+    let same = if hidden == 0 { true } else if found is .Some(links) {
+        links.files.len() == expected.len() && !std.slice.any(links.files.keys_view(), { file => !expected.contains(file) })
     } else { false }
     pages_release(move graph)
     same
 }
 
-// Subjects: related_files
+// Subjects: related_links
 test "the neighbors of a file are what it shares a proven link with" {
     verify_resolution(4096 * 2 * 4, pages_neighbors, ["a guess counts as a link"])
 }
