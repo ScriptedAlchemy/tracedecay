@@ -528,30 +528,58 @@ An export stays out of the answer unless all of this holds:
   that quotes the path of a module keep all its members. An `export *` is followed
   to the files that import it. Imports come from the syntax tree, so code in a
   string or a comment is none, and code in the `${}` of a template is.
-- **No file that spells the name can reach the module.** Namesakes are allowed
-  for JavaScript, TypeScript and Rust only. In Python and Go another file with
-  the name keeps the export. So does a script with an import that nobody can
-  place.
-- **Each import can be placed.** It leads to a listed file, or to a package from
-  outside. A name that any manifest has as a dependency is outside. For any other
-  one the review reads the settings that spell it: JSON, YAML and TOML files, and
-  scripts with `config`, `alias` or `rc` in their name. If a quoted path behind the
-  name leads to a listed file or folder, so does the import. A setting only counts
-  for files below its folder. `baseUrl` and a `"*"` mapping place names below their
-  folder, and `$lib` is `src/lib` without a setting. A name without a path is a
-  package from outside. `$lib`, `#db`, `~/shop`, `@/shop` and `@store` can be no
-  package. If nothing places one of those and it does not spell what it takes, it
-  keeps the modules with its last name, or else everything below its nearest
-  manifest. The answer lists such imports with how many files they keep.
+- **No file that spells the name can reach the module.** In Python and Go another
+  file with the name always keeps the export. In JavaScript, TypeScript and Rust a
+  namesake is allowed when the review understands everything in its file:
+  - Each import can be placed.
+  - It loads nothing by a path that is not one whole text, like `require(file)`.
+  - The name does not stand in one of its strings, like `'src/shop.hit'`. The path
+    of an import is no such string.
+  - It is not below a manifest or a setting of Nuxt, Nitro, WXT, `unimport` or
+    `unplugin-auto-import`, with which a file uses names that it does not import.
+- **Each import can be placed.** It leads to a listed file, to a module of the
+  language or of Node by its exact name, or to a package that a manifest of the
+  checkout declares. For any other name the review reads the settings that spell
+  it: JSON, YAML and TOML files, and scripts with `config`, `alias`, `rc` or the name
+  of a bundler in theirs. If a quoted path behind the name leads to a listed file or
+  folder, so does the import. The path has to start at a text, `__dirname`,
+  `import.meta`, `process.cwd()` or a `path.join`, `path.resolve` or `new URL` of
+  those. Behind any other value the import is not placed. A setting only counts for
+  files below its folder. `baseUrl` and a `"*"` mapping place names below their
+  folder, and `$lib` is `src/lib` without a setting. A link leads to its target.
+- **No import that cannot be placed can mean the module.** One that does not spell
+  what it takes keeps the modules with its last name. `$lib`, `#db`, `~/shop`,
+  `@/shop` and `@store` can be no package, and neither can a name whose setting
+  gives a value. If no module has the last name of one of those, it keeps everything
+  below its nearest manifest. The answer lists such imports with how many files they
+  keep.
+- **Nothing can load the module by a path or a name that code computes.** The
+  review follows what the code spells, also through variables, loops and calls in the
+  same file. `path.join(__dirname, 'shop')` and `` `./${dir}/shop` `` keep the modules
+  that such a path can mean, and `import.meta.glob` those that its pattern matches. In
+  Python a computed name keeps everything below the package that it spells, or below
+  the top folder of its file when it spells none.
+- **No text names the module for something that loads it.** That is a Python text
+  that is the whole name of a module, like `'config'`, a dotted name of a Python
+  module or the path of any module in a JSON, YAML, TOML, INI, `.env`, Docker or
+  shell file, and what `#[path]` and `include!` name in Rust. A setting also keeps the
+  folders and patterns behind `schema`, `schemas`, `entities`, `migrations`,
+  `subscribers`, `models`, `dirs`, `loaders`, `resolvers`, `commands`, `jobs`, `tasks`,
+  `functions`, `plugins` and `routes`.
+- **The module does not look into itself.** `globals()`, `vars()`,
+  `sys.modules[__name__]` and `inspect.getmembers` in Python can use every export.
 - **Something that is no test or story imports the file.** Nothing imports a page,
-  a command or a setting. The answer names such files.
+  a command or a setting. The answer names such files. An import that cannot be
+  placed does not count.
 - **No package offers it.** What the entries of a `package.json` without
   `"private": true` name counts, also as a built file, and so does what those
   files pass on. An entry that nobody can place keeps the whole package. In Rust
-  a `pub use` or a chain of `pub mod` gives a module away. Go and Python have no
-  such check, so an exported name of a public library can be reported.
+  a `pub use` or a chain of `pub mod` gives a module away. In Python only what an
+  `__init__.py` declares or takes with a star counts as public. Go has no such
+  check. So an exported name of a public library can be reported in both.
 - **No page or notebook names the module.** Vue, Svelte, Astro, MDX, HTML and
-  notebook files can import one in ways that the review does not parse.
+  notebook files can import one in ways that the review does not parse. One in or
+  below the folder of an index file keeps all exports of that index file.
 - **No framework reads the name**, like `metadata` in Next or `loader` in Remix.
   This counts below a `package.json` with a package of the framework and below its
   settings file. The names of request methods, like `GET`, count everywhere. A
@@ -561,11 +589,16 @@ An export stays out of the answer unless all of this holds:
   C++ constructor attributes and Java methods with annotations, native code or
   serialization hooks.
 
-A name in a setting, a page or a file with syntax errors keeps an export, and the
-answer lists it. A file with syntax errors also keeps the modules that it quotes
+A name in any text that is not followed keeps an export, and the answer lists it.
+That is documentation, a setting, a page, a vendored copy, a file with syntax errors
+or a string. A file with syntax errors also keeps the modules that it quotes
 outside an import that could be read. A name that another source language spells drops it without a
-note. Generated files are read as possible users and are not reviewed. Copies of
-other projects are only searched for names.
+note. Generated files are read as possible users and are reviewed only when
+`filePath` names one. Copies of other projects are only searched for names.
+
+The value of a reported constant or class can do something when its module loads,
+like `export const hit = register(shop)`, a static block or a Go `var`. Removing the
+declaration also removes that.
 
 Until every file is read, the answer has no exports. In T3 one question can end
 before that. Ask again to go on. The size of the checkout sets no limit. Results are kept for 15 minutes, for one
@@ -577,9 +610,9 @@ that are checked out. A name there keeps a hint out, and so does a quoted path o
 the module. A note names the submodules that could not be searched.
 
 Comments, strings, namesakes and functions that call themselves can hide unused
-code. Reflection, a path that code computes in full, an alias that no settings
-file spells with a quoted path, an alias for a declared dependency, classes that register themselves through their base, and edits
-during the request can still cause mistakes. Escaped JavaScript identifiers are
+code. Reflection, code that a text holds, a path that another file hands to a loader,
+an alias for a declared dependency, an unquoted path in YAML, classes that register
+themselves through their base, and edits during the request can still cause mistakes. Escaped JavaScript identifiers are
 checked only in files with a hint. An empty answer cannot establish that
 everything is used. If a scan fails, the query is unavailable.
 

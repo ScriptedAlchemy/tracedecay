@@ -453,13 +453,16 @@ bitmap then names potential tests, which select no route.
   every small frame with arithmetic.
 - A review of unused code starts without an index. A
   [listing](unused_listing.blood) keeps what each file spells once, and reads from
-  its syntax tree [what it imports](unused_leads.blood) and whether that spells
-  what it takes. The [rule](unused_exports.blood) settles each export of all files
-  as unused, kept or in a file that nothing imports. [Settings](unused_settings.blood)
-  place an alias. An import that nobody can place keeps whatever it could mean.
-  The host indexes only the files with a hint, and the
-  [answer](unused_answer.blood) [parses](unused_syntax.blood) one again only
-  where a decorator, an attribute or an escaped spelling could use it.
+  its syntax tree [what it imports](unused_leads.blood), whether that spells
+  what it takes, and [what a computed path can mean](unused_loads.blood) as a
+  [pattern](unused_paths.blood). The [rule](unused_exports.blood) settles each
+  export of all files as unused, kept or in a file that nothing but a test or a
+  story imports. [Settings](unused_settings.blood) place an alias and name code that
+  a tool loads. An import that nobody can place keeps whatever it could mean, and
+  no other name in its file is a mere namesake. The host indexes only the files with
+  a hint, and the [answer](unused_answer.blood) [parses](unused_syntax.blood) one
+  again only where a Python decorator or an escaped spelling could use the
+  declaration. It reads attributes from the text.
 - A [map](map_answer.blood) shows up to 200 nodes and edges of a sample. Edges
   between files come first, in the order of their digests, and then the files
   take turns with their declarations. A frame takes edges before nodes. A
