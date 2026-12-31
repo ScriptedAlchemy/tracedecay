@@ -54,9 +54,10 @@ priv linear struct ParsedSource {
     cut: ParseCut
 }
 
-priv fn open_feed(feed: ParseFeed) -> std.ffi.MutPtr<ParseFeed> needs { std.Unsafe, TreeSitter } {
+priv fn open_feed(feed: ParseFeed) -> std.ffi.MutPtr<ParseFeed>
+needs { std.Unsafe, TreeSitter } fails { ParseRefusal } {
     let address = TreeSitter.allocate(std.mem.size_of<ParseFeed>())
-    assert address != 0
+    if address == 0 { fail .AllocationFailed }
     let payload = std.ffi.MutPtr.from_raw<ParseFeed>(address)
     payload.write(feed)
     payload
@@ -66,11 +67,12 @@ priv fn repair_tree(run: ParseRun, kind: GrammarKind, text: [u8], move tree: Syn
 needs { std.Unsafe, ParseHost } fails { ParseRefusal } {
     errdefer close_tree(move tree)
     let candidate = Vec.new<u8>()
-    let .Some(last_edit) = plan_repair(kind, tree, text, mut candidate) else {
+    let .Some(last_edit) = plan_repair(kind, tree, text, mut candidate)? else {
         return SteppedTree { tree: move tree, changed: false }
     }
     let repaired = parse_text(run, candidate)?
-    if !repair_helps(kind, tree, repaired, last_edit) {
+    errdefer close_tree(move repaired)
+    if !repair_helps(kind, tree, repaired, last_edit)? {
         close_tree(move repaired)
         return SteppedTree { tree: move tree, changed: false }
     }
@@ -79,8 +81,8 @@ needs { std.Unsafe, ParseHost } fails { ParseRefusal } {
 }
 
 priv fn walk_tree_depth(tree: SyntaxTree, pass: u32, mut text: [u8]) -> u32
-needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
-    let walk = open_walk(tree)
+needs { std.Unsafe, TreeSitter, SyntaxWalkTree } fails { ParseRefusal } {
+    let walk = open_walk(tree)?
     defer close_walk(move walk)
     walk_syntax_depth(walk.cursor, MAX_TREE_DEPTH, pass, mut text)
 }
@@ -92,12 +94,12 @@ needs { std.Unsafe, TreeSitter, SyntaxWalkTree } {
 // top-level item goes, and at last the whole file.
 priv fn limit_tree(run: ParseRun, text: [u8], move tree: SyntaxTree) -> SteppedTree
 needs { std.Unsafe, ParseHost } fails { ParseRefusal } {
-    let probe = Vec.new<u8>()
-    if walk_tree_depth(tree, 0, mut probe) == 1 { return SteppedTree { tree: move tree, changed: false } }
     errdefer close_tree(move tree)
+    let probe = Vec.new<u8>()
+    if walk_tree_depth(tree, 0, mut probe)? == 1 { return SteppedTree { tree: move tree, changed: false } }
     let masked = text.to_vec()
     for pass in 1u32..4 {
-        let depth = walk_tree_depth(tree, pass, mut masked)
+        let depth = walk_tree_depth(tree, pass, mut masked)?
         if depth == 1 { return SteppedTree { tree: move tree, changed: true } }
         if depth != 2 { fail .DepthFailed }
         let next = parse_text(run, masked)?
@@ -111,8 +113,9 @@ needs { std.Unsafe, ParseHost } fails { ParseRefusal } {
 priv fn parse_source(watch: SyntaxWatch, entry: u64, kind: GrammarKind, source: [u8], nested: bool) -> ParsedSource
 needs { std.Unsafe, ParseHost } fails { ParseRefusal } {
     let .Some(plan) = plan_parse(kind, source, MAX_TREE_DEPTH) else { fail .WorkLimit }
-    let run = ParseRun { payload: open_feed(ParseFeed { fuel: plan.fuel, watch }), entry, range: plan.range }
-    defer TreeSitter.release(run.payload.raw())
+    let payload = open_feed(ParseFeed { fuel: plan.fuel, watch })?
+    defer TreeSitter.release(payload.raw())
+    let run = ParseRun { payload, entry, range: plan.range }
     let fitted = Vec.new<u8>()
     if fit_source(kind, source, mut fitted) {
         fitted = source.to_vec()
@@ -185,13 +188,14 @@ pub fn td_parse_source(key: [u8], entry: u64, source: [u8], job: u64, mut tree: 
 // `.None` is a fragment past the nesting limit, which no recursive extractor may walk.
 priv fn parse_fragment(entry: u64, source: [u8], range: TSRange) -> Option<SyntaxTree>
 needs { std.Unsafe, ParseHost } fails { ParseRefusal } {
-    let payload = open_feed(ParseFeed { fuel: std.u64.MAX })
+    let payload = open_feed(ParseFeed { fuel: std.u64.MAX })?
     defer TreeSitter.release(payload.raw())
     let tree = parse_text(ParseRun { payload, entry, range: .Some(range) }, source)?
+    errdefer close_tree(move tree)
     let probe = Vec.new<u8>()
-    let depth = walk_tree_depth(tree, 0, mut probe)
+    let depth = walk_tree_depth(tree, 0, mut probe)?
     if depth == 1 { return .Some(move tree) }
+    if depth != 2 { fail .DepthFailed }
     close_tree(move tree)
-    if depth == 2 { return .None }
-    fail .DepthFailed
+    .None
 }

@@ -70,7 +70,12 @@ needs { std.Unsafe, GrammarTable, TreeSitter, JobCell, SyntaxWalkTree, SiteParse
     let tree = SyntaxTree { address }
     defer close_tree(move tree)
     if SyntaxWalkTree.node_has_error(TreeSitter.root(tree.address)) { return .Some(.Broken) }
-    let walk = open_walk(tree)
+    let walk = open_walk(tree) catch {
+        refusal => {
+            log_error("code_extraction.name_sites", refusal_text(language.id, refusal))
+            return .Some(.Unparsed)
+        },
+    }
     defer close_walk(move walk)
     let output = site_output()
     if !site_walk(walk.cursor, source, wanted_names(words, ends), mut output, { => job_running(job) }) {
