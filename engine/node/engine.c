@@ -561,6 +561,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
                       shapes = {"shapes", read_shapes, td_job_shapes, DISCOVER},
                       select = {"selectProjectCodeV1", read_query, td_job_select, READ},
                       syntax = {"syntax", read_syntax, td_job_syntax, READ},
+                      texts = {"texts", read_users, td_job_texts, DISCOVER},
                       users = {"users", read_users, td_job_users, DISCOVER},
                       unused = {"unused", read_unused, td_job_unused, READ};
 #define PROPERTY(key, call, value) \
@@ -571,7 +572,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
       PROPERTY("close", interrupt, CLOSE), JOB(names), JOB(dependencies), PROPERTY("endSample", sample, 0),
       JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(leads), JOB(loaders), JOB(map),
       JOB(marks), JOB(outline), JOB(places), JOB(program), JOB(reached), JOB(room_program), JOB(search), JOB(select), JOB(shapes),
-      JOB(syntax), JOB(unused), JOB(candidates), JOB(unused_exports), JOB(users),
+      JOB(syntax), JOB(unused), JOB(candidates), JOB(unused_exports), JOB(texts), JOB(users),
   };
 #undef JOB
 #undef PROPERTY

@@ -2,8 +2,8 @@
 // alone first, which leaves the declarations that their own file spells once. The word index and the imports of the
 // checkout then rule out most of them, and Git's own search of all text has the last word. Whatever could not be
 // read, or cannot be followed, keeps a declaration out of the answer: a missing hint costs less than a wrong one.
-import { lstat } from 'node:fs/promises';
-import { join, posix } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { join, posix, relative, sep } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import { argumentBatches, listNames } from './checkoutListing.ts';
@@ -18,7 +18,7 @@ import type { EditorDocuments } from './standaloneQuerySession.ts';
 import { longestWord, nameParts, openWords, type WordAddon } from './wordIndex.ts';
 import { discover, sample, source, testPath, type Hint, type openUses, type Own } from './workerSources.ts';
 
-type ReviewEngine = Pick<ReaderEngine, 'declarationNames' | 'index' | 'unused' | 'unusedExports'>;
+type ReviewEngine = Pick<ReaderEngine, 'declarationNames' | 'index' | 'texts' | 'unused' | 'unusedExports'>;
 type Rows = NonNullable<Awaited<ReturnType<ReaderEngine['unused']>>['rows']>;
 type Row = { readonly path: string; readonly name: string };
 type Review = {
@@ -40,16 +40,41 @@ const patternBytes = 24 * 1024;
 const manifest = /(?:^|\/)(?:package\.json|Cargo\.toml|go\.mod)$/;
 /** These can import a module in ways that no parser here follows. */
 const unparsed = /\.(?:vue|astro|svelte|mdx|html?|ipynb)$/i;
-/** These can give a module another name. */
-const setting = (path: string) => /\.(?:jsonc?|ya?ml|toml)$|(?:^|[/._-])(?:configs?|alias(?:es)?|rc)[._-][^/]*$|(?:^|\/)\.\w+rc\b[^/]*$/i.test(path) &&
-  !/(?:[-.]lock|shrinkwrap)\.[^/]+$/i.test(path);
+const locked = /(?:[-.]lock|shrinkwrap)\.[^/]+$/i;
+/** These can give a module another name, or name modules for a tool to load. */
+const setting = (path: string) => /\.(?:jsonc?|ya?ml|toml)$|(?:configs?|(?:^|[/._-])(?:alias(?:es)?|rc|knexfile|data-?source|webpack|rspack|rsbuild|vite|vitest|rollup|esbuild|babel|metro|jest))[._-][^/]*$|(?:^|\/)\.\w+rc\b[^/]*$/i.test(path) &&
+  !locked.test(path);
 /** What a setting spells that gives names to modules. A name such as `@/` has no word to look for. */
 const aliasWords = ['paths', 'baseUrl', 'alias', 'imports', 'moduleNameMapper', 'modules', 'modulePaths', 'moduleDirectories', 'root'];
+/** Keys whose folders and patterns a tool loads by itself, see `unused_settings.blood`. */
+const loadedWords = ['schema', 'schemas', 'entities', 'migrations', 'subscribers', 'models', 'dirs', 'loaders', 'resolvers', 'commands', 'jobs', 'tasks', 'functions', 'plugins', 'routes'];
+/** These can name a module by its path, or a Python one with dots. */
+const commanding = /\.(?:jsonc?|ya?ml|toml|ini|cfg|conf|env|sh|bash|zsh)$|(?:^|\/)(?:\.env[^/]*|[^/]*Dockerfile[^/]*|Procfile|Makefile|justfile)$/i;
 /** What an import calls the module of a file. */
-const moduleName = (path: string) => posix.basename(path.replace(/\.[^./]+$/, '').replace(/\.(?:ios|android|native|web)$/, '').replace(/\/(?:index|__init__|mod)$/, ''));
+const moduleName = (path: string) => posix.basename(path.replace(/\/mod\.rs$/, '').replace(/\.[^./]+$/, '').replace(/\.(?:ios|android|native|web)$/, '').replace(/\/(?:index|__init__)$/, ''));
 /** Whether a page has a path that ends in this module, or a notebook its name. */
 const spellsModule = (name: string, text: string, path: string) => new RegExp(path.endsWith('.ipynb') ? `\\b${RegExp.escape(name)}\\b` :
   `[/"'\`=]${RegExp.escape(name)}(?:\\.\\w+)*["'\`?#\\s>]`).test(text);
+/** What the engine follows in a manifest or the setting of a compiler, or what only lists files there. */
+const followed = ['main', 'module', 'types', 'typings', 'browser', 'react-native', 'source', 'bin', 'exports', 'publishConfig', 'files', 'sideEffects', 'include', 'exclude'];
+/** The text of a setting without what the engine follows. One with comments stays whole. */
+function unfollowed(path: string, text: string) {
+  if (!/(?:^|\/)(?:package|[jt]sconfig[^/]*)\.json$/.test(path)) return text;
+  try {
+    const { compilerOptions, ...rest }: { compilerOptions?: object } & Record<string, unknown> = JSON.parse(text);
+    return JSON.stringify([{ ...rest, ...Object.fromEntries(followed.map(key => [key, undefined])) }, { ...compilerOptions, paths: undefined }]);
+  } catch { return text; }
+}
+/** Whether a setting or a command names this file, by the end of its path or as a Python module. A built file goes by the name of its source. */
+function commands(text: string, path: string) {
+  const module = moduleName(path), folder = posix.basename(posix.dirname(path.replace(/\/index\.[^/]+$/, ''))), name = RegExp.escape(module);
+  if (path.endsWith('.py')) return new RegExp(folder === '.' ? `(?<![\\w./-])${name}(?:\\.py\\b|:\\w)|-m\\s+${name}(?!\\w)` : `(?<!\\w)${RegExp.escape(folder)}[./]${name}(?!\\w)`).test(text);
+  return text.matchAll(new RegExp(`(?<![\\w-])${name}(?:/index)?(?:\\.(?:ios|android|native|web))?(\\.[cm]?[jt]sx?)?(?![\\w./-])`, 'g')).some(({ index, 1: ending }) => {
+    // Names of folders are short, and a minified text is not.
+    const before = /([^/\s"'`]*)\/$/.exec(text.slice(Math.max(0, index - 128), index))?.[1];
+    return before === undefined ? !!ending : before === folder || /^\.{0,2}$|^(?:dist|build|lib|out|esm|cjs)$|[${}]/.test(before);
+  });
+}
 /** What an import of a script has around the name of a module. */
 const quoted = ['(?<=["\'`/])', '(?=(?:\\.\\w+)*["\'`?#])'] as const;
 /**
@@ -186,11 +211,15 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   // reach a declaration may spell its name.
   const text = !hosted || lone.length || exports.length ? yield* uses.everyWord(yield* left(sample.wordMs)) : words;
   const waiting = Math.max(unread, words.pending, text.pending);
+  // An import through a link leads to its target. One that leaves the checkout has none.
+  const top = exports.length ? yield* Effect.promise(() => realpath(root)) : root;
+  const links = yield* Effect.forEach(exports.length ? text.links.filter(path => !uses.submodules.includes(path)) : [], path => Effect.promise(() =>
+    realpath(join(root, path)).then(target => relative(top, target).split(sep).join('/'), () => '')).pipe(Effect.map(target => ['link', path, target.startsWith('../') || posix.isAbsolute(target) ? '' : target])), { concurrency: 16 });
   // A file that is not read yet can import any module and use every export of it.
   const settle = (rows: readonly (readonly string[])[]) => waiting || !exports.length ? Effect.succeed([]) : native(engine => engine.unusedExports([
-    ['listed', ...uses.listed], ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]), ...rows]));
+    ['listed', ...uses.listed], ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]), ...links, ...rows]));
   const sought = (yield* settle([]))[0]?.slice(1) ?? [];
-  const settings = [...new Set((sought.length ? yield* text.find([...sought.map(longestWord).filter(Boolean), ...aliasWords]) : []).flatMap(files => [...files.keys()]))]
+  const settings = [...new Set((exports.length ? yield* text.find([...loadedWords, ...sought.length ? [...sought.map(longestWord).filter(Boolean), ...aliasWords] : []]) : []).flatMap(files => [...files.keys()]))]
     .filter(path => setting(path) && tier(path) < 2);
   yield* uses.prepare(settings);
   const settled = yield* settle([...yield* Effect.forEach(settings, path => Effect.map(uses.read(path), text => ['setting', path, text ?? ''])),
@@ -218,20 +247,36 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   // A broken script still says what it quotes. Python, Rust and Go do not quote what they import.
   const large = [...known.values().filter(file => file.partial && /\.(?:py|rs|go)$/.test(file.path)).map(file => file.path),
     ...text.leftOut.filter(name => /\.(?:[cm]?[jt]sx?|py|rs|go)$/.test(name) || unparsed.test(name))].filter(name => tier(name) < 2);
-  const inPages = new Set<string>();
+  const inPages = new Set<string>(), commanded = new Set<string>();
   for (const [at, files] of (waiting || !modules.length ? [] : yield* text.find(modules.map(longestWord))).entries()) {
     const paths = [...files.keys()].filter(path => unparsed.test(path) && tier(path) < 2);
     yield* uses.prepare(paths);
     for (const path of paths) if (spellsModule(modules[at]!, (yield* uses.read(path)) ?? '', path)) { inPages.add(modules[at]!); break; }
+    const named = ways.filter(path => moduleName(path) === modules[at]), orders = [...files.keys()].filter(path => commanding.test(path) && !locked.test(path) && tier(path) < 2);
+    yield* uses.prepare(orders);
+    for (const path of orders) {
+      const text = unfollowed(path, (yield* uses.read(path)) ?? '');
+      for (const way of named) if (!commanded.has(way) && commands(text, way)) commanded.add(way);
+    }
   }
   const inLarge = large.length ? yield* spellings(root, [], [...new Set(modules.map(longestWord))].filter(name => /^\w+$/.test(name)), chunks(large, mostSearched.large)) : undefined;
-  const hidden = (path: string) => inPages.has(moduleName(path)) || !!away?.imported.has(moduleName(path)) || (!!inLarge && inLarge.get(longestWord(moduleName(path)))?.size !== 0) ||
+  const hidden = (path: string) => inPages.has(moduleName(path)) || commanded.has(path) || !!away?.imported.has(moduleName(path)) || (!!inLarge && inLarge.get(longestWord(moduleName(path)))?.size !== 0) ||
     (/(?:^|\/)index\.[^/]+$/.test(path) && [...uses.listed].some(name => unparsed.test(name) && name.startsWith(path.slice(0, path.lastIndexOf('/') + 1))));
+  // A file that spells a name in a text can hand that text to whatever loads the module.
+  const namesakes = [...new Set([...apart].flatMap(([key, { harmless }]) => [...spelled.get(key.slice(key.indexOf('\n') + 1))!.keys()].filter(path => harmless.has(path))))];
+  const quotes = new Map<string, string>();
+  yield* uses.prepare(namesakes);
+  for (const paths of waiting ? [] : chunks(namesakes, 64)) {
+    const files = yield* Effect.forEach(paths, path => Effect.map(uses.read(path), text => [path, String(text ?? '')] as const));
+    // One that cannot be read any more keeps the name.
+    for (const [at, words] of (yield* native(engine => engine.texts(files))).entries()) if (files[at]![1]) quotes.set(paths[at]!, words);
+  }
+  const quoting = (name: string, path: string) => new RegExp(`(?<!\\w)${RegExp.escape(name)}(?!\\w)`).test(quotes.get(path) ?? name);
   const doubtful = new Set<string>(), kept = new Map<string, string[]>();
   for (const { path, name } of hints) {
     const files = spelled.get(name), exported = apart.get(path + '\n' + name);
     if (files?.get(path) !== 1 || (exported && waiting)) continue;
-    if (away?.spelled.has(name) || exported?.ways.some(hidden) || !files.keys().every(other => other === path || exported?.harmless.has(other))) { if (exported) doubtful.add(name); continue; }
+    if (away?.spelled.has(name) || exported?.ways.some(hidden) || !files.keys().every(other => other === path || (exported?.harmless.has(other) && !quoting(name, other)))) { if (exported) doubtful.add(name); continue; }
     kept.set(path, [...kept.get(path) ?? [], name]);
   }
 
@@ -317,5 +362,6 @@ export const reviewLimitations = [
   'A private function has one whole-word match in all Git-visible text. An export has no other match in its own file or in any file that can reach it, something that is no test imports its file, ' +
     'and each import of that file spells what it takes. ' +
     'Comments, strings, namesakes and self-calls can hide unused code.',
+  'The value of a constant, a static block of a class or a Go var can do something when its module loads, like `export const a = register(b)`. Removing the declaration removes that too.',
   'Code outside this checkout can use an export. Dynamic entrypoints, paths that code computes and concurrent edits can be missed. Empty results do not prove that everything is used.',
 ];

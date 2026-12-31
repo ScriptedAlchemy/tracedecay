@@ -15,6 +15,14 @@ priv const START: str = "start"
 // An open lead for a module without a default export, which stands for all of
 // it then. A module that has one says so with an `Own` lead.
 priv const DEFAULT: str = "default"
+// An open lead to every module that this pattern matches.
+priv const PATTERN: str = "pattern"
+// In front of a pattern that starts at the folder of the file or of a manifest
+// above it.
+priv const PROJECT: str = "^/"
+// The same as a pattern for a path that code computes. Such a file can also load whatever
+// it names in no text, so nothing else that it spells is a mere namesake.
+priv const COMPUTED: str = "computed"
 
 // Like `imported_module`, with whatever the import adds to the path of a file.
 priv fn spelled_module(path: str, text: str) -> str { if relative_text(text) { "./${joined_path(module_parent(path), text)}" } else { text.clone() } }
@@ -28,13 +36,19 @@ priv struct LeadReader {
     // member behind it.
     spaces: Vec<(str, str)>
     values: Set<str>
+    // What calls load by a path that is not one whole text, the names of loaders
+    // that the file makes, and whether it can load a module that no call names.
+    loads: Vec<TSNode>
+    loaders: Set<str>
+    loose: bool
     // The last words and marks of Rust code, the nearest first.
     before: Vec<str>
     // Whether they stand in a `pub use`.
     given: bool
 }
 
-priv fn lead_reader(path: str) -> LeadReader { LeadReader { path: path.clone(), leads: [], known: Set.new(), spaces: [], values: Set.new(), before: [], given: false } }
+priv fn lead_reader(path: str) -> LeadReader { LeadReader { path: path.clone(), leads: [], known: Set.new(), spaces: [], values: Set.new(),
+    loads: [], loaders: Set.new(), loose: false, before: [], given: false } }
 
 priv fn add_lead(mut r: LeadReader, kind: LeadKind, module: str, name: str) { r.leads.push(review_lead(kind, spelled_module(r.path, module), name)) }
 
@@ -43,13 +57,16 @@ priv fn literal_text(text: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
 }
 
 // Something else can load a file by a path that stands in a text or a comment.
-// In `broken` code it can be an alias as well.
-priv fn add_mentions(mut r: LeadReader, text: [u8], start: u64, end: u64, broken: bool) {
+// Behind one of the words in `loaders` it can be an alias as well.
+priv fn add_mentions(mut r: LeadReader, text: [u8], start: u64, end: u64, loaders: [str]) {
     for at in start..end {
         if r.known.contains(at) { continue }
         let .Some((module, _)) = quoted_text(text[0..end], at) else { continue }
-        let loads = broken && std.slice.any(["from", "import", "import(", "require("], { mark => std.bytes.ends_with(text[0..token_trim_end(text, 0, at)], mark) })
-        if !module.contains(" ") && (loads || (relative_text(module) && !(module.ends_with("/") || module.ends_with(".")))) { add_lead(mut r, .Open, module, EXACT) }
+        if module.contains(" ") { continue }
+        let loads = std.slice.any(loaders, { mark => std.bytes.ends_with(text[0..token_trim_end(text, 0, at)], mark) })
+        if loads || (relative_text(module) && !(module.ends_with("/") || module.ends_with("."))) { add_lead(mut r, .Open, module, EXACT) }
+        // A setting or a command names a file from the root of its project.
+        else if module.contains("/") && !module.contains("*") && !module.starts_with(".") && script_file(module) && !runner_file(r.path) { r.leads.push(review_lead(.Open, "$PROJECT$module", PATTERN)) }
     }
 }
 
@@ -115,24 +132,30 @@ priv fn read_call(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWal
     let first = cpp_named(given, 0)
     while recovery_kind(first, "comment") { first = SyntaxWalkTree.node_next_named(first) }
     if first.id == 0 { return }
+    if name == "createRequire" { let _new = r.loaders.insert(cpp_text(text, cpp_field(cpp_parent(node), "name"))) }
     // A mock only replaces what it names.
     if std.text.ascii_lower_str(name).ends_with("mock") { let _new = r.known.insert(cpp_start(first)); return }
-    let loads = object.id == 0 && name is "import" | "require"
-    if loads && quoted_text(text, cpp_start(first)) is .Some((module, end)) && end == cpp_end(first) {
-        let _new = r.known.insert(cpp_start(first))
-        add_lead(mut r, if takes_members(text, node) { .Module } else { .Open }, module, "")
+    let direct = object.id == 0 && (name is "import" | "require" || r.loaders.contains(name))
+    let made = recovery_kind(function, "call_expression") && cpp_text(text, cpp_field(function, "function")).ends_with("createRequire")
+    if direct || made || name is "require" | "requireActual" | "importActual" {
+        if quoted_text(text, cpp_start(first)) is .Some((module, end)) && end == cpp_end(first) {
+            let _new = r.known.insert(cpp_start(first))
+            add_lead(mut r, if direct && takes_members(text, node) { .Module } else { .Open }, module, "")
+        } else { r.loads.push(first) }
         return
     }
-    if !loads && !(name is "glob" | "globEager" | "context" | "webpackContext" && cpp_text(text, object) is "import.meta" | "require") { return }
+    if !(name is "glob" | "globEager" | "context" | "webpackContext" && cpp_text(text, object) is "import.meta" | "require") { return }
+    // A context names a folder, and everything below can belong to it.
+    let whole = name is "context" | "webpackContext"
     let list = if recovery_kind(first, "array") { first } else { given }
     for i in 0..cpp_named_count(list) {
         let start = cpp_start(cpp_named(list, i))
-        let begun = begun_path(text, start) ?? ""
-        if begun.is_empty() || !r.known.insert(start) { continue }
-        let module = spelled_module(r.path, begun)
-        // `./a/` keeps its slash, so it does not start `./ab`.
-        r.leads.push(review_lead(.Open, if begun.ends_with("/") && relative_text(begun) && module != "./" { "$module/" } else { module }, START))
+        let glob = literal_text(text, cpp_named(list, i))
+        if glob.is_empty() || !r.known.insert(start) { continue }
+        for path in glob_paths(if whole { "$glob/$ANY" } else { glob }) { if !path.starts_with("!") { add_path(mut r, path, PATTERN) } }
+        if whole { return }
     }
+    if whole { r.loads.push(first) }
 }
 
 // The first part of a path that a pattern or a value completes.
@@ -158,10 +181,15 @@ priv fn read_script_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
         "member_expression" | "nested_identifier" => read_member(mut r, text, node, "object", "property"),
         "nested_type_identifier" => read_member(mut r, text, node, "module", "name"),
         "identifier" | "type_identifier" | "shorthand_property_identifier" | "shorthand_property_identifier_pattern" =>
-            if !r.known.contains(cpp_start(node)) { let _new = r.values.insert(cpp_text(text, node)) },
-        "comment" => add_mentions(mut r, text, cpp_start(node), cpp_end(node), false),
+            if !r.known.contains(cpp_start(node)) {
+                let name = cpp_text(text, node)
+                if name == "require" && !(complexity_child_kind(cpp_parent(node)) is "call_expression" | "variable_declarator" | "unary_expression" | "formal_parameters" | "required_parameter") { r.loose = true }
+                let _new = r.values.insert(name)
+            },
+        // Only in JavaScript is a type in a comment one.
+        "comment" => add_mentions(mut r, text, cpp_start(node), cpp_end(node), Vec.filled(if r.path.ends_with("js") || r.path.ends_with(".jsx") { 1 } else { 0 }, "import(")),
         // With the quotes around it, or the ends of the code in a template.
-        "string_fragment" => add_mentions(mut r, text, cpp_start(node) - 1, std.num.min(cpp_end(node) + 1, text.len()), false),
+        "string_fragment" => add_mentions(mut r, text, cpp_start(node) - 1, std.num.min(cpp_end(node) + 1, text.len()), []),
         _ => {},
     }
 }
@@ -175,20 +203,37 @@ priv fn dotted_module(path: str, text: [u8], node: TSNode) -> str needs { Syntax
     if steps == 0 { module } else { "./${joined_path(module_parent(path), "${"../".repeat(steps - 1)}$module")}" }
 }
 
-// A text can name a module for a loader or for a star import.
-priv fn read_python_text(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWalkTree } {
-    let loads = r.known.contains(cpp_start(node))
+// A text that is the whole name of a module can be one for a loader, a setting or
+// a star import. In a comment only a name with a dot is.
+priv fn read_python_text(mut r: LeadReader, text: [u8], node: TSNode, comment: bool) needs { SyntaxWalkTree } {
     for at in cpp_start(node)..cpp_end(node) {
         let begun = begun_path(text[0..cpp_end(node)], at) ?? ""
+        let file = begun.ends_with(".py")
+        let spelled = if file { begun[0..begun.len() - 3].clone() } else { begun }
         let end = 0u64
-        while end < begun.len() && (word_byte(begun.byte(end)) || begun.byte(end) == '.') { end += 1 }
-        let module = begun[0..end].clone().trim_matches(".").replace(".", "/")
-        if module.is_empty() { continue }
-        if end < begun.len() { if loads { r.leads.push(review_lead(.Open, "$module/", START)) }; continue }
-        if loads || module.contains("/") { r.leads.push(review_lead(.Open, module, EXACT)) }
+        while end < spelled.len() && (word_byte(spelled.byte(end)) || spelled.byte(end) == (if file { '/' } else { '.' })) { end += 1 }
+        let module = spelled.trim_matches(".").replace(".", "/").trim_matches("/")
+        if end < spelled.len() || module.is_empty() || (comment && !module.contains("/")) || !r.values.insert(module.clone()) { continue }
+        r.leads.push(review_lead(.Open, module, EXACT))
         if base_name(r.path) == "__init__.py" { r.leads.push(review_lead(.Open, "./${joined_path(module_parent(r.path), module)}", EXACT)) }
     }
 }
+
+priv fn read_python_call(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWalkTree } {
+    let function = cpp_field(node, "function")
+    let member = cpp_field(function, "attribute")
+    let given = cpp_field(node, "arguments")
+    match cpp_text(text, if member.id == 0 { function } else { member }) {
+        "import_module" | "__import__" | "import_string" => r.loads.push(cpp_named(given, 0)),
+        "iter_modules" | "walk_packages" => r.loose = true,
+        "globals" | "vars" | "locals" | "dir" => if cpp_named_count(given) == 0 { keep_itself(mut r) },
+        "getmembers" => keep_itself(mut r),
+        _ => {},
+    }
+}
+
+// A module that looks into itself can use whatever it has.
+priv fn keep_itself(mut r: LeadReader) { r.leads.push(review_lead(.Open, "./${file_modules(r.path)[0]}", EXACT)) }
 
 // `import a.b as c` gives a module to its code, and `import a.b` all of `a`.
 priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
@@ -213,13 +258,13 @@ priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
             r.leads.push(review_lead(.Open, module, ""))
             if !renamed { r.leads.push(review_lead(.Open, "${module[0..std.bytes.find_byte(module, 0, module.len(), '/')]}/", START)) }
         },
-        "call" => {
-            let function = cpp_field(node, "function")
-            let member = cpp_field(function, "attribute")
-            let loader = cpp_text(text, if member.id == 0 { function } else { member })
-            if loader is "import_module" | "__import__" { let _new = r.known.insert(cpp_start(cpp_named(cpp_field(node, "arguments"), 0))) }
+        "call" => read_python_call(mut r, text, node),
+        "subscript" => if cpp_text(text, cpp_field(node, "value")).ends_with("sys.modules") {
+            let name = cpp_field(node, "subscript")
+            if cpp_text(text, name) == "__name__" { keep_itself(mut r) } else { r.loads.push(name) }
         },
-        "string" | "comment" => read_python_text(mut r, text, node),
+        "string" => read_python_text(mut r, text, node, false),
+        "comment" => read_python_text(mut r, text, node, true),
         _ => {},
     }
 }
@@ -228,6 +273,10 @@ priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
 // module that it names. A star behind `self`, `super` or `crate` names them all.
 // In a macro the tree has only words and marks, so this reads those.
 priv fn read_rust_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
+    // `#[path = "a.rs"]` and `include!("a.rs")` name a file.
+    if kind == "string_content" && std.slice.any([["\"", "=", "path", "["], ["\"", "(", "!", "include"]], { words => r.before == words }) {
+        r.leads.push(review_lead(.Open, "./${joined_path(module_parent(r.path), cpp_text(text, node).replace(".rs", ""))}", EXACT))
+    }
     if cpp_count(node) > 0 || kind is "string_content" | "char_literal" | "line_comment" | "block_comment" | "doc_comment" { return }
     let word = cpp_text(text, node)
     if word is "::" | "{" { return }
@@ -241,7 +290,7 @@ priv fn read_rust_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) n
     } else if word == "use" { r.given = last == "pub" }
     else if r.given && (if word == "*" { last is "self" | "super" | "crate" } else { !word.is_empty() && word_byte(word.byte(0)) }) { r.leads.push(review_lead(.Passed, word, "")) }
     let before: Vec<str> = [word]
-    for earlier in r.before { if before.len() < 3 { before.push(earlier.clone()) } }
+    for earlier in r.before { if before.len() < 4 { before.push(earlier.clone()) } }
     r.before = move before
 }
 
@@ -262,6 +311,7 @@ priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree, broken: bool) -> Vec
         }
         if !recovery_step(walk.cursor, true) { break }
     }
+    if !r.loads.is_empty() || r.loose { if family == .Script { add_script_loads(mut r, text, tree)? } else if family == .Python { add_python_loads(mut r, text, tree)? } }
     // The markup of a component can use a name in ways that its script does not.
     let hidden = broken || path.ends_with(".svelte") || path.ends_with(".astro")
     for (name, module) in r.spaces { r.leads.push(review_lead(if hidden || r.values.contains(name) { .Open } else { .Module }, module, "")) }
@@ -272,8 +322,8 @@ priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree, broken: bool) -> Vec
 // besides, but an alias that nobody can place keeps nothing here.
 priv fn broken_leads(move r: LeadReader, text: [u8]) -> Vec<Lead> {
     if lead_family(r.path) == .Script {
-        for lead in mut r.leads { if lead.kind == .Open && lead.name != START && !lead.module.starts_with("./") { lead.name = EXACT.clone() } }
-        add_mentions(mut r, text, 0, text.len(), true)
+        for lead in mut r.leads { if lead.kind == .Open && !(lead.name == START || lead.name == PATTERN || lead.name == COMPUTED) && !lead.module.starts_with("./") { lead.name = EXACT.clone() } }
+        add_mentions(mut r, text, 0, text.len(), ["from", "import", "import(", "require("])
     }
     std.mem.take(mut r.leads)
 }
