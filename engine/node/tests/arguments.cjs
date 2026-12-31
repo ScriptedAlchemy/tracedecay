@@ -40,7 +40,8 @@ test('the module and its class keep their names, order and property attributes',
   assert.equal(native.CHECKOUT_SOURCE_INPUTS, 2);
   const methods = [
     'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'dependencies', 'endSample', 'facts', 'impact', 'index',
-    'indexRetained', 'map', 'outline', 'places', 'reached', 'search', 'selectProjectCodeV1', 'syntax', 'unused', 'unusedCandidates',
+    'indexRetained', 'leads', 'loaders', 'map', 'marks', 'outline', 'places', 'reached', 'search', 'selectProjectCodeV1',
+    'syntax', 'unused', 'unusedCandidates', 'users',
   ];
   assert.deepEqual(Object.getOwnPropertyNames(CodeEngine.prototype), [...methods, 'constructor']);
   for (const name of methods) {
@@ -103,6 +104,14 @@ test('converted arguments fail before the engine, and texts fail after its admis
       "Object property 'omitted' type mismatch. Expect value to be Option<Boolean>, but received Number"]],
     ['unusedCandidates', ['a/../b.rs'], ['InvalidArg', 'snapshot logical path is not canonical']],
     ['unused', ['a.rs', 'b', 1], length],
+    ['places', ['../a.rs'], ['InvalidArg', 'snapshot logical path is not canonical']],
+    ['places', [undefined, 'x'.repeat(1537)], ['InvalidArg', 'string exceeds its UTF-8 byte limit']],
+    ['users', [{}], length],
+    ['users', [[['wanted', 'a.rs'], 7]], length],
+    ['users', [[['wanted', 7]]], ['StringExpected', 'Failed to convert JavaScript value `Number 7 ` into rust type `String`']],
+    ['leads', [[['a.ts', 'x']], 7], string],
+    ['loaders', [[], 1], flag],
+    ['marks', ['a.rs', 'a', 'x'], number('String')],
     ['declarationNames', ['abc'], length],
     ['impact', [7], string, shut],
     ['impact', ['a.rs', 7], string, shut],

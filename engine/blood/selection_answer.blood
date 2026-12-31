@@ -25,12 +25,6 @@ priv fn name_list(view: SealedView, keys: [u64], mut w: RowWriter) -> u64 {
     list_cell(mut w.tape, move out)
 }
 
-priv fn symbol_keys(ids: [u64]) -> Vec<u64> {
-    let keys = Vec.with_capacity<u64>(ids.len())
-    for id in ids { keys.push(id * 2) }
-    keys
-}
-
 // Longer signatures are never displayed.
 priv const SIGNATURE_UNITS: u64 = 2048
 

@@ -1,0 +1,129 @@
+namespace engine
+
+// Which files can use a declaration, and which ones lead to it. A file has to
+// hold the name, or another one that a file gives the declaration. For scripts
+// and Rust an import, a crate or a module has to lead there as well.
+
+priv struct FoundUsers {
+    files: Set<str>
+    // Those that name the file of the declaration and not only its package.
+    direct: Set<str>
+    support: Set<str>
+}
+
+// Other names are followed through at most so many files.
+priv const MOST_RENAMING: u64 = 400
+
+// Files of one language can use each other. Any other language goes by the
+// ending of its files.
+priv fn same_language(path: str, other: str) -> bool {
+    match lead_family(path) {
+        .Script | .Rust => lead_family(path) == lead_family(other),
+        _ => file_ending(path) == file_ending(other),
+    }
+}
+
+// With its dot, and without one for a file that has no ending or only one.
+priv fn file_ending(path: str) -> str {
+    let name = base_name(path)
+    let dot = std.bytes.rfind_byte(name, '.') ?? 0
+    if dot == 0 { "" } else { name[dot..name.len()].clone() }
+}
+
+// The names of the packages and crates of the declarations by their manifest.
+priv fn package_names(wanted: [WantedName], mut q: Inquiry) -> Map<str, str> fails { Gap } {
+    let scripts = [row.path.clone() for row in wanted if script_file(row.path)]
+    let crates = [row.path.clone() for row in wanted if row.path.ends_with(".rs")]
+    let above = Vec.new<str>()
+    for path in scripts { for folder in folders_above(path) { above.push("${folder}package.json") } }
+    for path in crates { for folder in folders_above(path) { above.push("${folder}Cargo.toml") } }
+    know_paths(mut q, above)?
+    let manifests = Vec.new<str>()
+    for row in wanted {
+        if script_file(row.path) {
+            for folder in folders_above(row.path) { if listed(q, "${folder}package.json") { manifests.push("${folder}package.json") } }
+        } else if row.path.ends_with(".rs") && nearest_folder(q, row.path, "Cargo.toml") is .Some(folder) {
+            manifests.push("${folder}Cargo.toml")
+        }
+    }
+    know_leads(mut q, manifests)?
+    let names = Map.new<str, str>()
+    for path in manifests { each_lead(q, path) { lead => if lead.kind == .Package { let _ = names.insert(path.clone(), lead.name.clone()) } } }
+    names
+}
+
+// The same declarations under the names that Rust and Python files give them.
+// Python passes such a name on, and Rust resolves a path to its end.
+priv fn renamed(wanted: [WantedName], mut q: Inquiry) -> Vec<WantedName> fails { Gap } {
+    let found = Vec.new<WantedName>()
+    let seen = Set.new<str>()
+    for row in wanted { let _seen = seen.insert("${row.path}\n${row.name}") }
+    for row in wanted {
+        let python = row.path.ends_with(".py")
+        if !python && !row.path.ends_with(".rs") { continue }
+        let pending: Vec<str> = [row.name.clone()]
+        let read = Set.new<str>()
+        let at = 0u64
+        while at < pending.len() {
+            let name = pending[at].clone()
+            at += 1
+            know_words(mut q, [name.clone()])?
+            let holders = [path.clone() for path in holders_of(q, name) if same_language(row.path, path)]
+            let unread = [path.clone() for path in holders if !read.contains(path)]
+            if read.len() + unread.len() > MOST_RENAMING { continue }
+            know_leads(mut q, unread)?
+            for path in unread { let _read = read.insert(path.clone()) }
+            for path in holders {
+                each_lead(q, path) { lead =>
+                    if lead.kind != .Alias || lead.name != name || !seen.insert("${row.path}\n${lead.other}") { return }
+                    found.push(WantedName { name: lead.other.clone(), path: row.path.clone(), kind: row.kind.clone(), visibility: row.visibility.clone(),
+                        qualified: row.qualified.clone() })
+                    if python { pending.push(lead.other.clone()) }
+                }
+            }
+        }
+    }
+    found
+}
+
+priv fn find_users(wanted: [WantedName], mut q: Inquiry) -> FoundUsers fails { Gap } {
+    let packages = package_names(wanted, mut q)?
+    let to = no_destinations()
+    for row in wanted { if script_file(row.path) { add_destination(mut to, row.path, package_at(q, packages, row.path)) } }
+    let first: Vec<str> = [STAR_EXPORT]
+    for row in wanted { first.push(row.name.clone()) }
+    for (name, word) in tails(to) {
+        if !word.is_empty() { q.asked.ahead.push(word.clone()) }
+        q.asked.ahead.push("$WHOLE_MODULE$name")
+    }
+    know_words(mut q, first)?
+    q.asked.ahead.clear()
+
+    let all = [row.clone() for row in wanted]
+    all.append_move(renamed(wanted, mut q)?)
+    let found = FoundUsers { files: Set.new(), direct: Set.new(), support: Set.new() }
+    let done = Vec.new<str>()
+    for row in all {
+        if std.slice.any(done, { path => same_language(row.path, path) }) { continue }
+        done.push(row.path.clone())
+        let group = [other.clone() for other in all if same_language(row.path, other.path)]
+        match lead_family(row.path) {
+            .Script => {
+                let stars = [path.clone() for path in holders_of(q, STAR_EXPORT) if script_file(path)]
+                script_users(group, stars, packages, mut q, mut found)?
+            },
+            .Rust => rust_users(group, packages, mut q, mut found)?,
+            _ => {
+                know_words(mut q, [other.name.clone() for other in group])?
+                for other in group {
+                    for path in holders_of(q, other.name) {
+                        if !same_language(row.path, path) { continue }
+                        let _file = found.files.insert(path.clone())
+                        let _direct = found.direct.insert(path.clone())
+                    }
+                }
+            },
+        }
+    }
+    found
+}

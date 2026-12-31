@@ -377,6 +377,19 @@ the previous generation. A stale retained digest refuses the job.
 on the shared task pool. A trap leaves only its own file without names. Blood
 then limits the names to a shared budget and marks files partial in path order.
 
+A question about uses starts before there is a generation, because the host
+has to know which files to index. The [search for users](name_users.blood)
+runs from the start each time with everything the host has said so far. Where
+it needs more, it [ends and says what](inquiry.blood). For
+[scripts](script_users.blood) a file has to import the declaration, directly or
+through files that pass it on, under any name that one of them gives it. For
+[Rust](rust_users.blood) a crate or a module has to lead there. What a file
+says about other modules, its [leads](file_leads.blood), is
+[read from its words](source_leads.blood). A parser would miss a type that a
+comment imports and code inside a text. A declaration can also be used
+[without its name](unnamed_uses.blood), through a mark or by a file that loads
+its whole module.
+
 The [file roster](roster.blood) holds the captured files with their ranks, the
 unread files with their reasons and the content identity of the snapshot.
 Generations share the source of an unchanged file, so replacing one keeps its
@@ -770,6 +783,9 @@ has to fail for a wrong variant of itself. Its file says what the space is.
   small projects of a given shape.
 - **Answers:** pages, maps and selections, their order, their places and the cut to
   a frame, and every history of outlines, indexes and samples.
+- **Users:** every way to export, pass on and import a declaration in small
+  checkouts that the model answers for like a host. A search may name a file too
+  many, and never one too few, and it asks for nothing twice.
 - **Text:** byte positions, repairs, queries, budgets and the transfer of an
   answer to JavaScript.
 

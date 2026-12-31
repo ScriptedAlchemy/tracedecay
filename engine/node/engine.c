@@ -98,6 +98,21 @@ static bool other_texts(Job *job, napi_value array) {
   return text_list(job, array, &job->request.others, &job->request.other_count);
 }
 
+// Lists of texts. A list has the layout of a text.
+static bool text_lists(Job *job, napi_value array) {
+  TdCall *call = &job->call;
+  uint32_t count;
+  engine_ReportText *lists = td_rows(call, array, NULL, sizeof *lists, &count);
+  if (!lists) return false;
+  for (uint32_t i = 0; i < count; i++) {
+    napi_value list;
+    if (!td_element(call, array, i, &list) || !text_list(job, list, &lists[i].address, &lists[i].length)) return false;
+  }
+  job->request.others = (uint64_t)lists;
+  job->request.other_count = count;
+  return true;
+}
+
 static bool hosted_sources(Job *job, napi_value array) {
   TdCall *call = &job->call;
   uint32_t count;
@@ -339,6 +354,25 @@ static bool read_places(Job *job) {
   return begin(job);
 }
 
+static bool read_leads(Job *job) {
+  napi_value name = td_given(&job->call, job->arguments[1]);
+  return text_lists(job, job->arguments[0]) &&
+         (!name || td_bounded_text(&job->call, name, MAX_NAME_BYTES, &job->request.source.name)) && begin(job);
+}
+
+static bool read_users(Job *job) { return text_lists(job, job->arguments[0]) && begin(job); }
+
+static bool read_loaders(Job *job) {
+  return text_lists(job, job->arguments[0]) && td_flag(&job->call, job->arguments[1], NULL, &job->request.omitted) &&
+         begin(job);
+}
+
+static bool read_marks(Job *job) {
+  napi_value *arguments = job->arguments;
+  return subject(job, arguments[0]) && td_bounded_text(&job->call, arguments[1], MAX_NAME_BYTES, &job->request.source.name) &&
+         td_number(&job->call, arguments[2], NULL, &job->request.source.line) && begin(job);
+}
+
 static bool read_syntax(Job *job) {
   return ruled_text(&job->call, job->arguments[0], LOGICAL_PATH, &job->request.source.path) && begin(job);
 }
@@ -498,13 +532,17 @@ bool engine_host_register(napi_env env, napi_value exports) {
                       impact = {"impact", read_impact, td_job_impact, READ},
                       index = {"index", read_index, td_job_index, INDEX},
                       index_retained = {"indexRetained", read_index_retained, td_job_index, INDEX},
+                      leads = {"leads", read_leads, td_job_leads, DISCOVER},
+                      loaders = {"loaders", read_loaders, td_job_loaders, DISCOVER},
                       map = {"map", read_map, td_job_map, READ},
+                      marks = {"marks", read_marks, td_job_marks, READ},
                       outline = {"outline", read_outline, td_job_outline, OUTLINE},
                       places = {"places", read_places, td_job_places, READ},
                       reached = {"reached", read_query, td_job_reached, READ},
                       search = {"search", read_search, td_job_search, READ},
                       select = {"selectProjectCodeV1", read_query, td_job_select, READ},
                       syntax = {"syntax", read_syntax, td_job_syntax, READ},
+                      users = {"users", read_users, td_job_users, DISCOVER},
                       unused = {"unused", read_unused, td_job_unused, READ};
 #define PROPERTY(key, call, value) \
   {.utf8name = key, .method = call, .attributes = napi_default_jsproperty, .data = (void *)(value)}
@@ -512,8 +550,9 @@ bool engine_host_register(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
       JOB(account), PROPERTY("beginSample", sample, 1), PROPERTY("cancel", interrupt, CANCEL),
       PROPERTY("close", interrupt, CLOSE), JOB(names), JOB(dependencies), PROPERTY("endSample", sample, 0),
-      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(map), JOB(outline), JOB(places), JOB(reached), JOB(search), JOB(select),
-      JOB(syntax), JOB(unused), JOB(candidates),
+      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(leads), JOB(loaders), JOB(map),
+      JOB(marks), JOB(outline), JOB(places), JOB(reached), JOB(search), JOB(select),
+      JOB(syntax), JOB(unused), JOB(candidates), JOB(users),
   };
 #undef JOB
 #undef PROPERTY

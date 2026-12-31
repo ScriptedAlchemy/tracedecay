@@ -137,9 +137,10 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (api, root,
 });
 
 /** Files with `export * from`, and files that can pass on a whole module of this name. The addon's index has both as words. */
-export const starExport = 'export *', wholeModule = 'whole module ';
+export const starExport = 'export *';
+const wholeModule = 'whole module ';
 /** Files that can import from the package of this name. T3 looks for the start of a quoted path, and the index for the longest word. */
-export const packageText = 'package/';
+const packageText = 'package/';
 const special = name => name === starExport || name.startsWith(wholeModule) || name.startsWith(packageText);
 /**
  * What T3 looks for in one line in place of a word of the index. T3 ends a term where a word ends, so one term covers
@@ -148,7 +149,7 @@ const special = name => name === starExport || name.startsWith(wholeModule) || n
 const termsOf = name => name.startsWith(wholeModule) ? [['* as', 'from', name.slice(wholeModule.length)]] :
   name.startsWith(packageText) ? ['"', "'"].map(quote => [quote + name.slice(packageText.length)]) : [[name]];
 const searchable = text => text.length <= 256 && /[^\t ]/.test(text) && !/[\0\r\n]/.test(text);
-export const longestWord = text => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
+const longestWord = text => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
 const mostTerms = 32;
 
 /**

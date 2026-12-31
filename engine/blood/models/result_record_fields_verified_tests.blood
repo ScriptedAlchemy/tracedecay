@@ -1,6 +1,6 @@
 namespace engine
 
-// Decode every field subset of all 48 record shapes. Callbacks check key
+// Decode every field subset of all 50 record shapes. Callbacks check key
 // order, absent handles and numeric values at the Node boundary. They
 // return the presence bitmap without constructing JavaScript objects.
 
@@ -67,7 +67,7 @@ priv fn text_keys(shape: u64) -> Vec<str> {
         "source target kind confidence resolvedBy provenance evidenceGrade line column referenceName candidateTargets",
         "from name kind filePath language line column candidates", "path sha256 line", "notRead files",
         "path language definitions calls", "id name kind owner line endLine startByte endByte",
-        "source target authority startByte endByte listed line",
+        "source target authority startByte endByte listed line", "paths words ahead files", "asked files direct support",
     ]
     schema[shape].split(" ")
 }
@@ -77,10 +77,10 @@ priv fn text_api() -> AnswerValues needs { TextObserver } {
         record: TextObserver.record().raw(), flag: 0, list: 0, element: 0, open: 0, close: 0, words: 0, failure: 0 }
 }
 
-// 108,030 masks include even subsets a particular writer never emits. A field's
+// 108,062 masks include even subsets a particular writer never emits. A field's
 // value names its original slot, so removing a field cannot shift later ones.
 priv fn text_records(shape: u64, mutant: bool) -> bool {
-    if SHAPE_COUNT != 48 { return false }
+    if SHAPE_COUNT != 50 { return false }
     let count = text_keys(shape).len()
     let names = shape_keys(shape)
     if names != text_keys(shape) || count > 16 { return false }
@@ -113,10 +113,10 @@ priv fn text_decode(shape: u64) -> bool needs { TextObserver, AnswerApi } {
 }
 
 test "text records round trip all shapes and absent fields through the real decoder" {
-    verify_text(.Records, 48, "synthesize first absent property")
+    verify_text(.Records, 50, "synthesize first absent property")
     provide { std.Unsafe } {
         provide { TextObserver, AnswerApi } {
-            for shape in 0..48 { assert text_decode(shape) }
+            for shape in 0..50 { assert text_decode(shape) }
         }
     }
 }

@@ -623,7 +623,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root, starts
  * for the rest of one query. Without `rounds` it needs no more than its start.
  */
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
-  root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, wordsBy, inspect = false, memo = new Map() },
+  root, { starts, rounds, bytes = Infinity }, { retained, editorDocuments, own, api, wordsBy, withEngine, inspect = false, memo = new Map() },
 ) {
   const { head, note, once, listed, sourceWords, keep: project, load, tier, roots, read, prepare, missing } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
   const available = path => listed.has(path) && !missing.has(path);
@@ -640,12 +640,13 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
   if (!inspect && starts.some(path => !available(path))) return null;
   const words = rounds?.length ? yield* sourceWords() : undefined;
   const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
-  const context = { listed, words, keep: project, read, prepare };
+  const leads = yield* once('leads', () => Effect.succeed(new Map()));
+  const context = { listed, words, keep: project, read, prepare, leads };
   // Later hops and tighter byte allowances replay earlier rounds in the same order.
   const rankRound = Effect.fn(function* ({ declarations }) {
     const wanted = declarations.filter(row => available(row.path));
     if (!wanted.length) return { files: [], support: [] };
-    const { files, direct, support } = yield* usesOf(wanted, context);
+    const { files, direct, support } = yield* withEngine(native => usesOf(wanted, { ...context, native }));
     const folders = [...new Set(wanted.map(row => dirname(row.path)))].map(dir => dir.split('/'));
     const distance = path => {
       const from = dirname(path).split('/');
@@ -658,7 +659,8 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
       }
       return nearest;
     };
-    const ranked = files.map(path => ({ path, tier: tier(path), direct: direct.has(path), distance: distance(path) }));
+    const near = new Set(direct);
+    const ranked = files.map(path => ({ path, tier: tier(path), direct: near.has(path), distance: distance(path) }));
     ranked.sort((a, b) => a.tier - b.tier || b.direct - a.direct || a.distance - b.distance || (a.path < b.path ? -1 : 1));
     return { files: ranked.map(row => row.path), support };
   });

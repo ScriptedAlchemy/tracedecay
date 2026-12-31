@@ -1180,10 +1180,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       search: code?.operation === 'search', limit: code?.limit ?? 50, only: code?.operation === 'symbols',
       walks: followed.has(code?.operation),
     };
-    const withParser = use => {
-      const scan = native => use(files => native(engine => engine.declarationNames(files)));
-      return previous ? scan(work => engines.runNative(previous, work)) : engines.temporary(root, scan);
-    };
+    const withEngine = use => previous ? use(work => engines.runNative(previous, work)) : engines.temporary(root, use);
+    const withParser = use => withEngine(native => use(files => native(engine => engine.declarationNames(files))));
     // A walk starts from its own file and follows names from there. A small
     // checkout fits in one sample, and a bare name has to be found first.
     // The symbols of one file need that file alone, which is a walk that goes nowhere.
@@ -1200,7 +1198,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head, note });
     }
     const wordsBy = asked + wordMs;
-    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, inspect });
+    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, withEngine, inspect });
     const subject = code?.symbol ?? code?.to;
     if (walk && followed.has(code.operation) && path)
       yield* Effect.all([largerThanSample(root, memo), searchAhead(root, walkNames({ name: subject?.name, path: subject?.filePath ?? path }), wordMs)], { concurrency: 2 });
@@ -1443,7 +1441,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return account;
     });
     // T3 waits for the finished answer, so it cannot wait for a slow read of these files, nor for another search.
-    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain }).pipe(
+    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain, native }).pipe(
       Effect.timeout(budget), Effect.catchIf(Cause.isTimeoutError, () => Effect.succeed(['There was no time to look for other mentions.'])));
   });
 

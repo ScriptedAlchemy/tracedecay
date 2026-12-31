@@ -56,10 +56,12 @@ test('a walk leaves over-budget sources out of the query memo and can admit them
   execFileSync('git', ['init', '-q', '--template=', root], {
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
-  const memo = new Map();
+  const memo = new Map(), engine = new api.CodeEngine('walk', 'fixture');
+  t.onTestFinished(() => engine.close());
+  type Native = (work: (native: typeof engine) => unknown) => Effect.Effect<unknown>;
   const walk = (bytes: number) => Effect.runPromise(captureWalk(root, {
     starts: ['defs.go'], rounds: [{ hop: 0, declarations: [{ path: 'defs.go', name: 'Target' }] }], bytes,
-  }, { api, memo }) as Effect.Effect<Effect.Success<ReturnType<typeof captureWalk>>, unknown>);
+  }, { api, memo, withEngine: (use: (native: Native) => unknown) => use(work => Effect.promise(async () => work(engine))) }) as Effect.Effect<Effect.Success<ReturnType<typeof captureWalk>>, unknown>);
   const small = await walk(100);
   assert.ok(small);
   assert.deepEqual(small.files.map((file: { path: string }) => file.path), ['defs.go', 'go.mod', 'use0.go']);

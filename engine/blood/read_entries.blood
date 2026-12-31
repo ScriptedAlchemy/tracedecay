@@ -169,6 +169,23 @@ pub fn job_places(grant: JobGrant, request: EngineRequest, mut answer: u64) -> b
     }
 }
 
+// The marks at one declaration of the generation.
+@export("td_job_marks")
+pub fn job_marks(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, JobCell } {
+        let path = lent_argument(request.source.path) ?? []
+        let name = std.text.from_utf8_lossy(lent_argument(request.source.name) ?? [])
+        let marks = with_sources<Vec<str>>(read_header(grant.source).roster, { sources =>
+            let .Some(place) = source_ordinal(sources, path) else { return [] }
+            Shared.with(sources[place], { source => declaration_marks(std.text.from_utf8_lossy(source.text), name, request.source.line.to_u64()) })
+        })
+        let tape = new_tape()
+        let root = put_paths(mut tape, marks)
+        tape.root.push(root)
+        leave_answer(.Some(move tape), QUERY_FAULT, grant.control, mut answer)
+    }
+}
+
 @derive(Copy, Eq)
 priv enum ReviewPart { Candidates, Unused, Map }
 
