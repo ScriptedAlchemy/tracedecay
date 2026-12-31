@@ -18,7 +18,7 @@ import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
 import { ReviewBinding, ReviewReceipt } from '../../src/curation/assistDefinition.ts';
 import { currentFixtureHost, fixtureHost, serverImports } from '../fixtureHost.mjs';
-import { drainGeneration, generationWorker, providerLayer } from '../generationFixture.mjs';
+import { drainGeneration, generationWorker, pluginGeneration, providerLayer } from '../generationFixture.mjs';
 import { note, path, prepareCitation, reviewFixture } from '../reviewFixture.mjs';
 import { taskStorage, type CommitInput } from '../taskStorage.ts';
 import { exchange } from '../summaryExchange.mjs';
@@ -833,10 +833,12 @@ async function reviewEndpoint(t: TestContext, output: typeof reviewOutput) {
   assert.ok(address && typeof address === 'object');
   const connection = { baseUrl: 'http://127.0.0.1:' + address.port + '/v1',
     apiKey: 'fixture', featureInstructions: 'private generator instructions' };
-  const generators = layer.pipe(Layer.provide([FetchHttpClient.layer, layerTest({ textGenerators: {
+  // T3 checks each dispatch against the settings that built its runner, so the worker reads the same settings.
+  const settings = layerTest({ pluginGeneration, textGenerators: {
     'local-openai': { ...connection, kind: 'openaiCompatible' },
     'local-anthropic': { ...connection, kind: 'anthropic' },
-  } })]));
+  } });
+  const generators = layer.pipe(Layer.provideMerge(Layer.mergeAll(FetchHttpClient.layer, settings)));
   return { requests, started: started.promise, closed: closed.promise, drain: await drainGeneration(generators) };
 }
 
