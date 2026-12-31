@@ -87,7 +87,7 @@ needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
     }
     let ParsedSource { tree, cut: _ } = move parsed
     defer close_tree(move tree)
-    let walk = open_walk(tree)
+    let walk = open_walk(tree)?
     defer close_walk(move walk)
     let table = syntax_table()
     let outcome = walk_syntax(walk.cursor, SYNTAX_MAX_ROWS, watch, mut table)

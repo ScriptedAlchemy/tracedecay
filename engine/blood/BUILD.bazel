@@ -358,7 +358,8 @@ genrule(
     cmd = _EXTRACTION + """
     cp "$$root/$(location extraction/native_refusal.blood)" .
     sed -i 's/"calloc"/"td_test_calloc"/;s/"realloc"/"td_test_realloc"/' lifecycle.blood
-    sed -i 's/"ts_parser_set_language"/"td_test_set_language"/' parser.blood
+    sed -i -e 's/"ts_parser_set_language"/"td_test_set_language"/' \
+        -e 's/"malloc"/"td_test_parser_malloc"/;s/"free"/"td_test_parser_free"/' parser.blood
     sed -i 's/"td_grammar_count"/"td_test_grammar_count"/' grammar_provider.blood
     "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
     """,

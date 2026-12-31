@@ -24,6 +24,9 @@ typedef struct TSLanguage TSLanguage;
 extern const size_t td_grammar_count;
 size_t td_test_grammar_count;
 void check_native_refusals(void);
+void td_parser_alloc_begin(size_t fail_at);
+size_t td_parser_alloc_end(void);
+size_t td_parser_alloc_live(void);
 static bool refuse_install;
 bool ts_parser_set_language(TSParser *, const TSLanguage *);
 bool td_test_set_language(TSParser *parser, const TSLanguage *language) {
@@ -37,8 +40,9 @@ static size_t live, allocations, cancel_at = SIZE_MAX;
 static uint64_t job;
 
 static void check(bool passed, const char *rule, const char *file, size_t at) {
-    if (passed && blood_last_trap_code() == 0) return;
-    printf("failed: %s (%s, cancelled at allocation %zu, trap %d)\n", rule, file, at, blood_last_trap_code());
+    int32_t trap = blood_last_trap_code();
+    if (passed && trap == 0) return;
+    printf("failed: %s (%s, allocation %zu, trap %d)\n", rule, file, at, trap);
     exit(1);
 }
 
@@ -96,11 +100,42 @@ static Answer read_file(const File *file, bool syntax, size_t cancelled) {
     bool read = td_extraction(mode, strlen(mode), name, strlen(name), file->source, strlen(file->source), job, keep,
                               &answer.json);
     cancel_at = SIZE_MAX;
+    check(read && answer.json, "a read answers", file->path, cancelled);
     td_control_close(job);
     answer.allocations = allocations;
-    check(read && answer.json, "a read answers", file->path, cancelled);
     return answer;
 }
+
+#ifdef TEST_NATIVE_REFUSALS
+// A successful read identifies the feed and cursor allocations reachable in
+// this mode. Refuse each in turn while Tree-sitter keeps its regular allocator.
+static void refuse_parser_allocations(const File *file, bool syntax) {
+    size_t base = live;
+    td_parser_alloc_begin(SIZE_MAX);
+    Answer whole = read_file(file, syntax, SIZE_MAX);
+    size_t attempts = td_parser_alloc_end();
+    check(attempts >= 2 && !strstr(whole.json, "\"refused\":"),
+          "the read allocates a feed and cursor and finishes", file->path, SIZE_MAX);
+    check(live == base && td_parser_alloc_live() == 0,
+          "a finished read releases parser and Tree-sitter allocations", file->path, SIZE_MAX);
+    for (size_t at = 1; at <= attempts; at++) {
+        td_parser_alloc_begin(at);
+        Answer refused = read_file(file, syntax, SIZE_MAX);
+        check(td_parser_alloc_end() >= at, "the chosen allocation was refused", file->path, at);
+        check(strncmp(refused.json, "{\"refused\":\"", sizeof "{\"refused\":\"" - 1) == 0,
+              "allocation failure answers with a refusal", file->path, at);
+        check(live == base && td_parser_alloc_live() == 0,
+              "a refused read releases parser and Tree-sitter allocations", file->path, at);
+        free(refused.json);
+    }
+    Answer again = read_file(file, syntax, SIZE_MAX);
+    check(strcmp(again.json, whole.json) == 0, "retry returns the original rows", file->path, SIZE_MAX);
+    check(live == base && td_parser_alloc_live() == 0,
+          "retry releases parser and Tree-sitter allocations", file->path, SIZE_MAX);
+    free(again.json);
+    free(whole.json);
+}
+#endif
 
 // Cancels at points from before the read to its end. A cancellation after the
 // last check changes nothing, so the refused points are a prefix.
@@ -176,6 +211,8 @@ int main(void) {
 #ifdef TEST_NATIVE_REFUSALS
     check_native_refusals();
     td_test_grammar_count = td_grammar_count;
+    refuse_parser_allocations(&files[0], false);
+    refuse_parser_allocations(&files[0], true);
     refuse_install = true;
     Answer refused = read_file(&files[0], false, SIZE_MAX);
     refuse_install = false;
