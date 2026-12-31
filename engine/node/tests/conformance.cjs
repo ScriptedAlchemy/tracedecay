@@ -2462,7 +2462,8 @@ func (e *Engine) foreign() { c := e.pool.Get().(*other.Context); c.reset() }
   assert.deepEqual(index.partialPaths, []);
   const result = await engine.selectProjectCodeV1('callers', 50, 1, 'p.go', 'reset', { line: 7 });
   assert.equal(result.state, 'matched');
-  const names = new Map(result.symbols.map(row => [row.id, row.name]));
-  assert.deepEqual(result.relations.filter(edge => edge.kind === 'calls').map(edge => names.get(edge.source)).sort(),
+  const { nodes, edges } = result.rows;
+  const names = new Map(nodes.map(row => [row.id, row.name]));
+  assert.deepEqual(edges.filter(edge => edge.kind === 'calls').map(edge => names.get(edge.source)).sort(),
     ['assert', 'checked', 'declared', 'field', 'literal', 'param', 'self']);
 });
