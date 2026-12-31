@@ -1,0 +1,174 @@
+namespace engine
+
+// Subjects: draw_rooms
+
+// A bare call `g()` and the file's own function `g`, which the index offers
+// as the call's only target, with or without static proof. What surrounds the
+// call decides whether the reader of the source sees that function: a body
+// around the caller that binds `g`, a class body that binds it, a parameter, an
+// import inside the caller, or for Rust another item named `g` and an item
+// nested in another function. The call claims the target only where the
+// reader sees it, resolved with proof and as a candidate without.
+
+// The step of the call at `called`, or None when no room drew it.
+priv fn scoped_facts(mut f: FlowFile, called: u64, proven: bool, site: NativeSite) -> Option<StepFacts> {
+    f.calls.insert(span_key(called, called + 1), [NativeCall { edge: 0, target: 0, proven }])
+    f.rooms = [FlowRoom { id: site.id.clone(), name: site.name.clone(), kind: "function", owner: "", line: 1, end_line: 1 }]
+    f.sites = [site.clone()]
+    find_rooms(mut f, "toy")
+    let _ = draw_rooms(mut f, FLOW_BUDGET, { => false })
+    for room in f.rooms { for block in room.blocks { for step in block.steps {
+        if step.kind == .Call && step.start <= called && called < step.end { return .Some(step.facts.clone()) }
+    } } }
+    .None
+}
+
+priv fn scoped_agrees(facts: Option<StepFacts>, seen: bool, proven: bool) -> bool {
+    let .Some(got) = facts else { return false }
+    let binding: FlowBinding = if !seen { .Unresolved } else if proven { .Resolved } else { .Candidate }
+    got.target == (if seen { "s0" } else { "" }) && got.binding == Option.Some(binding)
+}
+
+// `def f(): [import g] g()`. The result is where the called name stands.
+priv fn py_scoped_caller(mut pen: ToyPen, imported: bool) -> u64 {
+    let item = toy_open(mut pen, "function_definition", "", true)
+    toy_leaf(mut pen, "identifier", "name", "f")
+    let list = toy_open(mut pen, "parameters", "parameters", true)
+    toy_close(mut pen, list)
+    let body = toy_open(mut pen, "block", "body", true)
+    if imported {
+        let statement = toy_open(mut pen, "import_statement", "", true)
+        toy_leaf(mut pen, "dotted_name", "name", "g")
+        toy_close(mut pen, statement)
+        pen.source.push_byte(';')
+    }
+    let call = toy_open(mut pen, "call", "", true)
+    let at = pen.source.len()
+    toy_leaf(mut pen, "identifier", "function", "g")
+    toy_leaf(mut pen, "argument_list", "arguments", "()")
+    toy_close(mut pen, call)
+    toy_close(mut pen, body)
+    toy_close(mut pen, item)
+    at
+}
+
+// Around the caller: nothing, a function that assigns `g`, a function whose
+// parameter is `g`, a class body that assigns `g`, or a function that leaves
+// `g` alone.
+priv fn py_scoped_case(around: u64, imported: bool, proven: bool) -> bool {
+    let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
+    let root = toy_open(mut pen, "module", "", true)
+    let start = pen.source.len()
+    let _ = toy_define(mut pen, "g", "", false, "x")
+    let site = NativeSite { id: "s0", name: "g", start, end: pen.source.len() }
+    pen.source.push_byte(' ')
+    let called = 0u64
+    if around == 0 {
+        called = py_scoped_caller(mut pen, imported)
+    } else {
+        let item = toy_open(mut pen, if around == 3 { "class_definition" } else { "function_definition" }, "", true)
+        toy_leaf(mut pen, "identifier", "name", if around == 3 { "C" } else { "outer" })
+        if around != 3 {
+            let list = toy_open(mut pen, "parameters", "parameters", true)
+            if around == 2 { toy_leaf(mut pen, "identifier", "", "g") }
+            toy_close(mut pen, list)
+        }
+        let body = toy_open(mut pen, "block", "body", true)
+        if around == 1 || around == 3 { toy_assign(mut pen, "g") }
+        called = py_scoped_caller(mut pen, imported)
+        toy_close(mut pen, body)
+        toy_close(mut pen, item)
+    }
+    toy_close(mut pen, root)
+    let f = toy_file(.Python, toy_syntax(move pen))
+    // A class body is no scope of the methods inside it.
+    let seen = !imported && (around == 0 || around == 3 || around == 4)
+    scoped_agrees(scoped_facts(mut f, called, proven, site), seen, proven)
+}
+
+// Subjects: draw_rooms
+test "a Python call sees the file's function unless a body around it or an import inside rebinds the name" {
+    for around in 0..5u64 {
+        for imported in [false, true] {
+            for proven in [false, true] { assert py_scoped_case(around, imported, proven) }
+        }
+    }
+}
+
+priv fn rs_item(mut pen: ToyPen, kind: str, name: str) {
+    let item = toy_open(mut pen, kind, "", true)
+    toy_leaf(mut pen, "identifier", "name", name)
+    if kind == "const_item" { toy_leaf(mut pen, "integer_literal", "value", "1") }
+    else { toy_leaf(mut pen, "declaration_list", "body", "{}") }
+    toy_close(mut pen, item)
+    pen.source.push_byte(' ')
+}
+
+// `fn name() { [let g = 1;] [use m::g;] [nested] g(); }`. The result is where
+// the called name stands.
+priv fn rs_function(mut pen: ToyPen, name: str, local: bool, imported: bool, nested: bool) -> u64 {
+    let item = toy_open(mut pen, "function_item", "", true)
+    toy_leaf(mut pen, "identifier", "name", name)
+    toy_leaf(mut pen, "parameters", "parameters", "()")
+    let body = toy_open(mut pen, "block", "body", true)
+    if local {
+        let row = toy_open(mut pen, "let_declaration", "", true)
+        toy_leaf(mut pen, "identifier", "pattern", "g")
+        toy_leaf(mut pen, "integer_literal", "value", "1")
+        toy_close(mut pen, row)
+        pen.source.push_byte(';')
+    }
+    if imported {
+        let row = toy_open(mut pen, "use_declaration", "", true)
+        let path = toy_open(mut pen, "scoped_identifier", "argument", true)
+        toy_leaf(mut pen, "identifier", "path", "m")
+        pen.source.push_str("::")
+        toy_leaf(mut pen, "identifier", "name", "g")
+        toy_close(mut pen, path)
+        toy_close(mut pen, row)
+        pen.source.push_byte(';')
+    }
+    let at = 0u64
+    if nested { at = rs_function(mut pen, "f", false, false, false) } else {
+        let statement = toy_open(mut pen, "expression_statement", "", true)
+        let call = toy_open(mut pen, "call_expression", "", true)
+        at = pen.source.len()
+        toy_leaf(mut pen, "identifier", "function", "g")
+        toy_leaf(mut pen, "arguments", "arguments", "()")
+        toy_close(mut pen, call)
+        pen.source.push_byte(';')
+        toy_close(mut pen, statement)
+    }
+    toy_close(mut pen, body)
+    toy_close(mut pen, item)
+    pen.source.push_byte(' ')
+    at
+}
+
+// Beside `fn g`: nothing, an enum, a module or a constant named `g`. The
+// caller is plain, holds a local `g`, imports `g` from a module, or is an item
+// nested in another function. A local `g` around a nested item would not
+// compile, so that case is left out.
+priv fn rs_scoped_case(other: u64, caller: u64, proven: bool) -> bool {
+    let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
+    let root = toy_open(mut pen, "source_file", "", true)
+    let start = pen.source.len()
+    let _ = rs_function(mut pen, "g", false, false, false)
+    let site = NativeSite { id: "s0", name: "g", start, end: pen.source.len() - 1 }
+    if other > 0 { rs_item(mut pen, ["enum_item", "mod_item", "const_item"][other - 1], "g") }
+    let called = rs_function(mut pen, if caller == 3 { "outer" } else { "f" }, caller == 1, caller == 2, caller == 3)
+    toy_close(mut pen, root)
+    let f = toy_file(.Rust, toy_syntax(move pen))
+    // A type or a module is no function, and a constant is another value of the name.
+    let seen = other < 3 && (caller == 0 || caller == 3)
+    scoped_agrees(scoped_facts(mut f, called, proven, site), seen, proven)
+}
+
+// Subjects: draw_rooms
+test "a Rust call sees the file's function beside a type or module of its name, and from a nested item" {
+    for other in 0..4u64 {
+        for caller in 0..4u64 {
+            for proven in [false, true] { assert rs_scoped_case(other, caller, proven) }
+        }
+    }
+}
