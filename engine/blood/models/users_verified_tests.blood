@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: find_users, method_owner, ends_in_module, declaration_marks
+
 // The files that can use a declaration, in checkouts that the model answers for
 // like a host. The oracle follows names from file to file by itself. A search
 // may name a file too many, and never one too few.
@@ -92,6 +94,7 @@ priv fn users_chains(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: find_users
 test "a declaration is followed through every chain of names and files" {
     verify_resolution(4096, users_chains, ["an import of anything counts"])
 }
@@ -117,6 +120,7 @@ priv fn users_exports(code: u64, mutant: u64) -> bool {
     !uses || found.files.contains("src/use.ts")
 }
 
+// Subjects: find_users
 test "each way to export a declaration reaches each way to use it" {
     verify_resolution(7 * 4 * 6, users_exports, ["a comment uses it"])
 }
@@ -142,6 +146,7 @@ priv fn users_rust(code: u64, mutant: u64) -> bool {
     place == 2 || found.support.contains(above) == around
 }
 
+// Subjects: find_users
 test "a Rust item is used below its module, in its crate or by a crate that names it" {
     verify_resolution(128, users_rust, ["a private item is used anywhere"])
 }
@@ -167,6 +172,7 @@ priv fn users_owner(code: u64, mutant: u64) -> bool {
     (method_owner(wanted) ?? "") == expected
 }
 
+// Subjects: method_owner
 test "a method belongs to the word in front of its brackets" {
     verify_resolution(19531, users_owner, ["a trait has no methods"])
 }
@@ -188,6 +194,7 @@ priv fn users_module_end(code: u64, mutant: u64) -> bool {
     ends_in_module(text, "shop") == expected
 }
 
+// Subjects: ends_in_module
 test "an import loads a module when its path ends there" {
     verify_resolution(3906, users_module_end, ["an ending hides the module"])
 }
@@ -209,6 +216,7 @@ priv fn users_mark(code: u64, mutant: u64) -> bool {
     marks == expected
 }
 
+// Subjects: declaration_marks
 test "marks count above a declaration until another statement or an empty line" {
     verify_resolution(225, users_mark, ["marks count over an empty line"])
 }

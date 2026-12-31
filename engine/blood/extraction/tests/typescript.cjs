@@ -16,6 +16,28 @@ function receivers(file, source) {
 const returned = file => file.types.filter(row => row.kind === 'returns')
   .map(({ node, name, promise }) => [file.owner(node).name, name, promise]);
 
+test('typed destructured parameters bind callback calls at their lexical use', async () => {
+  const source = `interface Props { onClose(): void; onOpen(): void }
+export function Panel({ onClose, onOpen: open }: Props) {
+  return <Stage onBack={() => onClose()} onPick={() => open()} />;
+}
+function shadowed({ onClose }: Props) {
+  return (onClose: () => void) => onClose();
+}
+function reassigned({ onClose }: Props) {
+  onClose = () => {};
+  onClose();
+}
+function fallback({ onClose = () => {} }: Props) { onClose(); }
+`;
+  const file = await extract('view.tsx', source);
+  assert.deepEqual(receivers(file, source), [
+    ['Panel', 'onClose', { by: 'property', name: 'Props', property: 'onClose' }],
+    ['Panel', 'open', { by: 'property', name: 'Props', property: 'onOpen' }],
+  ]);
+  assert.deepEqual(file.calls(file.node('Panel')), ['Stage', 'onClose', 'open']);
+});
+
 test('receiver_types_bind_stable_scopes_and_reject_rebinding', async () => {
   const source = `import { Worker as Real, createWorker as acquire } from './workers';
 export async function consume(param: Real, values: any[]) {
@@ -1152,13 +1174,18 @@ function other(rows) { rows.map(unknown); rows.map(Absent); }
   assert.deepEqual(file.calls().filter(name => ['render', 'arrange', 'byId'].includes(name)), []);
 });
 
-test('typescript_nested_parameter_bindings_shadow_calls', async () => {
-  const file = await extract('bindings.ts', `
+test('only direct typed parameter properties emit calls from a nested pattern', async () => {
+  const source = `
 function f({ left: left, right: right, nested: [deep], ...rest }: Props) {
     left(); right(); deep(); rest(); live();
 }
-`);
-  assert.deepEqual(file.calls(file.node('f')), ['live']);
+`;
+  const file = await extract('bindings.ts', source);
+  assert.deepEqual(file.calls(file.node('f')), ['live', 'left', 'right']);
+  assert.deepEqual(receivers(file, source), [
+    ['f', 'left', { by: 'property', name: 'Props', property: 'left' }],
+    ['f', 'right', { by: 'property', name: 'Props', property: 'right' }],
+  ]);
 });
 
 test('typescript_extraction_filters_shadowed_references_and_keeps_legitimate_nested_calls', async () => {

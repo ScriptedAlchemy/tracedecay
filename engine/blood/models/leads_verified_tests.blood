@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: file_leads, imported_module, without_script_ending, package_name, read_leads, lead_text
+
 // What a file says about other modules: every form of a statement in every
 // spelling of its gaps, quotes and paths, paths against a stack of folders,
 // imports of Rust and Python, and the texts between engine and host.
@@ -78,6 +80,7 @@ priv fn leads_script(code: u64, mutant: u64) -> bool {
     found.len() == rows.len() && std.slice.all(rows.items_view(), { row => found.contains(row) })
 }
 
+// Subjects: file_leads
 test "every form of an import or export says the same in any spelling" {
     verify_resolution(LEADS_FORMS * 60, leads_script, ["an import for its effects is ignored"])
 }
@@ -107,6 +110,7 @@ priv fn leads_paths(code: u64, mutant: u64) -> bool {
     imported_module(from, text) == "./$expected"
 }
 
+// Subjects: imported_module
 test "a relative path names the same file as a walk through its folders" {
     verify_resolution(3 * 625 * 4, leads_paths, ["the ending of a declaration file stays"])
 }
@@ -127,6 +131,7 @@ priv fn leads_endings(code: u64, mutant: u64) -> bool {
     without_script_ending(path) == expected
 }
 
+// Subjects: without_script_ending
 test "a script goes by its name without any of its endings" {
     verify_resolution(9331, leads_endings, ["a declaration file keeps its mark"])
 }
@@ -145,6 +150,7 @@ priv fn leads_rust(code: u64, mutant: u64) -> bool {
     found.len() == expected.len() && std.slice.all(expected.items_view(), { row => found.contains(row) })
 }
 
+// Subjects: file_leads
 test "a Rust import says what it renames and how far up it takes names over" {
     verify_resolution(84, leads_rust, ["only the first name of a list counts"])
 }
@@ -167,6 +173,7 @@ priv fn leads_python(code: u64, mutant: u64) -> bool {
     found.len() == expected.len() && std.slice.all(expected.items_view(), { row => found.contains(row) })
 }
 
+// Subjects: file_leads
 test "a Python import ends with its line, its parentheses or its last backslash" {
     verify_resolution(96, leads_python, ["a backslash ends the import"])
 }
@@ -190,6 +197,7 @@ priv fn leads_manifest(code: u64, mutant: u64) -> bool {
     package_name(text) == (if own.is_some() && mutant != 1 { own } else { first })
 }
 
+// Subjects: package_name
 test "a crate goes by its library and a package by its first name" {
     verify_resolution(2401, leads_manifest, ["the library is ignored"])
 }
@@ -211,6 +219,7 @@ priv fn leads_text(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: read_leads, lead_text
 test "leads come back from their text as they were" {
     verify_resolution(99 * 99, leads_text, ["the order is lost"])
 }
