@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.ts';
 import type { RepositoryEntry, TravelPlace } from '../model.ts';
 import { districtPlaces, districtRoute, gateAddress, placeTable, regionStreet, standsOn, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { landTable } from './landTable.testHelper.ts';

@@ -406,7 +406,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         assert.equal(external.target, undefined);
         console.log(JSON.stringify({ releaseId, revision, analyzer: program.analyzer, models: [...models] }));
         const localIndex = join(scratch, 'program.json');
-        execFileSync(process.execPath, [join(import.meta.dirname, '../../../../dashboard/scripts/bramblewick-index/index.mjs'),
+        execFileSync(process.execPath, [join(import.meta.dirname, '../../../../dashboard/scripts/bramblewick-index/index.ts'),
           root, localIndex, '--addon', nativeAddon]);
         const run = join(scratch, 'run.json');
         const recording = await record(JSON.parse(await readFile(localIndex, 'utf8')), root, run);

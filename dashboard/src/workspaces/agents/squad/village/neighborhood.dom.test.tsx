@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtPlan, parcelLand } from '../../../../../scripts/bramblewick-index/districts.ts';
 import type { MapQuery, ProjectTravel, TravelPlace, RepositorySurvey } from '../model.ts';
 import { districtPlaces, districtRoute, surveySize, withoutGlimpses, type DistrictSite } from './coastalDistrict.ts';
 import { surveyPages } from './surveyPage.testHelper.ts';

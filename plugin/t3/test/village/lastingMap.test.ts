@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test, rs, type TestContext } from '@rstest/core';
-import { districtSurvey, type DistrictStreet, type DistrictSurvey } from '../../../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { districtSurvey, type DistrictStreet, type DistrictSurvey } from '../../../../dashboard/scripts/bramblewick-index/districts.ts';
 import { createWorker } from '../../engine.ts';
 import * as mapApi from '../../src/core/lastingMap.ts';
 import type { Survey } from '../../src/core/survey.ts';

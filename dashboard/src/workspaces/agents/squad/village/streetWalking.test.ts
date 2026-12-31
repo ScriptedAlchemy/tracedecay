@@ -1,6 +1,6 @@
 import * as T from 'three';
 import { expect, it, vi } from 'vitest';
-import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtPlan } from '../../../../../scripts/bramblewick-index/districts.ts';
 import { districtPlaces, laneSpacing, streetHeight, streetStyle, regionStreet } from './coastalDistrict.ts';
 import { landTable } from './landTable.testHelper.ts';
 import { coastalStreets } from './coastalStreets.ts';

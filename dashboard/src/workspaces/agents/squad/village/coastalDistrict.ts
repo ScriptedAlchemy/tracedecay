@@ -1,5 +1,5 @@
 import { MathUtils, type PerspectiveCamera, Vector3 } from 'three';
-import { parcelLand, type PackageSquare } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { parcelLand, type PackageSquare } from '../../../../../scripts/bramblewick-index/districts.ts';
 import type { Checkout, Entrance, Neighbourhood, RepositoryEntry, RepositorySurvey, TravelPlace } from '../model.ts';
 import type { HomeStyle } from './architecture.ts';
 import type { WalkPose } from './walkRoad.ts';

@@ -1,24 +1,36 @@
 import { createHash } from 'node:crypto';
-import { sourceGap } from './repository.mjs';
+import type { Program, SourceFile } from '../../src/workspaces/agents/squad/village/program.ts';
+import { sourceGap } from './repository.ts';
 
-const digest = text => createHash('sha256').update(text).digest('hex');
+/** A file to read, or why it was not read. */
+export type ScriptEntry = {
+  readonly path: string; readonly text?: string | undefined; readonly digest?: string | undefined;
+  readonly status?: SourceFile['status'] | undefined; readonly limitation?: string | undefined;
+};
+/** What the rooms of scripts ask of the native engine. */
+export type ScriptEngine = {
+  program(files: { path: string; source: string }[], entry?: string, names?: boolean): Promise<string[]>;
+};
+
+const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 
 /**
  * What the engine finds in JavaScript and TypeScript files that it reads
  * together. A file that it is not asked about stays in the list with the reason.
- *
- * @param {{ program(files: { path: string, source: string }[], entry?: string, names?: boolean): Promise<string[]> }} engine
- * @param {{ path: string, text?: string, digest?: string, status?: string, limitation?: string }[]} entries
- * @param {{ engineRevision: string, revision?: string | null, dirty?: boolean | null, limitations?: string[],
- *   entryPath?: string, names?: boolean }} options With `entryPath`, only that file and its relative imports. With
- *   `names`, the definitions come without their blocks.
- * @returns {Promise<import('../../src/workspaces/agents/squad/village/program.ts').Program>}
  */
-export async function scriptProgram(engine, entries, { engineRevision, revision = null, dirty = null, limitations = [], entryPath, names }) {
-  const files = [], sources = [];
+export async function scriptProgram(engine: ScriptEngine, entries: readonly ScriptEntry[],
+  { engineRevision, revision = null, dirty = null, limitations = [], entryPath, names }: {
+    readonly engineRevision: string; readonly revision?: string | null | undefined; readonly dirty?: boolean | null | undefined;
+    readonly limitations?: readonly string[] | undefined;
+    /** Read only this file and its relative imports. */
+    readonly entryPath?: string | undefined;
+    /** Leave the blocks out of the definitions. */
+    readonly names?: boolean | undefined;
+  }): Promise<Program> {
+  const files: SourceFile[] = [], sources: { path: string; source: string }[] = [];
   for (const { path, text, digest: known, status, limitation: given } of entries) {
     const limitation = given ?? sourceGap(path) ?? (typeof text === 'string' ? undefined : 'Source text is unavailable.');
-    if (!limitation) sources.push({ path, source: text });
+    if (!limitation) sources.push({ path, source: text! });
     else if (!entryPath || path === entryPath) files.push({ path, digest: typeof text === 'string' ? digest(text) : known ?? digest(''),
       status: status ?? 'unsupported', definitions: [], limitations: [limitation], diagnostics: [] });
   }

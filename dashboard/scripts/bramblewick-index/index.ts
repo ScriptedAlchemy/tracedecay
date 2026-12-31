@@ -5,11 +5,17 @@ import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { parseArgs } from 'node:util';
-import { programSchema } from '../../src/workspaces/agents/squad/village/program.ts';
-import { readRepository } from './repository.mjs';
-import { scriptProgram } from './scripts.mjs';
+import { programSchema, type Program } from '../../src/workspaces/agents/squad/village/program.ts';
+import { readRepository } from './repository.ts';
+import { scriptProgram, type ScriptEngine } from './scripts.ts';
 
-function* verifiedJson({ files, ...header }) {
+/** What this command uses of the addon. */
+type Addon = {
+  readonly CodeEngine: new (project: string, worktree: string) => ScriptEngine & { close(): void };
+  catalog(): { readonly revision: string };
+};
+
+function* verifiedJson({ files, ...header }: Program) {
   const metadata = programSchema.omit({ files: true }).parse(header);
   yield `${JSON.stringify(metadata).slice(0, -1)},"files":[\n`;
   const fileSchema = programSchema.shape.files.element;
@@ -23,10 +29,10 @@ async function main() {
   const { positionals: [checkout, output, ...extra], values } = parseArgs({ allowPositionals: true, options: { addon: { type: 'string' } } });
   const addon = values.addon ?? process.env.TRACEDECAY_ENGINE_ADDON;
   if (!checkout || !output || extra.length || !addon) {
-    throw new Error('Usage: node scripts/bramblewick-index/index.mjs REPO OUTPUT.json --addon ENGINE.node');
+    throw new Error('Usage: node scripts/bramblewick-index/index.ts REPO OUTPUT.json --addon ENGINE.node');
   }
   const { sources, ...options } = await readRepository(checkout);
-  const { CodeEngine, catalog } = createRequire(import.meta.url)(resolve(addon));
+  const { CodeEngine, catalog }: Addon = createRequire(import.meta.url)(resolve(addon));
   const engine = new CodeEngine('bramblewick', 'index');
   const program = await scriptProgram(engine, sources, { ...options, engineRevision: catalog().revision })
     .finally(() => engine.close());
@@ -42,7 +48,7 @@ async function main() {
 }
 
 if (import.meta.main) {
-  main().catch(error => {
+  main().catch((error: Error & { stderr?: Uint8Array }) => {
     console.error(error.stderr?.toString().trim() || error.message);
     process.exitCode = 1;
   });

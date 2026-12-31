@@ -11,11 +11,11 @@ import { nativeAddon } from '../../../plugin/t3/test/engineResources.mjs';
 import { directoryFor, programSchema } from '../../src/workspaces/agents/squad/village/program.ts';
 import { parseRecording } from '../../src/workspaces/agents/squad/village/recording.ts';
 import { createRecorder } from '../bramblewick-record/recorder.ts';
-import { scriptProgram } from './scripts.mjs';
+import { scriptProgram } from './scripts.ts';
 
 const { CodeEngine, catalog } = createRequire(import.meta.url)(nativeAddon);
 const engineRevision = catalog().revision;
-const cli = fileURLToPath(new URL('./index.mjs', import.meta.url));
+const cli = fileURLToPath(new URL('./index.ts', import.meta.url));
 const fixture = `import { normalize as keyOf } from './key.js';
 
 export async function acquire<T>(

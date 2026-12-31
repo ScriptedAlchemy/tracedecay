@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { districtSurvey } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { districtSurvey } from '../../../../../scripts/bramblewick-index/districts.ts';
 import type { RepositoryEntry } from '../model.ts';
 import { districtRoute, regionStreet, siteColumn, streetFork, type DistrictSite } from './coastalDistrict.ts';
 import { landCoast } from './landClaims.ts';

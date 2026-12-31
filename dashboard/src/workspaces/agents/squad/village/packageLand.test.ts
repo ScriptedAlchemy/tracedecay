@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { bandRows, districtSurvey, inStreetOrder, neighbourhood, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { bandRows, districtSurvey, inStreetOrder, neighbourhood, parcelLand, streetDoors, type DistrictSurvey } from '../../../../../scripts/bramblewick-index/districts.ts';
 import { brush } from './paint.ts';
 
 const files = (folder: string, count: number, type = '.txt') =>

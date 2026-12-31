@@ -3,17 +3,18 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
+import type { ScriptEntry } from './scripts.ts';
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
 const regularModes = new Set(['100644', '100755']);
 
-function isProgramPath(path) {
+function isProgramPath(path: string | undefined): path is string {
   return typeof path === 'string' && !/[\\:\x00-\x1f]/.test(path) &&
     path.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
 }
 
-export function sourceGap(path) {
+export function sourceGap(path: string) {
   if (path.split('/').some(part => /^(node_modules|vendor|vendors|third[_-]?party|dist|app-dist|coverage|generated|__generated__|\.next|\.output|\.yarn|bazel-.+)$/i.test(part)) ||
       /(?:\.generated|\.gen|\.min|\.bundle)\.[cm]?[jt]sx?$/i.test(path)) {
     return 'Excluded by the path-name filter. File provenance is unknown.';
@@ -23,7 +24,7 @@ export function sourceGap(path) {
   return undefined;
 }
 
-function git(cwd, ...args) {
+function git(cwd: string, ...args: string[]) {
   return execFileSync('git', ['-c', 'core.fsmonitor=false', '-C', cwd, ...args], {
     env: { ...gitEnv, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' },
     maxBuffer: 64 * 1024 * 1024,
@@ -31,20 +32,20 @@ function git(cwd, ...args) {
   });
 }
 
-function gitText(cwd, ...args) {
+function gitText(cwd: string, ...args: string[]) {
   return utf8.decode(git(cwd, ...args)).replace(/\n$/, '');
 }
 
-function trackedFiles(root) {
+function trackedFiles(root: string) {
   const index = git(root, 'ls-files', '--stage', '-z');
-  const files = new Map();
+  const files = new Map<string, { path: string; digest: string; mode: string; stage: string }>();
   let unrepresentable = 0;
   for (let start = 0; start < index.length;) {
     const end = index.indexOf(0, start);
     const tab = index.indexOf(9, start);
     if (end < 0 || tab < 0 || tab > end) throw new Error('Git returned a malformed index entry.');
-    const [mode, oid, stage] = index.toString('ascii', start, tab).split(' ');
-    let path;
+    const [mode, oid, stage] = index.toString('ascii', start, tab).split(' ') as [mode: string, oid: string, stage: string];
+    let path: string | undefined;
     try {
       path = utf8.decode(index.subarray(tab + 1, end));
     } catch {
@@ -60,7 +61,7 @@ function trackedFiles(root) {
   return { files, unrepresentable };
 }
 
-async function readRegularFile(root, path) {
+async function readRegularFile(root: string, path: string): Promise<{ gap: string; bytes?: never } | { gap?: never; bytes: Buffer }> {
   const segments = path.split('/');
   let directory = root;
   for (const segment of segments.slice(0, -1)) {
@@ -86,9 +87,9 @@ async function readRegularFile(root, path) {
   }
 }
 
-export async function readRepository(checkout) {
+export async function readRepository(checkout: string) {
   const root = await realpath(gitText(resolve(checkout), 'rev-parse', '--show-toplevel'));
-  let revision;
+  let revision: string | null;
   try {
     revision = gitText(root, 'rev-parse', '--verify', 'HEAD^{commit}');
   } catch {
@@ -97,7 +98,7 @@ export async function readRepository(checkout) {
   const { files, unrepresentable } = trackedFiles(root);
   // Avoid running repository clean filters. Compare staged entries with HEAD,
   // then hash the exact bytes already read for the rooms as Git blobs.
-  let dirty = revision ?
+  let dirty: boolean | null = revision ?
     git(root, 'diff-index', '--cached', '--no-renames', '--name-only', '-z', revision, '--').length > 0 : null;
   let incomplete = unrepresentable > 0;
   const limitations = [
@@ -107,7 +108,7 @@ export async function readRepository(checkout) {
   if (unrepresentable) {
     limitations.push(`${unrepresentable} Git index entries used paths the program format cannot represent.`);
   }
-  const sources = [];
+  const sources: ScriptEntry[] = [];
   for (const { path, digest, mode, stage } of files.values()) {
     const gap = stage !== '0' ? 'Unmerged Git index entry.' :
       !regularModes.has(mode) ? 'Git entry is a symlink, submodule, or other non-regular file.' :
@@ -118,17 +119,17 @@ export async function readRepository(checkout) {
     }
     try {
       const result = await readRegularFile(root, path);
-      if (result.gap) {
+      if (result.gap !== undefined) {
         incomplete = true;
         sources.push({ path, digest, status: 'unsupported', limitation: result.gap });
         continue;
       }
       if (dirty === false) {
-        const hash = createHash(revision.length === 64 ? 'sha256' : 'sha1');
+        const hash = createHash(revision!.length === 64 ? 'sha256' : 'sha1');
         hash.update(`blob ${result.bytes.length}\0`).update(result.bytes);
         dirty = `git:${hash.digest('hex')}` !== digest;
       }
-      let text;
+      let text: string;
       try {
         text = utf8.decode(result.bytes);
       } catch {
@@ -141,9 +142,10 @@ export async function readRepository(checkout) {
       }
       sources.push({ path, text });
     } catch (error) {
-      if (revision && error.code === 'ENOENT') dirty = true;
+      const { code } = error as NodeJS.ErrnoException;
+      if (revision && code === 'ENOENT') dirty = true;
       else incomplete = true;
-      sources.push({ path, digest, status: 'failed', limitation: `Worktree file could not be read (${error.code ?? 'read error'}).` });
+      sources.push({ path, digest, status: 'failed', limitation: `Worktree file could not be read (${code ?? 'read error'}).` });
     }
   }
   if (dirty === false && incomplete) dirty = null;

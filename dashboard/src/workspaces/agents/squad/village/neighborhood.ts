@@ -1,4 +1,4 @@
-import { parcelLand } from '../../../../../scripts/bramblewick-index/districts.mjs';
+import { parcelLand } from '../../../../../scripts/bramblewick-index/districts.ts';
 import type { Entrance, RepositorySurvey } from '../model.ts';
 import { surveySize } from './coastalDistrict.ts';
 import { avenuePitch, laneSpacing } from './avenue.ts';
