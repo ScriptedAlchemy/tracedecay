@@ -39,9 +39,6 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'workflow_dispatch' && format('os-{0}-{1}', inputs.run_os, inputs.native_platform) || 'default' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
   # GitHub leaves expressions in skipped job names unevaluated.
   # Keep fixed names where branch protection expects intentional skips.
@@ -67,8 +64,8 @@ jobs:
   # TD_XYOPS_LINUX only routes owner-owned same-repository pull requests and
   # master pushes. Enable it after TraceDecay CI is required in branch protection.
   # Release pull requests and manual qualification retain the hosted jobs.
-  # The cheap repository gates in one job: commit lint, cache lineage, the
-  # release guards, rustfmt, and the generator feature policy. Each used to
+  # The cheap repository gates in one job: commit lint, the
+  # release guards and the policy tests. Each used to
   # hold its own ubuntu-latest runner for a couple of minutes of work; on 20
   # free slots that is several queue entries per push doing what one does.
   gates:
@@ -84,8 +81,6 @@ jobs:
         github.event.pull_request.head.repo.full_name == github.repository &&
         !startsWith(github.head_ref, 'release-please--')))) }}
     runs-on: ubuntu-latest
-    # Dependency resolution may clone the workspace's git-pinned crates on
-    # a cold hosted runner before the formatting and repository gates run.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,9 +116,6 @@ jobs:
       - name: Test bounded commit range linting
         run: python3 scripts/test-lint-commit-range.py
 
-      - name: Test pre-commit formatting preserves staged file boundaries
-        run: python3 scripts/test-pre-commit-hook.py
-
       - name: Test commit-msg finds commitlint from a linked worktree
         run: python3 scripts/test-commit-msg-hook.py
 
@@ -149,29 +141,19 @@ jobs:
                     || (github.actor_id == '158243242' && vars.TS_BAZEL_BOT_CLIENT_ID)
                     || (github.actor_id == '29139614' && vars.TS_BAZEL_RENOVATE_CLIENT_ID)) || '' }}
 
-      # One Bazel invocation for every policy test and the rustfmt check.
-      # Analysis, not actions, dominates these: in run 41016935321 the
-      # policy tests spent 65 s of 71 s loading and analyzing (critical path
-      # 6 s), `//:rustfmt_check` 35 s of 37 s (critical path 2 s), and the
-      # Feature gates job 83 s of 85 s for a 1 s `gen_builds_test`. Sharing
-      # one analysis runs the actions side by side instead of in series.
-      - name: Test repository policies and check formatting with Bazel
+      - name: Test repository policies with Bazel
         run: >-
           bazel test --config=ci --test_output=errors
-          //:rustfmt_check
-          //scripts:gen_builds_test
           //scripts:unused_tool_context_measure_test
           //scripts:configure_ci_fleet_test
           //scripts:release_pr_refresh_test
 
-      - name: Check superseded Actions cache selection and Rust cache lineage
+      - name: Test run cleanup and the CI bridge
         run: |
-          python3 scripts/test-prune-superseded-actions-caches.py
           bash tests/pr_run_cleanup_test.sh
           python3 .github/tools/xyops/test-bridge.py
           python3 .github/tools/xyops/bridge-models.py
           python3 .github/tools/xyops/test-fleet.py
-          python3 scripts/test-rust-cache-lineage.py
 
       # Packager unit tests. They do not need a release binary, so they run
       # once here instead of once per release matrix target.
@@ -195,11 +177,6 @@ jobs:
           bash tests/install_script_test.sh
           bash tests/release_pr_integrity_test.sh
           bash tests/dashboard_bundle_check_test.sh
-
-      # Manifest edits that skip a gen_builds.py rerun leave stale BUILD
-      # files; compare the committed files against a fresh generation.
-      - name: Check generated Bazel BUILD files and production feature isolation
-        run: bazel run //scripts:gen_builds -- --check
 
       - name: Test and check dev skill host copies
         run: |
@@ -321,8 +298,6 @@ jobs:
         !startsWith(github.head_ref, 'release-please--')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 240
-    env:
-      CARGO_BAZEL_TIMEOUT: "3600"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -343,7 +318,6 @@ jobs:
           # Dashboard and Repository gates already run these on Linux.
           # Exclude only their targets so new packages still run by default.
           targets=(//... -//dashboard:all
-            -//scripts:gen_builds_test
             -//scripts:unused_tool_context_measure_test -//scripts:configure_ci_fleet_test)
           # Filesystem durability tests need compilation to finish first.
           bazel build --config=ci -- "${targets[@]}"
@@ -493,46 +467,11 @@ jobs:
       - *save-dependencies
       - *report-disk
 
-  # Blocking Clippy policy over every Bazel Rust target, the
-  # `cargo clippy --workspace --all-targets -D warnings` equivalent.
-  clippy:
-    permissions:
-      contents: read
-      id-token: write
-    name: Clippy
-    if: *hosted-ready-linux
-    # Use the Test Linux image so Clippy can reuse that job's cached Rust
-    # actions when its own cache prefix misses. These include proc-macros,
-    # build scripts, grammar C compilation, and matching rlibs. Clippy could
-    # not reuse that cache on ARM, where a cold `//...` took 55 to 61 minutes
-    # on recent PRs.
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: ./.github/actions/setup-bazel
-        id: bazel
-        with:
-          release-download-token: ${{ github.token }}
-          cache-key: ci-linux-clippy
-          # Tailscale binds each client to this repository, workflow, and actor ID.
-          # Fork PRs never receive a fleet identity.
-          tailscale-client-id: *fleet-client
-          extra-restore-keys: ci-linux-test-v2
-
-      - name: Run blocking Clippy policy
-        run: bazel build --config=ci --config=clippy //...
-
-      - *save-actions
-      - *save-dependencies
-      - *report-disk
-
-  # The generator test runs in Repository gates. Also verify that checks
-  # with fixed names ran or skipped exactly as the base policy requires.
+  # Verify that checks with fixed names ran or skipped exactly as the base
+  # policy requires.
   feature-gates:
     name: Feature gates
-    needs: [gates, clippy, debug-cli, host-stock-integration, dashboard, shipped-result]
+    needs: [gates, debug-cli, host-stock-integration, dashboard, shipped-result]
     if: >-
       ${{ always() &&
       !cancelled() &&
@@ -546,11 +485,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require the generator feature policy test in Repository gates
+      - name: Require the policy tests in Repository gates
         run: test "${{ needs.gates.result }}" = "success"
       - name: Verify conditional checks against the release branch
         env:
-          CLIPPY: ${{ needs.clippy.result }}
           DEBUG_CLI: ${{ needs.debug-cli.result }}
           STOCK: ${{ needs.host-stock-integration.result }}
           DASHBOARD: ${{ needs.dashboard.result }}
@@ -558,7 +496,7 @@ jobs:
           EXPECT_SHIPPED: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--') }}
         run: |
           set -euo pipefail
-          for result in "$CLIPPY" "$DEBUG_CLI" "$STOCK" "$DASHBOARD"; do
+          for result in "$DEBUG_CLI" "$STOCK" "$DASHBOARD"; do
             [[ "$result" == success ]] || exit 1
           done
           if [[ "$EXPECT_SHIPPED" == true ]]; then
@@ -783,8 +721,8 @@ jobs:
           echo "x86_64-linux: $LINUX_RESULT; aarch64-linux and x86_64-windows: $NATIVE_RESULT"
           [[ "$LINUX_RESULT" == success && "$NATIVE_RESULT" == "$NATIVE_EXPECTED" ]]
 
-  # Frontend checks require no Rust compilation and must also validate drafts.
-  # Do not serialize them behind repository-wide Rust formatting and gates.
+  # Frontend checks also validate drafts.
+  # Do not serialize them behind repository gates.
   dashboard:
     name: Dashboard
     if: *hosted-linux

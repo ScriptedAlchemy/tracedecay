@@ -46,14 +46,14 @@ def verify(effects: dict) -> dict:
         if (not isinstance(source, str) or not name.startswith("src/")
                 or path.suffix != ".rs" or ".." in path.parts or "\\" in name):
             return {"status": "unverified", "reason": f"invalid captured source path: {name!r}"}
-    root = HERE.parent.parent
+    root = HERE / "stock_oracle"
     if not (root / "MODULE.bazel").is_file():
         return {"status": "unverified", "reason": "stock oracle requires the repository's Bazel workspace"}
     bazel = shutil.which("bazel")
     if bazel is None:
         return {"status": "unverified", "reason": "Bazel is unavailable for the stock behavior oracle"}
     try:
-        with tempfile.TemporaryDirectory(prefix="_stock_check_", dir=HERE) as tmp:
+        with tempfile.TemporaryDirectory(prefix="_stock_check_", dir=root) as tmp:
             staging = Path(tmp)
             for name, source in effects.items():
                 path = staging / name

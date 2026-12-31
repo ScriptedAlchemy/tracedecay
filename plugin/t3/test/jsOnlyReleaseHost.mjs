@@ -97,7 +97,10 @@ await host.run(Effect.gen(function* () {
   }
   const current = yield* knowledge;
   assert.deepEqual(current.list.decisions.map(row => row.note), [note]);
-  assert.deepEqual(current, saved, 'Losing the engine must not change what was saved.');
+  // Without the engine nothing can check a citation's file, so only its freshness changes.
+  const unchecked = ({ list, ...rest }) => ({ ...rest, list: { ...list, decisions: list.decisions.map(({ source: _, ...row }) => row) } });
+  assert.deepEqual(current.list.decisions.map(row => row.source), ['unavailable']);
+  assert.deepEqual(unchecked(current), unchecked(saved), 'Losing the engine must not change what was saved.');
   const report = yield* invoke('impact', { path });
   assert.deepEqual(report.analysis, { state: 'unavailable' });
   assert.deepEqual(report.decisions.map(row => [row.note, row.source]), [[note, 'unavailable']]);
