@@ -1,0 +1,147 @@
+namespace engine
+
+// Every history of indexes, outlines, samples and reads over at most six
+// generations, each of which can fail after it was built or before. The oracle
+// keeps what a question should see as two places, one inside a sample and one
+// outside. A generation is one bit, so a second release cannot hide.
+@derive(Copy, Eq, Hash)
+priv enum SlotEvent { Index, Outline, Begin, End, Read, Close }
+
+@derive(Copy, Eq, Hash)
+priv struct SlotState {
+    priv active: u64 = 0
+    priv retained: u64 = 0
+    priv outlined: u64 = 0
+    priv made: u64 = 0
+    priv live: u64 = 0
+    // The graph and the outline outside a sample, and what the sample holds.
+    priv graph: u64 = 0
+    priv outline: u64 = 0
+    priv sample: u64 = 0
+    priv sampling: bool = false
+    priv closed: bool = false
+    priv bad: bool = false
+}
+
+@derive(Copy, Eq, Hash)
+priv struct SlotAction { event: SlotEvent, built: bool, stopped: bool }
+
+@derive(Copy)
+priv struct SlotModel { fault: u64 = 0 }
+
+priv fn slot_engine(s: SlotState) -> Engine { Engine { active: s.active, retained: s.retained, worked: 0, outlined: s.outlined } }
+
+priv fn slot_seen(s: SlotState) -> u64 {
+    if s.sampling { s.sample } else if s.outline != 0 { s.outline } else { s.graph }
+}
+
+priv fn slot_release(mut s: SlotState, address: u64) {
+    if s.live & address == 0 { s.bad = true }
+    s.live &= std.u64.MAX - address
+}
+
+priv fn slot_job(m: SlotModel, mut s: SlotState, a: SlotAction) {
+    let operation = match a.event {
+        .Index => INDEX,
+        .Outline => OUTLINE,
+        _ => READ,
+    }
+    let state = slot_engine(s)
+    let fresh = 1u64 << s.made
+    let seen = std.u64.MAX
+    let ended = 0u64
+    let Settlement { status, retired } = execute_slot(mut state, operation, 4, mut ended, { => fresh },
+        { source, _, _ =>
+            seen = source
+            a.built
+        }, { ok => if a.stopped { 2 } else if ok { 1 } else { 4 } })
+    let published = status == 1 && operation != READ
+    // An index extends the graph, and every other job what a question sees.
+    let expected = if operation == INDEX { if s.sampling { s.sample } else { s.graph } } else { slot_seen(s) }
+    if operation == READ && expected == 0 { if seen != std.u64.MAX || status == 1 { s.bad = true } }
+    else if seen != expected { s.bad = true }
+    if operation != READ {
+        s.made += 1
+        s.live |= fresh
+    }
+    match move retired {
+        .Absent => (),
+        .Storage(address) => slot_release(mut s, address),
+        .Ready(address) => slot_release(mut s, address),
+    }
+    if ended != 0 && m.fault != 1 { slot_release(mut s, ended) }
+    s.active = state.active
+    s.retained = state.retained
+    s.outlined = if m.fault == 2 && operation == INDEX { slot_engine(s).outlined } else { state.outlined }
+    if !published { return }
+    if s.sampling { s.sample = fresh }
+    else if operation == OUTLINE { s.outline = fresh }
+    else {
+        s.graph = fresh
+        s.outline = 0
+    }
+}
+
+priv fn slot_sample(mut s: SlotState, begin: bool) {
+    let state = slot_engine(s)
+    let freed = 0u64
+    let moved = transition(mut state, begin, { address => freed = address })
+    if freed != 0 { slot_release(mut s, freed) }
+    s.active = state.active
+    s.retained = state.retained
+    // Only a graph can be set aside.
+    if moved != (if begin { !s.sampling && s.graph != 0 } else { s.sampling }) { s.bad = true }
+    if moved {
+        s.sampling = begin
+        s.sample = 0
+    }
+}
+
+priv fn slot_close(mut s: SlotState) {
+    let state = slot_engine(s)
+    let freed = Vec.new<u64>()
+    close_engine(mut state, { address => freed.push(address) })
+    for address in freed { slot_release(mut s, address) }
+    if s.live != 0 || state.active + state.retained + state.outlined != 0 { s.bad = true }
+    s.closed = true
+}
+
+impl verify.Model<SlotState, SlotAction> for SlotModel {
+    fn init(_m: Self, mut out: Vec<SlotState>) { out.push(SlotState {}) }
+    fn actions(_m: Self, s: SlotState, mut out: Vec<SlotAction>) {
+        if s.closed || s.bad { return }
+        for event in [SlotEvent.Index, .Outline, .Begin, .End, .Read, .Close] {
+            let builds = event is .Index || event is .Outline
+            if builds && s.made == 6 { continue }
+            out.push(SlotAction { event, built: true, stopped: false })
+            if !builds { continue }
+            out.push(SlotAction { event, built: false, stopped: false })
+            out.push(SlotAction { event, built: true, stopped: true })
+        }
+    }
+    fn step(m: Self, s: SlotState, a: SlotAction) -> Option<SlotState> {
+        let n = s
+        match a.event {
+            .Begin => slot_sample(mut n, true),
+            .End => slot_sample(mut n, false),
+            .Close => slot_close(mut n),
+            _ => slot_job(m, mut n, a),
+        }
+        .Some(n)
+    }
+    fn check(_m: Self, s: SlotState, mut broken: Vec<verify.FailureId>) {
+        let held = s.active | s.retained | s.outlined
+        if s.bad || (!s.closed && (held != s.live || !valid(slot_engine(s)))) {
+            broken.push(verify.FailureId.invariant("slots", .Custom("a generation is lost, freed twice or hidden")))
+        }
+    }
+}
+
+test "outlines and samples always show the last answer and release every generation once" {
+    let space = verify.spec<SlotModel, SlotState, SlotAction>(SlotModel {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() > 400
+    for fault in 1..=2 {
+        let bad = verify.spec<SlotModel, SlotState, SlotAction>(SlotModel { fault }).try_explore(.{})
+        verify.breaks("a new graph forgets the outline", bad.verdict, op: .Some("slots")).assert_caught()
+    }
+}

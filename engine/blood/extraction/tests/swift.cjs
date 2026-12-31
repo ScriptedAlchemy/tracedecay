@@ -398,3 +398,26 @@ public func grow(by: Int) {
     ],
   });
 });
+
+test('an extension of a nested type keeps its whole name', async () => {
+  const file = await extract('nested.swift', 'extension Outer.Inner<Int> { func run() {} }\n');
+  assert.deepEqual(file.names('extension'), ['Outer.Inner']);
+  assert.deepEqual(file.members('Outer.Inner'), ['run']);
+});
+
+test('a qualified attribute is not named after its module', async () => {
+  const file = await extract('marker.swift', '@Kit.Marker var size: Int\n');
+  assert.deepEqual(file.names('annotation_usage'), ['Kit.Marker']);
+  assert.deepEqual(file.pairs('annotates'), [['Kit.Marker', 'size']]);
+});
+
+test('each name of a tuple binding is a declaration', async () => {
+  const file = await extract('tuple.swift', 'let (left, (mid, _)) = pair\nstruct Box { var (x, y) = point }\n');
+  assert.deepEqual(file.names('const'), ['mid', 'left']);
+  assert.deepEqual(file.names('property'), ['y', 'x']);
+});
+
+test('an enum and an extension keep their attributes', async () => {
+  const file = await extract('side.swift', '@objc enum Side: Int { case left }\n@MainActor extension Side {}\n');
+  assert.deepEqual(file.pairs('annotates'), [['objc', 'Side'], ['MainActor', 'Side']]);
+});

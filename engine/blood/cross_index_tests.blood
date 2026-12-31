@@ -107,3 +107,56 @@ test "absolute Windows paths cannot become local Cargo binary roots" {
     assert cross_project_path("Cargo.toml", "\\external/../tools/main.rs").is_none()
     assert cross_project_path("pkg/Cargo.toml", "../tools/main.rs") == .Some("tools/main.rs")
 }
+
+// The targets that the first import of file 0 and a call of `name` there bind.
+priv fn verify_rust_import(move rows: Vec<StoredFile>, name: str, expected: Option<u64>) {
+    let files = share_files(move rows)
+    defer release_files(move files)
+    let shared = files.view_linear()
+    let index = rust_index(shared)
+    let .Some(found) = cross_dependency(index, shared, 0, 0, { _ => true }) else { assert false; return }
+    let selected = Shared.with(shared[0], { file =>
+        cross_select(index, shared, file, 0, name, RELATION_CALLS, { _ => true })
+    })
+    let .Some(calls) = selected else { assert false; return }
+    if expected is .Some(file) {
+        assert found is .Some(target) && target.file == file
+        assert calls.len() == 1 && calls[0].file == file
+    } else {
+        assert found.is_none()
+        assert calls.is_empty()
+    }
+}
+
+test "a private Rust item binds only from inside its module" {
+    let cases = [("src/lib.rs", "src/a.rs", "render", "crate::a", Option<u64>.None),
+                 ("src/b.rs", "src/a.rs", "render", "crate::a", .None),
+                 ("src/a/child.rs", "src/a.rs", "render", "crate::a", .Some(1u64)),
+                 ("src/b.rs", "src/a.rs", "inner::render", "crate::a::inner", .None),
+                 ("src/a/inner/child.rs", "src/a.rs", "inner::render", "crate::a::inner", .Some(1u64))]
+    for (from, to, path, specifier, expected) in cases {
+        let caller = fixture_file(from, "rust")
+        fixture_import(mut caller, specifier, "render", true, false)
+        let home = fixture_file(to, "rust")
+        let row = fixture_symbol(mut home, path, "function")
+        home.symbols[row.to_u64()].visibility = fact_text(mut home.text, "private")
+        if path != "render" { let _ = fixture_symbol(mut home, "inner", "module") }
+        verify_rust_import([move caller, move home], "render", expected)
+    }
+}
+
+test "a Rust import follows renamed re-exports to the declaration" {
+    for hops in [1u64, 2] {
+        let caller = fixture_file("src/lib.rs", "rust")
+        fixture_import(mut caller, "crate::barrel", "paint", true, false)
+        let barrel = fixture_file("src/barrel.rs", "rust")
+        fixture_import(mut barrel, if hops == 1 { "crate::leaf" } else { "crate::middle" }, "paint", true, true)
+        barrel.imports[0].imported = .Some(fact_text(mut barrel.text, if hops == 1 { "render" } else { "draw" }))
+        let middle = fixture_file("src/middle.rs", "rust")
+        fixture_import(mut middle, "crate::leaf", "draw", true, true)
+        middle.imports[0].imported = .Some(fact_text(mut middle.text, "render"))
+        let leaf = fixture_file("src/leaf.rs", "rust")
+        let _ = fixture_symbol(mut leaf, "render", "function")
+        verify_rust_import([move caller, move barrel, move middle, move leaf], "paint", .Some(3))
+    }
+}

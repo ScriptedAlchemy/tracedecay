@@ -1,12 +1,12 @@
 namespace engine
 
 test "a Go method belongs to the type of its receiver" {
-    assert receiver_type("func (q *Queue) Push(n int)") == "Queue"
-    assert receiver_type("func (Queue) Len() int") == "Queue"
-    assert receiver_type("func ( q  Queue[T]) Len() int") == "Queue"
-    assert receiver_type("func (*Queue) Len() int") == "Queue"
-    assert receiver_type("func Push(n int)") == ""
-    assert receiver_type("type Queue struct") == ""
+    assert receiver_owner("func (q *Queue) Push(n int)") == "Queue"
+    assert receiver_owner("func (Queue) Len() int") == "Queue"
+    assert receiver_owner("func ( q  Queue[T]) Len() int") == "Queue"
+    assert receiver_owner("func (*Queue) Len() int") == "Queue"
+    assert receiver_owner("func Push(n int)") == ""
+    assert receiver_owner("type Queue struct") == ""
 }
 
 test "an owner is what stands between the path and the name" {

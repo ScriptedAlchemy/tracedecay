@@ -11,7 +11,7 @@ test "TypeScript joins fold relative dots and clamp at the project root" {
     assert module_join("包//src/", "/./../组件//é") == "包/组件/é"
 }
 
-test "TypeScript resolves exact files before JS substitutions, appended extensions and directory indexes" {
+test "TypeScript substitutes source for JS and resolves extensionless files before directory indexes" {
     let modules = ts_modules()
     modules.sources.insert("ui/index.ts", 0)
     modules.sources.insert("ui.d.ts", 1)
@@ -20,11 +20,16 @@ test "TypeScript resolves exact files before JS substitutions, appended extensio
     modules.sources.insert("ui.ts", 4)
     assert ts_probe(modules, "ui") == .Some(4)
     assert ts_probe(modules, "ui///") == .Some(0)
-    for path in ["ui.js", "ui.jsx", "ui.mjs", "ui.cjs"] {
-        assert ts_probe(modules, path) == .Some(4)
-    }
+    assert ts_probe(modules, "ui.js") == .Some(4)
+    assert ts_probe(modules, "ui.jsx") == .Some(4)
+    assert ts_probe(modules, "ui.mjs").is_none()
+    assert ts_probe(modules, "ui.cjs").is_none()
     modules.sources.insert("ui.js", 5)
-    assert ts_probe(modules, "ui.js") == .Some(5)
+    assert ts_probe(modules, "ui.js") == .Some(4)
+    modules.sources.insert("ui.mjs", 8)
+    assert ts_probe(modules, "ui.mjs") == .Some(8)
+    modules.sources.insert("ui.d.mts", 9)
+    assert ts_probe(modules, "ui.mjs") == .Some(9)
     modules.sources.insert("dir/.ts", 6)
     assert ts_probe(modules, "dir/.js") == .None
     modules.sources.insert("index.d.ts", 7)
@@ -64,6 +69,8 @@ test "a nested package owns its output even when an ancestor or sibling emits to
     assert ts_resolve_path(modules, "main.ts", "./peer/lib") == .Some(1)
     ts_add_mapping(mut modules, "p/compiler", "../src", "..")
     assert ts_resolve_path(modules, "main.ts", "./p/lib") == .Some(3)
+    ts_add_mapping(mut modules, "p", "../src/p", "generated")
+    assert ts_resolve_path(modules, "main.ts", "./p/generated/lib").is_none()
 }
 
 test "published package entries prefer indexed outputs and only known output directories fall back to src" {

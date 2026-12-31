@@ -1,0 +1,64 @@
+namespace engine
+
+// The bytes that `JSON.stringify` writes for one value of a tape, in UTF-8. The
+// host sends an answer in one frame of a fixed size, so whoever shortens an
+// answer has to know its size.
+
+// A quote, a backslash and five control characters have a short escape. The
+// other control characters are written as four hexadecimal digits.
+priv fn json_text_size(text: [u8]) -> u64 {
+    let size = text.len() + 2
+    for byte in text {
+        if byte == '"' || byte == '\\' { size += 1 }
+        else if byte < 32 { size += if byte >= 8 && byte <= 13 && byte != 11 { 1u64 } else { 5u64 } }
+    }
+    size
+}
+
+priv fn digit_count(value: u64) -> u64 {
+    let left = value / 10
+    let digits = 1u64
+    while left > 0 {
+        left /= 10
+        digits += 1
+    }
+    digits
+}
+
+// A property without a value is not written.
+priv fn json_record_size(tape: Tape, shape: u64, cells: [u64], mut at: u64) -> u64 {
+    let size = 2u64
+    let written = 0u64
+    for key in shape_keys(shape) {
+        let present = cells[at] != CELL_ABSENT
+        let value = json_cell_size(tape, cells, mut at)
+        if !present { continue }
+        size += key.len() + 3 + value
+        written += 1
+    }
+    size + std.u64.saturating_sub(written, 1)
+}
+
+priv fn json_list_size(tape: Tape, list: TapeList) -> u64 {
+    let size = 2 + std.u64.saturating_sub(list.count, 1)
+    let at = 0u64
+    for _ in 0..list.count { size += json_cell_size(tape, list.cells, mut at) }
+    size
+}
+
+// Moves `at` past the value, like `cell_value`. Numbers for JavaScript's typed
+// arrays never reach a frame.
+priv fn json_cell_size(tape: Tape, cells: [u64], mut at: u64) -> u64 {
+    let cell = cells[at]
+    at += 1
+    let body = cell >> 3
+    match cell & 7 {
+        CELL_ABSENT => if cell == CELL_NULL { 4 } else { 0 },
+        CELL_RECORD => json_record_size(tape, body, cells, mut at),
+        CELL_LIST => json_list_size(tape, tape.lists[body]),
+        CELL_TEXT => json_text_size(cell_text(tape.text, cell)),
+        CELL_NUMBER => digit_count(body),
+        CELL_FLAG => if body != 0 { 4 } else { 5 },
+        _ => 0,
+    }
+}

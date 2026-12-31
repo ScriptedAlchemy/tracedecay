@@ -58,7 +58,8 @@ priv fn item_line_end(source: [u8], node: TSNode) -> u64 needs { SyntaxWalkTree 
     let start = cpp_start(node)
     let stop = cpp_end(node)
     let end = std.bytes.find_byte(source, start, stop, '\n')
-    if end < stop && end > start && source[end - 1] == '\r' { end - 1 } else { end }
+    // Some grammars include the CR in the node but leave the LF outside.
+    if end > start && end < source.len() && source[end] == '\n' && source[end - 1] == '\r' { end - 1 } else { end }
 }
 
 // Trims white space, then every closing `mark`, then the white space before those.

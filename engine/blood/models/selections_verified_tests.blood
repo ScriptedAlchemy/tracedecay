@@ -1,0 +1,185 @@
+namespace engine
+
+// Finished selections: receivers of a Rust method, the guesses that join an
+// answer, short identifiers, and what gives way in a small frame.
+
+// Owners of up to five characters. The oracle asks each character what stands
+// before it instead of building the name as it goes.
+priv fn selections_owner(code: u64, mutant: u64) -> bool {
+    let owner = text_short(code, ["a", "B", "7", "_", "É"])
+    let expected = ""
+    let last = ""
+    for c in owner.chars() {
+        let text = std.text.from_scalar(c)
+        if text == "B" && (last == "a" || last == "7") { expected.push(if mutant == 1 { "" } else { "_" }) }
+        expected.push(if text == "B" { "b" } else if text == "É" { "é" } else { text.clone() })
+        last = text
+    }
+    let plain = !owner.contains("É") && (owner.starts_with("a") || owner.starts_with("B"))
+    let found = receiver_pattern("m.rs::$owner::run", "run")
+    if !plain { return found.is_none() }
+    let .Some(pattern) = found else { return false }
+    pattern.exact == std.bytes.of_str("$expected.run") && pattern.suffix == std.bytes.of_str("_$expected.run") && receiver_pattern(owner, "run").is_none()
+}
+
+test "a receiver is named after the words of its type" {
+    verify_resolution(3906, selections_owner, ["words run together"])
+}
+
+// One method and three callers. Each makes one of four calls: by the pattern,
+// by its end, by another name or by the pattern from a file in another
+// language. Each may already stand in the answer.
+priv fn selections_guesses(code: u64, mutant: u64) -> bool {
+    let calls = [code % 4, code / 4 % 4, code / 16 % 4]
+    let listed = code / 64 % 8
+    let limit = 1 + code / 512
+    let names = ["box.run", "my_box.run", "boxes.run", "box.run"]
+    let owner = resolution_file("a.rs", "rust")
+    let _method = resolution_symbol(mut owner, "run", "method", "public")
+    owner.symbols[0].qualified = fact_text(mut owner.text, "a.rs::Box::run")
+    let files: Vec<StoredFile> = [move owner]
+    for i in 0..3 {
+        let file = resolution_file("b$i", if calls[i] == 3 { "c" } else { "rust" })
+        let _caller = resolution_symbol(mut file, "user", "function", "public")
+        file.references.push(StoredReference { from: 0, name: fact_text(mut file.text, names[calls[i]]), kind: RELATION_CALLS, start: 2, end: 4,
+            unmodeled: 0, arguments: .None, ambiguous: false })
+        files.push(move file)
+    }
+    let .Some(graph) = pages_graph(move files, [], 0) else { return false }
+    let view = sealed_view(graph.generation, graph.index)
+    let out = nothing_picked(limit)
+    out.candidates = [0]
+    out.namesakes = .Some(1)
+    out.references = [0, 1, 2]
+    // The answer holds the method and as many listed callers as fit.
+    let _seed = out.nodes.insert(0)
+    let held = 1u64
+    for i in 0..3 { if listed >> i & 1 == 1 && out.nodes.insert((i + 1) * 2) { held += 1 } }
+    if held > limit { pages_release(move graph); return true }
+    let shown = show_selection(view, .Callers, true, .Matched, out)
+    let nodes = held
+    let joined = Vec.new<u64>()
+    let full = false
+    for i in 0..3 {
+        if calls[i] >= 2 && !(mutant == 1 && calls[i] == 2) { continue }
+        let new = listed >> i & 1 == 0
+        full = full || joined.len() == limit || (new && nodes == limit)
+        if full { continue }
+        joined.push(i)
+        if new { nodes += 1 }
+    }
+    let same = shown.nodes.len() == nodes && shown.guessed.to_u64() == nodes - held && shown.links.len() == joined.len() &&
+        shown.cut == full && shown.files.len() == nodes
+    for i in 0..std.num.min(joined.len(), shown.links.len()) {
+        if !(shown.links[i] is .Guess { reference, target } && reference == joined[i] && target == 0) { same = false }
+    }
+    pages_release(move graph)
+    same
+}
+
+test "a guess joins its caller while there is room and never one of another language" {
+    verify_resolution(512 * 5, selections_guesses, ["any receiver counts"])
+}
+
+// Prefixes with and without a colon or a line break before digits of three
+// lengths, of which one may be no digit.
+priv fn selections_short(code: u64, mutant: u64) -> bool {
+    let prefixes = ["", ":", "a", "a:", "a:b:", "a\n:", "\r:", "a\u{2028}:", "\u{2029}:", "a\u{2027}:"]
+    let prefix = prefixes[code % 10]
+    let length = 63 + code / 10 % 3
+    let wrong = code / 30 % 4
+    let digits = Vec.filled(length, 97u8)
+    let at = [0u64, 40, length - 1][code / 120]
+    if wrong > 0 { digits[at] = [71u8, 65, 58][wrong - 1] }
+    let id = std.bytes.of_str(prefix)
+    id.append_move(digits.clone())
+    let closed = prefix.ends_with(":") && !prefix.contains("\n") && !prefix.contains("\r") && !prefix.contains("\u{2028}") && !prefix.contains("\u{2029}")
+    // A colon as the first of 65 characters ends a longer prefix.
+    let whole = length == 64 && wrong == 0 && closed || length == 65 && wrong == 3 && at == 0 && (closed || prefix == "" || prefix == "a")
+    let cut = if whole || (mutant == 1 && length == 64 && wrong == 0) { id.len() - 52 } else { id.len() }
+    short_length(id) == cut
+}
+
+test "only a digest behind a colon is cut to twelve digits" {
+    verify_resolution(360, selections_short, ["any digest is cut"])
+}
+
+// Two callers with two calls each in every frame from nothing to the whole
+// answer. The first form of a list that fits is shown. A dropped reference
+// counts with a comma even when it was the first of its list.
+priv fn selections_frame(code: u64, mutant: u64) -> bool {
+    let method = resolution_file("a.rs", "rust")
+    let _method = resolution_symbol(mut method, "run", "function", "public")
+    method.symbols[0].signature = .Some(fact_text(mut method.text, "fn run()"))
+    let user = resolution_file("b.rs", "rust")
+    for i in 0..2u32 {
+        let _caller = resolution_symbol(mut user, "user$i", "function", "public")
+        user.symbols[i.to_u64()].signature = .Some(fact_text(mut user.text, "fn user()"))
+        for name in ["lost", "gone"] {
+            user.references.push(StoredReference { from: i, name: fact_text(mut user.text, name), kind: RELATION_CALLS, start: i.to_u64() * 10 + 2,
+                end: i.to_u64() * 10 + 4, unmodeled: 0, arguments: .None, ambiguous: false })
+        }
+    }
+    let edges = Vec.new<StoredEdge>()
+    for from in 1..3u32 {
+        for start in [4u64, 6] { edges.push(StoredEdge { from, to: 0, kind: RELATION_CALLS, authority: 1, start: (from.to_u64() - 1) * 10 + start, end: (from.to_u64() - 1) * 10 + start + 1 }) }
+    }
+    let .Some(graph) = pages_graph([move method, move user], move edges, 0) else { return false }
+    let view = sealed_view(graph.generation, graph.index)
+    let sources = graph.sources.view_linear()
+    let query = CodeQuery { operation: .Callers, source: CodeSelector { path: .None, name: .Some(b"run"), line: .None }, target: .None, restricted: false,
+        ranges: [], member: false, limit: 9, depth: 1 }
+    let picked = pick_selection(query, 9, view, { => true }) catch { Stop.Refused => { pages_release(move graph); return false } }
+    let shown = show_selection(view, .Callers, false, picked.state, picked.out)
+    let frame = SelectionFrame { bytes: code * 2, host: 50, notes: 16, spare: 0 }
+    let note = json_text_size(OMITTED_NOTE) + 1
+    let none = Vec.new<Vec<u32>>()
+    let whole = SelectionForm { references: 4, once: false, plain: false, short: false, identity: true }
+    let first = draw_selection(view, sources, shown, 1, whole, mut none)
+    let sizes: Vec<u64> = [50 + drawn_bytes(first)]
+    let counted: Vec<u64> = [sizes[0]]
+    let left = sizes[0] + note
+    for dropped in 1..=4 {
+        left -= first.references[4 - dropped] + 1
+        counted.push(left)
+        // Only the last one takes no comma with it.
+        sizes.push(if dropped == 4 { left + 1 } else { left })
+    }
+    for short in [false, true] {
+        let form = SelectionForm { references: 0, once: true, plain: true, short, identity: true }
+        sizes.push(50 + note + drawn_bytes(draw_selection(view, sources, shown, 1, form, mut none)))
+        counted.push(sizes[sizes.len() - 1])
+    }
+    let expected = sizes[6]
+    for i in 0..7 {
+        let at = if mutant == 1 { 6 - i } else { i }
+        // With the note even the whole answer has to be measured again.
+        if counted[at] <= frame.bytes { expected = sizes[at]; break }
+    }
+    let whole_with_note = sizes[0] + note <= frame.bytes
+    let drawn = fit_selection(view, sources, 1, true, .Some(frame), mut shown)
+    let found = frame.host + note_bytes(shown.notes, 16) + drawn_bytes(drawn)
+    pages_release(move graph)
+    found == expected && (sizes[0] <= frame.bytes) == shown.notes.is_empty() && (!whole_with_note || shown.notes.is_empty())
+}
+
+test "a frame takes references, repeated sites, descriptions and digests in this order" {
+    verify_resolution(1300, selections_frame, ["the smallest form is always shown"])
+}
+
+// Limits up to 200, lists around them and frames just under and far under the
+// size. The next limit is smaller and close to 98 percent of the fair share.
+priv fn selections_limit(code: u64, mutant: u64) -> bool {
+    let limit = 1 + code % 200
+    let longest = [0u64, 1, limit / 2, limit, limit + 7][code / 200 % 5]
+    let size = [65473u64, 65536, 70000, 131072, 1000003][code / 1000]
+    let next = next_limit(limit, longest, 65472, size)
+    let shown = std.num.min(limit, longest)
+    let share = shown * 65472 * (if mutant == 1 { 100u64 } else { 98 }) / (size * 100)
+    let bound = std.num.min(limit - 1, share)
+    next < limit && next <= bound && next + 1 >= bound
+}
+
+test "every further limit is smaller and takes the share that fits" {
+    verify_resolution(5000, selections_limit, ["the whole share is taken"])
+}

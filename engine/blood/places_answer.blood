@@ -1,0 +1,136 @@
+namespace engine
+
+// The rooms of a place: the declarations of its files, and the calls inside the
+// one file that a visitor opened. The host draws statements itself.
+
+priv struct PlacesAsk {
+    // The opened file, or every file whose names contain a text.
+    path: Option<Vec<u8>>
+    containing: str
+}
+
+// Go names a method without its receiver, and a package variable is static.
+priv fn place_kind(go: bool, kind: str) -> str {
+    if go && kind == "static" { "var" } else if go && kind == "struct_method" { "method" } else { kind.clone() }
+}
+
+// JavaScript's `[\p{L}\p{N}_]`, derived by comparing every scalar. Six symbols
+// start an identifier without being letters, and one letter cannot start any.
+priv fn receiver_letter(c: std.text.Char) -> bool {
+    if c == '_' || c == 0x2e2f { return true }
+    let odd = c == '$' || c == 0x1885 || c == 0x1886 || c == 0x2118 || c == 0x212e || c == 0x309b || c == 0x309c
+    (starts_identifier(c) && !odd) || (std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c))
+}
+
+// Where the word at `from` ends.
+priv fn past_letters(text: str, from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        if !receiver_letter(next.c) { return at }
+        at += next.len
+    }
+    at
+}
+
+// The type behind an optional star.
+priv fn receiver_type(text: str, from: u64) -> str {
+    let at = past_space(text, from)
+    if at < text.len() && text.byte(at) == '*' { at = past_space(text, at + 1) }
+    text[at..past_letters(text, at)].clone()
+}
+
+// `func (r *Type) name()` belongs to its type. The name of the receiver is
+// optional.
+priv fn receiver_owner(signature: str) -> str {
+    if !signature.starts_with("func") { return "" }
+    let .Some(open) = past_mark(signature, 4, "(") else { return "" }
+    let start = past_space(signature, open)
+    let named = past_letters(signature, start)
+    if named > start && space_length(signature, named) > 0 {
+        let owner = receiver_type(signature, named)
+        if !owner.is_empty() { return owner }
+    }
+    receiver_type(signature, start)
+}
+
+// What stands between the path and the name of a declaration.
+priv fn enclosing_name(path: str, qualified: str, name: str) -> str {
+    let start = path.len() + 2
+    let suffix = "::$name"
+    if !qualified.starts_with("$path::") || !qualified.ends_with(suffix) || start + suffix.len() > qualified.len() { return "" }
+    qualified[start..qualified.len() - suffix.len()].clone()
+}
+
+priv fn place_owner(file: StoredFile, row: StoredSymbol, go: bool, kind: str) -> str {
+    let owner = enclosing_name(stored_word(file, file.path), stored_word(file, row.qualified), stored_word(file, row.name))
+    if !owner.is_empty() || !go || kind != "method" { return owner }
+    if row.signature is .Some(span) { receiver_owner(stored_word(file, span)) } else { "" }
+}
+
+// Declarations keep the order of their identifiers. Only an opened file says
+// where they stand in its bytes.
+priv fn place_definitions(view: SealedView, place: u64, ask: PlacesAsk, ids: [u32], mut w: RowWriter) -> u64 {
+    let out = new_list()
+    let opened = ask.path.is_some()
+    Shared.with(view.records[file_record(view, place)], { file =>
+        let go = std.bytes.eq(stored_language(file), "go")
+        for i in 0..file.symbols.len() {
+            let row = file.symbols[i]
+            let id = ids[i].to_u64()
+            if !renderable(id, view.anchors) { continue }
+            if !opened && !lowercase_text(stored_word(file, row.name)).contains(ask.containing) { continue }
+            let kind = place_kind(go, stored_word(file, row.kind))
+            put_record(mut out, SHAPE_DEFINITION, [
+                node_cell(view, id * 2, mut w), text_cell(mut w.tape, fact_bytes(file.text, row.name)), text_cell(mut w.tape, kind),
+                text_cell(mut w.tape, place_owner(file, row, go, kind)), number_cell(row.start_line + 1), number_cell(row.start_line + row.line_span),
+                if opened { number_cell(row.start.to_u32()) } else { CELL_ABSENT }, if opened { number_cell(row.end.to_u32()) } else { CELL_ABSENT },
+            ])
+        }
+    })
+    list_cell(mut w.tape, move out)
+}
+
+// Every call between two declarations of the opened file. `listed` is one with
+// proof that stands inside its caller, and only a site with a plain name has a
+// line of its own.
+priv fn place_calls(view: SealedView, sources: [Shared<SourceFile>], place: u64, mut w: RowWriter, check: () -> bool) -> Option<u64> {
+    let out = new_list()
+    for i in 0..view.edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let edge = view.edges[i]
+        let from = view.anchors[edge.from.to_u64()]
+        if edge.kind != RELATION_CALLS || from.file.to_u64() != place || view.anchors[edge.to.to_u64()].file.to_u64() != place { continue }
+        if !renderable(edge.from.to_u64(), view.anchors) || !renderable(edge.to.to_u64(), view.anchors) { continue }
+        let listed = proven(edge) && edge.start < edge.end && edge.start >= from.start.to_u64() && edge.end <= from.end.to_u64()
+        let site = if listed { relation_site(view, sources, edge, mut w) } else { NO_SITE }
+        put_record(mut out, SHAPE_CALL, [node_cell(view, edge.from.to_u64() * 2, mut w), node_cell(view, edge.to.to_u64() * 2, mut w),
+            authority_cell(w.words, edge.authority), number_cell(edge.start.to_u32()), number_cell(edge.end.to_u32()), flag_cell(listed),
+            if site.name == CELL_NULL { CELL_ABSENT } else { site.line }])
+    }
+    .Some(list_cell(mut w.tape, move out))
+}
+
+priv fn answer_places(view: SealedView, sources: [Shared<SourceFile>], ask: PlacesAsk, check: () -> bool) -> Option<Tape> {
+    let listed = page_files(view, [], check)?
+    let known = symbol_ordinals(view.records.len(), view.symbols)
+    let w = row_writer()
+    let files = new_list()
+    for place in 0..view.files.len() {
+        if !check() { return .None }
+        if !listed.admitted[place] { continue }
+        let record = file_record(view, place)
+        let path = path_cell(view, place, mut w)
+        if ask.path is .Some(name) && !std.bytes.eq(cell_text(w.tape.text, path), name) { continue }
+        let first = known.first[record]
+        let count = Shared.with(view.records[record], { file => file.symbols.len() })
+        let definitions = place_definitions(view, place, ask, known.ordinals[first..first + count], mut w)
+        let calls = if ask.path.is_some() { place_calls(view, sources, place, mut w, check)? } else { CELL_ABSENT }
+        put_record(mut files, SHAPE_PLACED, [path, language_cell(view, place, mut w), definitions, calls])
+    }
+    let RowWriter { tape, .. } = move w
+    let root = Vec.new<u64>()
+    push_record(mut root, SHAPE_PLACES, [unread_list(view, listed.left, mut tape), list_cell(mut tape, move files)])
+    tape.root = move root
+    .Some(move tape)
+}

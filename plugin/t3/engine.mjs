@@ -14,14 +14,13 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Queue from 'effect/Queue';
 import * as Schema from 'effect/Schema';
-import { staticAuthorities } from '../../dashboard/scripts/bramblewick-index/callLink.mjs';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
 import { scriptProgram } from '../../dashboard/scripts/bramblewick-index/scripts.mjs';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.mjs';
 import { seekCheckout } from './src/core/seekCheckout.mjs';
-import { drain, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
+import { drain, generationCensus, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.mjs';
 import { argumentBatches, listNames } from './src/core/checkoutListing.mjs';
 import { CheckoutExclusionsUnavailable, HostFiles, HostSources, hostReader, submoduleSources } from './src/core/hostFiles.mjs';
 import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.mjs';
@@ -34,7 +33,7 @@ import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git, worktreeList } from './src/core/git.mjs';
 import { readFileChange, readProposal } from './src/core/fileChange.mjs';
 import { openMentions } from './src/core/mentions.mjs';
-import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, nameScorer, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
+import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.mjs';
 import { CitedPaths } from './src/core/impact.ts';
 import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
@@ -52,6 +51,8 @@ import { FileCheckpointInput, maxProgramBytes, Places, PlaceSearchHit, placeSlic
 import { verifyEngineAddon } from './src/core/verifyEngineAddon.mjs';
 import { isQueryFailure, queryFailure } from './src/core/queryFailure.ts';
 
+/** T3 accepts this many notes. */
+const mostNotes = 16;
 const unavailable = queryFailure('internal');
 const invalidInput = queryFailure('invalid-input');
 const checkoutChanged = queryFailure('stale');
@@ -172,16 +173,6 @@ function manifestsAbove(path) {
   const name = path.endsWith('.rs') ? 'Cargo.toml' : path.endsWith('.go') ? 'go.mod' : undefined, found = [];
   for (let folder = path; name && folder !== '.';) found.push(posix.join(folder = posix.dirname(folder), name));
   return found;
-}
-
-function qualifyDefinitions(path, entries, facts) {
-  const declarations = Map.groupBy(facts.symbols.filter(row => row.path === path), row => row.name);
-  for (const entry of entries) {
-    const matches = declarations.get(entry.name);
-    if (!matches || matches.length < 2) continue;
-    const onLine = matches.filter(row => row.startLine === entry.line);
-    if (onLine.length === 1) entry.qualifiedName = onLine[0].qualifiedName;
-  }
 }
 
 function bounded(value) {
@@ -805,7 +796,7 @@ function verifyPostimages(bytes, requests) {
 const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (native, request, states, selected) {
   // Take one line per verified hunk before spending more work on larger edits.
   const matched = request.postimages.filter((_, i) => states[i] === 'matched');
-  if (!matched.length) return selected.symbols;
+  if (!matched.length) return selected;
   const lines = new Set();
   for (let i = 0; i < lineageSpanLimit && lines.size < lineageSymbolLimit; i++) {
     for (const { startLine, lineCount, changedLines } of matched) {
@@ -817,23 +808,23 @@ const prioritizeLineage = Effect.fn('TraceDecay.prioritizeLineage')(function* (n
   // Reuse the sealed single-file index. Bound both native calls and total
   // additional rows, including duplicate occurrences across changed lines.
   const rows = new Map();
-  const lastStart = selected.symbols.at(-1).startLine;
+  const lastStart = selected.at(-1).startLine;
   let remaining = lineageSymbolLimit;
   for (const line of lines) {
-    let candidates = selected.symbols;
+    let candidates = selected;
     // Native rows are ordered by declaration start. A page can split a line.
     if (line >= lastStart && remaining) {
-      const focus = yield* native(engine => engine.selectProjectCodeV1('symbols', remaining, 1, request.filePath, undefined, { line }));
-      remaining -= focus.symbols.length;
-      if (focus.state !== 'not-required' || focus.truncated || focus.files.length !== 1 ||
-          focus.files[0].path !== request.filePath || focus.files[0].digest !== selected.files[0].digest) continue;
-      candidates = focus.symbols;
+      const { rows: focus } = yield* native(engine => engine.selectProjectCodeV1('symbols', remaining, 1, request.filePath, undefined, { line }));
+      if (!focus) continue;
+      remaining -= focus.nodes.length;
+      if (focus.resultLimitReached) continue;
+      candidates = focus.nodes;
     }
     for (const row of candidates) {
       if (row.startLine <= line && line <= row.endLine) rows.set(row.id, row);
     }
   }
-  for (const row of selected.symbols) rows.set(row.id, row);
+  for (const row of selected) rows.set(row.id, row);
   return [...rows.values()].slice(0, lineageSymbolLimit);
 });
 
@@ -869,23 +860,15 @@ const proveLineage = Effect.fn('TraceDecay.proveLineage')(function* (root, check
     const { coverage } = yield* native(engine => engine.index([
       { path: filePath, source: text, pathRank: 0 },
     ], head));
-    const selected = yield* native(engine => engine.selectProjectCodeV1('symbols', lineageSymbolLimit, 1, filePath, symbol));
-    const view = sourceEvidence(selected.files, snapshot).get(filePath);
-    if (view && selected.state === 'not-required') {
+    const { rows: selected } = yield* native(engine => engine.selectProjectCodeV1('symbols', lineageSymbolLimit, 1, filePath, symbol));
+    if (selected) {
       const extracted = coverage.filesIndexed === 1 && !coverage.filesPartial && !coverage.filesUnsupported;
-      proof.symbolsComplete = extracted && !selected.truncated;
-      const rows = extracted && selected.truncated && selected.symbols.length === lineageSymbolLimit && symbol === undefined
-        ? yield* prioritizeLineage(native, request, proof.postimages, selected)
-        : selected.symbols;
-      for (const row of rows) {
-        const node = row.path === filePath && displaySymbol(row, view);
-        if (!node || (symbol && symbol !== node.name && symbol !== node.qualifiedName)) {
-          proof.symbolsComplete = false;
-          continue;
-        }
-        const { id, name, qualifiedName, startLine, endLine, startColumn, endColumn } = node;
-        proof.symbols.push({ id, name, qualifiedName, startLine, endLine, startColumn, endColumn });
-      }
+      proof.symbolsComplete = extracted && !selected.resultLimitReached;
+      const nodes = extracted && selected.resultLimitReached && selected.nodes.length === lineageSymbolLimit && symbol === undefined
+        ? yield* prioritizeLineage(native, request, proof.postimages, selected.nodes)
+        : selected.nodes;
+      proof.symbols = nodes.map(({ id, name, qualifiedName, startLine, endLine, startColumn, endColumn }) =>
+        ({ id, name, qualifiedName, startLine, endLine, startColumn, endColumn }));
       while (proof.symbols.length && Buffer.byteLength(JSON.stringify(proof)) > resultBytes) {
         proof.symbols.pop();
         proof.symbolsComplete = false;
@@ -982,7 +965,6 @@ function unfinishedNames({ checkoutId }) {
 function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }, api, owner, selection) {
   const { engines, cache, standalone } = owner;
   const validCodeResult = standalone ? validProjectCodeResult : validHostedCodeResult;
-  const codeSymbol = (row, file) => displaySymbol(row, file, standalone);
   const { catalog, rankBatch } = api;
   let languages, placePage;
   const land = { desk: cache, projectId };
@@ -1167,7 +1149,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     const previous = yield* retainedSlot(checkout);
     const retained = previous?.current;
-    if (input.citedFiles) return yield* readCited(root, input.citedFiles, previous, own, confirmSample);
+    if (input.citedFiles) return yield* readCited(root, input.citedFiles, own, confirmSample);
     if (input.worldPlaces) return yield* readPlaces(checkout, checkoutPath, input.worldPlaces, confirmSample, own);
     if (input.codeLineage) return yield* engines.temporary(root, native =>
       proveLineage(root, checkoutPath, input.codeLineage, native, confirmSample, own));
@@ -1199,10 +1181,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       search: code?.operation === 'search', limit: code?.limit ?? 50, only: code?.operation === 'symbols',
       walks: followed.has(code?.operation),
     };
-    const withParser = use => {
-      const scan = native => use(files => native(engine => engine.declarationNames(files)));
-      return previous ? scan(work => engines.runNative(previous, work)) : engines.temporary(root, scan);
-    };
+    const withEngine = use => previous ? use(work => engines.runNative(previous, work)) : engines.temporary(root, use);
+    const withParser = use => withEngine(native => use(files => native(engine => engine.declarationNames(files))));
     // A walk starts from its own file and follows names from there. A small
     // checkout fits in one sample, and a bare name has to be found first.
     // The symbols of one file need that file alone, which is a walk that goes nowhere.
@@ -1219,7 +1199,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return projectReport(checkoutPath, code.operation, languages, { listed: cached.length + others.length, failed: 0, head, note });
     }
     const wordsBy = asked + wordMs;
-    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, inspect });
+    const sampleWalk = walk => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, withEngine, inspect });
     const subject = code?.symbol ?? code?.to;
     if (walk && followed.has(code.operation) && path)
       yield* Effect.all([largerThanSample(root, memo), searchAhead(root, walkNames({ name: subject?.name, path: subject?.filePath ?? path }), wordMs)], { concurrency: 2 });
@@ -1320,106 +1300,93 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         const filter = { line: clamp(selector.line),
           ranges: code.lineRanges?.map(({ start, end }) => ({ start: clamp(start), end: clamp(end) })),
           to: to && { path: to.filePath, name: to.name, line: clamp(to.line) } };
-        // The engine does not trace tests that together reach too much. Still resolve the symbol, and say that no test was looked for.
+        const depth = walkDepth(code), limit = code.limit ?? 50;
+        // The engine does not trace tests that together reach too much. It still names the symbol. Say that no test was looked for.
         const untraced = code.operation === 'tests' && current.indexed.coverage.testAttributionLimited;
-        const operation = untraced ? 'callees' : code.operation;
-        let member;
-        const select = Effect.fn('TraceDecay.selectProjectCode')(function* (limit) {
-          const page = () => native(engine => engine.selectProjectCodeV1(operation, limit,
-            code.depth ?? walkDepths.get(code.operation), selector.filePath, selector.name, { ...filter, member }));
-          let value = yield* page();
-          if (!member && value.memberCalls) {
-            const [method] = value.symbols;
-            const language = value.files.find(file => file.path === method.path)?.language;
-            member = memberPattern(method, language, value.memberCalls.sameNameCount);
-            // The sample holds the files that can use this method, not every method of its name.
-            if (member && snapshot.rustDeclarations && (yield* snapshot.rustDeclarations(method.name)) > 1) {
-              member = undefined;
-              value = { ...value, memberCalls: { ...value.memberCalls, sameNameCount: 2 } };
-            }
-            if (member) value = yield* page();
-          }
-          return value;
-        });
-        let limit = code.limit ?? 50;
-        let selection = yield* select(limit);
-        if (untraced && selection.state === 'matched') selection = { ...yield* select(limit = 1), truncated: true };
-        const census = generationCensus(selection.summary, current.indexedAt);
-        const depth = walkDepth(code);
+        const select = (member, frame) => native(engine => engine.selectProjectCodeV1(code.operation, limit, depth,
+          selector.filePath, selector.name, { ...filter, member }, { identity: standalone, frame }));
+        let selection = yield* select(false), member = false;
+        // The sample holds the files that can use this method, not every method of its name.
+        if (selection.method !== undefined && !(snapshot.rustDeclarations && (yield* snapshot.rustDeclarations(selection.method)) > 1)) {
+          member = true;
+          selection = yield* select(member);
+        }
+        const census = generationCensus(selection.summary, current.indexedAt), { rows: shown } = selection;
         const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, ...census }, depth);
         const followsUses = followed.has(code.operation) && ['matched', 'not-required'].includes(selection.state);
         const rows = followsUses && !untraced ? walked?.rows ?? (yield* native(reachedBy(code))) : undefined;
-        const gaps = rows && knownGaps(report, { selection, rows, stopped: walked?.stopped, depth, asked: code.depth, snapshot });
+        const gaps = rows && knownGaps(report, { shown, rows, stopped: walked?.stopped, depth, asked: code.depth, snapshot });
         // Other mentions are worth a look unless the walk already left files out.
         const followedAll = rows?.length && !walked?.stopped && !walkCoverage(snapshot.relevant, depth)?.omitted;
-        if (selection.unresolvedImports) report.coverage.limitations.push(unresolvedImports);
-        if (untraced) report.coverage.limitations.push(untracedTests);
-        if (followed.has(code.operation) && selection.state === 'ambiguous') report.coverage.limitations.unshift(
+        const { limitations } = report.coverage;
+        if (selection.unresolvedImports) limitations.push(unresolvedImports);
+        if (untraced) limitations.push(untracedTests);
+        if (followed.has(code.operation) && selection.state === 'ambiguous') limitations.unshift(
           'Several declarations have this name, so no users were looked for. Ask again with the line of one of them.');
-        if (code.operation === 'affected' || code.operation === 'impact') report.coverage.limitations.push(
+        if (code.operation === 'affected' || code.operation === 'impact') limitations.push(
           'Import edges indicate static dependencies. Only calls establish direct callers and test paths.');
         const checked = yield* verifySnapshot;
         if (!checked) return checkoutChanged;
+        if (!shown) return missingFile;
         // Whoever asked for a route has it.
-        if (followedAll && !(code.operation === 'path' && selection.pathSearch?.found))
+        if (followedAll && !(code.operation === 'path' && shown.pathSearch?.found))
           gaps.unshift(...yield* mentions({ code, asked, selection, rows, depth, walk: walked?.walk, files: checked.files, native, memo, current }));
-        report.coverage.limitations.unshift(...gaps ?? []);
-        while (limit > 0) {
-          const rendered = fitAnswer(renderSelection(selection, report, checked, limit,
-            code.depth ?? walkDepths.get(code.operation), codeSymbol));
-          // T3 accepts 16 notes. The ones that say what is missing come first.
-          if (rendered.coverage) rendered.coverage.limitations = rendered.coverage.limitations.slice(0, 16);
-          const size = Buffer.byteLength(JSON.stringify(rendered));
-          if (size <= resultBytes) {
-            Object.assign(current, census);
-            return rendered;
-          }
-          // The rows shown can be far fewer than the limit allows.
-          const shown = Math.min(limit, Math.max(rendered.nodes.length, rendered.edges.length, rendered.selection.candidates.length));
-          limit = Math.min(limit - 1, Math.floor(shown * resultBytes / size * 0.98));
-          if (limit > 0) selection = yield* select(limit);
+        limitations.unshift(...gaps ?? []);
+        const answer = ({ rows, notes }) => withRows({ ...report, coverage: { ...report.coverage, limitations: [...limitations, ...notes] } }, rows);
+        let result = answer(selection);
+        if (Buffer.byteLength(JSON.stringify(result)) > resultBytes) {
+          const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
+          const cut = yield* select(member, { bytes: resultBytes, host: hostBytes(report, shown), notes: Math.max(0, mostNotes - limitations.length),
+            spare: jsonBytes(limitations) - jsonBytes(limitations.slice(0, mostNotes)) });
+          if (!cut.rows) return cut.state === 'unavailable' ? missingFile : tooLarge;
+          result = answer(cut);
         }
-        return tooLarge;
+        // The notes that say what is missing come first.
+        result.coverage.limitations = result.coverage.limitations.slice(0, mostNotes);
+        Object.assign(current, census);
+        return result;
       }
-      const facts = current.outline ?? (yield* native(engine => engine.facts(code.operation !== 'search')));
-      const indexed = { ...current.indexed, coverage: factsCoverage(current.indexed.coverage, facts) };
-      const unused = code.operation === 'dead-code'
-        ? yield* unusedFunctions(root, [code.filePath], facts, indexed)
-        : undefined;
-      // An incomplete read cannot count the generation it came from.
-      const census = generationCensus(facts.notRead?.length
-        ? (yield* native(engine => engine.selectProjectCodeV1('status', 1, 1))).summary
-        : { nodes: facts.symbols.length, edges: facts.relations.length, files: facts.files.length,
-          indexedLanguages: [...new Set(facts.files.map(file => file.language))].sort(),
-          pending: facts.unresolved.length }, current.indexedAt);
-      const checked = yield* verifySnapshot;
-      if (!checked) return checkoutChanged;
-      if (unused?.ids.size) yield* excludeImplicitUses(native, facts, checked, unused);
-      Object.assign(current, census);
-      const report = projectReport(checkoutPath, code.operation, languages, snapshot, { ...current, indexed });
-      return projectQuery(code, report, facts, checked, unused, codeSymbol);
+      const { filePath, limit = 50 } = code;
+      const words = code.operation === 'search' ? searchTerms(code.text) : undefined;
+      const tiers = words && snapshot.files.map(({ path }) => ({ path, tier: snapshot.tier(path) })).filter(row => row.tier);
+      const once = code.operation === 'dead-code'
+        ? yield* spelledOnce(root, [filePath], (yield* native(engine => engine.unusedCandidates(filePath))).names) : undefined;
+      const readPage = frame => native(engine => {
+        const shown = { identity: standalone, frame };
+        return words ? engine.search(words.terms, limit, tiers, shown) : once ? engine.unused(filePath, once, limit, shown) :
+          engine.dependencies(filePath, code.direction, limit, shown);
+      });
+      const page = yield* readPage();
+      if (!(yield* verifySnapshot)) return checkoutChanged;
+      if (!page.rows) return missingFile;
+      Object.assign(current, generationCensus(page.summary, current.indexedAt));
+      const report = projectReport(checkoutPath, code.operation, languages, snapshot,
+        { ...current, indexed: { ...current.indexed, coverage: factsCoverage(current.indexed.coverage, page) } });
+      report.coverage.limitations.push(...pageNotes(code.operation, page, words));
+      const answer = withRows(report, page.rows);
+      if (Buffer.byteLength(JSON.stringify(answer)) <= resultBytes) return answer;
+      const { rows } = yield* readPage({ bytes: resultBytes, host: hostBytes(report, page.rows) });
+      return rows ? withRows(report, rows) : invalidInput;
     }
     const impact = yield* native(engine => engine.impact(input.path, input.symbol));
     if (!impact.sourceDigest) return { state: 'unindexed' };
-    const moduleFacts = input.symbol === undefined ? yield* native(engine => engine.facts?.(true)) : undefined;
     const checked = yield* verifySnapshot;
     if (!checked) return { state: 'changed' };
     // A caller or test may live in a different file from the inspected symbol.
     // Bind each jump to the original bytes verified above, before applying the frame budget.
-    for (const rows of [impact.symbols, impact.callers, impact.tests]) {
-      for (const row of rows) row.sha256 = current.roster.get(row.path);
-    }
-    if (moduleFacts) qualifyDefinitions(input.path, impact.symbols, moduleFacts);
-    const importers = moduleFacts && importingModules(input.path, moduleFacts, checked);
-    const coverage = factsCoverage(impact.coverage, moduleFacts ?? {});
-    return bounded({ state: 'ready', ...impact, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
+    const cited = list => list.map(({ qualifiedName, ...row }) =>
+      ({ ...row, sha256: current.roster.get(row.path), ...(qualifiedName !== undefined && { qualifiedName }) }));
+    const { leftOut, importers, ...rows } = impact;
+    const found = { ...rows, symbols: cited(rows.symbols), callers: cited(rows.callers), tests: cited(rows.tests) };
+    const coverage = factsCoverage(impact.coverage, { notRead: leftOut });
+    return bounded({ state: 'ready', ...found, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0].sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
 
   // A citation is judged by the bytes of its file. Finding the callers and tests of each one, as impact does,
   // samples and indexes the checkout once per file. The files that count are the same: listed by Git, in this
   // checkout, readable, and accepted by the engine. A large file is not parsed to find out whether it gives up on it.
-  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (root, cited, previous, own, confirmSample) {
+  const readCited = Effect.fn('TraceDecay.readCitedFiles')(function* (root, cited, own, confirmSample) {
     const head = yield* readHead(root);
     const names = yield* git(root, ['--literal-pathspecs', 'ls-files', '--cached', '--others',
       '--exclude-standard', '-z', '--', ...new Set(cited.flatMap(path => [path, ...manifestsAbove(path)]))]);
@@ -1434,12 +1401,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return file ? [{ ...file, manifest: read.get(manifests.get(path))?.success?.sha }] : [];
     });
     const [large, small] = [files.filter(file => file.size > citedParseBytes), files.filter(file => file.size <= citedParseBytes)];
-    const parse = engine => engine.outline(small.map(({ path, source }) => ({ path, source })));
-    const parsed = !small.length ? [] : (yield* previous ? engines.runNative(previous, parse) :
-      engines.temporary(root, native => native(parse))).files.map(file => file.path);
+    const unread = !small.length ? [] : (yield* engines.temporary(root, native => native(engine =>
+      engine.outline(small.map(({ path, source }) => ({ path, source })))))).coverage.notRead.map(file => file.path);
     if (!(yield* confirmSample(head, [...read.values()].map(result => result.success).filter(Boolean)))) return checkoutChanged;
     return { state: 'cited-files', worktree: digest(root),
-      files: [...large, ...small.filter(file => parsed.includes(file.path))]
+      files: [...large, ...small.filter(file => !unread.includes(file.path))]
         .map(({ path, sha, manifest }) => ({ path, digest: sha, ...(manifest && { manifest }) })) };
   });
 
@@ -1455,10 +1421,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const uses = yield* openUses(root, starts, { editorDocuments, api, memo });
     const { selector, filter } = walkSelector(code);
     const origins = new Set(rows.filter(row => row.hop === 0).map(row => JSON.stringify([row.path, row.qualifiedName])));
-    const own = selection.symbols.filter(row => origins.has(JSON.stringify([row.path, row.qualifiedName])));
+    const { rows: shown, guessed } = selection;
+    const own = [...new Map([...shown.selection.candidates, ...shown.nodes].map(node => [node.id, node])).values()]
+      .filter(row => origins.has(JSON.stringify([row.path, row.qualifiedName])));
     // A declaration's own file always holds it, which is no use.
     const known = new Set(own.flatMap(row => [row.id, 'file:' + row.path]));
-    const used = selection.nodes.some(id => !known.has(id));
+    // A guess shows a caller that may call another method.
+    const used = shown.nodes.slice(0, shown.nodes.length - guessed).some(({ id }) => !known.has(id));
     // An explanation parses every file that holds the name. The last one belongs to this graph,
     // and still holds while the files outside the graph that the engine read are the same.
     const explain = Effect.fn('TraceDecay.explainMentions')(function* (others) {
@@ -1473,7 +1442,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       return account;
     });
     // T3 waits for the finished answer, so it cannot wait for a slow read of these files, nor for another search.
-    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain }).pipe(
+    return yield* openMentions({ root, operation: code.operation, selected: own, used, followed, sample, uses, budget, explain, native }).pipe(
       Effect.timeout(budget), Effect.catchIf(Cause.isTimeoutError, () => Effect.succeed(['There was no time to look for other mentions.'])));
   });
 
@@ -1548,21 +1517,32 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     return { slot, snapshot, rows, stopped, walk: walk.from && !rounds.length ? undefined : walk };
   });
 
-  // Both the retained and temporary indexes review the full native sample
-  // before the renderer drops nodes or edges.
+  // The engine reviews its full sample before the map drops nodes or edges.
   const readGraph = Effect.fn('TraceDecay.readGraph')(function* (root, graph, snapshot, native, indexed, verify) {
-    const facts = yield* native(engine => engine.facts(true));
-    const coverage = factsCoverage(indexed.coverage, facts);
-    const unused = graph.reviewUnused ? yield* unusedFunctions(root, snapshot.files.map(file => file.path), facts, { ...indexed, coverage })
-      .pipe(Effect.orElseSucceed(() => undefined)) : undefined;
+    const paths = snapshot.files.map(file => file.path);
+    // Without a count of the names the map comes without a review.
+    const once = graph.reviewUnused ? yield* native(engine => engine.unusedCandidates()).pipe(
+      Effect.flatMap(({ names, withheld }) => withheld ? Effect.succeed(undefined) : spelledOnce(root, paths, names)),
+      Effect.orElseSucceed(() => undefined)) : undefined;
+    const readMap = frame => native(engine =>
+      engine.map(snapshot.fingerprint, paths, [...new Set(graph.paths)], once, { omitted: snapshot.omitted > 0, frame }));
+    const map = yield* readMap();
     const checked = yield* verify;
     if (!checked) return unavailableGraph(graph, checkoutChanged);
-    if (unused?.ids.size) yield* excludeImplicitUses(native, facts, checked, unused);
-    const shown = new Set(graph.paths);
-    const scripts = checked.files.filter(({ path, source }) => shown.has(path) && scriptPath.test(path) && !source.includes(0));
-    const shapes = yield* native(engine => engine.shapes(scripts.map(({ path, source }) => ({ path, source: source.toString('utf8') }))));
-    return yield* Effect.try(() => repositoryGraph(graph, facts, checked, coverage, unused,
-      new Map(scripts.map(({ path }, i) => [path, JSON.parse(shapes[i])]))));
+    const unread = unreadLimitations(factsCoverage(indexed.coverage, map));
+    if (!map.rows) {
+      const answer = unavailableGraph(graph, unreadable, snapshot.listed);
+      answer.coverage.limitations.push(...unread);
+      return answer;
+    }
+    const answer = repositoryGraph(graph, checked, map, unread, yield* streetBuildings(map.structures, checked, native));
+    const whole = answer(map.rows);
+    if (Buffer.byteLength(JSON.stringify(whole)) <= resultBytes) return whole;
+    const { rows } = yield* readMap({ bytes: resultBytes,
+      // Two objects become one, so a pair of braces turns into a comma.
+      host: Buffer.byteLength(JSON.stringify(answer({}))) - 1,
+      notes: unusedLimitations.reduce((total, note) => total + Buffer.byteLength(JSON.stringify(note)) + 1, 0) });
+    return rows ? answer(rows) : unavailableGraph(graph, tooLarge, snapshot.listed);
   });
 
   // Panning to a different sample must not replace the agent's retained index
@@ -1593,7 +1573,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     return yield* engines.temporary(root, native => Effect.gen(function* () {
       yield* native(engine => engine.index([
         { path: file.path, source: file.source.toString('utf8'), pathRank: 0 }], head ?? undefined));
-      const [named] = yield* native(engine => engine.places());
+      const [named] = yield* native(engine => engine.roomProgram());
       return named ? JSON.parse(named).definitions : null;
     }));
   });
@@ -1651,8 +1631,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (/\r(?!\n)|[\u2028\u2029]/.test(text)) return unreadable;
       const admitted = yield* engines.temporary(root, native => Effect.gen(function* () {
         yield* native(engine => engine.index([{ path, source: text, pathRank: 0 }], snapshot.head));
-        const facts = yield* native(engine => engine.facts(false));
-        return sourceEvidence(facts.files, checked).has(path);
+        return (yield* native(engine => engine.places(path))).files.length > 0;
       }));
       if (!admitted) return unreadable;
       if (!(yield* confirmSample(snapshot.head, checked.files))) return staleRead;
@@ -1962,7 +1941,7 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
       const { coverage } = yield* runNative(engine => engine.index(parsed.map(({ path, source, pathRank }) =>
         ({ path, source: source.toString('utf8'), pathRank })), head));
       const unread = new Map(coverage.notRead?.map(({ path, reason }) => [path, reason]));
-      const described = yield* runNative(engine => engine.places(request.search ? undefined : request.path));
+      const described = yield* runNative(engine => engine.roomProgram(request.search ? undefined : request.path));
       const places = new Map(described.map(text => JSON.parse(text)).map(file => [file.path, file]));
       for (const file of parsed) {
         if (unread.has(file.path)) native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
@@ -2029,10 +2008,6 @@ function unavailableGraph(query, failure, filesListed = 0, noCode = false) {
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
 
-function generationCensus({ nodes, edges, files, indexedLanguages, pending }, lastUpdated) {
-  return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending };
-}
-
 /** A walk that ran short of time has a new question's time to read more. The engine still holds what it read before. */
 const resumed = walk => walk.rate ? { ...walk, bytes: walk.bytes + walkMs / walk.rate } : walk;
 const walkDepth = code => code.operation === 'references' ? 1 : code.depth ?? walkDepths.get(code.operation);
@@ -2047,14 +2022,15 @@ const walkSelector = code => {
     to: code.to && { path: code.to.filePath, name: code.to.name, line: code.to.line } } };
 };
 /** Names what a walk already knows to be missing from an answer that follows uses. */
-function knownGaps(report, { selection, rows, stopped, depth, asked, snapshot }) {
+function knownGaps(report, { shown, rows, stopped, depth, asked, snapshot }) {
   const gaps = [];
   if (stopped) gaps.push((stopped === 'time' ? `Time ran out after ${walkMs / 1000} seconds, before every use was followed. ` :
     'More declarations were reached than one answer follows. ') + 'Callers or tests may be missing.');
   gaps.push(...walkOmission(walkCoverage(snapshot.relevant, depth)));
   if (report.operation === 'impact' && depth > 1) {
-    const within = new Set(selection.symbols.map(row => row.path));
-    const outside = selection.nodes.filter(id => id.startsWith('file:') && !within.has(id.slice(5))).length;
+    const files = shown.nodes.filter(node => node.id.startsWith('file:'));
+    const within = new Set([...shown.selection.candidates, ...shown.nodes].filter(node => !files.includes(node)).map(node => node.path));
+    const outside = files.filter(node => !within.has(node.path)).length;
     if (outside) gaps.push(`${outside} ${outside === 1 ? 'file uses' : 'files use'} these declarations outside any function. ` +
       'What depends on such a file was not followed.');
   }
@@ -2152,55 +2128,7 @@ function projectReport(checkoutPath, operation, languages, snapshot, current, de
   };
 }
 
-function coordinates(file, language) {
-  const bytes = file.source;
-  // Keep raw byte offsets and checksums intact. The editor's first line starts after the UTF-8 signature.
-  const firstTextByte = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
-  let lines;
-  function lineOffsets() {
-    if (!lines) {
-      lines = [0];
-      for (let i = 0; i < bytes.length; i++) if (bytes[i] === 10) lines.push(i + 1);
-    }
-    return lines;
-  }
-  function position(offset) {
-    const lines = lineOffsets();
-    let low = 0, high = lines.length;
-    while (low + 1 < high) {
-      const mid = (low + high) >>> 1;
-      if (lines[mid] <= offset) low = mid;
-      else high = mid;
-    }
-    return { line: low + 1, column: bytes.toString('utf8', Math.max(lines[low], firstTextByte), offset).length };
-  }
-  function declaration(row) {
-    const lines = lineOffsets();
-    // Published chunks can absorb neighboring whitespace windows.
-    let startByte = Math.max(row.startByte, lines[row.startLine - 1]);
-    let endByte = Math.min(row.endByte, lines[row.endLine] ?? bytes.length);
-    const space = byte => byte === 32 || (byte >= 9 && byte <= 13);
-    while (startByte < endByte && space(bytes[startByte])) startByte++;
-    // Keep an exclusive end at column zero on its parser-reported line.
-    if (endByte !== lines[row.endLine - 1]) {
-      while (endByte > startByte && space(bytes[endByte - 1])) endByte--;
-    }
-    const start = position(startByte), end = position(endByte);
-    if (!(startByte < endByte) || start.line !== row.startLine || end.line !== row.endLine) return null;
-    return { startColumn: start.column, endColumn: end.column };
-  }
-  // The spelling at a call site can differ from the resolved declaration.
-  // Only expose a single identifier.
-  function callName(edge) {
-    const length = edge.endByte - edge.startByte;
-    if (length <= 0 || length > 512 * 3) return null;
-    const token = bytes.toString('utf8', edge.startByte, edge.endByte);
-    return token.length <= 512 && /^[$_\p{ID_Start}][$\p{ID_Continue}]*$/u.test(token) ? token : null;
-  }
-  return { declaration, callName, language, digest: file.sha, get end() { return position(bytes.length); }, position };
-}
-
-// A facts read can leave out files that the generation did index. Report them
+// A read can leave out files that the generation did index. Report them
 // for this read only, alongside the files that indexing could not read.
 function factsCoverage(coverage, { notRead }) {
   return notRead?.length ? { ...coverage, filesIndexed: coverage.filesIndexed - notRead.length,
@@ -2228,468 +2156,52 @@ function unreadLimitations({ notRead }) {
   return limitations;
 }
 
-// Coordinates for each indexed file whose digest matches the captured bytes.
-function sourceEvidence(files, snapshot) {
-  const sources = new Map(snapshot.files.map(file => [file.path, file]));
-  const indexed = new Map();
-  for (const file of files) {
-    const captured = sources.get(file.path);
-    if (captured && file.digest === 'sha256:' + captured.sha) indexed.set(file.path, coordinates(captured, file.language));
+// Keep the map's order while describing all script buildings in one native call.
+const streetBuildings = Effect.fn('TraceDecay.streetBuildings')(function* (structures, snapshot, native) {
+  const sources = new Map(snapshot.files.map(file => [file.path, file.source]));
+  const script = path => /\.[cm]?[jt]sx?$/i.test(path);
+  const inputs = [];
+  for (const { path } of structures) {
+    if (!script(path)) continue;
+    const source = sources.get(path);
+    if (!source.includes(0)) inputs.push({ path, source: source.toString('utf8') });
   }
-  return indexed;
-}
-
-function unresolvedBySymbol(references, symbols, within) {
-  const counts = new Map();
-  for (const row of references) {
-    const source = symbols.get(row.source);
-    if (source && row.startByte !== row.endByte && within(row, source.path)) {
-      counts.set(source.id, (counts.get(source.id) ?? 0) + 1);
-    }
-  }
-  return counts;
-}
-
-function* checkedImports(facts, indexed, sizes) {
-  for (const row of facts.imports) {
-    if (row.moduleChecked !== true || !indexed.has(row.path)) continue;
-    const { statementStart: startByte, statementEnd: endByte } = row;
-    if (Number.isSafeInteger(startByte) && Number.isSafeInteger(endByte) &&
-        startByte >= 0 && startByte < endByte && endByte <= sizes.get(row.path)) yield row;
-  }
-}
-
-function importingModules(path, facts, snapshot) {
-  const indexed = sourceEvidence(facts.files, snapshot);
-  if (!indexed.has(path)) return;
-  const sizes = new Map(snapshot.files.map(file => [file.path, file.size]));
-  const imports = new Map();
-  for (const row of checkedImports(facts, indexed, sizes)) {
-    if (row.targetPath !== path || row.path === path) continue;
-    const file = indexed.get(row.path);
-    const { line } = file.position(row.statementStart);
-    if (!imports.has(row.path) || imports.get(row.path).line > line)
-      imports.set(row.path, { path: row.path, sha256: file.digest, line });
-  }
-  return [...imports.values()].sort((a, b) => a.path.localeCompare(b.path));
-}
-
-// Native symbols and links have already passed identity, authority and span
-// checks. Count the complete sample before the map's 200-node display limit.
-// Multiple authorities for the same call and multiple bindings of a module
-// must not produce extra machinery.
-function nativeStructure(path, file, nodes, edges) {
-  const members = [];
-  for (const node of nodes.values()) {
-    if (node.path === path && node.kind !== 'file') members.push(node.kind.toLowerCase());
-  }
-  const calls = new Set(), imports = new Set();
-  for (const edge of edges) {
-    if (nodes.get(edge.source).path !== path) continue;
-    if (edge.kind === 'calls') calls.add(JSON.stringify([edge.source, edge.target]));
-    if (edge.kind === 'imports') imports.add(nodes.get(edge.target).path);
-  }
-  const count = (...kinds) => members.filter(kind => kinds.includes(kind)).length;
-  return {
-    path, basis: 'graph', declarations: members.length, functions: count('function', 'fn'),
-    classes: count('class', 'struct'), methods: count('method', 'constructor'),
-    types: count('type', 'type_alias', 'interface', 'trait', 'enum'), fields: count('field', 'property'),
-    imports: imports.size, calls: calls.size, branches: 0, loops: 0, awaits: 0, writes: 0, exports: 0,
-    // The verified file digest varies decorative details, even for a module
-    // with no extracted declarations. It is never used to infer operations.
-    shape: Number.parseInt(file.sha.slice(0, 8), 16),
-  };
-}
-
-const scriptPath = /\.[cm]?[jt]sx?$/i;
-
-// Only exact file doors need individual profiles. A folder's verified native
-// declarations are projected by the world using its visible ownership tree.
-function streetBuildings(paths, shapes, sources, indexed, nodes, edges) {
-  const buildings = [];
-  for (const path of new Set(paths)) {
-    if (!indexed.has(path)) continue;
-    if (!scriptPath.test(path)) buildings.push(nativeStructure(path, sources.get(path), nodes, edges));
-    else if (shapes.get(path)) buildings.push({ path, ...shapes.get(path) });
-  }
-  return buildings;
-}
-
-function repositoryGraph(query, facts, snapshot, coverage, unused, shapes) {
-  const indexed = sourceEvidence(facts.files, snapshot);
-  if (!indexed.size) {
-    const graph = unavailableGraph(query, unreadable, snapshot.listed);
-    graph.coverage.limitations.push(...unreadLimitations(coverage));
-    return graph;
-  }
-  const sources = new Map(snapshot.files.map(file => [file.path, file]));
-  const nodes = new Map(), candidates = new Map();
-  const identities = new Map(), conflicts = new Set(), ambiguous = new Set();
-  const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 2048;
-  const kind = value => typeof value === 'string' && value.length > 0 && value.length <= 128;
-  const within = (row, path) => Number.isSafeInteger(row.startByte) && Number.isSafeInteger(row.endByte) &&
-    row.startByte >= 0 && row.endByte >= row.startByte && indexed.has(path) && row.endByte <= sources.get(path).size;
-  // Inspect identities before verification: an invalid duplicate must not make
-  // its valid peer appear unambiguous, or overwrite a canonical file node.
-  for (const row of facts.symbols) {
-    const identity = JSON.stringify([row.path, row.kind]);
-    if (identities.has(row.id)) {
-      if (identities.get(row.id) !== identity) conflicts.add(row.id);
-      if (unused?.ids?.has(row.id)) ambiguous.add(row.id);
-    }
-    identities.set(row.id, identity);
-  }
-  for (const path of indexed.keys()) {
-    const id = 'file:' + path;
-    if (identities.has(id) && identities.get(id) !== JSON.stringify([path, 'file'])) conflicts.add(id);
-  }
-  const review = [];
-  for (const row of facts.symbols) {
-    const file = indexed.get(row.path);
-    if (!conflicts.has(row.id) && file && identifier(row.id) && kind(row.kind) && within(row, row.path) && displaySymbol(row, file)) {
-      nodes.set(row.id, { id: row.id, path: row.path, kind: row.kind });
-      if (unused?.ids?.has(row.id) && !ambiguous.has(row.id)) {
-        const { id, path, name, startLine } = row;
-        review.push({ id, path, name, startLine });
-      }
-    }
-  }
-  const pending = unresolvedBySymbol(facts.unresolved, nodes, within);
-  function relation(source, target, kind, authority) {
-    if (!nodes.has(source) || !nodes.has(target)) return;
-    const id = digest(JSON.stringify([snapshot.fingerprint, source, target, kind, authority]));
-    candidates.set(id, { id, source, target, kind, authority });
-  }
-  for (const edge of facts.relations) {
-    const from = nodes.get(edge.source);
-    if (from && staticAuthorities.has(edge.authority) && kind(edge.kind) && within(edge, from.path)) {
-      relation(edge.source, edge.target, edge.kind, edge.authority);
-    }
-  }
-  function fileNode(path) {
-    const id = 'file:' + path;
-    if (conflicts.has(id)) return undefined;
-    nodes.set(id, { id, path, kind: 'file' });
-    return id;
-  }
-  const sizes = new Map(snapshot.files.map(file => [file.path, file.size]));
-  for (const row of checkedImports(facts, indexed, sizes)) {
-    if (nodes.has(row.targetSymbol)) {
-      relation(fileNode(row.path), row.targetSymbol, 'imports', 'name_resolved');
-    }
-    if (row.targetPath !== row.path && indexed.has(row.targetPath)) {
-      relation(fileNode(row.path), fileNode(row.targetPath), 'imports', 'module_resolved');
-    }
-  }
-  const visible = new Map(), edges = [];
-  const ordered = [...candidates.values()].sort((a, b) => {
-    const cross = edge => nodes.get(edge.source).path !== nodes.get(edge.target).path;
-    return Number(cross(b)) - Number(cross(a)) || a.id.localeCompare(b.id);
+  const shapes = inputs.length ? yield* native(engine => engine.shapes(inputs)) : [];
+  const profiles = new Map(inputs.map(({ path }, i) => [path, JSON.parse(shapes[i])]));
+  return structures.flatMap(row => {
+    if (!script(row.path)) return [row];
+    const profile = profiles.get(row.path);
+    return profile ? [{ path: row.path, ...profile }] : [];
   });
-  for (const edge of ordered) {
-    const required = [...new Set([edge.source, edge.target])].filter(id => !visible.has(id));
-    if (edges.length >= 200 || visible.size + required.length > 200) continue;
-    for (const id of required) visible.set(id, nodes.get(id));
-    edges.push(edge);
-  }
-  // Retain isolated native nodes too; absence of a verified edge is not a road.
-  const groups = snapshot.files.map(file => [...nodes.values()].filter(node => node.path === file.path));
-  for (let offset = 0; visible.size < 200 && groups.some(group => offset < group.length); offset++) {
-    for (const group of groups) {
-      const node = group[offset];
-      if (node && visible.size < 200) visible.set(node.id, node);
-    }
-  }
-  const limitations = [
+});
+
+/** A map around the rows that the engine chose. Without rows it is what this side adds to them. */
+function repositoryGraph(query, snapshot, map, unread, buildings) {
+  const observedAt = Date.now();
+  const notes = [
     'Partial native graph sampled across visible paths: at most 64 files and 512 KiB of source.',
     'Edges project verified canonical static relations and resolved imports; they do not record agent travel.',
+    ...unread,
   ];
-  limitations.push(...unreadLimitations(coverage));
-  if (indexed.size < snapshot.files.length) limitations.push('Some captured files had no matching native source digest.');
-  if (snapshot.failed) limitations.push('Some source files could not be read safely.');
-  if (conflicts.size) limitations.push('Conflicting native node identities and their relations are excluded.');
-  if (facts.relations.some(edge => !staticAuthorities.has(edge.authority))) {
-    limitations.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
-  }
-  if (facts.imports.some(row => row.moduleChecked !== true)) limitations.push('Unresolved imports are excluded.');
-  const buildings = streetBuildings(query.paths, shapes, sources, indexed, nodes, ordered);
-  const result = { checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
-    ...(buildings.length && { buildings }),
-    observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>
-      pending.has(node.id) ? { ...node, unresolved: pending.get(node.id) } : node), edges,
-    coverage: { filesListed: snapshot.listed, filesIndexed: indexed.size, unresolved: facts.unresolved.length,
-      truncated: snapshot.omitted > 0 || visible.size < nodes.size || edges.length < candidates.size, limitations } };
-  while (Buffer.byteLength(JSON.stringify(result)) > resultBytes) {
-    result.coverage.truncated = true;
-    if (edges.length) edges.pop();
-    else if (result.nodes.length) result.nodes.pop();
-    else return unavailableGraph(query, tooLarge, snapshot.listed);
-  }
-  if (unused && !unused.withheld) {
-    result.unused = { candidates: review, limited: unused.limited || review.length !== unused.ids.size };
-    // Budget the review notes with its rows, after fitting the ordinary map.
-    limitations.push(...unusedLimitations);
-    // Cross-file relations come first. Keep every road in the ordinary view,
-    // dropping same-file detail and isolated nodes before dropping warnings.
-    let excess = Buffer.byteLength(JSON.stringify(result)) - resultBytes;
-    const trim = rows => {
-      excess -= Buffer.byteLength(JSON.stringify(rows.pop())) + Number(rows.length > 0);
-    };
-    while (excess > 0 && edges.length) {
-      const last = edges.at(-1);
-      if (nodes.get(last.source).path !== nodes.get(last.target).path) break;
-      trim(edges);
-      result.coverage.truncated = true;
-    }
-    if (excess > 0) {
-      const endpoints = new Set(edges.flatMap(edge => [edge.source, edge.target]));
-      while (excess > 0 && result.nodes.length && !endpoints.has(result.nodes.at(-1).id)) {
-        trim(result.nodes);
-        result.coverage.truncated = true;
-      }
-      while (excess > 0 && review.length) {
-        trim(review);
-        result.unused.limited = true;
-      }
-      if (excess > 0) {
-        delete result.unused;
-        limitations.splice(-unusedLimitations.length);
-      }
-    }
-  }
-  return result;
+  if (map.rows.filesIndexed < snapshot.files.length) notes.push('Some captured files had no matching native source digest.');
+  if (snapshot.failed) notes.push('Some source files could not be read safely.');
+  if (map.guesses) notes.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
+  if (map.uncheckedImports) notes.push('Unresolved imports are excluded.');
+  return ({ nodes, edges, filesIndexed, unresolved, truncated, unused }) => ({
+    checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
+    ...(buildings.length && { buildings }), observedAt, state: 'partial', nodes, edges,
+    coverage: { filesListed: snapshot.listed, filesIndexed, unresolved, truncated, limitations: unused ? [...notes, ...unusedLimitations] : notes },
+    ...(unused && { unused }),
+  });
 }
 
 const unresolvedImports = 'The sample contains unresolved imports. ' +
   'Dependencies inferred from calls can disappear when those calls are removed.';
 
-// Structural nodes are evidence, never symbol selector candidates. Import
-// bindings and their enclosing statements have different source locations.
-function fileNode(path, file) {
-  return { id: 'file:' + path, name: basename(path), qualifiedName: path,
-    kind: 'file', language: file.language, path, startLine: 1, startColumn: 0,
-    endLine: file.end.line, endColumn: file.end.column, signature: null, isExported: false };
-}
-
-function displaySymbol(row, file, includeIdentity = true) {
-  const span = file.declaration(row);
-  if (!span || row.name.length > 512 || row.qualifiedName.length > 2048) return null;
-  const { id, identity, name, qualifiedName, kind, path, startLine, endLine } = row;
-  return { id, name, qualifiedName, kind, language: file.language, path, startLine, endLine, ...span,
-    ...(includeIdentity && identity !== undefined && { identity }),
-    signature: row.signature?.length <= 2048 ? row.signature : null, isExported: row.visibility === 'public' };
-}
-
-function referenceSite(edge, row, file, node) {
-  // An edge spanning the entire declaration cannot locate a reference token.
-  if (edge.startByte <= row.startByte || edge.endByte >= row.endByte) return null;
-  const location = file.position(edge.startByte);
-  if (!node || location.line < node.startLine || location.line > node.endLine ||
-      (location.line === node.startLine && location.column <= node.startColumn)) return null;
-  return edge.kind === 'calls' && !edge.name ? { ...location, name: file.callName(edge) } : location;
-}
-
-function displayRelation(edge, location) {
-  const heuristic = edge.authority === 'heuristic_candidate';
-  return {
-    source: edge.source, target: edge.target, kind: edge.kind, confidence: null,
-    resolvedBy: edge.authority, provenance: heuristic ? 'heuristic' : null,
-    evidenceGrade: heuristic ? 'heuristic-candidate' : 'static-candidate',
-    line: location?.line ?? null, column: location?.column ?? null,
-    referenceName: edge.name ?? location?.name ?? null, candidateTargets: [],
-  };
-}
-
-function displayReference(row, node, position, candidates) {
-  return { from: node.id, name: row.name, kind: row.kind, filePath: node.path, language: node.language, ...position, candidates };
-}
-
-function citeFiles(result, paths, indexed) {
-  for (const path of paths) {
-    result.files.push({ path });
-    result.sourceDigests.push({ path, digest: indexed.get(path).digest, verified: true });
-  }
-  return result;
-}
-
-function memberPattern(method, language, sameNameCount) {
-  if (method?.kind !== 'method' || language !== 'rust' || sameNameCount !== 1) return;
-  const owner = method.qualifiedName.split('::').at(-2)?.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
-  if (!owner || !/^[a-z][a-z0-9_]*$/.test(owner)) return;
-  const exact = owner + '.' + method.name;
-  if (exact.length <= 512) return { exact, suffix: '_' + exact };
-}
-
-function appendDisplayReferences({ result, target, members, unresolved, ids, limit, symbol, language, site, connect }) {
-  const member = members && memberPattern(target, target?.language, members.sameNameCount);
-  const guesses = member ? unresolved.filter(row => row.kind === 'calls' && row.name.length <= 512 &&
-    (row.name === member.exact || row.name.endsWith(member.suffix)) && language(row.source) === 'rust' && site(row)) : [];
-  if (member && members.truncated) result.coverage.resultLimitReached = true;
-  if (guesses.length) {
-    result.coverage.limitations = [...result.coverage.limitations,
-      'Rust receiver names suggest possible direct calls. The receiver types are unresolved.'];
-    for (const row of guesses) {
-      if (!connect({ ...row, target: target.id, authority: 'heuristic_candidate' })) {
-        result.coverage.resultLimitReached = true;
-        break;
-      }
-    }
-    if (members.incompleteSources?.some(id => ids.has(id))) result.coverage.resultLimitReached = true;
-  }
-  const possible = new Set(guesses);
-  // A call by the selected name is the likeliest missing relation.
-  const named = row => target && row.name.split(/::|\./).at(-1) === target.name;
-  const ordered = [...guesses, ...unresolved.filter(row => !possible.has(row)).sort((a, b) => named(b) - named(a))];
-  for (const row of ordered) {
-    if (!ids.has(row.source)) continue;
-    if (result.unresolvedReferences.length === limit) {
-      omitUnresolved(result);
-      break;
-    }
-    const position = site(row);
-    if (!position || row.name.length > 512) continue;
-    result.unresolvedReferences.push(displayReference(row, symbol(row.source), position,
-      possible.has(row) ? [target.id] : []));
-  }
-}
-
-/** An unresolved call belongs to a shown declaration. It is part of the answer only when that asks what a declaration calls. */
-function omitUnresolved({ operation, coverage }) {
-  if (!followed.has(operation)) coverage.resultLimitReached = true;
-  else if (!coverage.limitations.includes(unresolvedShown)) coverage.limitations = [...coverage.limitations, unresolvedShown];
-}
-const unresolvedShown = 'Some unresolved calls were left out to make room for the relations.';
-
-// A match appears twice in an answer. So shorten what describes it before a match is left out.
-function fitMatches(result) {
-  const size = () => Buffer.byteLength(JSON.stringify(result));
-  const shorten = change => {
-    const nodes = new Map(result.nodes.map(node => [node.id, change(node)]));
-    result.nodes = [...nodes.values()];
-    result.matches = result.matches.map(match => ({ ...match, symbol: nodes.get(match.symbol.id) }));
-  };
-  const sign = length => node => ({ ...node, signature: node.signature?.length > length ? node.signature.slice(0, length) + '…' : node.signature });
-  const steps = [sign(160), sign(80), ({ identity: _, ...node }) => node, sign(40), node => ({ ...node, signature: null })];
-  let bytes = size();
-  while (bytes > resultBytes && steps.length) {
-    shorten(steps.shift());
-    bytes = size();
-  }
-  return bytes;
-}
-
-// Give up the least useful bytes first, so relations are the last thing cut.
-function fitAnswer(result) {
-  if (!result.nodes) return result;
-  const size = () => Buffer.byteLength(JSON.stringify(result));
-  let excess = size() - resultBytes;
-  if (excess <= 0) return result;
-  if (!result.coverage.limitations.includes(unresolvedShown)) result.coverage.limitations = [...result.coverage.limitations, unresolvedShown];
-  excess = size() - resultBytes;
-  const { unresolvedReferences: unresolved } = result;
-  // Rows that name a candidate come first and are possible relations.
-  while (excess > 0 && unresolved.length && !unresolved.at(-1).candidates.length)
-    excess -= Buffer.byteLength(JSON.stringify(unresolved.pop())) + 1;
-  if (excess <= 0) return result;
-  // One edge shows a relation. Its other call sites are detail.
-  const joined = new Set();
-  result.edges = result.edges.filter(({ source, target, kind }) => {
-    const relation = JSON.stringify([source, target, kind]);
-    return !joined.has(relation) && joined.add(relation);
-  });
-  const chosen = new Set(result.selection.candidates.map(node => node.id));
-  for (const node of result.nodes) {
-    if (chosen.has(node.id)) continue;
-    node.signature = null;
-    delete node.identity;
-  }
-  if (size() > resultBytes) shortenIds(result);
-  return result;
-}
-
-// Node IDs join the rows of one answer. Each row repeats several, so a large
-// answer keeps only as many digits as tell its own nodes apart.
-function shortenIds(result) {
-  const shorter = new Map();
-  for (const { id } of result.nodes) {
-    const digest = /^(.*:)([0-9a-f]{64})$/.exec(id);
-    shorter.set(id, digest ? digest[1] + digest[2].slice(0, 12) : id);
-  }
-  if (new Set(shorter.values()).size !== shorter.size) return;
-  const short = id => shorter.get(id) ?? id;
-  const rename = node => ({ ...node, id: short(node.id) });
-  result.nodes = result.nodes.map(rename);
-  result.selection = { ...result.selection, candidates: result.selection.candidates.map(rename) };
-  result.edges = result.edges.map(edge => ({ ...edge, source: short(edge.source), target: short(edge.target),
-    candidateTargets: edge.candidateTargets.map(short) }));
-  result.unresolvedReferences = result.unresolvedReferences.map(row => ({ ...row, from: short(row.from), candidates: row.candidates.map(short) }));
-  if (result.symbolGroups) result.symbolGroups = result.symbolGroups.map(group =>
-    ({ symbol: short(group.symbol), callers: group.callers.map(short), tests: group.tests.map(short) }));
-}
-
-function renderSelection(selection, report, snapshot, limit, depth, display) {
-  if (selection.state === 'unavailable') return missingFile;
-  const indexed = sourceEvidence(selection.files, snapshot);
-  if (indexed.size !== selection.files.length) return internalFailure('code', 'invalid-selection');
-  const symbols = new Map();
-  const { memberCalls } = selection;
-  if (['callers', 'references'].includes(report.operation) && selection.state === 'matched' &&
-      selection.symbols[0]?.kind === 'method' && !memberCalls) return internalFailure('code', 'invalid-selection');
-  for (const row of [...selection.symbols, ...(memberCalls?.sources ?? [])]) {
-    const file = indexed.get(row.path);
-    if (!file) return internalFailure('code', 'invalid-selection');
-    const node = display(row, file);
-    if (!node) return internalFailure('code', 'invalid-selection');
-    symbols.set(row.id, { node, row, file });
-  }
-  const result = { ...report, coverage: { ...report.coverage, resultLimitReached: selection.truncated },
-    files: [], sourceDigests: [], unresolvedReferences: [] };
-  if (selection.unresolvedTruncated) omitUnresolved(result);
-  for (const id of selection.nodes) {
-    if (symbols.has(id)) continue;
-    const path = id.slice('file:'.length);
-    const file = indexed.get(path);
-    if (!file) return internalFailure('code', 'invalid-selection');
-    symbols.set(id, { node: fileNode(path, file), file });
-  }
-  const nodes = result.nodes = selection.nodes.map(id => symbols.get(id).node);
-  result.selection = { state: selection.state, candidates: selection.candidates.map(id => symbols.get(id).node) };
-  if (selection.symbolGroups) result.symbolGroups = selection.symbolGroups;
-  if (selection.pathSearch) {
-    const { unresolvedEndpoint, ...search } = selection.pathSearch;
-    result.pathSearch = { ...search, maxDepth: depth, unresolvedEndpoint: unresolvedEndpoint ?? null };
-  }
-  const site = edge => {
-    const { row, file, node } = symbols.get(edge.source);
-    if (edge.authority === 'file_membership') return null;
-    return row ? referenceSite(edge, row, file, node) : file.position(edge.startByte);
-  };
-  result.edges = selection.relations.map(edge => displayRelation(edge, site(edge)));
-  const ids = new Set(nodes.map(node => node.id));
-  const paths = memberCalls ? new Set(nodes.map(node => node.path)) : indexed.keys();
-  appendDisplayReferences({
-    result, target: nodes[0], members: memberCalls, unresolved: selection.unresolved, ids, limit, site,
-    symbol: id => symbols.get(id).node, language: id => symbols.get(id)?.file.language,
-    connect(edge) {
-      if (result.edges.length === limit || (!ids.has(edge.source) && ids.size === limit)) return false;
-      if (!ids.has(edge.source)) {
-        const { node } = symbols.get(edge.source);
-        ids.add(edge.source);
-        paths.add(node.path);
-        nodes.push(node);
-      }
-      result.edges.push(displayRelation(edge, site(edge)));
-      return true;
-    },
-  });
-  return citeFiles(result, paths, indexed);
-}
-
-const unusedBatchSize = 200;
-const unusedNameLength = 128;
 const unusedLimitations = [
-  `Checks up to ${unusedBatchSize} private functions or explicitly private Java methods. ` +
-    `Names use ASCII letters, digits or _ and start with a letter or _ (${unusedNameLength} characters max). ` +
+  // The engine picks the candidates by these limits.
+  'Checks up to 200 private functions or explicitly private Java methods. ' +
+    'Names use ASCII letters, digits or _ and start with a letter or _ (128 characters max). ' +
     'Skips tests, main, init, test_* and __*__.',
   'Excludes decorated Python functions, C/C++ startup and shutdown hooks, and annotated, native or serialization methods in Java. Escaped JavaScript identifiers are checked only in sampled code.',
   'Each candidate has no observed use and one whole-word match in Git-visible text. ' +
@@ -2697,100 +2209,13 @@ const unusedLimitations = [
     'Dynamic entrypoints and concurrent edits can be missed. Empty results do not prove reachability.',
 ];
 
-// Java serialization discovers these methods by convention. Native methods
-// have no Java body, and annotations can register entry points externally.
-const javaSerializationHooks = new Set(['readObject', 'readObjectNoData', 'readResolve', 'writeObject', 'writeReplace']);
-
-function reviewableJavaMethod(row) {
-  return row.kind === 'method' && !javaSerializationHooks.has(row.name) &&
-    typeof row.signature === 'string' && /\bprivate\b/.test(row.signature) && !/@|\bnative\b/.test(row.signature);
-}
-
-// The C and C++ extractors keep GCC and Clang attributes in the declaration signature.
-function lifecycleAttribute(signature) {
-  const attributes = signature?.matchAll(/__attribute(?:__)?\s*\(\s*\(.*?\)\s*\)|\[\[\s*(?:gnu|clang)\s*::.*?\]\]/gs);
-  return attributes?.some(([list]) => /\b(?:__)?(?:constructor|destructor)(?:__)?\b/.test(list));
-}
-
-function identifierSpelling(token) {
-  return token.replace(/\\u(?:([\da-fA-F]{4})|\{([\da-fA-F]+)\})/g, (raw, fixed, braced) => {
-    const code = Number.parseInt(fixed ?? braced, 16);
-    // Only ASCII spellings can match a review candidate.
-    return code < 128 ? String.fromCharCode(code) : raw;
-  });
-}
-
-// The native graph drops decorators and may preserve a reference's escaped spelling.
-// Ask its parser only for files where the missing syntax could change the review.
-const excludeImplicitUses = Effect.fn('TraceDecay.excludeImplicitUses')(function* (native, facts, snapshot, review) {
-  const indexed = sourceEvidence(facts.files, snapshot);
-  const candidates = facts.symbols.filter(row => review.ids.has(row.id));
-  const byPath = Map.groupBy(candidates, row => row.path);
-  const scripts = new Map(candidates.filter(row => indexed.get(row.path)?.language === 'typescript')
-    .map(row => [row.name, row.id]));
-  for (const { path, source } of snapshot.files) {
-    const file = indexed.get(path);
-    if (!file) continue;
-    const rows = byPath.get(path);
-    if (file.language === 'c' || file.language === 'cpp') {
-      for (const row of rows ?? []) if (lifecycleAttribute(row.signature)) review.ids.delete(row.id);
-      continue;
-    }
-    const python = file.language === 'python' && rows && source.includes('@');
-    const escaped = file.language === 'typescript' && scripts.size && source.includes('\\u');
-    if (!python && !escaped) continue;
-    const syntax = yield* native(engine => engine.syntax(path));
-    if (syntax.state !== 'rows' || syntax.digest !== 'sha256:' + file.digest) {
-      review.ids.clear();
-      review.withheld = true;
-      return;
-    }
-    const { nodes, names } = syntax;
-    // Tree-sitter rows hold kind, field, start byte, end byte and next sibling.
-    for (let i = 0; i < nodes.length; i += 5) {
-      const kind = names[nodes[i] >>> 1];
-      if (python && kind === 'function_definition' && names[nodes[i + 1]] === 'definition') {
-        const { line } = file.position(nodes[i + 2]);
-        for (const row of rows) if (row.startLine === line) review.ids.delete(row.id);
-      }
-      if (escaped && kind.endsWith('identifier')) {
-        const token = source.toString('utf8', nodes[i + 2], nodes[i + 3]);
-        if (token.includes('\\u')) review.ids.delete(scripts.get(identifierSpelling(token)));
-      }
-    }
-  }
-});
-
 // Absence from a sampled graph alone is weak evidence. For this explicit
 // query only, veto candidates mentioned anywhere else in Git-visible text.
 // This includes untracked sources outside the sample and deliberately lets
 // comments suppress suggestions. A failed or over-budget scan fails closed.
-const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root, paths, facts, { coverage, partialPaths }) {
-  if (coverage.resultLimitReached) return yield* Effect.fail(new Error('Incomplete extraction'));
-  const eligible = new Set(paths);
-  // A test reachability budget limits the transitive join. Native roots
-  // still identify every potential test without traversing any calls.
-  if (coverage.testAttributionLimited) for (const row of facts.symbols) {
-    if (typeof row.potentialTest !== 'boolean') eligible.delete(row.path);
-  }
-  // Earlier engines only report a total. Never guess which path was damaged.
-  if (coverage.notRead?.length) eligible.clear();
-  if (coverage.filesPartial) {
-    if (partialPaths?.length !== coverage.filesPartial) eligible.clear();
-    else for (const path of partialPaths) eligible.delete(path);
-  }
-  if (!eligible.size) return { ids: new Set(), withheld: true };
-  const used = new Set(facts.relations.filter(edge => edge.kind !== 'contains').map(edge => edge.target));
-  for (const row of facts.imports) if (row.targetSymbol) used.add(row.targetSymbol);
-  const pending = new Set(facts.unresolved.map(row => row.name.split(/::|\./).at(-1)));
-  const java = new Set(facts.files.filter(file => file.language === 'java').map(file => file.path));
-  const candidates = facts.symbols.filter(row => eligible.has(row.path) &&
-    (row.kind === 'function' || (java.has(row.path) && reviewableJavaMethod(row))) &&
-    row.visibility === 'private' && !row.test && !row.potentialTest && !used.has(row.id) && !pending.has(row.name) &&
-    row.name.length <= unusedNameLength && /^[a-zA-Z_]\w*$/.test(row.name) && !/^(main|init|__.*__|test_.*)$/.test(row.name))
-    .sort((a, b) => a.startByte - b.startByte);
-  const batch = candidates.slice(0, unusedBatchSize);
-  const counts = new Map(batch.map(row => [row.name, 0]));
+/** Of these names, the ones that all Git-visible text spells once as a whole word. */
+const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root, paths, names) {
+  const counts = new Map(names.map(name => [name, 0]));
   if (counts.size) {
     const count = (options, paths = []) => git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
       '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--', ...paths], { patterns: [...counts.keys()] }).pipe(
@@ -2803,151 +2228,37 @@ const unusedFunctions = Effect.fn('TraceDecay.unusedFunctions')(function* (root,
       yield* Effect.forEach(argumentBatches(others), batch => count(untracked, batch), { discard: true });
     } else yield* count(untracked);
   }
-  return { ids: new Set(batch.filter(row => counts.get(row.name) === 1).map(row => row.id)),
-    limited: eligible.size < paths.length || candidates.length > batch.length };
+  return names.filter(name => counts.get(name) === 1);
 });
 
-// File-wide reads that rank or list declarations. They never follow edges.
-function projectQuery(query, report, facts, snapshot, unused, renderSymbol) {
-  const { operation } = query;
-  const { limitations } = report.coverage;
-  const indexed = sourceEvidence(facts.files, snapshot);
-  if (query.filePath && !indexed.has(query.filePath)) return missingFile;
-  if (!indexed.size) return missingFile;
-  if (unused?.withheld)
-    limitations.push('No hints were evaluated because complete extraction of the sample could not be verified.');
-  const symbols = new Map(facts.symbols.filter(row => indexed.has(row.path)).map(row => [row.id, row]));
-  const declarations = [...symbols.values()].filter(row =>
-    !['file', 'use', 'annotation_usage', 'include', 'decorator', 'export'].includes(row.kind))
-    .sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine || a.startByte - b.startByte);
-  const display = new Map();
-  function symbol(id) {
-    if (display.has(id)) return display.get(id);
-    const row = symbols.get(id);
-    const file = indexed.get(row.path);
-    const value = renderSymbol(row, file);
-    if (value) display.set(id, value);
-    return value;
-  }
-  function addFileNode(path) {
-    const node = fileNode(path, indexed.get(path));
-    display.set(node.id, node);
-    return node.id;
-  }
-  const statements = new Map();
-  if (operation !== 'search' && facts.imports.some(row => !row.targetPath)) limitations.push(unresolvedImports);
-  if (operation === 'dependencies') {
-    for (const row of facts.imports) {
-      const { path, statementStart, statementEnd } = row;
-      if (!indexed.has(path) || statementStart === undefined || statementEnd === undefined) continue;
-      const id = 'import:' + path + ':' + statementStart;
-      if (!statements.has(id)) statements.set(id, row);
-    }
-  }
-  // Admit whole rows and their identifiers together to meet the worker's
-  // frame budget.
-  function render(limit, fileLimit) {
-    const result = { ...report, coverage: { ...report.coverage }, nodes: [], matches: [], edges: [],
-      files: [], sourceDigests: [], unresolvedReferences: [] };
-    const ids = new Set(), paths = new Set();
-    const limited = () => { result.coverage.resultLimitReached = true; };
-    function add(id) {
-      if (ids.has(id)) return true;
-      if (ids.size >= limit) return limited();
-      const node = symbol(id);
-      if (!node) return limited();
-      ids.add(id);
-      paths.add(node.path);
-      result.nodes.push(node);
-      return true;
-    }
-
-    if (operation === 'dead-code') {
-      paths.add(query.filePath);
-      if (unused.limited) limited();
-      for (const row of declarations) if (unused.ids.has(row.id)) add(row.id);
-    } else if (operation === 'search') {
-      const scoreName = nameScorer(search.terms);
-      const ranked = [];
-      for (const row of declarations) {
-        const match = scoreName(row.name.toLowerCase(), row.qualifiedName.toLowerCase());
-        if (match.score) ranked.push({ id: row.id, ...match, tier: snapshot.tier(row.path), test: Number(row.test || testPath(row.path)) });
-      }
-      ranked.sort((a, b) => b.score - a.score || b.covered - a.covered || a.tier - b.tier || a.test - b.test);
-      if (ranked.length > limit) limited();
-      for (const { id, score } of ranked.slice(0, limit)) {
-        if (add(id)) result.matches.push({ symbol: symbol(id), score, highlights: [] });
-      }
-    } else {
-      paths.add(query.filePath);
-      const related = new Set();
-      function dependency(from, to) {
-        if (from === to) return;
-        if (query.direction === 'imports' && from === query.filePath) related.add(to);
-        if (query.direction === 'imported-by' && to === query.filePath) related.add(from);
-      }
-      for (const { path, specifier, targetPath, moduleChecked } of facts.imports) {
-        if (!indexed.has(path)) continue;
-        if (targetPath) {
-          if (indexed.has(targetPath)) dependency(path, targetPath);
-          continue;
-        }
-        if (moduleChecked || !/^\.\.?\//.test(specifier)) continue;
-        const target = posix.join(posix.dirname(path), specifier);
-        const matches = [...indexed.keys()].filter(file => file === target ||
-          file.slice(0, -extname(file).length) === target || file.slice(0, -extname(file).length) === target + '/index');
-        if (matches.length === 1) dependency(path, matches[0]);
-      }
-      for (const edge of facts.relations) {
-        if (!staticAuthorities.has(edge.authority) || !['calls', 'uses'].includes(edge.kind)) continue;
-        const from = symbols.get(edge.source), to = symbols.get(edge.target);
-        if (from && to) dependency(from.path, to.path);
-      }
-      if (related.size > fileLimit) limited();
-      for (const path of [...related].slice(0, fileLimit)) paths.add(path);
-      const included = path => related.has(path) && paths.has(path);
-      for (const row of declarations) if (included(row.path)) add(row.id);
-      for (const path of paths) if (included(path)) add(addFileNode(path));
-      for (const [id, row] of statements) {
-        const { path, specifier: name } = row;
-        if (!included(path)) continue;
-        if (!name || name.length > 512) { limited(); continue; }
-        const file = indexed.get(path);
-        const start = file.position(row.statementStart), end = file.position(row.statementEnd);
-        display.set(id, { id, kind: 'import', name, qualifiedName: name, path, language: file.language,
-          startLine: start.line, startColumn: start.column, endLine: end.line, endColumn: end.column,
-          signature: null, isExported: false });
-        add(id);
-      }
-    }
-    return citeFiles(result, paths, indexed);
-  }
-
-  if (operation === 'dead-code') limitations.push(unusedLimitations.join(' '));
-  if (operation === 'dependencies') limitations.push('Dependencies include resolved imports and cross-file call or use candidates.');
-  const search = operation === 'search' ? searchTerms(query.text) : undefined;
-  if (search) {
-    limitations.push(search.terms.length > 1
+/** What the reader has to say about a page of declarations. */
+function pageNotes(operation, { withheld, unresolvedImports: open }, words) {
+  const notes = [];
+  if (withheld) notes.push('No hints were evaluated because complete extraction of the sample could not be verified.');
+  if (open) notes.push(unresolvedImports);
+  if (operation === 'dead-code') notes.push(unusedLimitations.join(' '));
+  if (operation === 'dependencies') notes.push('Dependencies include resolved imports and cross-file call or use candidates.');
+  if (words) {
+    notes.push(words.terms.length > 1
       ? 'Search ranks names that join every word first, then names containing every word, then partial matches.'
       : 'Search ranks exact names, prefixes, substrings and qualified names in that order.');
-    if (search.ignored) limitations.push(`Search used ${search.terms.length} of ${search.terms.length + search.ignored} distinct words. ` +
+    if (words.ignored) notes.push(`Search used ${words.terms.length} of ${words.terms.length + words.ignored} distinct words. ` +
       'Single characters and words past the limit were ignored.');
   }
-  let limit = query.limit ?? 50;
-  // A dependency response includes the queried path. Preserve its file list
-  // when only the extra declaration rows need to shrink to fit the frame.
-  let fileLimit = Math.min(limit, 199);
-  while (limit > 0) {
-    const result = render(limit, fileLimit);
-    const size = operation === 'search' ? fitMatches(result) : Buffer.byteLength(JSON.stringify(result));
-    if (size <= resultBytes) return result;
-    if (operation === 'dependencies') {
-      const withoutNodes = size - Buffer.byteLength(JSON.stringify(result.nodes)) + 2;
-      if (withoutNodes >= resultBytes) fileLimit = Math.floor(fileLimit * resultBytes / size);
-    }
-    limit = Math.floor(limit * resultBytes / size);
-  }
-  return invalidInput;
+  return notes;
+}
+
+/** A report with the rows of the engine. Their order of keys is the report's. */
+function withRows(report, { resultLimitReached, ...rows }) {
+  return { ...report, coverage: { ...report.coverage, resultLimitReached }, ...rows };
+}
+
+/** The bytes that a report adds to the JSON of these rows. */
+function hostBytes(report, rows) {
+  const { resultLimitReached: _, ...coverage } = report.coverage, rest = { ...report, coverage };
+  for (const key of Object.keys(rows)) delete rest[key];
+  // Two objects become one, so a pair of braces turns into a comma.
+  return Buffer.byteLength(JSON.stringify(rest)) - 1;
 }
 
 if (import.meta.main) await serve();

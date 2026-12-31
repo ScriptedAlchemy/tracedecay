@@ -2,8 +2,7 @@
 
 The following profile is for hosts running the NativeLink infrastructure.
 
-The repository always expands its `tracedecay` Bazel configuration, which
-selects the pinned Rust toolchain. Add the following to the host's
+The repository always expands its `tracedecay` Bazel configuration. Add the following to the host's
 `~/.bazelrc` to extend that profile with private execution settings:
 
 ```bazelrc
@@ -17,22 +16,20 @@ build:fleet --remote_local_fallback
 
 Every new TraceDecay worktree inherits this host profile automatically. Other
 repositories do not select it. Without a host extension, including under
-`--nohome_rc` in CI, the repository still selects the pinned toolchain and
-builds locally.
+`--nohome_rc` in CI, the repository builds locally.
 The ignored `.bazelrc.local` remains available for later per-checkout overrides;
 command-line options take precedence over rc settings.
 
 ## Workstation and remote CPUs share one scheduler
 
-The repository's `fleet` profile sends Rust compilation and test actions to
-NativeLink. A workstation enrolled as a NativeLink worker contributes its CPU
+The repository's `fleet` profile sends test actions to NativeLink. A workstation enrolled as a NativeLink worker contributes its CPU
 and memory alongside the other workers. In this setup, Bazel's `remote` label
 means execution through the shared scheduler; it does not mean execution only
 on another physical machine. Ubuntu-main coordinates the pool, while both
 Ubuntu-main and the enrolled Omarchy workstation can execute Linux actions.
 
 Use the normal `bazel build` and `bazel test` commands with the host profile
-above. No per-command Rustc or TestRunner strategy overrides are needed. The
+above. No per-command TestRunner strategy overrides are needed. The
 scheduler admits actions against each worker's advertised capacity and action
 requirements. Keep CPU counts, memory limits, in-flight action limits, private
 addresses, and the client's `--jobs` queue depth in host configuration. A queue
@@ -45,7 +42,7 @@ already enrolled in that pool: Bazel and NativeLink would independently admit
 work against the same machine. Dynamic execution is useful for a client that
 is not itself a fleet worker, such as a GitHub-hosted runner. That client's
 later `.bazelrc.local` can select dynamic strategies with its own resource
-limits, as the CI setup does for Rust compilation and eligible tests. Dynamic execution races duplicate local
+limits, as the CI setup does for eligible tests. Dynamic execution races duplicate local
 and remote copies; it is not a partition of work between the machines.
 
 Verify distribution using executed-action worker identities or worker metrics,
@@ -56,8 +53,7 @@ repository settings cannot safely infer its available CPU or RAM.
 Use `rbe-linux` on Linux x86_64 clients, or `rbe-macos` on Apple Silicon macOS
 clients. Windows x86_64 clients use `rbe-windows` with MSVC 14.44.35207
 mapped to `V:/VC` and Windows SDK 10.0.26100.0 installed on both client and worker.
-CI offloads Windows Rust compilation/linking while running build scripts and
-tests on its hosted runner. These configurations attach `OSFamily` and `cpu_arch` execution
+CI runs Windows tests on its hosted runner. These configurations attach `OSFamily` and `cpu_arch` execution
 properties and matching Bazel constraints to the host platform. The scheduler
 must match those properties exactly; Linux and macOS binaries require their
 respective execution hosts. Set `--jobs` in the local configuration when the
@@ -67,7 +63,7 @@ resource limits.
 The Linux configuration selects the pinned
 [`hermetic_cc_toolchain`](https://github.com/uber/hermetic_cc_toolchain)
 compiler, headers, linker, and glibc 2.31 baseline. This allows Ubuntu and Arch
-workers to execute the same C/C++ and Rust linking actions without depending
+workers to execute the same C and C++ linking actions without depending
 on the client's system compiler. Its writable compiler cache is
 `/tmp/zig-cache`. The macOS configuration retains the native Apple toolchain
 and SDK; macOS workers must provide the same Xcode and SDK installation as the
@@ -85,11 +81,6 @@ link creation for Bazel input trees. Map the existing VC installation with
 interactive session does not make the drive available to the service. The
 worker initiates its scheduler and CAS connections through Tailscale and needs
 no public listener.
-Rust tests carry pinned Node, Rust Analyzer,
-compiler libraries, and Rust sources in their declared runfiles. Test launchers
-create private home and tool-state directories under `TEST_TMPDIR`; they do
-not use the initiating machine's home or rustup installation. Remote Rust tests
-reserve four CPU units and default to four harness threads.
 
 Linux process isolation must mount `/proc` for the action's PID namespace.
 A private PID namespace paired with host procfs makes process identity and
@@ -109,7 +100,7 @@ Verify a CAS-to-action hardlink under the actual worker profile before starting
 the worker. Scope these permissions to the worker-owned trees.
 
 Keep action `TMPDIR` on the same writable filesystem and mount as
-compiler outputs: a separate temporary mount can make Rust's artifact renames
+compiler outputs: a separate temporary mount can make artifact renames
 fail with `EXDEV`. The action root may be separate from the CAS cache, but must
 remain on the intended build volume.
 
@@ -129,14 +120,11 @@ execution, and restricted Tailscale enrollment.
 Verify the real workload with local fallback and cached results disabled:
 
 ```sh
-bazel test //scripts:rust_test_environment_probe --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 bazel test //engine/blood:extraction_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 bazel test //engine/blood:containment_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 ```
 
-The first target exercises isolated homes, declared Node, a real Rust Analyzer
-LSP request, and offline compiler tests and doctests. The second compiles and
-runs the native grammars. The third links Blood with the C
-host and checks that a trap in one file leaves the others.
+The first target compiles and runs the native grammars. The second links Blood
+with the C host and checks that a trap in one file leaves the others.
 Use Bazel's execution log or the scheduler's worker metrics to confirm which
 machine executed actions; a remote cache hit alone does not prove execution.

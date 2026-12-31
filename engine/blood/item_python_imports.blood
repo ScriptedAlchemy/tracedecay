@@ -3,57 +3,38 @@ namespace engine
 priv fn python_use(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let signature = item_text(source, node)
-    let from = recovery_kind(node, "import_from_statement")
-    let module = ""
-    let aliases_only = false
-    if from {
-        let path = item_find_child(s, node, ["dotted_name"])
-        if path.id == 0 { path = item_find_child(s, node, ["relative_import"]) }
-        module = cpp_text(source, path)
-        if item_find_child(s, node, ["wildcard_import"]).id != 0 {
-            return item_import(s, node, "${module}.*", signature)
-        }
-        aliases_only = item_find_child(s, node, ["aliased_import"]).id != 0
+    let module = cpp_text(source, cpp_field(node, "module_name"))
+    let prefix = if module.is_empty() || module.ends_with(".") { module.clone() } else { "$module." }
+    if item_named_child(node, ["wildcard_import"]).id != 0 {
+        return item_import(s, node, "${prefix}*", signature)
     }
-    let past_import = !from
-    for child in item_children(s, node) {
-        let target = child
-        match complexity_child_kind(child) {
-            "import" => {
-                past_import = true
-                continue
-            },
-            "dotted_name" if past_import && !aliases_only => (),
-            "aliased_import" => {
-                let original = item_find_child(s, child, ["dotted_name"])
-                if original.id != 0 { target = original }
-            },
-            _ => continue,
-        }
-        let name = cpp_text(source, target)
-        if !module.is_empty() { name = "${module}.$name" }
-        if !item_import(s, node, name, signature) { return false }
+    SyntaxWalkTree.reset(s.cursor, node)
+    for site in python_import_names(s) {
+        let target = if recovery_kind(site, "aliased_import") { cpp_field(site, "name") } else { site }
+        if !item_import(s, node, "${prefix}${cpp_text(source, target)}", signature) { return false }
     }
     true
+}
+
+// The grammar assigns the same field to each imported name, including aliases.
+priv fn python_import_names(s: ItemSink) -> Vec<TSNode>
+needs { SyntaxWalkTree } {
+    let names = Vec.new<TSNode>()
+    let _ = item_scan(s.cursor) { child =>
+        if item_on_field(s.cursor, "name") { names.push(child) }
+        true
+    }
+    move names
 }
 
 priv fn python_bindings(s: ItemSink, source: [u8], node: TSNode, from: bool,
                         module_scope: bool, mut imports: Set<str>) -> bool
 needs { SyntaxWalkTree } {
     let module = if from { cpp_text(source, cpp_field(node, "module_name")) } else { "" }
-    if !SyntaxWalkTree.first_child(s.cursor) { return true }
-    let names = Vec.new<TSNode>()
-    loop {
-        let child = SyntaxWalkTree.current_node(s.cursor)
-        if from && recovery_kind(child, "wildcard_import") {
-            return SyntaxWalkTree.parent(s.cursor) &&
-                item_emit(s, node, IT_IMPORT_GLOB, IT_VALUE, module, "", "")
-        }
-        if item_on_field(s.cursor, "name") { names.push(child) }
-        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    if from && item_named_child(node, ["wildcard_import"]).id != 0 {
+        return item_emit(s, node, IT_IMPORT_GLOB, IT_VALUE, module, "", "")
     }
-    if !SyntaxWalkTree.parent(s.cursor) { return false }
-    for site in names {
+    for site in python_import_names(s) {
         let aliased = recovery_kind(site, "aliased_import")
         let name = cpp_text(source, if aliased { cpp_field(site, "name") } else { site })
         let local = if aliased { cpp_text(source, cpp_field(site, "alias")) } else { name.clone() }

@@ -9,7 +9,7 @@ import { nativeAddon } from '../engineResources.mjs';
 
 type NativeInteriors = {
   index(files: { path: string; source: string }[]): Promise<unknown>;
-  places(path: string): Promise<string[]>;
+  roomProgram(path: string): Promise<string[]>;
   syntax(path: string): Promise<{ state: string }>;
   close(): void;
 };
@@ -21,7 +21,7 @@ async function interiors(path: string, source: string) {
   const engine = new CodeEngine('interiors', 'fixture');
   try {
     await engine.index([{ path, source }]);
-    const [described] = await engine.places(path);
+    const [described] = await engine.roomProgram(path);
     assert.ok(described);
     const file: SourceFile = JSON.parse(described);
     assert.equal(file.digest, createHash('sha256').update(source).digest('hex'));
@@ -190,7 +190,7 @@ test('a deeply nested file is indexed without stopping the engine', async () => 
   const script = `const { CodeEngine } = require(process.argv[1]);
     const [path, source] = [process.argv[2], process.argv[3]];
     const engine = new CodeEngine('deep', 'fixture');
-    engine.index([{ path, source }]).then(() => engine.syntax(path)).then(() => engine.places(path)).then(() => engine.close());`;
+    engine.index([{ path, source }]).then(() => engine.syntax(path)).then(() => engine.roomProgram(path)).then(() => engine.close());`;
   const depth = 3000;
   const nested: [string, string][] = [
     ['deep.py', 'def deep():\n    return ' + '('.repeat(depth) + 'x' + ' + 1)'.repeat(depth) + '\n'],

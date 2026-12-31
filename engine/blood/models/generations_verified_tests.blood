@@ -42,7 +42,7 @@ priv fn jobs_build(ledger: u64, parent: [Shared<StoredFile>], edits: u64, width:
     let roster = jobs_roster(edits)
     let id = "child$edits"
     let probes = Atomic.new(0u64)
-    let built = try build_generation_files(id, roster.files.view_linear(), parent, width, { fresh =>
+    let built = try build_generation_files(id, roster.files.view_linear(), parent, width, false, { fresh =>
         let answers = Vec.new<Result<StoredFile, FileStop>>()
         for job in fresh {
             let i = job.source
@@ -74,7 +74,8 @@ priv fn jobs_build(ledger: u64, parent: [Shared<StoredFile>], edits: u64, width:
     let report = sealed_report(payload, roster)
     let kept = keep_boxed<SealedGeneration>(move payload, { move refused => release_sealed(move refused) })
     if kept == 0 { release_roster(move roster); return .None }
-    (try finish_index(move roster, kept, move report, [])).ok()
+    let scope = BuildScope { project: "", repository: "", worktree: "", commit: "", captured_at: 1 }
+    (try finish_index(move roster, kept, move report, scope)).ok()
 }
 
 priv fn jobs_observe(made: SourceAnswer, edits: u64) -> bool {

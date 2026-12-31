@@ -63,8 +63,15 @@ const build = {
   'code_index.build.materialize': 1,
   'code_index.build.plan_generation': 1,
   'code_index.intake.admission': 1,
-  'code_index.test_roots': 1,
   'runtime_core.resident.reserve': 1,
+};
+// Every file is shared. Only the import statements are read again.
+const rebuild = {
+  ...build,
+  'code_extraction.language': 1,
+  'code_extraction.parse_file': 1,
+  'code_index.workers.install': 1,
+  'TRACE code_index_generation_state: value="resume"': 1,
 };
 
 test('TRACEDECAY_SPAN_TIMINGS=1 logs each step of each job under one set of totals', () => {
@@ -88,20 +95,16 @@ test('TRACEDECAY_SPAN_TIMINGS=1 logs each step of each job under one set of tota
     index: {
       ...read,
       ...build,
+      'code_index.test_roots': 1,
       // One span for the job and one for each window of files.
       'code_index.workers.install': 4,
       // The first of 32 passes.
       'code_index.materialize.file': 1,
       'TRACE code_index_generation_state: value="initial"': 1,
     },
-    reindex: {
-      ...build,
-      'code_extraction.language': 1,
-      'code_extraction.parse_file': 1,
-      'code_index.workers.install': 1,
-      'TRACE code_index_generation_state: value="resume"': 1,
-    },
-    outline: { ...read, 'code_index.workers.install': 1 },
+    reindex: { ...rebuild, 'code_index.test_roots': 1 },
+    // It resolves nothing, so no test can reach a declaration.
+    outline: rebuild,
     declarationNames: {
       'code_extraction.language': 4,
       'code_extraction.parse_file': 3,

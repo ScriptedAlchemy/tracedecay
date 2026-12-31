@@ -28,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-export CI=true RUNNER_TEMP=$scratch RUNNER_OS=Linux RUNNER_ARCH=X64 CARGO_BAZEL_TIMEOUT=3600
+export CI=true RUNNER_TEMP=$scratch RUNNER_OS=Linux RUNNER_ARCH=X64
 export TMPDIR=$scratch/tmp BAZELISK_HOME=$cache/bazelisk
 export npm_config_cache=$cache/npm npm_config_store_dir=$cache/pnpm
 mkdir -p "$TMPDIR" "$cache/bazel-repo"
@@ -72,13 +72,6 @@ fi
 export EVENT_NAME HEAD_SHA BASE_SHA BEFORE_SHA DEFAULT_BRANCH=master
 export GITHUB_WORKSPACE=$PWD GITHUB_SHA
 GITHUB_SHA=$(git rev-parse HEAD)
-
-# The protected runner also tests revisions that retired the Cargo workspace.
-# The Blood addon alone is not enough to tell: some revisions have both.
-rust_workspace=true
-if [[ -f engine/node/BUILD.bazel && ! -e Cargo.toml && ! -e rust-toolchain.toml ]]; then
-  rust_workspace=false
-fi
 
 install_tools() {
   # The event runs on the same worker as t3linux and commonly has these already.
@@ -208,11 +201,6 @@ repository_scripts() {
   node plugin/t3/tla/checkModels.mjs
   scripts/check-release-pr-integrity.sh HEAD HEAD
   local test
-  if [[ $rust_workspace == true ]]; then
-    for test in pre-commit-hook prune-superseded-actions-caches rust-cache-lineage; do
-      python3 "scripts/test-$test.py"
-    done
-  fi
   for test in lint-commit-range commit-msg-hook checkout-bytes worktree-gc bazel-workspace-status \
     build-mcpb package-release-archive plan-release-recovery \
     check-release-artifacts generate-release-inventory release-draft npm-release-packages check-dev-skill-mirrors; do
@@ -231,22 +219,13 @@ repository_scripts() {
 }
 
 repository_bazel() {
-  local targets=(//scripts:unused_tool_context_measure_test //scripts:configure_ci_fleet_test //scripts:release_pr_refresh_test)
-  if [[ $rust_workspace == true ]]; then
-    targets+=(//:rustfmt_check //scripts:gen_builds_test)
-  fi
-  build test "${targets[@]}"
-  if [[ $rust_workspace == true ]]; then
-    build run //scripts:gen_builds -- --check
-  fi
+  build test //scripts:unused_tool_context_measure_test \
+    //scripts:configure_ci_fleet_test //scripts:release_pr_refresh_test
 }
 
 linux_tests() {
   local targets=(//... -//dashboard:all
     -//scripts:unused_tool_context_measure_test -//scripts:configure_ci_fleet_test)
-  if [[ $rust_workspace == true ]]; then
-    targets+=(-//scripts:gen_builds_test)
-  fi
   build build -- "${targets[@]}"
   build test -- "${targets[@]}"
 }
@@ -333,9 +312,6 @@ if [[ ${draft:-false} != true ]]; then
   step "Test Linux" linux_tests
   if [[ ${benchmarks:-false} == true ]]; then
     step "Validate engine benchmark inputs" index_benchmark
-  fi
-  if [[ $rust_workspace == true ]]; then
-    step Clippy build build --config=clippy //...
   fi
   step "Build debug CLI" standalone fastbuild
   step "Claude Code + OpenCode integration (stock)" stock_hosts

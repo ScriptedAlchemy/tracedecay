@@ -80,6 +80,22 @@ end
   assert.deepEqual(file.names('class'), ['Outer', 'Inner']);
 });
 
+test('Ruby retains operator names for instance and singleton methods', async () => {
+  const file = await extract('operators.rb', `class Box
+  def +(other) = combine(other)
+  def self.[](index) = lookup(index)
+end
+`);
+  assert.deepEqual(file.members('Box'), ['+', '[]']);
+  assert.deepEqual(file.calls(file.node('+', 'method')), ['combine']);
+  assert.deepEqual(file.calls(file.node('[]', 'method')), ['lookup']);
+});
+
+test('Ruby retains requires nested in a later argument', async () => {
+  const file = await extract('nested.rb', "require 'a', require_relative('b')\n");
+  assert.deepEqual(file.imports.map(row => row.module), ['a', './b']);
+});
+
 test('test_ruby_empty_source', async () => {
   const file = await extract('empty.rb', '');
   assert.deepEqual(file.names('file'), ['empty.rb']);
@@ -158,8 +174,8 @@ end
       ['const', 'kit/kit.rb::Kit::Box::SIDE', 'SIDE', 'public', '11:4-11:12', 'SIDE = 1'],
       ['method', 'kit/kit.rb::Kit::Box::initialize', 'initialize', 'public', '13:4-17:7', 'def initialize(side)'],
       ['method', 'kit/kit.rb::Kit::Box::make', 'make', 'public', '19:4-19:31', 'def self.make(by) = new(by)'],
-      // An operator does not find its name. A method after `private` has no node.
-      ['method', 'kit/kit.rb::Kit::Box::<anonymous>', '<anonymous>', 'public', '20:4-20:22', 'def ==(other); end'],
+      // A method after `private` has no node.
+      ['method', 'kit/kit.rb::Kit::Box::==', '==', 'public', '20:4-20:22', 'def ==(other); end'],
       // A reopened class is a node of its own.
       ['class', 'kit/kit.rb::Kit::Box', 'Box', 'public', '24:2-26:5', 'class Box'],
       ['method', 'kit/kit.rb::Kit::Box::grow', 'grow', 'public', '25:4-25:17', 'def grow; end'],
@@ -173,7 +189,7 @@ end
       ['contains', 'kit/kit.rb::Kit::Box@10:2', 'kit/kit.rb::Kit::Box::SIDE', 11],
       ['contains', 'kit/kit.rb::Kit::Box@10:2', 'kit/kit.rb::Kit::Box::initialize', 13],
       ['contains', 'kit/kit.rb::Kit::Box@10:2', 'kit/kit.rb::Kit::Box::make', 19],
-      ['contains', 'kit/kit.rb::Kit::Box@10:2', 'kit/kit.rb::Kit::Box::<anonymous>', 20],
+      ['contains', 'kit/kit.rb::Kit::Box@10:2', 'kit/kit.rb::Kit::Box::==', 20],
       ['contains', 'kit/kit.rb::Kit', 'kit/kit.rb::Kit::Box@24:2', 24],
       ['contains', 'kit/kit.rb::Kit::Box@24:2', 'kit/kit.rb::Kit::Box::grow', 25],
       ['contains', 'kit/kit.rb::Kit', 'kit/kit.rb::Kit::Pile', 28],

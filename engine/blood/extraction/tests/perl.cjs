@@ -68,8 +68,10 @@ sub late { croak("no"); }
       ['file', 'kit/kit.pl', 'kit/kit.pl', 'public', '0:0-28:0', null],
       ['use', 'kit/kit.pl::strict', 'strict', 'public', '0:0-0:11', 'use strict;'],
       ['use', 'kit/kit.pl::warnings', 'warnings', 'public', '1:0-1:19', "no warnings 'once';"],
-      // Only a single `our` variable without lowercase letters and digits is a constant.
+      // An `our` variable without lowercase letters and digits is a constant, also in a list.
       ['const', 'kit/kit.pl::LIMIT', 'LIMIT', 'public', '3:0-3:14', 'our $LIMIT = 3'],
+      ['const', 'kit/kit.pl::B', 'B', 'public', '7:0-7:21', 'our ($A, $B) = (1, 2)'],
+      ['const', 'kit/kit.pl::A', 'A', 'public', '7:0-7:21', 'our ($A, $B) = (1, 2)'],
       ['function', 'kit/kit.pl::grow', 'grow', 'public', '9:0-16:1', 'sub grow {'],
       // A package runs to the line before the next one, and `main` has no node.
       ['module', 'kit/kit.pl::Kit::Box', 'Kit::Box', 'public', '18:0-21:0', 'package Kit::Box;'],
@@ -83,6 +85,8 @@ sub late { croak("no"); }
       ['contains', 'kit/kit.pl', 'kit/kit.pl::strict', 0],
       ['contains', 'kit/kit.pl', 'kit/kit.pl::warnings', 1],
       ['contains', 'kit/kit.pl', 'kit/kit.pl::LIMIT', 3],
+      ['contains', 'kit/kit.pl', 'kit/kit.pl::B', 7],
+      ['contains', 'kit/kit.pl', 'kit/kit.pl::A', 7],
       ['contains', 'kit/kit.pl', 'kit/kit.pl::grow', 9],
       ['contains', 'kit/kit.pl', 'kit/kit.pl::Kit::Box', 18],
       ['contains', 'kit/kit.pl::Kit::Box', 'kit/kit.pl::Kit::Box::new', 20],
@@ -102,4 +106,31 @@ sub late { croak("no"); }
       ['calls', 'kit/kit.pl::late', 'croak', '28:11'],
     ],
   });
+});
+
+test('a package on one line ends after it starts', async () => {
+  for (const prefix of ['', '# hi\n']) {
+    const file = await extract('a.pl', `${prefix}package A; package B;`);
+    for (const node of file.all('module'))
+      assert.ok(node.endLine > node.startLine || node.endColumn > node.startColumn, node.name);
+  }
+});
+
+test('a package block holds its subs and ends at its brace', async () => {
+  const file = await extract('a.pl', 'package A { sub inner { f(); } }\nsub after { g(); }\n');
+  assert.deepEqual(file.members('A'), ['inner']);
+  assert.deepEqual(file.names('method'), ['inner']);
+  assert.deepEqual(file.names('function'), ['after']);
+  assert.equal(file.node('A', 'module').endLine, 0);
+});
+
+test('a package block leaves the statement package around it open', async () => {
+  const file = await extract('a.pl', 'package Out;\npackage In { sub a { } }\nsub b { }\n');
+  assert.deepEqual(file.members('Out'), ['In', 'b']);
+  assert.deepEqual(file.members('In'), ['a']);
+});
+
+test('a double quoted class stays the receiver', async () => {
+  const file = await extract('a.pl', 'sub f { "T"->work(); }');
+  assert.deepEqual(file.calls(), ['"T"->work']);
 });

@@ -1,0 +1,347 @@
+namespace engine
+
+// Pages of declarations: the bytes of their JSON, the places of their rows, the
+// order of a search, the neighbors of a file, the candidates of a review and
+// the cut to one frame. Each oracle writes the rule down in another form.
+
+// One of sixteen cells: an absent value, a null, numbers at a power of ten, both
+// flags, eight texts with every kind of escape and a list.
+priv fn pages_cell(code: u64, mut tape: Tape, mut json: std.bytes.Bytes) -> u64 {
+    let texts = ["", "a\"", "\\", "\n\t", "\u{b}\u{1f}", "é界", "🌍\u{7f}", "\u{8}\u{c}\r"]
+    match code {
+        0 => CELL_ABSENT,
+        1 => {
+            json.push_str("null")
+            CELL_NULL
+        },
+        2 | 3 | 4 | 5 => {
+            let value = [0u32, 9, 10, std.u32.MAX][code - 2]
+            json.push_u64(value.to_u64())
+            number_cell(value)
+        },
+        6 | 7 => {
+            json.push_str(if code == 6 { "true" } else { "false" })
+            flag_cell(code == 6)
+        },
+        15 => {
+            let list = new_list()
+            json.push_str("[7,\"x\"]")
+            put_cell(mut list, number_cell(7))
+            put_cell(mut list, text_cell(mut tape, "x"))
+            list_cell(mut tape, move list)
+        },
+        _ => {
+            std.json.push_str_bytes(mut json, texts[code - 8])
+            text_cell(mut tape, texts[code - 8])
+        },
+    }
+}
+
+// Three cells form one record. The oracle writes the text and measures it.
+priv fn pages_json(code: u64, mutant: u64) -> bool {
+    let tape = new_tape()
+    let json = std.bytes.Bytes.new()
+    let cells = Vec.new<u64>()
+    json.push_str("{")
+    for i in 0..3 {
+        let value = std.bytes.Bytes.new()
+        let cell = pages_cell(code / [1u64, 16, 256][i] % 16, mut tape, mut value)
+        cells.push(cell)
+        if cell == CELL_ABSENT && mutant != 1 { continue }
+        if json.len() > 1 { json.push_str(",") }
+        json.push_str("\"${["path", "sha256", "line"][i]}\":")
+        json.push_bytes(value.view_of())
+    }
+    json.push_str("}")
+    let root = Vec.new<u64>()
+    push_record(mut root, SHAPE_IMPORTER, cells)
+    let at = 0u64
+    json_cell_size(tape, root, mut at) == json.len() && at == 4
+}
+
+test "the size of a record is the length of its JSON" {
+    verify_resolution(4096, pages_json, ["absent values are written"])
+}
+
+// Up to four characters of every width with both kinds of line end, with and
+// without a signature. The oracle walks the characters.
+priv fn pages_places(code: u64, mutant: u64) -> bool {
+    let body = text_short(code / 2, ["x", "\r", "\n", "é", "界", "🌍"])
+    let text = if code % 2 == 1 { "\u{feff}$body" } else { body.clone() }
+    let lines = line_starts(text)
+    let place = Place { line: 1, column: 0 }
+    let at = 0u64
+    for c in text.chars() {
+        if place_at(text, lines, at) != place { return false }
+        at += std.text.from_scalar(c).len()
+        if c == '\n' { place = Place { line: place.line + 1, column: 0 } }
+        else if c > 0xffff { place.column += 2 }
+        else if mutant == 1 || at > 3 || c != 0xfeff { place.column += 1 }
+    }
+    place_at(text, lines, at) == place
+}
+
+test "places count UTF-16 units behind the signature" {
+    verify_resolution(2 * 1555, pages_places, ["the signature takes a column"])
+}
+
+// Two words of one or two letters against every name and every owner of up to
+// three characters. The rules stand from best to worst, and the first that
+// holds gives the score.
+priv fn pages_score(code: u64, mutant: u64) -> bool {
+    let letters = ["a", "b", "_"]
+    let words = [text_short(1 + code % 6, ["a", "b"]), text_short(1 + code / 6 % 6, ["a", "b"])]
+    let name = text_short(code / 36 % 40, letters)
+    let qualified = "${text_short(code / 1440, letters)}.$name"
+    let bare = name.replace("_", "")
+    let joined = "${words[0]}${words[1]}"
+    let all = qualified.contains(words[0]) && qualified.contains(words[1])
+    let within = name.contains(words[0]) && name.contains(words[1])
+    let equal = name == words[0] || name == words[1]
+    let rules = [bare == joined, all && equal, bare.starts_with(joined), within, equal,
+        name.contains(words[0]) || name.contains(words[1]), qualified.contains(words[0]) || qualified.contains(words[1])]
+    let score = 0u32
+    for i in 0..7 {
+        let at = if mutant == 1 { 6 - i } else { i }
+        if score == 0 && rules[at] { score = 7 - at.to_u32() }
+    }
+    let covered = (if qualified.contains(words[0]) { 1u32 } else { 0 }) + (if qualified.contains(words[1]) { 1u32 } else { 0 })
+    let found = score_name(words, name, qualified)
+    let single = [words[0].clone()]
+    let alone = score_name(single, name, qualified)
+    let one = if name == words[0] { 4u32 } else if name.starts_with(words[0]) { 3 } else if name.contains(words[0]) { 2 }
+        else if qualified.contains(words[0]) { 1 } else { 0 }
+    found == NameScore { score, covered } && alone == NameScore { score: one, covered: 1 }
+}
+
+test "a search takes the best rule that holds for a name" {
+    verify_resolution(36 * 40 * 13, pages_score, ["the weakest rule wins"])
+}
+
+// Four hits with two scores, coverages, tiers and test marks each.
+priv fn pages_order(code: u64, mutant: u64) -> bool {
+    let rows = Vec.new<SearchHit>()
+    for i in 0..4 {
+        let bits = code >> (i * 4)
+        rows.push(SearchHit { id: i.to_u32(), score: (bits & 1).to_u32(), covered: (bits >> 1 & 1).to_u32(),
+            tier: (bits >> 2 & 1).to_u32(), checks: bits & 8 != 0 })
+    }
+    order_hits(mut rows)
+    let last = 0u64
+    let seen = 0u64
+    for row in rows {
+        seen |= 1u64 << row.id.to_u64()
+        // One number that grows from the best hit to the worst, and then by place.
+        let place = (1 - row.score.to_u64()) * 64 + (if mutant == 1 { row.covered.to_u64() } else { 1 - row.covered.to_u64() }) * 32 +
+            row.tier.to_u64() * 16 + (if row.checks { 8u64 } else { 0 }) + row.id.to_u64() + 1
+        if place <= last { return false }
+        last = place
+    }
+    seen == 15
+}
+
+test "hits are ordered by score, coverage, tier and test, and then stay in place" {
+    verify_resolution(65536, pages_order, ["fewer words rank first"])
+}
+
+// A generation of one file for each of `names`, whose symbols and references
+// the caller adds. Every source is long enough for eight lines.
+priv struct PagesGraph { generation: StoredGeneration, sources: Vec<Shared<SourceFile>>, index: SealedIndex }
+
+priv fn pages_graph(move files: Vec<StoredFile>, move edges: Vec<StoredEdge>, tests: u64) -> Option<PagesGraph> {
+    let sources = Vec.new_linear<Shared<SourceFile>>()
+    let symbols = Vec.new<FileRow>()
+    let imports = Vec.new<FileRow>()
+    let ranks = Vec.new<u32>()
+    for i in 0..files.len() {
+        let path = std.slice.to_vec(fact_bytes(files[i].text, files[i].path))
+        files[i].occurrence = fact_text(mut files[i].text, path)
+        files[i].digest = fact_text(mut files[i].text, "sha256:0")
+        files[i].outcome = if files[i].outcome == FILE_COMPLETE { FILE_COMPLETE } else { FILE_PARTIAL }
+        sources.push_linear(Shared.new(SourceFile { path: path.clone(), text: std.bytes.of_str("line line\nline line\nline line\nline line\nline line\nline line\nline line\nline line\n"),
+            digest: b"sha256:0", occurrence: move path, language: std.slice.to_vec(fact_bytes(files[i].text, files[i].language)), statements: [] }))
+        for row in 0..files[i].symbols.len() { symbols.push(FileRow { file: i.to_u32(), row: row.to_u32() }) }
+        for row in 0..files[i].imports.len() { imports.push(FileRow { file: i.to_u32(), row: row.to_u32() }) }
+        ranks.push(i.to_u32())
+    }
+    let generation = StoredGeneration { id: b"g", files: resolution_share(move files), symbols: move symbols, edges: move edges,
+        imports: move imports, abstentions: 0 }
+    let sealed = provide { std.sys.Stdio.Null } { try seal_index(generation, sources.view_linear(), ranks, 0, { => true }) }
+    let .Ok(index) = move sealed else {
+        release_generation(move generation)
+        std.Vec.drain_with(move sources, { move file => Shared.release(move file) })
+        return .None
+    }
+    index.tests = [tests]
+    .Some(PagesGraph { generation: move generation, sources: move sources, index: move index })
+}
+
+priv fn pages_release(move graph: PagesGraph) {
+    let PagesGraph { generation, sources, index: _ } = move graph
+    release_generation(move generation)
+    std.Vec.drain_with(move sources, { move file => Shared.release(move file) })
+}
+
+priv const PAGES_PAIRS: [(u64, u64); 6] = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)]
+
+// Three files with one function each. A pair of files is joined by an import,
+// by a call, by a guess that proves nothing or not at all, and one file is not
+// read. The page lists the neighbors of the first file.
+priv fn pages_neighbors(code: u64, mutant: u64) -> bool {
+    let links = [code % 4, code / 4 % 4, code / 16 % 4, code / 64 % 4, code / 256 % 4, code / 1024 % 4]
+    let incoming = code / 4096 % 2 == 1
+    let hidden = code / 8192
+    let files = Vec.new<StoredFile>()
+    let edges = Vec.new<StoredEdge>()
+    let targets = Vec.new<ImportTarget>()
+    for name in ["a.ts", "b.ts", "c.ts"] {
+        let file = resolution_file(name, "typescript")
+        let _row = resolution_symbol(mut file, "f", "function", "public")
+        files.push(move file)
+    }
+    let expected = Set.new<u64>()
+    for i in 0..6 {
+        let (from, to) = PAGES_PAIRS[i]
+        if links[i] == 1 {
+            resolution_import(mut files[from], "./x", "f", "f", false)
+            targets.push(ImportTarget { checked: true, file: .Some(to.to_u32()), symbol: .None })
+        }
+        if links[i] >= 2 {
+            edges.push(StoredEdge { from: from.to_u32(), to: to.to_u32(), kind: RELATION_CALLS, authority: if links[i] == 2 { 1 } else { 5 }, start: 1, end: 2 })
+        }
+        let joined = links[i] == 1 || links[i] == 2 || (mutant == 1 && links[i] == 3)
+        let (subject, other) = if incoming { (to, from) } else { (from, to) }
+        if joined && subject == 0 && other != hidden { let _new = expected.insert(other) }
+    }
+    let .Some(graph) = pages_graph(move files, move edges, 0) else { return false }
+    let view = sealed_view(graph.generation, graph.index)
+    let listed = PageFiles { admitted: [hidden != 0, hidden != 1, hidden != 2], left: [] }
+    let found = related_files(view, targets, listed, 0, incoming, { => true })
+    let same = if hidden == 0 { true } else if found is .Some(files) {
+        files.len() == expected.len() && !std.slice.any(files.items_view(), { file => !expected.contains(file) })
+    } else { false }
+    pages_release(move graph)
+    same
+}
+
+test "the neighbors of a file are what it shares a proven link with" {
+    verify_resolution(4096 * 2 * 4, pages_neighbors, ["a guess counts as a link"])
+}
+
+// Every specifier of up to four parts, from a file at the root or one or two
+// folders below it. The oracle keeps the folders as a stack that must not run
+// empty.
+priv fn pages_modules(code: u64, mutant: u64) -> bool {
+    let parts = [".", "..", "a", "index", ""]
+    let from = ["m.ts", "x/m.ts", "x/y/m.ts"][code % 3]
+    let choice = code / 3
+    let count = 1 + choice / 625
+    let stack: Vec<str> = if code % 3 == 0 { [] } else if code % 3 == 1 { ["x"] } else { ["x", "y"] }
+    let specifier = ""
+    let escaped = false
+    for i in 0..count {
+        let part = parts[choice / [1u64, 5, 25, 125][i] % 5]
+        if i > 0 { specifier.push("/") }
+        specifier.push(part)
+        if part == ".." { if stack.is_empty() { escaped = mutant != 1 } else { stack.truncate(stack.len() - 1) } }
+        else if part != "." && !part.is_empty() { stack.push(part.clone()) }
+    }
+    let first = parts[choice % 5]
+    let relative = count > 1 && (first == "." || first == "..")
+    let named = relative && !escaped && !specifier.ends_with("/") && !stack.is_empty()
+    let found = relative_module(from, specifier)
+    if !named { return found.is_none() }
+    found == .Some(std.text.join(stack, "/"))
+}
+
+test "a relative specifier names a path inside the repository or none" {
+    verify_resolution(3 * 625 * 4, pages_modules, ["leaving the root is ignored"])
+}
+
+// One function with every mix of the marks that decide a review.
+priv fn pages_review(code: u64, mutant: u64) -> bool {
+    let names = ["spare", "main", "test_x", "__h__", "9x", "é", "_ok"]
+    let name = names[code % 7]
+    let flags = code / 7
+    let on = [flags >> at & 1 == 1 for at in 0..9u64]
+    let file = resolution_file("a.ts", "typescript")
+    let kind = if on[0] { "class" } else { "function" }
+    let _own = resolution_symbol(mut file, name, kind, if on[1] { "public" } else { "private" })
+    let _other = resolution_symbol(mut file, "Other", "class", "public")
+    if on[2] { file.references.push(StoredReference { from: 1, name: fact_text(mut file.text, "box.$name"), kind: RELATION_CALLS, start: 12, end: 14, unmodeled: 0, arguments: .None, ambiguous: false }) }
+    if on[6] { file.outcome = FILE_PARTIAL }
+    let edges = Vec.new<StoredEdge>()
+    if on[3] { edges.push(StoredEdge { from: 1, to: 0, kind: RELATION_CONTAINS, authority: 1, start: 12, end: 14 }) }
+    if on[4] { edges.push(StoredEdge { from: 1, to: 0, kind: RELATION_USES, authority: 5, start: 12, end: 14 }) }
+    let .Some(graph) = pages_graph([move file], move edges, if on[5] { 1 } else { 0 }) else { return false }
+    let view = sealed_view(graph.generation, graph.index)
+    let partial = Set.new<u64>()
+    if on[6] { let _cut = partial.insert(0) }
+    let gaps = ReviewGaps { unread: on[7], partial: move partial }
+    let whole = on[8]
+    let review = review_candidates(view, [], if whole { ANY_FILE } else { 0 }, gaps, { => true })
+    let withheld = on[6] || on[7]
+    let plain = name == "spare" || name == "_ok"
+    let unused = plain && !on[0] && !on[1] && !on[2] && (!on[4] || mutant == 1) && !on[5]
+    let right = if review is .Some(found) {
+        found.withheld == withheld && !found.limited && found.ids.len() == (if unused && !withheld { 1u64 } else { 0u64 })
+    } else { false }
+    pages_release(move graph)
+    right
+}
+
+test "a candidate is private, plainly named, unused and read completely" {
+    verify_resolution(7 * 512, pages_review, ["a guessed use is no use"])
+}
+
+// The size of a page is linear in its matches, and every match is shown twice.
+// Two pages without descriptions give both numbers. The rest is what a
+// signature of so many letters and an empty identity add.
+priv fn pages_expected(plain: [u64; 2], lengths: [u64], limit: u64, form: u64) -> u64 {
+    let cuts = [std.u64.MAX, 160, 80, 80, 40]
+    // Only a whole page says "false" instead of "true".
+    let size = plain[0] + (limit - 1) * (plain[1] - plain[0]) + limit / 3
+    for length in lengths[0..limit] {
+        if form < 3 { size += 2 * 14 }
+        if form < 5 { size += 2 * (if length > cuts[form] { cuts[form] + 3 } else { length }) - 4 }
+    }
+    size
+}
+
+// Signatures of three lengths on three matches in every frame around them.
+priv fn pages_frames(code: u64, mutant: u64) -> bool {
+    let file = resolution_file("a.ts", "typescript")
+    let lengths = [[30u64, 90, 200], [170, 170, 170], [2, 41, 81]][code % 3]
+    for i in 0..3 {
+        let _row = resolution_symbol(mut file, "f$i", "function", "public")
+        file.symbols[i].signature = .Some(fact_text(mut file.text, Vec.filled(lengths[i], 115u8)))
+    }
+    let .Some(graph) = pages_graph([move file], [], 0) else { return false }
+    let view = sealed_view(graph.generation, graph.index)
+    let sources = graph.sources.view_linear()
+    let frame = AnswerFrame { bytes: 200 + code / 3 * 7, host: 100 }
+    let hits = [SearchHit { id: i, score: 3, covered: 1, tier: 0, checks: false } for i in 0..3u32]
+    let plain = [0u64; 2]
+    for i in 0..2 {
+        let (tape, rows) = search_rows(view, sources, hits, i + 1, NodeForm { identity: false, signature: .Hidden })
+        plain[i] = framed_size(frame, tape, rows)
+    }
+    let expected = (0u64, 0u64)
+    let limit = 3u64
+    while limit > 0 && expected.0 == 0 {
+        for form in mutant..6 {
+            let size = pages_expected(plain, lengths, limit, form)
+            if expected.0 == 0 && size <= frame.bytes { expected = (limit, size) }
+        }
+        limit = limit * frame.bytes / pages_expected(plain, lengths, limit, 5)
+    }
+    let ask = SearchAsk { words: ["f"], limit: 3, tiers: [0], identity: true, frame: .Some(frame) }
+    let (tape, rows) = fit_search(view, sources, hits, ask)
+    let found = if rows.is_empty() { (0u64, 0u64) } else { (tape.lists[rows[1] >> 3].count, framed_size(frame, tape, rows)) }
+    pages_release(move graph)
+    found.0 == expected.0 && found.1 == expected.1
+}
+
+test "a search shortens signatures before it drops a match, and always fits" {
+    verify_resolution(3 * 500, pages_frames, ["a page that fits is cut as well"])
+}

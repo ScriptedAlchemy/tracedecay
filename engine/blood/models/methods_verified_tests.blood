@@ -169,8 +169,7 @@ test "resolution Go declaration edges cannot attest value satisfaction" {
     assert edges.len() == 1 && edges[0].from == 3 && edges[0].to == 0
 }
 
-// M(byte) fails to match M(uint8) despite the alias, and the released engine does the same.
-test "KNOWN BUG: Go byte and uint8 yield different method identities" {
+test "resolution Go byte and uint8 have the same method identity" {
     let file = resolution_file("p.go", "go")
     let i = resolution_symbol(mut file, "I", "interface_type", "public")
     resolution_method(mut file, i, IT_GO_METHOD, "", "M", "byte")
@@ -178,11 +177,10 @@ test "KNOWN BUG: Go byte and uint8 yield different method identities" {
     resolution_method(mut file, t, IT_GO_NAMED, "", "", "")
     let m = resolution_symbol(mut file, "M", "struct_method", "public")
     resolution_method(mut file, m, IT_GO_RECEIVER, "T", "M", "uint8")
-    assert resolution_go_edges(move file) is .Some(edges) && edges.is_empty()
+    assert resolution_go_edges(move file) is .Some(edges) && edges.len() == 1 && edges[0].from == t && edges[0].to == i
 }
 
-// Embedding an empty interface hides M from implementors, and the released engine does the same.
-test "KNOWN BUG: embedding an empty Go interface loses nonempty requirements" {
+test "resolution Go embedding an empty interface preserves nonempty requirements" {
     let file = resolution_file("p.go", "go")
     let e = resolution_symbol(mut file, "E", "interface_type", "public")
     resolution_method(mut file, e, IT_GO_EMPTY, "", "", "")
@@ -193,7 +191,7 @@ test "KNOWN BUG: embedding an empty Go interface loses nonempty requirements" {
     resolution_method(mut file, t, IT_GO_NAMED, "", "", "")
     let m = resolution_symbol(mut file, "M", "struct_method", "public")
     resolution_method(mut file, m, IT_GO_RECEIVER, "T", "M", "")
-    assert resolution_go_edges(move file) is .Some(edges) && edges.is_empty()
+    assert resolution_go_edges(move file) is .Some(edges) && edges.len() == 1 && edges[0].from == t && edges[0].to == i
 }
 
 // Match signatures across two files. A single argument versus a single

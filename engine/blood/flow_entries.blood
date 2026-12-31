@@ -5,24 +5,24 @@ namespace engine
 // thread may not read raw addresses, so it calls one export, which also
 // contains a trap.
 @repr(C) @derive(Copy)
-pub struct PlacesJob {
+pub struct RoomProgramJob {
     source: Generation
     // An absent path asks for the names in every file.
     path: ReportText
     job: u64
 }
 
-shareable extern service PlacesWork {
-    priv fn describe(work: PlacesJob, mut answer: u64) -> bool = "td_describe_places";
+shareable extern service RoomProgramWork {
+    priv fn describe(work: RoomProgramJob, mut answer: u64) -> bool = "td_describe_room_program";
 }
 
 // The files as JSON, or why the tree of the opened one was refused.
-priv enum PlacesAnswer { Files(Vec<str>), Refused(str) }
+priv enum RoomProgramAnswer { Files(Vec<str>), Refused(str) }
 
-priv const PLACE_NANOSECONDS: u64 = 4_000_000_000
+priv const ROOM_PROGRAM_NANOSECONDS: u64 = 4_000_000_000
 
 // JavaScript and TypeScript have a reader of their own.
-priv fn named_places(row: Generation) -> PlacesAnswer {
+priv fn named_places(row: Generation) -> RoomProgramAnswer {
     let files = with_sealed<Vec<str>>(row.sealed, { view =>
         let named: Vec<str> = []
         for i in 0..view.files.len() {
@@ -33,7 +33,7 @@ priv fn named_places(row: Generation) -> PlacesAnswer {
     .Files(files ?? [])
 }
 
-priv fn opened_place(row: Generation, path: [u8], source: SourceFile, job: u64) -> PlacesAnswer
+priv fn opened_place(row: Generation, path: [u8], source: SourceFile, job: u64) -> RoomProgramAnswer
 needs { std.Unsafe, GrammarTable, ParseHost } {
     let found = with_sealed<Option<NativeFile>>(row.sealed, { view =>
         let .Some(file) = shown_file(view, path) else { return .None }
@@ -44,11 +44,11 @@ needs { std.Unsafe, GrammarTable, ParseHost } {
     if flow_language(source.language).is_some() {
         read = .Some(read_syntax(file.language, source.path, source.text, SYNTAX_STATEMENTS, job) catch { refusal => return .Refused(refusal_text(file.language, refusal)) })
     }
-    let deadline = std.perf.now_ns() + PLACE_NANOSECONDS
+    let deadline = std.perf.now_ns() + ROOM_PROGRAM_NANOSECONDS
     .Files([json_opened_file(move file, source, move read, { => std.perf.now_ns() > deadline || !job_running(job) })])
 }
 
-priv fn describe_places(work: PlacesJob) -> PlacesAnswer needs { std.Unsafe, GrammarTable, ParseHost } {
+priv fn describe_room_program(work: RoomProgramJob) -> RoomProgramAnswer needs { std.Unsafe, GrammarTable, ParseHost } {
     if work.source.sealed == 0 { return .Files([]) }
     let .Some(path) = lent_argument(work.path) else { return named_places(work.source) }
     let .Some(source) = shown_source(work.source, path) else { return .Files([]) }
@@ -57,10 +57,10 @@ priv fn describe_places(work: PlacesJob) -> PlacesAnswer needs { std.Unsafe, Gra
     answer
 }
 
-@export("td_describe_places")
-pub fn td_describe_places(work: PlacesJob, mut answer: u64) -> bool {
+@export("td_describe_room_program")
+pub fn td_describe_room_program(work: RoomProgramJob, mut answer: u64) -> bool {
     provide { std.Unsafe } {
-        provide { HostTree } { answer_unit<PlacesAnswer>(describe_places(work), mut answer) }
+        provide { HostTree } { answer_unit<RoomProgramAnswer>(describe_room_program(work), mut answer) }
     }
 }
 
@@ -73,9 +73,9 @@ priv fn texts_tape(texts: [str]) -> Tape {
     tape
 }
 
-priv fn start_places(work: PlacesJob) -> Result<Tape, str> needs { PlacesWork, TrapCode, std.sys.Threads, std.sys.Stdio } {
-    let done = on_index_thread<PlacesJob, Result<PlacesAnswer, i32>>(work, { move given =>
-        contain<PlacesAnswer>({ mut made => PlacesWork.describe(given, mut made) })
+priv fn start_room_program(work: RoomProgramJob) -> Result<Tape, str> needs { RoomProgramWork, TrapCode, std.sys.Threads, std.sys.Stdio } {
+    let done = on_index_thread<RoomProgramJob, Result<RoomProgramAnswer, i32>>(work, { move given =>
+        contain<RoomProgramAnswer>({ mut made => RoomProgramWork.describe(given, mut made) })
     })
     match move done {
         .Ok(.Ok(.Files(files))) => .Ok(texts_tape(files)),
@@ -85,11 +85,11 @@ priv fn start_places(work: PlacesJob) -> Result<Tape, str> needs { PlacesWork, T
     }
 }
 
-@export("td_job_places")
-pub fn job_places(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
-    provide { std.Unsafe, std.sys.Host, PlacesWork, TrapCode, JobCell, std.sys.Threads.Live } {
-        let work = PlacesJob { source: read_header(grant.source), path: request.source.path, job: grant.control }
-        match move timed(grant.telemetry, "code_index.places", { => start_places(work) }) {
+@export("td_job_room_program")
+pub fn job_room_program(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, std.sys.Host, RoomProgramWork, TrapCode, JobCell, std.sys.Threads.Live } {
+        let work = RoomProgramJob { source: read_header(grant.source), path: request.source.path, job: grant.control }
+        match move timed(grant.telemetry, "code_index.room_program", { => start_room_program(work) }) {
             .Ok(tape) => leave_answer(.Some(move tape), "", grant.control, mut answer),
             .Err(reason) => leave_answer(.None, reason, grant.control, mut answer),
         }

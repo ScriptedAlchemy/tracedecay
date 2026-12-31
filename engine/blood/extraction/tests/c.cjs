@@ -30,6 +30,16 @@ void process(const char *data);
   ]);
 });
 
+test('parenthesized object declarators keep their names', async () => {
+  const file = await extract('objects.c', `int (size);
+static int (*(cursor));
+`);
+  assert.deepEqual(file.all('static').map(node => [node.name, node.signature, node.visibility]), [
+    ['size', 'int (size)', 'public'],
+    ['cursor', 'static int (*(cursor))', 'private'],
+  ]);
+});
+
 test('test_c_struct_with_fields', async () => {
   const file = await extract('point.h', `
 struct Point {

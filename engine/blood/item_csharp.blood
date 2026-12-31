@@ -186,13 +186,19 @@ priv fn csharp_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32,
 }
 
 priv fn csharp_visit(s: ItemSink, source: [u8], node: TSNode, nested: bool,
-                     mut pending: Vec<CSharpStep>) -> bool needs { SyntaxWalkTree } {
+                     mut pending: Vec<CSharpStep>, mut file_scopes: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree } {
     let tag = complexity_child_kind(node)
     match tag {
         "namespace_declaration" | "file_scoped_namespace_declaration" => {
             let name = item_name(source, cpp_field(node, "name"))
             if !item_emit(s, node, IT_NAMESPACE, IT_SIGNATURE | IT_SCOPE, name, "namespace $name", "") {
                 return false
+            }
+            // A file-scoped namespace holds the rest of the file, which follows it as its siblings.
+            if tag == "file_scoped_namespace_declaration" {
+                file_scopes.push(node)
+                return true
             }
             pending.push(.Close(node))
             let body = cpp_field(node, "body")
@@ -216,13 +222,17 @@ priv fn csharp_visit(s: ItemSink, source: [u8], node: TSNode, nested: bool,
 
 priv fn item_csharp(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
     let pending = Vec.new<CSharpStep>()
+    let file_scopes = Vec.new<TSNode>()
     pending.push(.Visit(node, false))
     while pending.try_pop() is .Some(step) {
         let ok = match step {
-            .Visit(site, nested) => csharp_visit(s, source, site, nested, mut pending),
+            .Visit(site, nested) => csharp_visit(s, source, site, nested, mut pending, mut file_scopes),
             .Close(site) => item_close(s, site),
         }
         if !ok { return false }
+    }
+    while file_scopes.try_pop() is .Some(site) {
+        if !item_close(s, site) { return false }
     }
     true
 }

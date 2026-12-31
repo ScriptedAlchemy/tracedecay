@@ -12,6 +12,8 @@ priv struct BuildScope {
     worktree: [u8]
     commit: [u8]
     captured_at: u64
+    // Only the declarations are wanted.
+    outline: bool = false
 }
 
 // The job behind a build. All of it is flat, so a worker can use it.
@@ -110,7 +112,9 @@ needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, s
     defer release_reservation(move reservation)
     let denied: Option<MemoryRefusal> = .None
     let sources = roster.files.view_linear()
-    build_generation_files(id, sources, parent, run.workers,
+    // An outline reads all of its files at once.
+    let window = if scope.outline { std.num.max(sources.len(), 1) } else { run.workers }
+    build_generation_files(id, sources, parent, window, scope.outline,
         { fresh =>
             timed(run.telemetry, "code_index.workers.install", { =>
                 read_window(sources, parsers, scope.repository, fresh, run, operation)

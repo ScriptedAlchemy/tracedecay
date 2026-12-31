@@ -10,7 +10,7 @@ const files = [
 ];
 
 async function opened(t, sources = files) {
-  const engine = new CodeEngine('places.project', 'places.worktree');
+  const engine = new CodeEngine('rooms.project', 'rooms.worktree');
   t.after(() => engine.close());
   await engine.index(sources);
   return engine;
@@ -18,7 +18,7 @@ async function opened(t, sources = files) {
 
 test('an opened file shows what each body runs, and calls lead to the rooms they name', async t => {
   const engine = await opened(t);
-  const [text, ...rest] = await engine.places('src/lib.rs');
+  const [text, ...rest] = await engine.roomProgram('src/lib.rs');
   assert.deepEqual(rest, []);
   const { path, status, definitions } = JSON.parse(text);
   assert.deepEqual([path, status], ['src/lib.rs', 'partial']);
@@ -31,14 +31,14 @@ test('an opened file shows what each body runs, and calls lead to the rooms they
 });
 
 test('a language without rooms lists its declarations and the calls between them', async t => {
-  const [text] = await (await opened(t)).places('src/main.c');
+  const [text] = await (await opened(t)).roomProgram('src/main.c');
   const { definitions, limitations } = JSON.parse(text);
   assert.deepEqual(definitions.map(({ name, blocks }) => [name, blocks]), [['main', []]]);
   assert.match(limitations[0], /^TraceDecay c symbols only/);
 });
 
 test('without a path every file names its declarations', async t => {
-  const named = (await (await opened(t)).places()).map(text => JSON.parse(text));
+  const named = (await (await opened(t)).roomProgram()).map(text => JSON.parse(text));
   assert.deepEqual(named.map(file => file.path), ['src/app.ts', 'src/lib.rs', 'src/main.c', 'src/pool.go']);
   assert.deepEqual(named[0].definitions.map(({ name, kind, line }) => [name, kind, line]), [['run', 'function', 1]]);
   assert.deepEqual(named[3].definitions.map(({ name, owner, kind }) => [name, owner, kind]),
@@ -48,19 +48,19 @@ test('without a path every file names its declarations', async t => {
 
 test('a file that is not indexed has no rooms, and a path that leaves the project is refused', async t => {
   const engine = await opened(t);
-  assert.deepEqual(await engine.places('src/other.rs'), []);
-  assert.throws(() => engine.places('/etc/hosts'), { code: 'InvalidArg' });
-  assert.throws(() => engine.places(7), { code: 'StringExpected' });
-  const empty = new CodeEngine('places.project', 'places.worktree');
+  assert.deepEqual(await engine.roomProgram('src/other.rs'), []);
+  assert.throws(() => engine.roomProgram('/etc/hosts'), { code: 'InvalidArg' });
+  assert.throws(() => engine.roomProgram(7), { code: 'StringExpected' });
+  const empty = new CodeEngine('rooms.project', 'rooms.worktree');
   t.after(() => empty.close());
-  await assert.rejects(empty.places('src/lib.rs'), /no indexed generation/);
+  await assert.rejects(empty.roomProgram('src/lib.rs'), /no indexed generation/);
 });
 
 test('a body too deep to draw is refused alone', async t => {
   const depth = 6000;
   const engine = await opened(t, [{ path: 'deep.py', source: `def deep():\n    return ${'('.repeat(depth)}x${')'.repeat(depth)}\n\n\ndef after():\n    return 1\n` },
     { path: 'wide.py', source: `def wide():\n    return [x ${'for x in y '.repeat(20000)}]\n` }, { path: 'pattern.rs', source: `fn f() { let ${'('.repeat(depth)}x${')'.repeat(depth)} = 1; }\n` }]);
-  const rooms = async path => JSON.parse((await engine.places(path))[0]).definitions;
+  const rooms = async path => JSON.parse((await engine.roomProgram(path))[0]).definitions;
   const python = await rooms('deep.py');
   const [deep, after] = ['deep', 'after'].map(name => python.find(room => room.name === name));
   assert.match(deep.limitations[0], /nested too deeply/);

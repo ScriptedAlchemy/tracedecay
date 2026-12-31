@@ -72,6 +72,18 @@ const cases = [
     'src/one.ts': rename + "export { howdy as helloAgain } from './two';\n",
     'src/two.ts': "export { hello as howdy } from './one';\n", 'src/use.ts': user('helloAgain', './one'),
   }) },
+  { name: 'a comment in front of a module', files: script({
+    'src/use.ts': "import { greet } from /* the only one */ './defs';\nexport function user() { return greet(); }\n" }) },
+  { name: 'a comment in a list of renamed exports', files: script({
+    'src/one.ts': "export {\n  // The short one.\n  greet as hello,\n} from './defs';\n", 'src/use.ts': user('hello', './one') }) },
+  { name: 'a list of exports over several lines', files: {
+    'src/defs.js': 'function greet() { return 1; }\nmodule.exports = {\n  greet,\n};\n',
+    'src/use.js': "const { greet } = require('./defs');\nfunction user() { return greet(); }\n",
+  }, definition: 'src/defs.js', caller: 'src/use.js' },
+  { name: 'a component that an import names with its ending', files: {
+    'src/defs.svelte': '<script context="module">\nexport function greet() { return 1; }\n</script>\n',
+    'src/use.ts': user('greet', './defs.svelte'),
+  }, definition: 'src/defs.svelte' },
   { name: 'two Python import aliases', files: {
     'p/__init__.py': '', 'p/defs.py': 'def greet():\n    return 1\n', 'p/one.py': 'from p.defs import greet as hello\n',
     'p/two.py': 'from p.one import hello as howdy\n', 'p/use.py': 'from p.two import howdy\n\ndef user():\n    return howdy()\n',
@@ -81,13 +93,13 @@ const cases = [
     'src/lib.rs': 'pub mod defs;\npub mod one;\npub mod two;\npub mod user;\n',
     'src/defs.rs': 'pub fn greet() -> i32 { 1 }\n', 'src/one.rs': 'pub use crate::defs::greet as hello;\n',
     'src/two.rs': 'pub use crate::one::hello as howdy;\n', 'src/user.rs': 'use crate::two::howdy;\npub fn user() -> i32 { howdy() }\n',
-  }, definition: 'src/defs.rs', caller: null },
+  }, definition: 'src/defs.rs', caller: 'src/user.rs' },
 ];
 
 for (const { name, files, definition = 'src/defs.ts', caller = 'src/use.ts' } of cases) {
   test(`unrelated files preserve callers through ${name}`, async t => {
     const standalone = await callers(t, files, definition, 0);
-    if (caller) assert.deepEqual(standalone, [[`${caller}:user`, `${definition}:greet`]]);
+    assert.deepEqual(standalone, [[`${caller}:user`, `${definition}:greet`]]);
     assert.deepEqual(await callers(t, files, definition, 70), standalone);
   });
 }

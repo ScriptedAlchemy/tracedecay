@@ -33,12 +33,22 @@ priv fn kotlin_visibility(source: [u8], parts: Vec<TSNode>) -> u32 needs { Synta
     0
 }
 
-priv fn kotlin_property_name(s: ItemSink, source: [u8], node: TSNode) -> str
+priv fn kotlin_property_names(s: ItemSink, source: [u8], node: TSNode) -> Vec<str>
 needs { SyntaxWalkTree } {
-    let variable = item_find_child(s, node, ["variable_declaration"])
-    let name = item_find_child(s, variable, ["simple_identifier"])
-    if name.id != 0 { return cpp_text(source, name) }
-    item_name(source, item_find_child(s, node, ["multi_variable_declaration"]))
+    let pattern = item_find_child(s, node, ["multi_variable_declaration"])
+    if pattern.id == 0 {
+        let variable = item_find_child(s, node, ["variable_declaration"])
+        return [item_name(source, item_find_child(s, variable, ["simple_identifier"]))]
+    }
+    let names = Vec.new<str>()
+    for component in item_children(s, pattern) {
+        if !recovery_kind(component, "variable_declaration") { continue }
+        let ident = item_find_child(s, component, ["simple_identifier"])
+        if ident.id == 0 { continue }
+        let name = cpp_text(source, ident)
+        if name != "_" { names.push(move name) }
+    }
+    names
 }
 
 priv fn kotlin_property_signature(text: str, variable: bool) -> str {
@@ -59,7 +69,11 @@ priv fn kotlin_annotations(s: ItemSink, source: [u8], parts: Vec<TSNode>) -> boo
 needs { SyntaxWalkTree } {
     for annotation in parts {
         if !recovery_kind(annotation, "annotation") { continue }
-        let ident = item_find_child(s, kotlin_user_type(s, annotation), ["type_identifier"])
+        let user_type = kotlin_user_type(s, annotation)
+        let ident = TSNode { id: 0, ..user_type }
+        for child in item_children(s, user_type) {
+            if recovery_kind(child, "type_identifier") { ident = child }
+        }
         if !item_annotation_use(s, source, annotation, ident) { return false }
     }
     true
@@ -69,7 +83,13 @@ priv fn kotlin_delegations(s: ItemSink, source: [u8], children: Vec<TSNode>) -> 
 needs { SyntaxWalkTree } {
     for site in children {
         if !recovery_kind(site, "delegation_specifier") { continue }
-        let target = kotlin_user_type(s, site)
+        let explicit = item_find_child(s, site, ["explicit_delegation"])
+        let target = if explicit.id != 0 {
+            item_find_child(s, explicit, ["user_type", "function_type"])
+        } else {
+            kotlin_user_type(s, site)
+        }
+        if explicit.id != 0 && target.id == 0 { continue }
         let text = cpp_text(source, if target.id == 0 { site } else { target })
         let name = item_trim(text[0..std.bytes.find_byte(text, 0, text.len(), '<')])
         if !name.is_empty() && !item_emit(s, site, IT_EXTENDS, 0, name, "", "") { return false }
@@ -115,7 +135,7 @@ needs { SyntaxWalkTree } {
                 }
             },
             "property_declaration" => {
-                let _ = names.insert(kotlin_property_name(s, source, child))
+                for name in kotlin_property_names(s, source, child) { names.insert(name.clone()) }
             },
             "companion_object" =>
                 kotlin_members(s, source, item_children(s, item_find_child(s, child, ["class_body"])), mut names),
@@ -181,7 +201,10 @@ needs { SyntaxWalkTree } {
         let binding = item_find_child(s, node, ["binding_pattern_kind"])
         let variable = item_text(source, binding) == "var"
         let signature = kotlin_property_signature(cpp_text(source, node), variable)
-        return item_emit(s, node, kind, flags, kotlin_property_name(s, source, node), signature, "")
+        for name in kotlin_property_names(s, source, node) {
+            if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+        }
+        return true
     }
     if kind == IT_CONSTRUCTOR {
         return item_emit(s, node, kind, flags, "constructor", item_first_line(source, node), "")
@@ -288,7 +311,8 @@ needs { SyntaxWalkTree } {
                 let parts = kotlin_modifiers(s, site)
                 let kind = if tag == "property_declaration" { IT_PROPERTY }
                            else if tag == "secondary_constructor" { IT_CONSTRUCTOR }
-                           else if inside_trait && item_find_child(s, site, ["function_body"]).id == 0 {
+                           else if depth != 0 && (kotlin_modifier(source, parts, "abstract") ||
+                               (inside_trait && item_find_child(s, site, ["function_body"]).id == 0)) {
                                IT_ABSTRACT_METHOD
                            }
                            else if depth != 0 { IT_METHOD }

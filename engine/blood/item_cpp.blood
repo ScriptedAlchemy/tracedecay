@@ -4,17 +4,21 @@ priv fn cpp_before(source: [u8], node: TSNode, body: TSNode) -> str needs { Synt
     item_trim(source[cpp_start(node)..cpp_start(body)])
 }
 
-priv fn cpp_signature(s: ItemSink, source: [u8], node: TSNode) -> str
-needs { SyntaxWalkTree } {
+priv fn cpp_body(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
     let body = cpp_field(node, "body")
-    // The block of a constructor's `try` stands in no field.
-    if body.id == 0 { body = item_find_child(s, node, ["try_statement"]) }
+    // A constructor's function try block has no body field on the definition.
+    if body.id == 0 { item_named_child(node, ["try_statement"]) } else { body }
+}
+
+priv fn cpp_signature(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let body = cpp_body(node)
     let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
     item_strip_semicolons(source[cpp_start(node)..end])
 }
 
 priv enum CppStep {
     Visit(TSNode),
+    DeclareObject(TSNode),
     Member(TSNode, u32),
     RestoreAccess(u32),
     LeaveRecord(Option<str>, u32),
@@ -79,10 +83,10 @@ needs { SyntaxWalkTree } {
         item_name(source, cpp_field(record, "name"))
     } else {
         let callable = if function.id != 0 { function } else { item_find_child(s, node, ["declaration"]) }
-        cpp_callable_name(s, source, callable) ?? "<anonymous>"
+        cpp_declaration_name(s, source, callable) ?? "<anonymous>"
     }
-    let body = cpp_field(if function.id != 0 { function } else { record }, "body")
-    let signature = if body.id == 0 { cpp_signature(s, source, node) } else { cpp_before(source, node, body) }
+    let body = cpp_body(if function.id != 0 { function } else { record })
+    let signature = if body.id == 0 { cpp_signature(source, node) } else { cpp_before(source, node, body) }
     if !item_emit(s, node, IT_TEMPLATE, IT_SIGNATURE, name, signature, "") { return false }
     if body.id == 0 { return true }
     if record.id != 0 { return cpp_members(s, node, body, move name, record, mut walk) }
@@ -109,6 +113,8 @@ needs { SyntaxWalkTree } {
             if item_find_child(s, node, specs).id == 0 {
                 return cpp_callable(s, source, node, walk.owner, walk.access)
             }
+            // Close the record's scope before declaring the object beside it.
+            walk.pending.push(.DeclareObject(node))
             cpp_children(s, node, false, mut walk)
             true
         },
@@ -180,6 +186,9 @@ needs { SyntaxWalkTree } {
     while walk.pending.try_pop() is .Some(step) {
         match move step {
             .Visit(site) => if !cpp_visit(s, source, site, .None, mut walk) { return false },
+            .DeclareObject(site) => {
+                if !cpp_variable(s, source, site, walk.owner.is_some(), walk.access) { return false }
+            },
             .Member(site, access) => if !cpp_visit(s, source, site, .Some(access), mut walk) { return false },
             .RestoreAccess(access) => { walk.access = access },
             .LeaveRecord(owner, access) => {

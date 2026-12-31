@@ -197,7 +197,7 @@ priv fn resolution_wire(code: u64, mutant: u64) -> bool {
     // whose last flags precede sourceDigest (result_shapes.blood).
     let shown = std.num.min(count, 256u64)
     let cut = count > 256 || (mutant == 1 && limited)
-    tape.root.len() == 21 && tape.root[18] == flag_cell(limited) && tape.root[19] == flag_cell(cut) &&
+    tape.root.len() == 23 && tape.root[18] == flag_cell(limited) && tape.root[19] == flag_cell(cut) &&
         tape.lists[tape.root[5] >> 3].count == shown &&
         tape.lists[tape.root[6] >> 3].count == (if limited { 0u64 } else { shown })
 }

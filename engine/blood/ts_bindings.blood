@@ -1,5 +1,8 @@
 namespace engine
 
+// The same file can be exported by both a type-only and a value clause.
+priv struct TsGlob { target: u64, type_only: bool }
+
 // What resolution derives from one TypeScript file. Its rows stay in the file.
 priv struct TsScope {
     // The project file that each import row names, and by row the one that a
@@ -10,7 +13,7 @@ priv struct TsScope {
     // one exports whole.
     names: Vec<u32>
     exports: Vec<u32>
-    globs: Vec<u64>
+    globs: Vec<TsGlob>
 }
 
 @derive(Copy)
@@ -37,7 +40,9 @@ priv fn ts_fill_scope(mut scope: TsScope, file: StoredFile) {
     for i in 0..file.imports.len() {
         if !file.imports[i].public { continue }
         if !file.imports[i].glob { scope.exports.push(i.to_u32()) }
-        else if scope.targets[i] is .Some(target) { scope.globs.push(target) }
+        else if scope.targets[i] is .Some(target) {
+            scope.globs.push(TsGlob { target, type_only: file.imports[i].space != 0 })
+        }
     }
 }
 
