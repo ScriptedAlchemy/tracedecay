@@ -249,19 +249,18 @@ test('a saved street keeps its order and pages every entry once as the folder ch
   const read = async () => {
     await reader?.close();
     const opened = reader = createReader({ projectId: 'fixture', workspaceRoot: root }, adapter, undefined, { retention: 'derived', directory });
-    const survey = (extra: object): Promise<typeof StandaloneSurvey.Type> => opened.query(null, { survey: { environmentId: 'local', directory: '', offset: 0, branches: false, ...extra } })
-      .then(Schema.decodeUnknownSync(StandaloneSurvey));
+    const survey = (extra: object) => opened.query(null, { survey: { environmentId: 'local', directory: '', offset: 0, branches: false, ...extra } });
     const followed = [], stepped = [], revisions = new Set();
     let total = 0;
     for (let next: { offset: number; continuation: string | null } | null = { offset: 0, continuation: null }; next;) {
       const { offset, continuation } = next;
-      const page = await survey({ offset, standalone: { continuation } });
+      const page = Schema.decodeUnknownSync(StandaloneSurvey)(await survey({ offset, standalone: { continuation } }));
       assert.ok(page.entries, JSON.stringify(page));
       followed.push(...page.entries);
       ({ next, total } = page);
     }
     for (let offset = 0; offset < total; offset += 12) {
-      const page = await survey({ offset });
+      const page = Schema.decodeUnknownSync(Survey)(await survey({ offset }));
       stepped.push(...page.entries);
       revisions.add(page.directoryRevision);
     }
