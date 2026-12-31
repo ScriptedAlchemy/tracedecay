@@ -149,7 +149,7 @@ function orderedReads(projectId: string) {
 }
 
 test('map notices ignore an older problem that arrives after a newer clean answer', async () => {
-  const { replies, signal, scope, map } = orderedReads('notice-older-problem');
+  const { replies, scope, map } = orderedReads('notice-older-problem');
   const older = map(), newer = map();
   replies[1]!({ ok: true, value: survey });
   await newer;

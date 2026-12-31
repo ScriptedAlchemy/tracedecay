@@ -331,7 +331,7 @@ export const findWords = Effect.fn('TraceDecay.findWords')(function* (
     get data() { return view.data; },
     get links() { return view.links; },
     known: (names: readonly string[]) => known === Infinity || names.every(name => found.has(name)),
-    find: (names: readonly string[]) => Effect.map(complete(names), view => names.map((name, i): ReadonlyMap<string, number> | ReadonlySet<string> => {
+    find: (names: readonly string[]) => Effect.map(complete(names), view => names.map((name): ReadonlyMap<string, number> | ReadonlySet<string> => {
       if (known === Infinity) return view.holders([name])[0]!;
       // The index takes letters beyond ASCII for part of a word and T3 does not, so take every word with the name in it.
       const parts = name.toLowerCase().split(/[^\w\u0080-\uffff]+/).filter(Boolean);

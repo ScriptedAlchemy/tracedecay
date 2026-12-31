@@ -7,7 +7,6 @@ import {
 import {
   FeatureEvidence, FeatureEvidenceError, type FeatureEvidencePage, type FeatureEvidenceWorkspace,
 } from '@t3tools/plugin-api/feature-evidence';
-import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { isRetainableMessage } from '../core/messageText.ts';
