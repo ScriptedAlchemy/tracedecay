@@ -160,7 +160,8 @@ test('stdio retains the module graph through an equal-length edit that removes t
   assert.deepEqual(after.edges.map(edge => edge.kind), ['imports', 'contains']);
   assert.deepEqual((await read({ operation: 'callers', symbol })).edges, []);
   const dependencies = await read({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
-  assert.deepEqual(names(dependencies), ['invoke', 'use.ts', './a']);
+  // The importer's declarations come first, then the file that still imports it, the queried file and the statement.
+  assert.deepEqual(names(dependencies), ['invoke', 'use.ts', 'a.ts', './a']);
   await child.close();
 });
 

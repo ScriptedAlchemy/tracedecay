@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: select_inherited, account_targets
+
 // Six non-self directed base links across three types plus three owner bits.
 priv fn edge_index(owner: u64, target: u64) -> u64 {
     owner * 2 + (if target < owner { target } else { target - 1 })
@@ -85,6 +87,7 @@ priv fn correct_inheritance(state: u64) -> bool {
     at == ids.len() && at == inherited.len()
 }
 
+// Subjects: select_inherited, account_targets
 test "all six non-self base links and owner bits preserve inherited target order and count" {
     assert first_broken(512, { state => correct_inheritance(state) }) == 512
 }

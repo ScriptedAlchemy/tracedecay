@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: receiver_pattern, show_selection, nothing_picked, short_length, pick_selection, fit_selection, draw_selection, next_limit
+
 // Finished selections: receivers of a Rust method, the guesses that join an
 // answer, short identifiers, and what gives way in a small frame.
 
@@ -22,6 +24,7 @@ priv fn selections_owner(code: u64, mutant: u64) -> bool {
     pattern.exact == std.bytes.of_str("$expected.run") && pattern.suffix == std.bytes.of_str("_$expected.run") && receiver_pattern(owner, "run").is_none()
 }
 
+// Subjects: receiver_pattern
 test "a receiver is named after the words of its type" {
     verify_resolution(3906, selections_owner, ["words run together"])
 }
@@ -77,6 +80,7 @@ priv fn selections_guesses(code: u64, mutant: u64) -> bool {
     same
 }
 
+// Subjects: show_selection, nothing_picked
 test "a guess joins its caller while there is room and never one of another language" {
     verify_resolution(512 * 5, selections_guesses, ["any receiver counts"])
 }
@@ -100,6 +104,7 @@ priv fn selections_short(code: u64, mutant: u64) -> bool {
     short_length(id) == cut
 }
 
+// Subjects: short_length
 test "only a digest behind a colon is cut to twelve digits" {
     verify_resolution(360, selections_short, ["any digest is cut"])
 }
@@ -163,6 +168,7 @@ priv fn selections_frame(code: u64, mutant: u64) -> bool {
     found == expected && (sizes[0] <= frame.bytes) == shown.notes.is_empty() && (!whole_with_note || shown.notes.is_empty())
 }
 
+// Subjects: pick_selection, fit_selection, draw_selection
 test "a frame takes references, repeated sites, descriptions and digests in this order" {
     verify_resolution(1300, selections_frame, ["the smallest form is always shown"])
 }
@@ -180,6 +186,7 @@ priv fn selections_limit(code: u64, mutant: u64) -> bool {
     next < limit && next <= bound && next + 1 >= bound
 }
 
+// Subjects: next_limit
 test "every further limit is smaller and takes the share that fits" {
     verify_resolution(5000, selections_limit, ["the whole share is taken"])
 }

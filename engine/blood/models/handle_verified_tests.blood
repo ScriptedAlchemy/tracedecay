@@ -1,134 +1,122 @@
 namespace engine
 
-// A worker races a peer returning a busy handle and a third party retiring it.
-// Explore every order at the spin, short pause and timeout boundaries. The
-// proof covers the requested pause and reference lifetime, excluding OS delays.
-@derive(Copy, Eq, Hash)
-priv enum JobsWaitPc { Try, Count, Clock, Sleep, Share, Put, Use, Release, Done }
-@derive(Copy, Eq, Hash)
-priv enum JobsWaitAction { Worker, Restore, Retire, Elapse, Idle }
-@derive(Copy, Eq)
-priv enum JobsWaitFault { None, FreeBusy, NoShare, Oversleep, Spin }
-@derive(Copy)
-priv struct JobsWait { priv fault: JobsWaitFault = .None }
-@derive(Copy, Eq, Hash)
-priv struct JobsWaitState {
-    priv pc: JobsWaitPc = .Try, priv spins: u64 = 0, priv holder: u64 = 1,
-    priv refs: u64 = 1, priv copy: bool = false, priv result: u32 = 0,
-    priv armed: bool = false, priv elapsed: u64 = 0, priv pause: u64 = 0,
-    priv bad: bool = false
-}
+// Subjects: wait_for_claim, share_handle, close_ledger
 
-// The clock covers a full pause, a partial pause, the deadline and a
-// scheduler overrun. A tick can follow the clock read before wait_timeout.
-priv fn jobs_wait_step(m: JobsWait, s: JobsWaitState, a: JobsWaitAction) -> JobsWaitState {
-    let n = s
-    match a {
-        .Restore => n.holder = 0,
-        .Retire => {
-            if s.holder != 0 { n.bad = true }
-            n.holder = 3
-            if n.refs == 0 { n.bad = true } else { n.refs -= 1 }
-        },
-        .Elapse => n.elapsed = if s.elapsed == 0 { 999950000 } else if s.elapsed < 1000000000 { 1000000000 } else { 1000000001 },
-        .Idle => (),
-        .Worker => match s.pc {
-            // try_box_claim, share and put are distinct linearization points.
-            .Try => if s.holder == 3 { n.result = HANDLE_STALE; n.pc = .Done }
-                    else if s.holder == 0 { n.holder = 2; n.pc = .Share }
-                    else { n.pc = .Count },
-            .Count => if s.spins < CLAIM_SPINS { n.spins += 1; n.pc = .Try }
-                      else { n.pc = if m.fault is .Spin { .Try } else { .Clock } },
-            .Clock => {
-                n.armed = true
-                if n.elapsed >= CLAIM_WAIT_NS { n.result = HANDLE_STALLED; n.pc = .Done }
-                else {
-                    n.pause = if m.fault is .Oversleep { CLAIM_PAUSE_NS }
-                              else { std.num.min(CLAIM_PAUSE_NS, CLAIM_WAIT_NS - n.elapsed) }
-                    if n.pause == 0 || n.pause > 100000 || n.pause + s.elapsed > 1000000000 { n.bad = true }
-                    n.pc = .Sleep
-                }
-            },
-            .Sleep => { n.pause = 0; n.pc = .Try },
-            .Share => {
-                if !(m.fault is .NoShare) { n.refs += 1 }
-                n.copy = true
-                n.pc = .Put
-            },
-            .Put => { n.holder = 0; n.pc = .Use },
-            .Use => { n.result = 1; n.pc = .Release },
-            .Release => {
-                if n.refs == 0 { n.bad = true } else { n.refs -= 1 }
-                n.copy = false
-                n.pc = .Done
-            },
-            .Done => (),
-        },
-    }
-    n
-}
+// The shipped claim wait runs against a scripted owner and clock. The owner
+// answers busy for the first `busy` attempts, or forever, and then hands the
+// box over or retires it. The clock starts at `start`, jumps by `jump` at the
+// first pause and otherwise advances by exactly each pause. The expected
+// answer follows from the trace alone: no clock before the spins, pauses
+// within both bounds, a stall only at the deadline and only while busy, and
+// the owner's answer whenever it comes first. Returns the outcomes it saw,
+// or zero for a violation.
+priv const CLAIM_NEVER: u64 = std.u64.MAX
 
-impl verify.Model<JobsWaitState, JobsWaitAction> for JobsWait {
-    fn init(_m: Self, mut out: Vec<JobsWaitState>) { out.push(JobsWaitState {}) }
-    fn actions(m: Self, s: JobsWaitState, mut out: Vec<JobsWaitAction>) {
-        out.push(.Idle)
-        if s.holder == 1 { out.push(.Restore) }
-        if s.holder == 0 || (s.holder == 2 && m.fault is .FreeBusy) { out.push(.Retire) }
-        if !(s.pc is .Done) {
-            out.push(.Worker)
-            if s.armed && s.elapsed <= 1000000000 { out.push(.Elapse) }
+priv fn claim_wait_case(busy: u64, retired: bool, start: u64, jump: u64) -> u64 {
+    // The owner, the clock and the pause each write only their own variables
+    // and share the rest through atomics.
+    let attempts = Atomic.new(0u64)
+    let reads = Atomic.new(0u64)
+    let first = Atomic.new(0u64)
+    let last = Atomic.new(0u64)
+    let clock = Atomic.new(start)
+    let looped = false
+    let early = false
+    let pauses = 0u64
+    let overslept = false
+    let clipped = false
+    let result = wait_for_claim<u64>({ =>
+        let at = attempts.load(.Relaxed) + 1
+        attempts.store(at, .Relaxed)
+        if at > CLAIM_SPINS + CLAIM_WAIT_NS / CLAIM_PAUSE_NS + 8 { looped = true; return .Some(.Ok(0)) }
+        if busy == CLAIM_NEVER || at <= busy { return .None }
+        if retired { .Some(.Err(HANDLE_STALE)) } else { .Some(.Ok(at)) }
+    }, { =>
+        // Spins come first, then each later busy answer reads the clock once.
+        let read = reads.load(.Relaxed)
+        if attempts.load(.Relaxed) != CLAIM_SPINS + 1 + read { early = true }
+        let now = clock.load(.Relaxed)
+        if read == 0 { first.store(now, .Relaxed) }
+        reads.store(read + 1, .Relaxed)
+        last.store(now, .Relaxed)
+        now
+    }, { ns =>
+        let deadline = std.u64.saturating_add(first.load(.Relaxed), CLAIM_WAIT_NS)
+        let at = last.load(.Relaxed)
+        if ns == 0 || ns > CLAIM_PAUSE_NS || reads.load(.Relaxed) != pauses + 1 || at >= deadline || ns > deadline - at {
+            overslept = true
         }
-    }
-    fn step(m: Self, s: JobsWaitState, a: JobsWaitAction) -> Option<JobsWaitState> { .Some(jobs_wait_step(m, s, a)) }
-    fn check(_m: Self, s: JobsWaitState, mut broken: Vec<verify.FailureId>) {
-        let expected = (if s.holder == 3 { 0u64 } else { 1 }) + (if s.copy { 1u64 } else { 0 })
-        if s.bad || s.refs != expected || (s.pc is .Use && (!s.copy || s.refs == 0)) ||
-           (s.pc is .Done && (s.result == 0 || s.copy)) || (s.result == 4 && s.holder != 3) ||
-           (s.result == 2 && (!s.armed || s.elapsed < 1000000000)) {
-            broken.push(verify.FailureId.invariant("handle", .Custom("lifetime or wait budget")))
-        }
-    }
-}
-
-// A runnable waiter eventually runs, and time advances even if the peer
-// never returns the box. No fairness assumption on the peer or retiree.
-impl verify.Temporal<JobsWaitState, JobsWaitAction, u64, u64> for JobsWait {
-    fn holds(_m: Self, _p: u64, s: JobsWaitState) -> bool { s.pc is .Done }
-    fn law(_m: Self, a: JobsWaitAction) -> Option<u64> {
-        if a is .Worker { .Some(0) } else if a is .Elapse { .Some(1) } else { .None }
-    }
-    fn law_bit(_m: Self, law: u64) -> u8 { law.to_u8() }
-    fn properties(_m: Self, mut props: Vec<verify.Property<u64>>, mut fair: Vec<verify.Fairness<u64>>) {
-        props.push(.Eventually { pred: 1 })
-        fair.push(.Weak { law: 0 })
-        fair.push(.Weak { law: 1 })
+        if ns < CLAIM_PAUSE_NS { clipped = true }
+        pauses += 1
+        let next = std.u64.saturating_add(clock.load(.Relaxed), ns)
+        clock.store(if pauses == 1 { std.u64.saturating_add(next, jump) } else { next }, .Relaxed)
+    })
+    if looped || early || overslept { return 0 }
+    let tries = attempts.load(.Relaxed)
+    let read = reads.load(.Relaxed)
+    let expired = read > 0 && last.load(.Relaxed) >= std.u64.saturating_add(first.load(.Relaxed), CLAIM_WAIT_NS)
+    let seen = if clipped { 8u64 } else { 0 }
+    match result {
+        .Ok(at) => if busy == CLAIM_NEVER || retired || at != busy + 1 || tries != busy + 1 || expired { 0 } else { seen | 1 },
+        .Err(code) => {
+            if code == HANDLE_STALE {
+                if !retired || busy == CLAIM_NEVER || tries != busy + 1 || expired { 0 } else { seen | 2 }
+            } else if code == HANDLE_STALLED && expired && read == pauses + 1 &&
+                (busy == CLAIM_NEVER || tries <= busy) && tries == CLAIM_SPINS + read {
+                seen | 4
+            } else { 0 }
+        },
     }
 }
 
-test "jobs bound busy pauses and preserve a reader after owner retirement" {
-    let spec = verify.spec<JobsWait, JobsWaitState, JobsWaitAction>(JobsWait {})
-    let space = spec.explore(.{})
+// Subjects: wait_for_claim
+test "claim waits spin first, pause within the budget and settle every owner schedule" {
     let seen = 0u64
-    for i in 0..space.states_len() {
-        let .Some(s) = space.get_cloned(i) else { assert false; return }
-        if s.pc is .Use && s.holder == 3 { seen |= 1 }
-        if s.result == 2 && s.holder == 1 { seen |= 2 }
-        if s.result == 4 { seen |= 4 }
-        if s.pause == 50000 { seen |= 8 }
+    for busy in [0u64, 1, CLAIM_SPINS - 1, CLAIM_SPINS, CLAIM_SPINS + 1, CLAIM_SPINS + 2, 300, CLAIM_NEVER] {
+        for retired in [false, true] {
+            for start in [0u64, 5, std.u64.MAX - 10] {
+                for jump in [0u64, CLAIM_WAIT_NS - 3 * CLAIM_PAUSE_NS / 2, CLAIM_WAIT_NS] {
+                    let outcome = claim_wait_case(busy, retired, start, jump)
+                    assert outcome != 0
+                    seen |= outcome
+                }
+            }
+        }
     }
     assert seen == 15
-    assert space.is_exhausted()
-    spec.liveness(space, .{})
-    for fault in [JobsWaitFault.FreeBusy, .NoShare, .Oversleep] {
-        let bad = verify.spec<JobsWait, JobsWaitState, JobsWaitAction>(JobsWait { fault }).try_explore(.{})
-        verify.breaks("broken share or pause", bad.verdict, op: .Some("handle")).assert_caught()
+}
+
+// A reader that shared the ledger keeps it after the owner retires the box,
+// and the owner cannot retire a box that a reader holds between its claim and
+// its return. Unwrapping the reader's copy proves that retirement released the
+// owner's reference exactly once.
+// Subjects: share_handle, close_ledger
+test "a reader keeps a retired ledger and a claimed ledger cannot be retired" {
+    let handle = open_ledger(resident_cell(ResidentHost { physical: 0, configured: 32, hard: 0, reclaim: 0 }))
+    assert handle != 0
+    let .Some(claimed) = std.hot.try_box_take<Shared<Mutex<ProcessLedger>>>(handle) else { assert false; return }
+    assert !close_ledger(handle)
+    std.hot.box_put<Shared<Mutex<ProcessLedger>>>(handle, move claimed)
+    let .Ok(reader) = share_handle<Mutex<ProcessLedger>>(handle) else { assert false; return }
+    let written = reader.with_mutex<ProcessLedger, u64> { mut book =>
+        book.used = 5
+        book.used
     }
-    let spin = verify.spec<JobsWait, JobsWaitState, JobsWaitAction>(JobsWait { fault: .Spin })
-    let graph = spin.explore(.{})
-    verify.breaks("never checked deadline", spin.try_liveness(graph, .{}), kind: .Some(.Liveness)).assert_caught()
+    assert written == 5 && read_ledger(handle, { book => book.used }) == 5
+    assert close_ledger(handle)
+    assert !close_ledger(handle)
+    match move share_handle<Mutex<ProcessLedger>>(handle) {
+        .Ok(other) => { Shared.release_mutex<ProcessLedger>(move other); assert false },
+        .Err(code) => assert code == HANDLE_STALE,
+    }
+    match move Shared.try_unwrap_mutex<ProcessLedger>(move reader) {
+        .Ok(book) => assert book.used == 5,
+        .Err(shared) => { Shared.release_mutex<ProcessLedger>(move shared); assert false },
+    }
 }
 
 // An operation can still resize and return after removal of the ledger box.
+// Subjects: share_handle, close_ledger
 test "a stalled handle times out while a worker keeps the ledger alive" {
     let handle = open_ledger(resident_cell(ResidentHost { physical: 0, configured: 32, hard: 0, reclaim: 0 }))
     let .Ok(scope) = try begin_operation(handle) else { assert false; return }

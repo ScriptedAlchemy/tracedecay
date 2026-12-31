@@ -1,0 +1,101 @@
+namespace engine
+
+// Subjects: admit_facts, unread_facts, store_admitted, build_generation_files
+
+// Three files cross six extraction results each: complete, cut at the source
+// cap, parsed with an error, out of parser work, over the per-file facts
+// budget, and without a tree. Every file goes through admission, or the
+// not-read path that read_parsed takes for the parser's work limit and a
+// missing tree, then storage and one generation build beside its two
+// neighbors. Each must come out as it would alone, with a reason for whatever
+// it lost, so no failure can take another file's facts. Facts replace parsing
+// and the worker runs synchronously.
+priv const ISOLATION_KINDS: u64 = 6
+// Two declarations of this many qualified bytes cannot both fit the 4 MiB budget.
+priv const ISOLATION_HUGE: u64 = 2 * 1024 * 1024 + 1024
+
+priv fn isolation_source(file: u64, kind: u64) -> SourceFile {
+    let path = "f$file.rs"
+    let text = if kind == 4 { "fn a(){} fn b(){}" } else { "fn a(){}" }
+    let source = if kind == 1 { "$text // unread tail" } else { text.clone() }
+    SourceFile { path: std.bytes.of_str(path), text: std.bytes.of_str(source), digest: std.bytes.of_str("sha256:$path"),
+        occurrence: std.bytes.of_str("occurrence:$path"), language: std.bytes.of_str("rust"), statements: [] }
+}
+
+// What the reader hands to storage for each kind.
+priv fn isolation_admitted(source: SourceFile, kind: u64) -> Option<AdmittedFacts> {
+    if kind == 3 { return .Some(unread_facts(refusal_text("rust", .WorkLimit))) }
+    if kind == 5 { return .Some(unread_facts(refusal_text("rust", .NoTree))) }
+    let f = file_facts()
+    if kind == 4 {
+        increments_decl(mut f, "a", std.text.repeat("a", ISOLATION_HUGE), IT_FUNCTION, 0, 8, "")
+        increments_decl(mut f, "b", std.text.repeat("b", ISOLATION_HUGE), IT_FUNCTION, 9, 17, "")
+    } else {
+        increments_decl(mut f, "a", "a", IT_FUNCTION, 0, 8, "")
+    }
+    order_facts(mut f)
+    let size = source.text.len()
+    let parsed = if kind == 1 { 8u64 } else { size }
+    let lost: Option<str> = if kind == 2 { .Some("expected `}`") } else { .None }
+    admit_facts(move f, source.path.len(), parsed, size, move lost, { _ => true })
+}
+
+priv fn isolation_record(source: SourceFile, kind: u64) -> Result<StoredFile, FileStop> {
+    let .Some(admitted) = isolation_admitted(source, kind) else { return .Err(.Stopped) }
+    let from = FileSource { repository: "repo.isolation", path: source.path, occurrence: source.occurrence,
+        digest: source.digest, language: source.language, source: source.text, stable_members: true }
+    try store_admitted(from, move admitted, { => true })
+}
+
+// What each kind must keep and say, written down independently of admission.
+priv fn isolation_expected(file: StoredFile, kind: u64) -> bool {
+    let (outcome, reason, names) = match kind {
+        0 => (FILE_COMPLETE, "", "a;"),
+        1 => (FILE_PARTIAL, "source byte cap 1048576 reached; remaining bytes unsupported", "a;"),
+        2 => (FILE_PARTIAL, "1 extraction error(s); first: expected `}`", "a;"),
+        3 => (FILE_OMITTED, "parser work limit exceeded", ""),
+        4 => (FILE_PARTIAL, "1 extraction error(s); first: extracted facts exceed the per-file budget", "a;"),
+        _ => (FILE_OMITTED, "Tree-sitter did not produce a syntax tree", ""),
+    }
+    let kept = ""
+    for symbol in file.symbols {
+        kept.push(stored_word(file, symbol.name))
+        kept.push(";")
+    }
+    // A file that was not read keeps no part of its source.
+    file.outcome == outcome && stored_is(file, .Some(file.reason), reason) && kept == names &&
+        file.truncated == (kind == 1 || kind == 3 || kind == 5)
+}
+
+priv fn isolation_case(case: u64) -> bool {
+    let kinds = [case % ISOLATION_KINDS, case / ISOLATION_KINDS % ISOLATION_KINDS, case / (ISOLATION_KINDS * ISOLATION_KINDS)]
+    let work = Vec.new_linear<Shared<SourceFile>>()
+    for file in 0..3 { work.push_linear(Shared.new(isolation_source(file, kinds[file]))) }
+    let sources = work.view_linear()
+    let none = Vec.new_linear<Shared<StoredFile>>()
+    let built = try build_generation_files(b"isolation", sources, none.view_linear(), 1 + case % 3, false, { jobs =>
+        let answers = Vec.new<Result<StoredFile, FileStop>>()
+        for job in jobs { answers.push(Shared.with(sources[job.source], { source => isolation_record(source, kinds[job.source]) })) }
+        answers
+    }, { _ => true }, { => true })
+    std.Vec.drain_with(move work, { move source => Shared.release(move source) })
+    std.Vec.drain_with(move none, { move file => Shared.release(move file) })
+    let .Ok(generation) = move built else { return false }
+    let found = 0u64
+    for record in generation.files.view_linear() {
+        found += Shared.with(record, { file =>
+            for i in 0..3 {
+                if stored_word(file, file.path) == "f$i.rs" { return if isolation_expected(file, kinds[i]) { 1u64 << i } else { 0 } }
+            }
+            0
+        })
+    }
+    let files = generation.files.len_linear()
+    release_generation(move generation)
+    files == 3 && found == 7
+}
+
+// Subjects: admit_facts, unread_facts, store_admitted, build_generation_files
+test "a file's extraction result never changes what its neighbors keep or say" {
+    for case in 0..(ISOLATION_KINDS * ISOLATION_KINDS * ISOLATION_KINDS) { assert isolation_case(case) }
+}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from '@rstest/core';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureProjectStorage, FeatureProjectStorageCommit, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
@@ -51,11 +52,12 @@ type Options = {
   queryProjectWorker?: Invocation['queryProjectWorker'] | undefined; records?: Page['records']; revision?: number;
   complete?: boolean; storageError?: FeatureProjectStorageError; readPage?: () => Page;
   readWorkspace?: Evidence['readWorkspace']; readLinkedPullRequest?: LinkedRead; serviceScope?: typeof scope;
+  readWorkspaceWithRepositories?: Evidence['readWorkspaceWithRepositories'];
 };
 function impactRequest(input: unknown, {
   queryProjectWorker, records = [], revision = 0, complete = true, storageError,
   readPage = () => ({ records, revision, complete }),
-  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest, serviceScope = scope,
+  readWorkspace = Effect.succeed(workspace), readLinkedPullRequest, serviceScope = scope, readWorkspaceWithRepositories,
 }: Options = {}) {
   const request = Schema.decodeUnknownSync(readImpact.input)(input);
   const invocation = double<typeof FeatureServiceInvocation.Service>({
@@ -64,7 +66,10 @@ function impactRequest(input: unknown, {
   let reads = 0;
   return impact.handle(request).pipe(
     Effect.provideService(FeatureInvocation, double<Invocation>({ scope, ...(queryProjectWorker && { queryProjectWorker }) })),
-    Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspace, ...(readLinkedPullRequest && { readLinkedPullRequest }) })),
+    Effect.provideService(FeatureEvidence, double<Evidence>({
+      readWorkspace, ...(readLinkedPullRequest && { readLinkedPullRequest }),
+      ...(readWorkspaceWithRepositories && { readWorkspaceWithRepositories }),
+    })),
     Effect.provideService(FeatureProjectStorage, double<typeof FeatureProjectStorage.Service>({
       list: (id, query) => Effect.gen(function* () {
         assert.equal(yield* FeatureServiceInvocation, invocation);
@@ -214,6 +219,32 @@ test('unavailable worker evidence leaves a readable citation with unverified fre
   }
 });
 
+test('impact in a folder of several repositories asks for one and reads a named one by its ID', async () => {
+  const repositories = ['api', 'web'].map(id => ({ id, name: id, root: `/plain-folder/${id}` }));
+  const folder = double<Workspace>({ scope, cwd: '/plain-folder', workspaceRoot: '/plain-folder', worktreePath: null, repositories });
+  const asked: (string | undefined)[] = [];
+  // The engine names each repository's checkout by its root, and a citation names that checkout.
+  const web = { ...ready, worktree: createHash('sha256').update('/plain-folder/web').digest('hex') };
+  const cited = { ...saved, worktree: web.worktree };
+  const options = {
+    records: [record(cited)], revision: 3, readWorkspaceWithRepositories: Effect.succeed(folder),
+    queryProjectWorker: ((_worker: string, _resource: string, _input: unknown, id?: string) => {
+      asked.push(id);
+      return Effect.succeed(web);
+    }) as Invocation['queryProjectWorker'],
+  };
+  assert.deepEqual(await runImpact({ path }, options), {
+    analysis: { state: 'repository-required' }, projectRevision: 3, more: false, decisions: [{ ...cited, source: 'unavailable' }],
+  });
+  assert.deepEqual(asked, []);
+  const named = await runImpact({ path, repository: 'web' }, options);
+  assert.equal(named.analysis.state, 'ready');
+  assert.deepEqual(named.decisions, [{ ...cited, source: 'matching' }]);
+  assert.deepEqual(asked, ['web']);
+  await assert.rejects(runImpact({ path, repository: 'withdrawn' }, options), { _tag: 'FeatureEvidenceError', reason: 'invalid-scope' });
+  assert.deepEqual(asked, ['web']);
+});
+
 test('hosted impact fails closed on malformed or misfiled citations and preserves storage failures', async () => {
   const invalidRecords = [
     record({ ...saved, revision: 0 }),
@@ -297,4 +328,35 @@ test('impact and remember retain the hosted revision and citation schema bounds'
   const receipt = { decisionRevision: saved.revision };
   assert.deepEqual(Schema.decodeUnknownSync(remember.output)(receipt), receipt);
   assert.equal(Schema.is(remember.output)(saved), false);
+});
+
+test('impact reads the repository it is given and never shows another checkout', async () => {
+  const root = '/project/nested', repository = 'nested-id';
+  const held = { ...ready, worktree: createHash('sha256').update(root).digest('hex') };
+  const registered = (repositories: { id: string; name: string; root: string }[]) =>
+    Effect.succeed(double<Workspace>({ ...workspace, repositories }));
+  const nested = [{ id: 'other-id', name: 'other', root: '/project/other' }, { id: repository, name: 'nested', root }];
+  const asked: unknown[][] = [];
+  const answer = (value: unknown): Invocation['queryProjectWorker'] => (...args) => {
+    asked.push(args);
+    return Effect.succeed(value as typeof held);
+  };
+  const read = (value: unknown, readWorkspaceWithRepositories?: Evidence['readWorkspace']) =>
+    runImpact({ path, symbol: 'target', repository }, { queryProjectWorker: answer(value), ...(readWorkspaceWithRepositories && { readWorkspaceWithRepositories }) });
+
+  assert.deepEqual((await read(held, registered(nested))).analysis, held);
+  assert.deepEqual(asked, [['project', 'engine', { path, symbol: 'target' }, repository]]);
+  // The worker answered for the thread's own checkout.
+  assert.deepEqual((await read(ready, registered(nested))).analysis, { state: 'unavailable' });
+
+  asked.length = 0;
+  const refused = (reason: string) => (error: unknown) => error instanceof FeatureEvidenceError && error.reason === reason;
+  await assert.rejects(read(held, registered(nested.slice(0, 1))), refused('invalid-scope'));
+  // T3 attaches repositories only for a caller that may read files.
+  await assert.rejects(read(held), refused('unavailable'));
+  assert.deepEqual(asked, []);
+
+  let reads = 0;
+  const moved = Effect.suspend(() => registered(reads++ ? [{ id: repository, name: 'nested', root: '/project/moved' }] : nested));
+  await assert.rejects(read(held, moved), refused('stale'));
 });

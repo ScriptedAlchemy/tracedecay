@@ -81,11 +81,15 @@ test('dependencies link the two files at the import, and repeated calls stay sep
   const { query } = await fixture(t);
   const edges = (answer: Awaited<ReturnType<typeof query>>) =>
     answer.edges.map(({ source, target, kind, line, column, referenceName }) => [source, target, kind, line, column, referenceName]);
+  // Each file is joined at its import statement and, separately, at its first call.
+  const formatCall = ['file:src/format.ts', 'file:src/math.ts', 'calls', 4, '  return `${'.length, 'multiply'];
   const imports = await query({ operation: 'dependencies', filePath: 'src/format.ts', direction: 'imports' });
-  assert.deepEqual(edges(imports), [['file:src/format.ts', 'file:src/math.ts', 'imports', 1, 0, './math']]);
+  assert.deepEqual(edges(imports), [['file:src/format.ts', 'file:src/math.ts', 'imports', 1, 0, './math'], formatCall]);
   const importers = await query({ operation: 'dependencies', filePath: 'src/math.ts', direction: 'imported-by' });
   assert.deepEqual(edges(importers).sort(), [
+    formatCall,
     ['file:src/format.ts', 'file:src/math.ts', 'imports', 1, 0, './math'],
+    ['file:src/main.ts', 'file:src/math.ts', 'calls', 5, '  return formatArea(2, '.length, 'add'],
     ['file:src/main.ts', 'file:src/math.ts', 'imports', 2, 0, './math'],
   ]);
   for (const answer of [imports, importers]) {

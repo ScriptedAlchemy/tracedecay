@@ -63,17 +63,50 @@ priv fn guessed_module(view: SealedView, ordinal: u64, index: Map<str, Vec<u64>>
     if files.len() == 1 { .Some(files[0]) } else { .None }
 }
 
-// What first relates two files: an import statement, by its ordinal, or a
-// relation. `start` is a byte of the importing or using file.
+// One thing that relates two files: an import statement, by its ordinal, or a
+// relation, by its ordinal and kind. `start` is a byte of the importing or
+// using file.
 @derive(Copy)
-priv struct FileLink { from: u64, to: u64, start: u64, import: bool, ordinal: u64 }
+priv struct FileLink { from: u64, to: u64, start: u64, import: bool, ordinal: u64, kind: u64 }
 
-// Each related file keeps the first link that names it.
-priv fn relate_file(link: FileLink, subject: u64, incoming: bool, mut related: Set<u64>, mut links: Map<u64, FileLink>) {
+// A link that leads the asked way between the subject and another file.
+priv fn relate_file(link: FileLink, subject: u64, incoming: bool, mut related: Set<u64>, mut links: Map<u64, Vec<FileLink>>) {
     if link.from == link.to { return }
     let (near, other) = if incoming { (link.to, link.from) } else { (link.from, link.to) }
     if near != subject { return }
-    if related.insert(other) { links.insert(other, link) }
+    let _new = related.insert(other)
+    links.push_entry(other, link)
+}
+
+// The evidence that joins one related file: each import statement once, at its
+// first binding, then the first call and the first use. Imports stand in the
+// order of their statements.
+priv fn file_edges(links: view Vec<FileLink>) -> Vec<FileLink> {
+    let imports = Vec.new<FileLink>()
+    let firsts: [Option<FileLink>; 2] = [.None, .None]
+    for link in links {
+        if link.import {
+            let known = false
+            for i in 0..imports.len() {
+                if imports[i].start != link.start { continue }
+                known = true
+                if link.ordinal < imports[i].ordinal { imports[i] = link }
+            }
+            if !known { imports.push(link) }
+            continue
+        }
+        let slot = if link.kind == RELATION_CALLS { 0u64 } else { 1 }
+        let keep = match firsts[slot] {
+            .Some(first) => link.start < first.start,
+            .None => true,
+        }
+        if keep { firsts[slot] = .Some(link) }
+    }
+    imports.sort_by { a, b => if a.start != b.start { a.start.cmp(b.start) } else { a.ordinal.cmp(b.ordinal) } }
+    for first in firsts {
+        if first is .Some(link) { imports.push(link) }
+    }
+    move imports
 }
 
 // Whether an import of a listed file leads to no file.
@@ -85,13 +118,13 @@ priv fn open_import(view: SealedView, targets: [ImportTarget], listed: PageFiles
 }
 
 // The related files in the order in which an import and then a relation first
-// names them, with that first link.
-priv struct RelatedFiles { files: Set<u64>, links: Map<u64, FileLink> }
+// names them, with every link that joins each.
+priv struct RelatedFiles { files: Set<u64>, links: Map<u64, Vec<FileLink>> }
 
 priv fn related_files(view: SealedView, targets: [ImportTarget], listed: PageFiles, subject: u64, incoming: bool,
                       check: () -> bool) -> Option<RelatedFiles> {
     let related = Set.new<u64>()
-    let links = Map.new<u64, FileLink>()
+    let links = Map.new<u64, Vec<FileLink>>()
     let index = module_index(view, listed)
     for i in 0..view.imports.len() {
         if i % 1024 == 0 && !check() { return .None }
@@ -103,7 +136,7 @@ priv fn related_files(view: SealedView, targets: [ImportTarget], listed: PageFil
         let .Some(file) = to else { continue }
         if !listed.admitted[file] { continue }
         let start = if import_shown(view, i, targets[i]) is .Some(span) { span.start } else { import_row(view, i).start }
-        relate_file(FileLink { from, to: file, start, import: true, ordinal: i }, subject, incoming, mut related, mut links)
+        relate_file(FileLink { from, to: file, start, import: true, ordinal: i, kind: IMPORT_KIND }, subject, incoming, mut related, mut links)
     }
     for i in 0..view.edges.len() {
         if i % 1024 == 0 && !check() { return .None }
@@ -112,7 +145,7 @@ priv fn related_files(view: SealedView, targets: [ImportTarget], listed: PageFil
         let from = view.anchors[edge.from.to_u64()].file.to_u64()
         let to = view.anchors[edge.to.to_u64()].file.to_u64()
         if listed.admitted[from] && listed.admitted[to] {
-            relate_file(FileLink { from, to, start: edge.start, import: false, ordinal: i }, subject, incoming, mut related, mut links)
+            relate_file(FileLink { from, to, start: edge.start, import: false, ordinal: i, kind: edge.kind }, subject, incoming, mut related, mut links)
         }
     }
     .Some(RelatedFiles { files: move related, links: move links })
@@ -200,8 +233,8 @@ priv struct Dependencies {
 }
 
 // Declarations come first, then the related files, the file asked about and
-// their import statements. One edge joins the two file nodes of each related
-// file that the page shows.
+// their import statements. Each related file that the page shows is joined by
+// its first edge. Its further edges follow those, as far as the limit allows.
 priv fn dependency_rows(view: SealedView, sources: [Shared<SourceFile>], found: Dependencies, limit: u64, file_limit: u64,
                         identity: bool) -> (Tape, Vec<u64>) {
     let out = new_page(limit)
@@ -226,8 +259,17 @@ priv fn dependency_rows(view: SealedView, sources: [Shared<SourceFile>], found: 
     }
     if !shown.is_empty() && admits(mut out) {
         put_file_node(view, sources, found.subject, mut out.nodes, mut out.w)
+        let further = Vec.new<FileLink>()
         for file in placed.items_view() {
-            let .Some(link) = found.related.links.lookup(file) else { continue }
+            let .Some(links) = found.related.links.get_view(file) else { continue }
+            let edges = file_edges(links)
+            if edges.is_empty() { continue }
+            put_file_link(view, sources, found.targets, edges[0], mut out.edges, mut out.w)
+            for i in 1..edges.len() { further.push(edges[i]) }
+        }
+        let room = if out.limit > placed.len() { out.limit - placed.len() } else { 0 }
+        if further.len() > room { out.cut = true }
+        for link in further[0..std.num.min(room, further.len())] {
             put_file_link(view, sources, found.targets, link, mut out.edges, mut out.w)
         }
     }
