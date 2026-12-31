@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: answer_impact, impact_tape, traverse, test_roots
+
 // Check caller and test lists on every three-node call graph and test subset.
 // Check depth and budget cuts on four nodes with every non-self edge choice.
 // The distance matrix ignores visit order. The model excludes import edges

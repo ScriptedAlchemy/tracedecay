@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: admit_bytes, return_bytes, open_operation, close_operation
+
 // Compare every ledger update against each owner's outstanding bytes. Two
 // lanes share one operation, another runs beside it and a generation holds
 // its own lease. Explore pressure, traps and slot reuse assuming a fair mutex.

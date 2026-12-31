@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: cross_dependency, module_bindings
+
 // Check Rust named and star re-exports for five visibility scopes from
 // a descendant, a sibling, a module with a shared prefix and another crate.
 // These are stored declarations. Compiler diagnostics are outside the model.

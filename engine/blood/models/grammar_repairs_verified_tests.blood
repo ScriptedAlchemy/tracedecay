@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: component_text, syntax_mask_owner, first_unaccounted, plan_parse, fit_source, cpp_apply, cpp_header_arguments, c_header_line, last_substitution
+
 // Check byte preservation on short rewrites, scanner limits and component
 // fences, and recovery ownership on four points. The models supply spans
 // and tokens directly, so they do not establish parser reachability.
@@ -41,7 +43,7 @@ priv fn text_repairs(index: u64, mutant: bool) -> bool {
 }
 
 test "text repairs preserve every original span on accepted retries" {
-    verify_text(.Repairs, 57, "report the first substitution")
+    verify_text(text_repairs, 57, "report the first substitution")
 }
 
 // Two characters cover initial and later digits, punctuation and malformed
@@ -91,7 +93,7 @@ priv fn text_headers(index: u64, mutant: bool) -> bool {
 }
 
 test "text headers require complete sites and reject overlapping edits atomically" {
-    verify_text(.Headers, 111, "reject CRLF header")
+    verify_text(text_headers, 111, "reject CRLF header")
 }
 
 priv fn text_fit(kind: GrammarKind, input: str, expected: str) -> bool {
@@ -146,7 +148,7 @@ priv fn text_fitting(index: u64, mutant: bool) -> bool {
 }
 
 test "text fitting checks scanner limits and untouched bytes" {
-    verify_text(.Fitting, 48, "leave excessive markdown nesting")
+    verify_text(text_fitting, 48, "leave excessive markdown nesting")
 }
 
 // Every subset of six callables and four terminators, with a definite error
@@ -185,7 +187,7 @@ priv fn text_coverage(index: u64, mutant: bool) -> bool {
 }
 
 test "text coverage accounts only for strictly enclosed terminators" {
-    verify_text(.Coverage, 5120, "allow terminator at callable end")
+    verify_text(text_coverage, 5120, "allow terminator at callable end")
 }
 
 // Four lines exercise open, body, close and subsequent markup. Prefixes
@@ -220,7 +222,7 @@ priv fn text_components(index: u64, mutant: bool) -> bool {
 }
 
 test "text components retain only script lines in their original positions" {
-    verify_text(.Components, 2801, "ignore opening tags")
+    verify_text(text_components, 2801, "ignore opening tags")
 }
 
 test "Svelte requires the whole script tag name at both boundaries" {
@@ -260,5 +262,5 @@ priv fn text_depth(index: u64, mutant: bool) -> bool {
 }
 
 test "text depth admission ignores braces inside comments and strings" {
-    verify_text(.Depth, 1555, "count brace inside string")
+    verify_text(text_depth, 1555, "count brace inside string")
 }

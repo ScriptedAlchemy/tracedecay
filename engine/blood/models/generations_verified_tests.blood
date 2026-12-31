@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: build_generation_files, finish_index, publish_failure, job_result, drop_generation, release_answer
+
 // Change any subset of three files at widths one and two. Every interruption
 // must leave the parent intact and every published row must match its version.
 // File extraction and the allocator refusal are supplied at their boundaries.

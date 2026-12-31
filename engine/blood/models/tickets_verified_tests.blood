@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: register_refresh, retire_refresh, cancel_refresh, cancel_at
+
 // Ticket registration, routing, cancellation, retirement and settlement over
 // two cells and two keys, plus both directory list orders against real exports.
 // Exhaustive over 1,265 states and checked for liveness under worker fairness.

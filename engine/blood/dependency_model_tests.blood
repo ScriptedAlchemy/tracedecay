@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: dependency_order, import_links
+
 // Two importers of symbol 0 feed a common dependent, which in turn has
 // an importer and a cycle back to the first file. Evidence arrives in
 // traversal order. File and declaration keys deliberately share ordinals.

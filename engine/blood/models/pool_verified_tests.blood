@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: insert_pool, share_words
+
 // Pool sharing, trimming, accounting and pin ownership over 19,531 six-step
 // histories of one to three words against the real 128 MiB word budget.
 // Exhaustive and checked against an independent live-set oracle.

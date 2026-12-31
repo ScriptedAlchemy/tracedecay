@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: cross_dependency, cross_select, typescript_bindings, ts_walk_exports, ts_export_walk
+
 // Compare Rust and TypeScript exports on three modules with the least
 // fixed point of their reachable declarations. Both star orders, cycles,
 // shadows and aliases occur. The models start after parsing and exclude

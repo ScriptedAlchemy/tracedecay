@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: attributed, mark, word_count, test_route
+
 // None for an ordinal outside the generation.
 priv fn marked_words(symbols: u64, ids: [u64]) -> Option<Vec<u64>> {
     let bits = Vec.filled(word_count(symbols), 0u64)

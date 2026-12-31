@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: consume, admission, read_files
+
 // Two readers claim five files in three chunks with cancellation, expiry and
 // every first refused read, using the real admission, consume and read_files.
 // Exhaustive over 2,346 states with liveness under weak reader fairness.

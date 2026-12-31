@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: checkout_bytes, checkout_text, locate_places, scan_words, token_scan
+
 // All byte strings up to four bytes over NUL, CR, LF, identifier, BOM,
 // UTF-8 and UTF-16 bytes, with and without each BOM, plus checkout_bytes
 // on every short payload and output length. Exhaustive over 162,723 strings

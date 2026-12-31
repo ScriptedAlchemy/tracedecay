@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: insert_pool, lookup_pool, trim_pool
+
 priv fn word_pool_present(state: u64, bit: u64) -> bool {
     (state & (1u64 << bit)) != 0
 }

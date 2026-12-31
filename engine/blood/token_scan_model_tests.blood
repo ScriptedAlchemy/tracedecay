@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: token_scan, token_step
+
 // A state is a source of up to three fragments, one base-17 digit each. The
 // fragments open and close every construct the scanner keeps state for.
 @derive(Copy)

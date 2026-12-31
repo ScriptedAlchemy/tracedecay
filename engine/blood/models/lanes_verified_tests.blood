@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: index_units, index_width, execute, window_records
+
 // Two lanes can claim three units in any order. Check each claim, join and
 // first failure for every subset of trapped units. The scheduler is modeled.
 // Index dispatch itself stays serial even when the memory budget admits two.

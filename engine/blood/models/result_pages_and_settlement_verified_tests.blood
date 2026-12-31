@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: put_cell, list_value, settle_job, publish_tape, settles, tape_value
+
 // Check scope balance at every element failure around the 256-row page
 // boundary and all job statuses with absent, failed and successful answers.
 // Callbacks observe handle operations without running Node.

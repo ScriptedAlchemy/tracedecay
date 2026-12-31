@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: ts_resolve_path, ts_modules
+
 // Check TypeScript aliases, directory indexes, package targets and output
 // mappings against fixed lookup priorities over every subset of ten paths.
 // This models bundler resolution on project files without a filesystem

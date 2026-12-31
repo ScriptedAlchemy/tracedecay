@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: cancel_with, claim_with, checkpoint_with
+
 // Cancellation and completion each perform a load followed by a conditional
 // compare-exchange. Every legal interleaving preserves each racer's load before
 // its CAS: 4! / (2! * 2!) = 6 complete interleavings, 19 reachable prefix states

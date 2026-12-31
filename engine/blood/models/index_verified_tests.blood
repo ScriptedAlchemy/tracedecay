@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: word_read, publish_file, publish_rows, select_root, merge_lanes, pool_open, pool_drop, stamp_known, version_known, drop_words, word_disk
+
 // Refreshes, queries, clears, evictions and retained views over two roots,
 // two files and four versions, plus the host/engine pin and version contracts.
 // Exhaustive over 40,495 histories and checked against a fresh spelling oracle.
@@ -311,23 +313,27 @@ test "words refresh histories preserve old views and repair both checkouts" {
     }
 }
 
-// A retired shared box returns its slot. Repeating this past 65,535 requests
-// must keep succeeding, and the first handle is stale immediately after use.
-test "words lane boxes recycle their slots across many requests" {
-    let .Ok(first) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
-    assert std.hot.try_box_into_inner<WordLane>(first).is_some()
-    let stale = match std.hot.try_box_claim<WordLane>(first) {
+// The pool a refresh opens and drops returns its slot. Repeating this past
+// 65,535 requests must keep succeeding, and the first handle is stale
+// immediately after it is dropped.
+test "words pool boxes recycle their slots across many requests" {
+    let first = pool_open()
+    assert first != 0
+    pool_drop(first, 0)
+    let stale = match std.hot.try_box_claim<WordPool>(first) {
         .Invalid => true,
         .Busy => false,
-        .Claimed(owner) => { std.hot.box_put<WordLane>(first, move owner); false },
+        .Claimed(owner) => { std.hot.box_put<WordPool>(first, move owner); false },
     }
     assert stale
     for _ in 1..65536 {
-        let .Ok(handle) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
-        assert std.hot.try_box_into_inner<WordLane>(handle).is_some()
+        let handle = pool_open()
+        assert handle != 0
+        pool_drop(handle, 0)
     }
-    let .Ok(last) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
-    assert std.hot.try_box_into_inner<WordLane>(last).is_some()
+    let last = pool_open()
+    assert last != 0
+    pool_drop(last, 0)
 }
 
 // Contract between host and engine: the host sets flag 8 only for a readable

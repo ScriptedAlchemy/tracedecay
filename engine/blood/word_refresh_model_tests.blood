@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: record_word, remap, merge_lanes, word_read, admission, read_files, consume, publish_lanes, list_row
+
 // Bijective base three covers every file of up to three words drawn from two
 // spellings and one word that found no room.
 priv fn file_tokens(state: u64) -> Vec<u32> {

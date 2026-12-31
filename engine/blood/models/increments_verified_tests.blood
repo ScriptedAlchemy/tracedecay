@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: build_generation_files, file_facts, plan_files, plan_identity
+
 // Every history through two edits must seal like a clean build, including
 // after retiring the parent. The 26 TypeScript versions also cover all input
 // orders and worker widths. Facts replace parsing and workers run synchronously.

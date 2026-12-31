@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: intern_exact, lookup_word
+
 // All sequences of length 0..4 over three distinct one-byte spellings:
 // 1 + 3 + 9 + 27 + 81 = 121 histories, numbered in bijective base three.
 // Replays every insertion against a fresh real lexicon with a forced hash.

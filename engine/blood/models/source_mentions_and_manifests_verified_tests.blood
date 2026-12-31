@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: next_mention, file_spans, whole_modules, json_blank_comments, manifest_strings, manifest_value, toml_string
+
 // Match names at every byte in strings of up to four scalars. Decode
 // two-piece manifest values at every cut under both CR blanking rules.
 // The checks cover text scans, independent of parser and index state.
@@ -44,7 +46,7 @@ priv fn text_mentions(index: u64, mutant: bool) -> bool {
 }
 
 test "text mentions and reference spans agree with token boundaries" {
-    verify_text(.Mentions, 4681, "ignore right neighbor")
+    verify_text(text_mentions, 4681, "ignore right neighbor")
 }
 
 test "a re-export keeps the whole module label across statement layouts" {
@@ -126,5 +128,5 @@ priv fn text_manifest(index: u64, mutant: bool) -> bool {
 }
 
 test "text manifest pairs survive comments and reject every cut" {
-    verify_text(.Manifest, 111, "leave comments intact")
+    verify_text(text_manifest, 111, "leave comments intact")
 }

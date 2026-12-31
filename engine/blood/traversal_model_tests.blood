@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: order_edges, order_row, compare_files, compare_names, compare_nodes, graph_edge, open_graph
+
 // Two edges share one endpoint. Six bits per edge vary its class, file rank,
 // evidence offset, declaration offset, declaration name and authority. The
 // file with the lower ordinal has the higher rank, so path order alone fails.

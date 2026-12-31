@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: route_to, traverse
+
 // Six non-self directed edges, one stop node, one depth and one budget.
 // Increment fields rather than toggling bits so the reachable space is the
 // exact product of the valid choices.

@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: valid_query, admit_query, text_refusal
+
 // Cross 40 source selectors with 41 targets, operation codes, optional
 // fields and numeric limits. Check line ranges and UTF-16 counts at the
 // request boundary. The host supplies typed values after JS conversion.
@@ -73,7 +75,7 @@ priv fn text_queries(index: u64, mutant: bool) -> bool {
 }
 
 test "text queries cross every selector pair with operation flags and numeric bounds" {
-    verify_text(.Queries, 1640, "exclude inclusive limit")
+    verify_text(text_queries, 1640, "exclude inclusive limit")
 }
 
 // Place a bad row anywhere, even after 199 good ones. Start and end can
@@ -101,7 +103,7 @@ priv fn text_ranges(index: u64, mutant: bool) -> bool {
 }
 
 test "text ranges validate even the last row" {
-    verify_text(.Ranges, 80, "refuse single-line ranges")
+    verify_text(text_ranges, 80, "refuse single-line ranges")
 }
 
 priv fn text_arg(s: std.ffi.CStr) -> ReportText { ReportText { address: s.as_ptr(), length: s.len() } }

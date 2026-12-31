@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: admit_group, admit_path, collect_members, connect, count_namesakes, resolve_endpoint, walk_plan
+
 priv fn call_edge(source: u64, target: u64, ordinal: u64) -> GraphEdge {
     GraphEdge { source, target, evidence: RELATION_EVIDENCE, ordinal, start: 0, name: .None }
 }

@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: build_generation_files, file_facts, plan_files, go_token_rows
+
 // Compare incremental and clean seals for every pair and triple of versions
 // in each language. Rust has 24 versions, Go 14, and Python, Java and Ruby
 // eight each. Expected targets and gaps check resolution independently of parsing.

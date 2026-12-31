@@ -1,7 +1,9 @@
 namespace engine
 
+// Subjects: name_prefix
+
 // Models that the subject check must refuse and one it must accept. Only
-// //engine/blood:model_subjects_test stages this file.
+// //engine/blood:model_reach stages this file.
 
 // A copy of name_prefix. Checking it proves nothing about discovery.
 priv fn copied_prefix(lengths: [u64], overhead: u64, mut remaining: u64) -> u64 {
@@ -15,6 +17,13 @@ priv fn copied_prefix(lengths: [u64], overhead: u64, mut remaining: u64) -> u64 
 test "a copy of production code checked against its oracle has no subject" {
     let remaining = 2u64
     assert copied_prefix([1u64, 1, 1], 0, mut remaining) == 2
+}
+
+test "a copied decision beside an unrelated production call has no subject" {
+    let text = Vec.new<u8>()
+    let _ = fact_text(mut text, b"name")
+    let remaining = text.len()
+    assert copied_prefix([1u64, 1, 1], 0, mut remaining) == 3
 }
 
 // Nothing calls this, so it lends no test a subject.
