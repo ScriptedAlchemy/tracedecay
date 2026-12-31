@@ -67,10 +67,13 @@ if [[ -s "$queue" ]]; then
   # parallel queue. Hook admission launches eight processes together.
   # Checkout listing runs two Git histories. Alias recall and Scout need to
   # finish collection before the host drops an overdue optional contribution.
+  # PR Lens builds a browser host. The large checkout and named-use suites
+  # each drive multiple readers against real Git repositories.
   parallel=()
   for file in "${files[@]}"; do
     case "$file" in
       */checkModels.test.ts|*/captureEvidence.test.ts|*/providers/hookAdmission.test.ts|*/host/host.test.ts|\
+      */panels/prLens.test.ts|*/code/largeCheckout.test.ts|*/code/usesNamed.test.ts|\
       */checkout/checkoutListing.test.ts|*/checkout/checkoutIdentity.test.ts|*/history/context.test.ts)
         TEST_JOBS=1 bash "$run" "$file" || failed=1 ;;
       *) parallel+=("$file") ;;
