@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: module_bindings
+
 // One declaration of a method for `run` in `svc/main.go` to call as `T::m`:
 // its receiver and name match or not, and it stands in the caller's file, a
 // sibling of its package, the external test package of the same directory, or
@@ -52,7 +54,6 @@ priv fn go_method_binding(case: GoMethodCase) -> str {
     calls
 }
 
-// Subjects: go_method_call, module_query
 test "a typed Go call binds only the one method of its receiver in its own package" {
     for code in 0..GO_METHOD_CASES {
         let case = go_method_case(code)
@@ -67,7 +68,6 @@ test "a typed Go call binds only the one method of its receiver in its own packa
     }
 }
 
-// Subjects: go_method_call
 test "a typed Go call needs one receiver and one method" {
     let main = fixture_file("svc/main.go", "go")
     let _ = fixture_symbol(mut main, "main", "go_package")
