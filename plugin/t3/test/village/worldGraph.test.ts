@@ -146,6 +146,15 @@ test('world graph preserves native IDs and verified static/import authority with
   assert.ok(!JSON.stringify(graph).includes('export function'));
 });
 
+test('files outside the requested paths do not mark a fully indexed graph truncated', async t => {
+  const { query } = await fixture(t, { ...files, 'README.md': '# Fixture\n', 'lib/c.ts': 'export const c = 1;\n' });
+  const graph = decode(await query());
+  assert.equal(graph.state, 'partial');
+  assert.equal(graph.coverage.filesListed, 4);
+  assert.equal(graph.coverage.filesIndexed, 2);
+  assert.equal(graph.coverage.truncated, false);
+});
+
 test('a street of plain files reports that it holds no code, apart from a failed read', async t => {
   const { api, query } = await fixture(t, { ...files, LICENSE: 'Terms\n', 'docs/guide.md': '# Guide\n' });
   const plain = decode(await query({ paths: ['LICENSE', 'docs'] }));

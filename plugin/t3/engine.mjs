@@ -2508,7 +2508,7 @@ async function repositoryGraph(query, facts, snapshot, coverage, unused) {
     observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>
       pending.has(node.id) ? { ...node, unresolved: pending.get(node.id) } : node), edges,
     coverage: { filesListed: snapshot.listed, filesIndexed: indexed.size, unresolved: facts.unresolved.length,
-      truncated: snapshot.omitted > 0 || visible.size < nodes.size || edges.length < candidates.size, limitations } };
+      truncated: (snapshot.unreadVisible ?? snapshot.omitted) > 0 || visible.size < nodes.size || edges.length < candidates.size, limitations } };
   while (Buffer.byteLength(JSON.stringify(result)) > resultBytes) {
     result.coverage.truncated = true;
     if (edges.length) edges.pop();
