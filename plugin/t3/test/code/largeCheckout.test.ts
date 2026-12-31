@@ -171,6 +171,23 @@ test('a search that cannot read every file answers from those it has, and the ne
   await strict.close();
 });
 
+test('a review of the whole project that cannot read every file says so, and asking again completes it', async t => {
+  const { scratch, root } = await checkout(t, { 'src/lib.ts': 'export function target() {}\n', 'src/main.ts': "import './lib';\nfunction idle() {}\n" }, padding.slice(0, 400));
+  const { open, git } = await workers(scratch, root);
+  git('init', '-q');
+  git('add', '-A');
+  await settle();
+  const limited = open({}, 240), rows = ({ answer }: { answer: { nodes: { name: string }[] } }) => answer.nodes.map(node => node.name).filter(name => !name.startsWith('pad'));
+  const unread = (notes: string[] | undefined) => notes?.some(note => /not been read yet\. Ask again to include them/.test(note));
+  let review = await limited.ask({ operation: 'dead-code' });
+  // An unread file can use the export. Nothing says yet that no file imports one either.
+  assert.equal(unread(review.notes), true, JSON.stringify(review.answer));
+  assert.ok(!rows(review).includes('target') && !review.notes?.some(note => note.startsWith('Nothing imports')));
+  for (let asked = 1; unread(review.notes) && asked < 12; asked++) review = await limited.ask({ operation: 'dead-code' });
+  assert.deepEqual([rows(review), unread(review.notes)], [['target', 'idle'], false], JSON.stringify(review.notes));
+  await limited.close();
+});
+
 test('each question goes on where the last one stopped', async t => {
   const { root, put } = await checkout(t, {}), api = createRequire(import.meta.url)(nativeAddon);
   await settle();

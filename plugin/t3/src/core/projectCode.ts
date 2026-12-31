@@ -35,7 +35,8 @@ const selector = ProjectCodeSymbolSelector.mapFields(fields => ({
 export const projectCodeQuerySchema = <const Fields extends Schema.Struct.Fields>(fields: Fields) => Schema.Union([
   Schema.Struct({ ...cases.status.fields, ...fields }),
   Schema.Struct({ ...cases.freshness.fields, ...fields }),
-  Schema.Struct({ ...cases['dead-code'].fields, ...fields, filePath: relativePath, limit }),
+  // Without a path the review covers the whole checkout. T3's own schema still requires one, so its field is not taken over.
+  Schema.Struct({ operation: cases['dead-code'].fields.operation, ...fields, filePath: Schema.optionalKey(relativePath), limit }),
   Schema.Struct({ ...cases.search.fields, ...fields, limit }),
   Schema.Struct({ ...cases.symbols.fields, ...fields, name, filePath: Schema.optionalKey(relativePath), limit }),
   Schema.Struct({ ...cases.symbols.fields, ...fields, name: Schema.optionalKey(name), filePath: relativePath, limit }),
