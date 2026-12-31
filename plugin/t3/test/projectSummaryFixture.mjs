@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { FeatureTaskContext } from '@t3tools/plugin-api/feature-domain';
 import { FeatureEvidence, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureGeneration } from '@t3tools/plugin-api/feature-generation';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
@@ -107,7 +108,9 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
   const itemReads = [];
   /** @type {{ thread: string, task: string, attempt: number, revision: number }[]} */
   const starts = [];
-  const script = { answer, handoffReadMs: 0, beforeSummaryWorkspace: Effect.void, beforeThread: /** @type {(id: string) => Effect.Effect<void>} */ (() => Effect.void) };
+  // `afterPluginAdmission` runs once the plugin's own check before sending has passed, ahead of T3's last recheck.
+  const script = { answer, handoffReadMs: 0, beforeSummaryWorkspace: Effect.void, afterPluginAdmission: /** @type {Effect.Effect<void>} */ (Effect.void),
+    beforeThread: /** @type {(id: string) => Effect.Effect<void>} */ (() => Effect.void) };
   const counted = evidence => ({
     ...evidence,
     readWorkspace: Effect.suspend(() => { reads.push('readWorkspace'); return evidence.readWorkspace; }),
@@ -140,7 +143,9 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
       run: payload => Effect.gen(function* () {
         const { claim, snapshot } = yield* FeatureTaskContext;
         starts.push({ thread: claim.scope.threadId, task: task.localId, attempt: claim.attempt, revision: snapshot.revision });
-        return yield* task.run(payload).pipe(Effect.updateService(FeatureEvidence, counted));
+        return yield* task.run(payload).pipe(Effect.updateService(FeatureEvidence, counted),
+          Effect.updateService(FeatureGeneration, generation => ({ ...generation, withDispatchAdmission: (check, operation) =>
+            generation.withDispatchAdmission(check.pipe(Effect.andThen(Effect.suspend(() => script.afterPluginAdmission))), operation) })));
       }) })) })),
     // A busy machine: each handoff answer first waits this long for its evidence.
     contexts: source.contexts.map(context => ({ ...context, summarizeHandoff: request => Effect.flatMap(FeatureEvidence, evidence =>

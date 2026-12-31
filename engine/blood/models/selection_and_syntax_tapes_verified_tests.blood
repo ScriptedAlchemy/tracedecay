@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: write_selection, vacant_tape, syntax_tape, settle_syntax, syntax_answer
+
 // Check nested fields for 64 selection layouts and packed syntax rows
 // for all five four-node trees with any non-root rows filtered.
 // The selection view has no records and syntax uses supplied nodes.
@@ -62,8 +64,9 @@ priv fn text_selection(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: write_selection, vacant_tape
 test "text selection and vacant answers keep nested fields aligned" {
-    verify_text(.Selection, 64, "copy the open import into the limit flag")
+    verify_text(text_selection, 64, "copy the open import into the limit flag")
     let asked = ReadAsk.Selection { query: text_query(.Status, 0), identity: false, frame: .None }
     assert text_selection_is(vacant_tape(asked), "not-required", 8, 0)
     let listed = ReadAsk.Selection { query: text_query(.Symbols, 1), identity: false, frame: .None }
@@ -126,8 +129,9 @@ priv fn text_syntax(index: u64, mutant: bool) -> bool {
         text_cell_is(tape, names.cells[1], "界") && text_cell_is(tape, names.cells[2], "é")
 }
 
+// Subjects: syntax_tape, settle_syntax, syntax_answer
 test "text syntax closes only visible rows and never publishes an interrupted prefix" {
-    verify_text(.Syntax, 40, "forget exclusive subtree end")
+    verify_text(text_syntax, 40, "forget exclusive subtree end")
     for running in [false, true] {
         for now in 0u64..3 {
             let clock = syntax_clock(running, now, 1)

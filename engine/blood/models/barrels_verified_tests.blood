@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: cross_dependency, cross_select, typescript_bindings, ts_walk_exports, ts_export_walk
+
 // Compare Rust and TypeScript exports on three modules with the least
 // fixed point of their reachable declarations. Both star orders, cycles,
 // shadows and aliases occur. The models start after parsing and exclude
@@ -102,6 +104,7 @@ priv fn resolution_ts_graph(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: ts_walk_exports, ts_export_walk
 test "resolution TypeScript aliases and ordered barrels equal the occurrence fixed point" {
     verify_resolution(60 * 60 * 60, resolution_ts_graph, ["erase ambiguity", "lose renamed declaration"])
 }
@@ -149,10 +152,12 @@ priv fn resolution_rust_graph(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: cross_dependency, cross_select
 test "resolution Rust imports and qualified calls agree across file and row permutations" {
     verify_resolution(20 * 20 * 20, resolution_rust_graph, ["reuse ordinal after sort", "first conflict wins"])
 }
 
+// Subjects: cross_dependency, cross_select
 test "resolution follows renamed Rust re-exports for imports and calls" {
     let leaf = resolution_file("src/leaf.rs", "rust")
     let _ = resolution_symbol(mut leaf, "render", "function", "public")
@@ -174,6 +179,7 @@ test "resolution follows renamed Rust re-exports for imports and calls" {
     }
 }
 
+// Subjects: typescript_bindings
 test "a private TypeScript function leaves an exported star binding" {
     let caller = resolution_file("main.ts", "typescript")
     resolution_import(mut caller, "./a", "render", "render", false)
@@ -220,6 +226,7 @@ priv fn resolution_namespace(reverse: bool) -> Option<u32> {
     .Some(hit.file)
 }
 
+// Subjects: typescript_bindings
 test "TypeScript namespaces that differ are ambiguous in either star order" {
     assert resolution_namespace(false) == .None
     assert resolution_namespace(true) == .None
@@ -285,6 +292,7 @@ priv fn resolution_directory(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: typescript_bindings
 test "resolution TypeScript directory imports and calls survive all file and star orders" {
     verify_resolution(384, resolution_directory, ["stale physical index", "ignore barrel declaration"])
 }
@@ -321,6 +329,7 @@ priv fn resolution_default(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: typescript_bindings
 test "resolution TypeScript default exports require an explicit clause at each hop" {
     verify_resolution(8, resolution_default, ["pass default through a star"])
 }

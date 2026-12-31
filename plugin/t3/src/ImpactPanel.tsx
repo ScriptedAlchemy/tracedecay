@@ -23,6 +23,7 @@ const status = {
   unavailable: 'Native analysis is unavailable for this checkout.',
   missing: 'The source is missing, excluded or outside the supported file limits.',
   unindexed: 'This file could not be indexed.',
+  'repository-required': 'This project holds several repositories. Choose the repository that contains this file.',
 };
 type OpenFile = (path: string, line?: number, sha256?: string) => void;
 

@@ -110,11 +110,16 @@ priv fn ts_record_sites(s: ItemSink, source: [u8], sites: Vec<TsCandidate>, owne
                 ctx.scan.values.push(TsCallSite { owner, site: node, callee: node })
             },
             .Call(callee, site) => {
+                let entry = TsCallSite { owner, site, callee }
                 if boundary is .Some(scope) && ts_shadowable(callee) {
                     ts_index(s, source, mut ctx.receivers)
-                    if ts_local_shadow(source, callee, scope, ctx.receivers) { continue }
+                    if ts_local_shadow(source, callee, scope, ctx.receivers) {
+                        // A local name is a call into the project only if it was taken from a module.
+                        let .Some(bound) = ts_module_receiver(s, source, callee, owner, ctx.receivers) else { return false }
+                        if bound { ctx.scan.bound.push(entry) }
+                        continue
+                    }
                 }
-                let entry = TsCallSite { owner, site, callee }
                 let .Some(bound) = ts_receiver(s, source, callee, owner, mut ctx.receivers) else { return false }
                 if bound { ctx.scan.bound.push(entry) } else { ctx.scan.calls.push(entry) }
             },

@@ -1,18 +1,15 @@
 namespace engine
 
+// Subjects: text_point, line_starts, file_spans, syntax_mask_owner, char_boundary, snap_down, text_units
+
 // Check row and byte conversions and every mask interval on strings of
 // up to four scalars, including CRLF and all UTF-8 widths. These synchronous
 // models start from valid text and do not run the parser.
 
 // Each root action runs one case to completion. Its index replays a failure.
-@derive(Copy)
-priv enum TextStudy {
-    Depth, Syntax, Selection, Manifest, Mentions, Facts, Inputs, Ranges, Queries, Components,
-    Coverage, Fitting, Headers, Repairs, Scopes, Windows, Symbols, Records, Positions, Masks
-}
-
-@derive(Copy)
-priv struct TextCases { study: TextStudy, count: u64, mutant: bool }
+// Each test passes its own case, so the compiler sees which engine code it
+// checks.
+priv struct TextCases { study: fn(u64, bool) -> bool, count: u64, mutant: bool }
 
 impl verify.Model<u64, u64> for TextCases {
     fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
@@ -20,29 +17,8 @@ impl verify.Model<u64, u64> for TextCases {
         if state == 0 { for i in 0..m.count { out.push(i) } }
     }
     fn step(m: Self, _state: u64, i: u64) -> Option<u64> {
-        let ok = match m.study {
-            .Depth => text_depth(i, m.mutant),
-            .Syntax => text_syntax(i, m.mutant),
-            .Selection => text_selection(i, m.mutant),
-            .Manifest => text_manifest(i, m.mutant),
-            .Mentions => text_mentions(i, m.mutant),
-            .Facts => text_facts(i, m.mutant),
-            .Inputs => text_inputs(i, m.mutant),
-            .Ranges => text_ranges(i, m.mutant),
-            .Queries => text_queries(i, m.mutant),
-            .Components => text_components(i, m.mutant),
-            .Coverage => text_coverage(i, m.mutant),
-            .Fitting => text_fitting(i, m.mutant),
-            .Headers => text_headers(i, m.mutant),
-            .Repairs => text_repairs(i, m.mutant),
-            .Scopes => text_scopes(i, m.mutant),
-            .Windows => text_windows(i, m.mutant),
-            .Symbols => text_symbols(i, m.mutant),
-            .Records => text_records(i, m.mutant),
-            .Positions => text_positions(i, m.mutant),
-            .Masks => text_masks(i, m.mutant),
-        }
-        .Some(if ok { i + 1 } else { std.u64.MAX - i })
+        let study = m.study
+        .Some(if study(i, m.mutant) { i + 1 } else { std.u64.MAX - i })
     }
     fn check(m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
         if state > m.count {
@@ -51,12 +27,11 @@ impl verify.Model<u64, u64> for TextCases {
     }
 }
 
-priv fn verify_text(study: TextStudy, count: u64, fault: str) needs { std.test.Asserts } {
+priv fn verify_text(study: fn(u64, bool) -> bool, count: u64, fault: str) needs { std.test.Asserts } {
     let m = TextCases { study, count, mutant: false }
-    let space = verify.spec<TextCases, u64, u64>(m).explore(.{ max_states: .Some(count + 1) })
+    let space = verify.spec<TextCases, u64, u64>(move m).explore(.{ max_states: .Some(count + 1) })
     assert space.is_exhausted() && space.states_len() == count + 1 && space.generated_edges() == count
-    m.mutant = true
-    let bad = verify.spec<TextCases, u64, u64>(m).try_explore(.{ max_states: .Some(count + 1) })
+    let bad = verify.spec<TextCases, u64, u64>(TextCases { study, count, mutant: true }).try_explore(.{ max_states: .Some(count + 1) })
     verify.breaks(fault, bad.verdict, op: .Some("text")).assert_caught()
 }
 
@@ -129,8 +104,9 @@ priv fn text_positions(index: u64, mutant: bool) -> bool {
         range.end_point.row == row && range.end_point.column == col
 }
 
+// Subjects: text_point, line_starts, char_boundary, snap_down, text_units
 test "text positions round trip every byte and reject split scalars" {
-    verify_text(.Positions, 2801, "lone CR starts a row")
+    verify_text(text_positions, 2801, "lone CR starts a row")
 }
 
 // A masked scalar may become several spaces. Only boundaries that existed
@@ -158,10 +134,12 @@ priv fn text_masks(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: syntax_mask_owner
 test "text masks preserve every outside byte and both line endings" {
-    verify_text(.Masks, 1555, "lose the replacement literal")
+    verify_text(text_masks, 1555, "lose the replacement literal")
 }
 
+// Subjects: text_point, line_starts, file_spans
 test "a malformed column past the line end cannot match a token on the next line" {
     // Requires a malformed parser fact. The Node selector exposes no column.
     let source = "\nx"

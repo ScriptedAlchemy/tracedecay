@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -88,6 +89,7 @@ type Worker = (worker: string, resource: string, input: { memoryRank: Rank }) =>
 type Search = {
   records?: Saved[]; revision?: number; serviceScope?: object; readWorkspace?: Effect.Effect<unknown>;
   queryProjectWorker?: Worker | undefined; storageError?: FeatureProjectStorageError; store?: Store;
+  readWorkspaceWithRepositories?: Effect.Effect<unknown>;
 };
 type Input = Record<string, unknown> & { path?: string };
 
@@ -122,12 +124,15 @@ function saved(revision: number, overrides: object = {}, at: number = now): Save
 function search(input: Input, {
   records = [saved(1)], revision = records.length, serviceScope = { type: 'thread', ...scope },
   readWorkspace = Effect.succeed(workspace), queryProjectWorker, storageError, store = { records, revision },
+  readWorkspaceWithRepositories,
 }: Search = {}) {
   const program = decisionSearch.handle(decodeInput(input)).pipe(
     Effect.provideService(FeatureInvocation, partial<typeof FeatureInvocation.Service>({ scope, queryProjectWorker })),
     Effect.provideService(FeatureServiceInvocation, partial<typeof FeatureServiceInvocation.Service>(
       { scope: serviceScope })),
-    Effect.provideService(FeatureEvidence, partial<typeof FeatureEvidence.Service>({ readWorkspace })),
+    Effect.provideService(FeatureEvidence, partial<typeof FeatureEvidence.Service>({
+      readWorkspace, ...(readWorkspaceWithRepositories && { readWorkspaceWithRepositories }),
+    })),
     Effect.provideService(FeatureProjectStorage, partial<typeof FeatureProjectStorage.Service>({
       read: (collection: string, key: string) => Effect.gen(function* () {
         assert.equal(collection, 'decisions');
@@ -201,6 +206,32 @@ test('paired reads list project decisions in revision order without a worker or 
     state: 'ready', mode: 'list', projectRevision: 2, coverage: 'complete', scanned: 1, more: false, next: null,
     decisions: [{ ...older.value, source: 'unavailable' }],
   });
+});
+
+test('with checkout access each citation is compared with the checkout it names, as impact compares it', async () => {
+  // The engine names each repository's checkout by its root.
+  const [api, web] = ['api', 'web'].map(id => createHash('sha256').update(`/plain-folder/${id}`).digest('hex'));
+  const matching = saved(1, { worktree: api });
+  const foreign = saved(2, { worktree: 'c'.repeat(64) });
+  const missing = saved(3, { path: 'src/gone.ts', worktree: api });
+  const repositories = ['api', 'web'].map(id => ({ id, name: id, root: `/plain-folder/${id}` }));
+  const access = Effect.succeed({ ...workspace, cwd: '/plain-folder', worktreePath: '/plain-folder', repositories });
+  let apiDigest = 'b'.repeat(64);
+  const asked: unknown[] = [];
+  const queryProjectWorker = ((_worker: string, _resource: string, input: { citedFiles: string[] }, id?: string) => {
+    asked.push([id, input.citedFiles]);
+    const held = id === 'api' ? { worktree: api, digest: apiDigest } : { worktree: web, digest: 'e'.repeat(64) };
+    return Effect.succeed({ state: 'cited-files', worktree: held.worktree, files: input.citedFiles
+      .filter(file => file === path).map(file => ({ path: file, digest: held.digest })) });
+  }) as unknown as Worker;
+  const sources = async () => (await run({ limit: 16 }, {
+    records: [matching, foreign, missing], queryProjectWorker, readWorkspaceWithRepositories: access,
+  })).decisions.map(row => [row.revision, row.source]);
+  assert.deepEqual(await sources(), [[3, 'unavailable'], [2, 'other-worktree'], [1, 'matching']]);
+  // Each citation is checked only in the checkout it names. One that names no listed checkout goes to the thread's own.
+  assert.deepEqual(asked, [['api', ['src/gone.ts', path]], [undefined, [path]]]);
+  apiDigest = 'f'.repeat(64);
+  assert.deepEqual(await sources(), [[3, 'unavailable'], [2, 'other-worktree'], [1, 'changed']]);
 });
 
 const byKey = (a: Saved, b: Saved) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
