@@ -31,6 +31,8 @@ export const readRepositories = defineFeatureOperation({
   ]),
   output: repositoryListing.mapFields(fields => ({
     ...fields,
+    // A worktree page lists checkouts only. Registered folders come from `{}`, so an empty list would read as none.
+    repositories: Schema.optionalKey(fields.repositories),
     worktrees: Schema.optionalKey(Schema.Array(Schema.Struct({
       id: projectWorktreeId, repositoryId: Schema.String, name: Schema.String, branch: Schema.NullOr(Schema.String),
       branchUnknown: Schema.optionalKey(Schema.Literal(true)), head: Schema.NullOr(Schema.String),

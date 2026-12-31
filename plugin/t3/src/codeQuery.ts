@@ -61,7 +61,7 @@ export const codeRepositories = implementFeatureOperation(readRepositories, Effe
     if (!worktrees.length && offset < listing.worktrees.length) return yield* unavailable();
     const next = offset + worktrees.length;
     const { partial, truncated, observedAt } = listing;
-    return { partial, truncated, observedAt, repositories: [], worktrees, nextOffset: next < listing.worktrees.length ? next : null };
+    return { partial, truncated, observedAt, worktrees, nextOffset: next < listing.worktrees.length ? next : null };
   }
   const evidence = yield* FeatureEvidence;
   const workspace = yield* registeredWorkspace(evidence);
