@@ -64,6 +64,16 @@ priv fn labels(path: str, text: str) -> str {
     if done { found } else { "refused" }
 }
 
+test "namespace labels follow the binding across whitespace and statement boundaries" {
+    assert labels("a.ts", "import *as util from './m'; export { util }") == "whole module m;"
+    assert labels("a.ts", "import *\tas\nutil from './m'; export { util }") == "whole module m;"
+    assert labels("a.ts", "export { util }; import * as util from './m'") == "whole module m;"
+    assert labels("a.ts", "import *as a from 'm'; import *as b from 'n'; export {a,b}") == "whole module m;whole module n;"
+    assert labels("a.ts", "import *as a from 'm'; import *as b from 'n;a'; export {b}") == "whole module n;a;"
+    assert labels("a.ts", "import *asutil from './m'; export { util }") == ""
+    assert labels("a.ts", "import *as\nutil from './m'; export const f = util.g") == ""
+}
+
 test "a module exported as a whole goes by the last part of its name" {
     let uses = "\nexport { util, $$b }"
     assert labels("a.ts", "import * as util from './tools/index.js'$uses") == "whole module tools;"

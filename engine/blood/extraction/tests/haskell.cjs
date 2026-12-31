@@ -48,8 +48,8 @@ n <-> m = n
       ['function', 'Kit.hs::limit', 'limit', 'public', '13:0-13:9', 'limit = 8'],
       // Haskell has no calls yet, so `sort` is not one.
       ['function', 'Kit.hs::grow', 'grow', 'public', '15:0-15:15', 'grow n = sort n'],
-      // An operator is found in front of its operands, but not between them.
       ['function', 'Kit.hs::(<+>)', '(<+>)', 'public', '16:0-16:13', '(<+>) n m = n'],
+      ['function', 'Kit.hs::(<->)', '(<->)', 'public', '17:0-17:11', 'n <-> m = n'],
     ],
     edges: [
       ['contains', 'Kit.hs', 'Kit.hs::import@2:0', 2],
@@ -61,6 +61,33 @@ n <-> m = n
       ['contains', 'Kit.hs', 'Kit.hs::limit', 13],
       ['contains', 'Kit.hs', 'Kit.hs::grow', 15],
       ['contains', 'Kit.hs', 'Kit.hs::(<+>)', 16],
+      ['contains', 'Kit.hs', 'Kit.hs::(<->)', 17],
     ],
   });
+});
+
+test('infix names and multiline instances come from declaration heads', async () => {
+  const file = await extract('Operators.hs', `x +++ y = x
+a \`join\` b = a
+instance
+  Eq T where
+instance Show
+  Foo where
+instance (Show a) => Show (Box a) where
+data (:+:) a b = Cons a b
+class (==>) a b where
+`);
+  file.assertNames({
+    function: ['(+++)', 'join'],
+    class: ['Eq T', 'Show Foo', 'Show (Box a)', '(:+:)', '(==>)'],
+  });
+});
+
+test('function types inside signatures and type synonyms create no function rows', async () => {
+  const file = await extract('Types.hs', `f :: a -> a
+g :: (:+:) -> a
+type Transform a = a -> a
+f x = x
+`);
+  assert.deepEqual(file.names('function'), ['f']);
 });

@@ -1,0 +1,20 @@
+namespace engine
+
+test "Python star imports agree when two paths reach the same declaration" {
+    for shared in [true, false] {
+        let app = fixture_file("app.py", "python")
+        for name in ["a", "b"] { module_fixture_import(mut app, "", "*", name) }
+        for row in mut app.imports { row.glob = true }
+        let from = fixture_symbol(mut app, "main", "function")
+        module_fixture_call(mut app, from, "render")
+
+        let first = fixture_file("a.py", "python")
+        if shared { module_fixture_import(mut first, "render", "render", "b") }
+        else { let _ = fixture_symbol(mut first, "render", "function") }
+        let second = fixture_file("b.py", "python")
+        let _ = fixture_symbol(mut second, "render", "function")
+
+        let expected = if shared { "0:- 2.0;" } else { "0:-;" }
+        assert shown_modules([move app, move first, move second], false) == expected
+    }
+}

@@ -41,8 +41,9 @@ needs { SyntaxWalkTree } {
             "perform_statement_call_proc" => {
                 let procedure = cpp_field(site, "procedure")
                 let label = item_find_child(s, procedure, ["label"])
-                let qualified = item_find_child(s, label, ["qualified_word"])
-                let word = item_find_child(s, qualified, ["WORD"])
+                let target = item_find_child(s, label, ["qualified_word", "number"])
+                let word = if recovery_kind(target, "number") { target }
+                           else { item_find_child(s, target, ["WORD"]) }
                 if word.id != 0 && !item_call(s, site, cpp_text(source, word)) { return false }
             },
             "call_statement" => {

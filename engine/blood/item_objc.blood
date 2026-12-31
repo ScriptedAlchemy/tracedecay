@@ -23,10 +23,13 @@ needs { SyntaxWalkTree } {
     } else { "" }
     if !item_emit(s, node, IT_ENUM, flags, objc_enum_name(s, source, spec), signature, "") { return false }
 
-    for child in item_children(s, node) {
-        if recovery_kind(child, "type_identifier") &&
-           !item_emit(s, child, IT_VARIANT, IT_SIGNATURE, cpp_text(source, child), item_text(source, child), "") {
-            return false
+    // Without a body, a name after the macro is the alias and not a variant.
+    if body.id != 0 || stop < end {
+        for child in item_children(s, node) {
+            if recovery_kind(child, "type_identifier") &&
+               !item_emit(s, child, IT_VARIANT, IT_SIGNATURE, cpp_text(source, child), item_text(source, child), "") {
+                return false
+            }
         }
     }
     item_close(s, node)
@@ -38,14 +41,42 @@ needs { SyntaxWalkTree } {
     let name = cpp_text(source, item_child(spec, "identifier"))
     if name == "NS_ENUM" || name == "NS_OPTIONS" { return objc_enum(s, source, node, spec) }
 
-    item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, c_alias_name(s, source, node), item_statement(source, node), "")
+    // A struct body can hold function pointers of its own.
+    let aggregate = item_find_child(s, node, ["struct_specifier", "union_specifier", "enum_specifier"])
+    let pointer = if aggregate.id == 0 { c_function_alias(s, node) } else { site_empty() }
+    let alias = if pointer.id != 0 { cpp_text(source, pointer) } else { c_alias_name(s, source, node) }
+    item_emit(s, node, IT_TYPEDEF, IT_SIGNATURE, alias, item_statement(source, node), "")
+}
+
+// A selector of several labels, such as add:to:, or "" for any other. A label
+// stands before its colon or parameter. This leaves the walk's cursor in place.
+priv fn objc_keywords(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let selector = ""
+    let labels: u32 = 0
+    let count = cpp_count(node)
+    for i in 1..count {
+        let next = cpp_child(node, i)
+        if !recovery_kind(next, ":") && !recovery_kind(next, "method_parameter") { continue }
+        let label = cpp_child(node, i - 1)
+        if !recovery_kind(label, "identifier") { continue }
+        let text = cpp_text(source, label)
+        selector = "$selector$text:"
+        labels += 1
+    }
+    if labels < 2 { "" } else { selector }
+}
+
+priv fn objc_method_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let selector = objc_keywords(source, node)
+    if selector.is_empty() { item_name(source, item_child(node, "identifier")) } else { selector }
 }
 
 priv fn objc_message(s: ItemSink, source: [u8], site: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let method = cpp_field(site, "method")
     if method.id == 0 { return true }
-    let name = cpp_text(source, method)
+    let selector = objc_keywords(source, site)
+    let name = if selector.is_empty() { cpp_text(source, method) } else { selector }
     let receiver = cpp_field(site, "receiver")
     if receiver.id == 0 { return item_call(s, site, name) }
     item_call(s, site, "${cpp_text(source, receiver)}.$name")
@@ -74,8 +105,17 @@ needs { SyntaxWalkTree } {
             return false
         }
     }
-    let list = if kind == IT_CLASS { item_child(node, "parameterized_arguments") }
-               else { item_child(node, "protocol_reference_list") }
+    let list = item_child(node, "protocol_reference_list")
+    if kind == IT_CLASS {
+        // Type parameters and superclass arguments share this node kind. The
+        // adopted protocols are the last such list after the superclass.
+        let base = cpp_field(node, "superclass")
+        list = TSNode { id: 0, ..node }
+        for child in item_children(s, node) {
+            if recovery_kind(child, "parameterized_arguments") &&
+               (base.id == 0 || cpp_start(child) > cpp_start(base)) { list = child }
+        }
+    }
     for child in item_children(s, list) {
         let ident = child
         if kind == IT_CLASS {
@@ -110,14 +150,14 @@ needs { SyntaxWalkTree } {
                 if !objc_property(s, source, child) { return false }
             },
             "method_declaration" if kind != IT_IMPL => {
-                let method = item_name(source, item_child(child, "identifier"))
+                let method = objc_method_name(source, child)
                 if !item_emit(s, child, IT_METHOD, IT_SIGNATURE, method,
                               item_statement(source, child), "") { return false }
             },
             "implementation_definition" if kind == IT_IMPL => {
                 let definition = item_child(child, "method_definition")
                 if definition.id == 0 { continue }
-                let method = item_name(source, item_child(definition, "identifier"))
+                let method = objc_method_name(source, definition)
                 if !objc_definition(s, source, definition, IT_METHOD, method) { return false }
             },
             _ => (),

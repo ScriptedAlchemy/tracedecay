@@ -45,10 +45,20 @@ grow <- function() shrink()
       ['contains', 'kit/kit.R', 'kit/kit.R::grow@13:0', 13],
     ],
     references: [
-      // A nested function has no node, and its calls have no rows. Neither has a call that is the whole body,
-      // as in `late` and the second `grow`.
+      // A nested function has no node, and its calls have no rows.
       ['calls', 'kit/kit.R::grow@2:0', 'stats::sd', '4:2'],
       ['calls', 'kit/kit.R::grow@2:0', 'inner', '4:17'],
+      ['calls', 'kit/kit.R::late', 'grow', '12:27'],
+      ['calls', 'kit/kit.R::grow@13:0', 'shrink', '13:19'],
     ],
   });
+});
+
+test('R records the whole unbraced body call and its argument calls', async () => {
+  const file = await extract('body.R', `run <- function(x) outer(inner(x))
+factory <- function() function() hidden()
+`);
+  assert.deepEqual(file.names('function'), ['run', 'factory']);
+  assert.deepEqual(file.calls(file.node('run', 'function')), ['outer', 'inner']);
+  assert.deepEqual(file.calls(file.node('factory', 'function')), []);
 });

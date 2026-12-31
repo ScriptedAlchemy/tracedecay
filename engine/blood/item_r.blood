@@ -19,6 +19,9 @@ needs { SyntaxWalkTree } {
     // A namespace operator that names nothing ends in its colons.
     let name = if recovery_kind(lhs, "namespace_operator") { cpp_child(lhs, cpp_count(lhs) - 1) } else { lhs }
     let signature = "function${cpp_text(source, cpp_field(rhs, "parameters"))}"
-    item_emit(s, assignment, IT_FUNCTION, IT_SIGNATURE, cpp_text(source, name), signature, "") &&
-        item_calls(s, source, cpp_field(rhs, "body"), ["function_definition"], "call", { site => cpp_child(site, 0) })
+    if !item_emit(s, assignment, IT_FUNCTION, IT_SIGNATURE, cpp_text(source, name), signature, "") { return false }
+    let body = cpp_field(rhs, "body")
+    if recovery_kind(body, "function_definition") { return true }
+    (!recovery_kind(body, "call") || item_call_node(s, source, body, cpp_field(body, "function"))) &&
+        item_calls(s, source, body, ["function_definition"], "call", { site => cpp_field(site, "function") })
 }

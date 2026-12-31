@@ -8,7 +8,7 @@ needs { SyntaxWalkTree } {
     let body = item_child(node, "struct_body_decl")
     for member in item_children(s, body) {
         if !recovery_kind(member, "struct_member") { continue }
-        let ident = item_child(member, "ident")
+        let ident = item_child(item_child(member, "variable_ident_decl"), "ident")
         if ident.id == 0 { continue }
         let signature = item_strip(source[cpp_start(member)..cpp_end(member)], ',')
         if !item_emit(s, member, IT_FIELD, IT_SIGNATURE, cpp_text(source, ident), signature, "") { return false }

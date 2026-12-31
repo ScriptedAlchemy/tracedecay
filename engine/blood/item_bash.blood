@@ -17,7 +17,8 @@ needs { SyntaxWalkTree } {
 
 priv fn bash_call(s: ItemSink, source: [u8], site: TSNode, flags: u32) -> bool
 needs { SyntaxWalkTree } {
-    item_emit(s, site, IT_CALL, flags, cpp_text(source, cpp_field(site, "name")), "", "")
+    let name = cpp_text(source, cpp_field(site, "name"))
+    name.is_empty() || item_emit(s, site, IT_CALL, flags, name, "", "")
 }
 
 priv fn item_bash(s: ItemSink, source: [u8], node: TSNode) -> bool

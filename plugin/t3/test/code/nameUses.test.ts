@@ -81,13 +81,13 @@ const cases = [
     'src/lib.rs': 'pub mod defs;\npub mod one;\npub mod two;\npub mod user;\n',
     'src/defs.rs': 'pub fn greet() -> i32 { 1 }\n', 'src/one.rs': 'pub use crate::defs::greet as hello;\n',
     'src/two.rs': 'pub use crate::one::hello as howdy;\n', 'src/user.rs': 'use crate::two::howdy;\npub fn user() -> i32 { howdy() }\n',
-  }, definition: 'src/defs.rs', caller: null },
+  }, definition: 'src/defs.rs', caller: 'src/user.rs' },
 ];
 
 for (const { name, files, definition = 'src/defs.ts', caller = 'src/use.ts' } of cases) {
   test(`unrelated files preserve callers through ${name}`, async t => {
     const standalone = await callers(t, files, definition, 0);
-    if (caller) assert.deepEqual(standalone, [[`${caller}:user`, `${definition}:greet`]]);
+    assert.deepEqual(standalone, [[`${caller}:user`, `${definition}:greet`]]);
     assert.deepEqual(await callers(t, files, definition, 70), standalone);
   });
 }

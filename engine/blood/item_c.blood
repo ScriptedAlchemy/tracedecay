@@ -17,8 +17,25 @@ needs { SyntaxWalkTree } {
     }
     let name = item_name(source, ident)
     let flags = c_declaration_flags(s, source, node)
-    if !item_emit(s, node, IT_FUNCTION, flags, name, cpp_signature(s, source, node), "") { return false }
+    if !item_emit(s, node, IT_FUNCTION, flags, name, cpp_signature(source, node), "") { return false }
     !definition || item_call_sites(s, source, cpp_field(node, "body"), "call_expression")
+}
+
+// Follow the declarator itself so array bounds and initializers cannot supply the name.
+priv fn c_object_identifier(start: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let decl = start
+    while decl.id != 0 {
+        match complexity_child_kind(decl) {
+            "identifier" => return if cpp_missing(decl) { site_empty() } else { decl },
+            "init_declarator" | "pointer_declarator" | "array_declarator" =>
+                decl = cpp_field(decl, "declarator"),
+            "parenthesized_declarator" | "attributed_declarator" | "reference_declarator" =>
+                decl = item_named_child(decl, ["identifier", "pointer_declarator", "array_declarator",
+                                              "parenthesized_declarator", "attributed_declarator", "reference_declarator"]),
+            _ => return site_empty(),
+        }
+    }
+    decl
 }
 
 priv fn c_global(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -29,11 +46,8 @@ needs { SyntaxWalkTree } {
         decl = cpp_field(decl, "declarator")
         if recovery_kind(decl, "array_declarator") { end = cpp_end(decl) }
     }
-    while recovery_kind(decl, "init_declarator") || recovery_kind(decl, "pointer_declarator") ||
-          recovery_kind(decl, "array_declarator") {
-        decl = cpp_field(decl, "declarator")
-    }
-    if !recovery_kind(decl, "identifier") || cpp_missing(decl) { return true }
+    decl = c_object_identifier(decl)
+    if decl.id == 0 { return true }
     let signature = item_strip_semicolons(source[cpp_start(node)..end])
     item_emit(s, node, IT_STATIC, c_declaration_flags(s, source, node), cpp_text(source, decl), signature, "")
 }

@@ -22,23 +22,51 @@ needs { SyntaxWalkTree } {
         let left = item_child(assignment, "left_assignment_expression")
         let cast_node = item_descendant(s.cursor, left, "cast_expression")
         let variable = item_descendant(s.cursor, cast_node, "variable")
-        if variable.id == 0 { return true }
         let text = cpp_text(source, variable)
-        let start = text.skip_bytes(0) { byte => byte == '$' }
-        return item_emit(s, node, IT_CONST, IT_SIGNATURE, text[start..text.len()], item_text(source, node), "")
+        if text.is_empty() || text.byte(0) != '$' { return true }
+        let name = if item_child(variable, "braced_variable").id != 0 {
+            text[2..text.len() - 1]
+        } else { text[1..text.len()] }
+        return item_emit(s, node, IT_CONST, IT_SIGNATURE, name, item_text(source, node), "")
     }
 
     let chain = item_child(node, "pipeline_chain")
     let command = item_child(chain, "command")
-    let name = cpp_field(command, "command_name")
-    if name.id == 0 { return true }
-    let target = if cpp_text(source, name) == "Import-Module" {
-        let elements = cpp_field(command, "command_elements")
-        item_child(elements, "generic_token")
+    let name = cpp_text(source, cpp_field(command, "command_name"))
+    let target = if std.text.eq_ignore_ascii_case(name, "Import-Module") {
+        powershell_module_name(source, cpp_field(command, "command_elements"))
     } else {
         if item_child(command, "command_invokation_operator").id == 0 { return true }
         name
     }
-    if target.id == 0 { return true }
-    item_emit(s, command, IT_USE, IT_SIGNATURE, cpp_text(source, target), item_text(source, command), "")
+    target.is_empty() || item_emit(s, command, IT_USE, IT_SIGNATURE, target, item_text(source, command), "")
+}
+
+priv fn powershell_module_name(source: [u8], elements: TSNode) -> str
+needs { SyntaxWalkTree } {
+    for index in 0..cpp_named_count(elements) {
+        let element = cpp_named(elements, index)
+        match complexity_child_kind(element) {
+            "command_argument_sep" | "command_parameter" => {},
+            "generic_token" => return cpp_text(source, element),
+            "array_literal_expression" => {
+                if cpp_count(element) != 1 { return "" }
+                let literal = item_child(cpp_child(element, 0), "string_literal")
+                let quoted = cpp_child(literal, 0)
+                let text = cpp_text(source, quoted)
+                if text.len() < 2 { return "" }
+                let content = text[1..text.len() - 1].clone()
+                if recovery_kind(quoted, "verbatim_string_characters") {
+                    return content.replace("''", "'")
+                }
+                if recovery_kind(quoted, "expandable_string_literal") &&
+                   !cpp_damaged(quoted) && cpp_named_count(quoted) == 0 && !content.contains("`") {
+                    return content.replace("\"\"", "\"")
+                }
+                return ""
+            },
+            _ => return "",
+        }
+    }
+    ""
 }

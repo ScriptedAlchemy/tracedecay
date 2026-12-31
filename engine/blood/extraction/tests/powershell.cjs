@@ -81,3 +81,22 @@ Grow-Box 2
     ],
   });
 });
+
+test('PowerShell reads case-insensitive module commands and literal module names', async () => {
+  const source = [
+    'import-module Lower',
+    'IMPORT-MODULE Upper',
+    "Import-Module 'Single'",
+    'Import-Module -Name "Double Name"',
+    "Import-Module 'Don''t'",
+    'Import-Module "Dynamic$module"',
+    '',
+  ].join('\n');
+  const file = await extract('modules.ps1', source);
+  assert.deepEqual(file.names('use'), ['Lower', 'Upper', 'Single', 'Double Name', "Don't"]);
+});
+
+test('typed PowerShell assignments accept braced variables and reject splats', async () => {
+  const file = await extract('variables.ps1', '[int]@invalid = 1\n[int]${name} = 2\n[int]$plain = 3\n');
+  assert.deepEqual(file.names('const'), ['name', 'plain']);
+});

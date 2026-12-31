@@ -117,3 +117,9 @@ grow "$LIMIT"
     ],
   });
 });
+
+test('unfinished pipelines retain only named commands', async () => {
+  const file = await extract('pipe.sh', 'x |');
+  assert.deepEqual(file.calls(), ['x']);
+  assert.deepEqual(file.calls(file.node('pipe', 'module')), ['x']);
+});

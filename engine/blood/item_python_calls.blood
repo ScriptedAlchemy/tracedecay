@@ -83,7 +83,7 @@ needs { SyntaxWalkTree } {
 priv enum PythonCallStep { Visit(TSNode, bool), Body(TSNode, TSNode), Leave }
 
 priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
-                     owner_class: str, module: bool) -> bool needs { SyntaxWalkTree } {
+                     owner_class: str, module: bool, mut classes: Vec<TSNode>) -> bool needs { SyntaxWalkTree } {
     if root.id == 0 { return true }
     let init = module
     let scopes = Vec.new<Set<str>>()
@@ -93,6 +93,11 @@ priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
         match step {
             .Visit(node, instance) => {
                 let kind = complexity_child_kind(node)
+                if kind == "class_definition" ||
+                   (kind == "decorated_definition" && recovery_kind(cpp_field(node, "definition"), "class_definition")) {
+                    classes.push(node)
+                    continue
+                }
                 if kind == "call" && !python_call(s, source, root, cpp_named(node, 0), imports,
                                                   scopes, owner_class, instance, mut init) { return false }
                 let body_id: u64 = 0
@@ -114,10 +119,10 @@ priv fn python_calls(s: ItemSink, source: [u8], root: TSNode, imports: Set<str>,
                 let bound = Set.new<str>()
                 python_binding_names(s, source, body, false, mut bound)
                 let parameters = cpp_field(node, "parameters")
-                let method = !owner_class.is_empty() && recovery_kind(node, "function_definition") &&
-                    !bound.contains("self") && !python_bound(scopes, "self") &&
-                    cpp_text(source, cpp_named(parameters, 0)) == "self" &&
-                    recovery_kind(cpp_parent(cpp_parent(node)), "class_definition")
+                let first = cpp_named(parameters, 0)
+                let receiver = if recovery_kind(first, "typed_parameter") { cpp_named(first, 0) } else { first }
+                let method = node.id == root.id && !owner_class.is_empty() &&
+                    !bound.contains("self") && cpp_text(source, receiver) == "self"
                 python_binding_names(s, source, parameters, true, mut bound)
                 scopes.push(move bound)
                 pending.push(.Leave)

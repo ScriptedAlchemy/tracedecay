@@ -223,10 +223,10 @@ test "text components retain only script lines in their original positions" {
     verify_text(.Components, 2801, "ignore opening tags")
 }
 
-test "KNOWN BUG: Svelte treats a longer tag name as script" {
-    // The released engine also reads markup after <scriptx> as script.
-    let source = "<scriptx>\nx"
-    assert component_text("Svelte", source) == .Some(std.bytes.of_str("         \nx"))
+test "Svelte requires the whole script tag name at both boundaries" {
+    let source = "<scriptx>\nx\n<script module>\ny\n</scriptx>\nz\n</script >\nw"
+    let expected = "         \n \n               \ny\n</scriptx>\nz\n          \n "
+    assert component_text("Svelte", source) == .Some(std.bytes.of_str(expected))
 }
 
 test "masking a synthetic depth span can put the literal end inside an original scalar" {

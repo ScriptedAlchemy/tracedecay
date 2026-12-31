@@ -78,14 +78,12 @@ needs { SyntaxWalkTree } {
     kind != IT_METHOD || dart_annotations(s, source, cpp_parent(sig))
 }
 
-priv fn dart_header(source: [u8], node: TSNode, accessor: bool) -> str needs { SyntaxWalkTree } {
+priv fn dart_header(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
     let start = cpp_start(node)
     let end = cpp_end(node)
     let body = cpp_field(node, "body")
     if body.id != 0 { return item_trim(source[start..cpp_start(body)]) }
-    let stop = std.bytes.find_byte(source, start, end, '{')
-    if accessor && stop == end { stop = std.bytes.find(source, start, end, "=>") }
-    item_trim(source[start..stop])
+    item_trim(source[start..std.bytes.find_byte(source, start, end, '{')])
 }
 
 priv fn dart_constructor_name(s: ItemSink, source: [u8], sig: TSNode) -> str
@@ -107,8 +105,11 @@ priv fn dart_fields(s: ItemSink, source: [u8], node: TSNode, list: TSNode) -> bo
 needs { SyntaxWalkTree } {
     let signature = item_statement(source, node)
     for child in item_children(s, list) {
-        if !recovery_kind(child, "initialized_identifier") && !recovery_kind(child, "static_final_declaration") { continue }
-        let name = cpp_text(source, item_child(child, "identifier"))
+        let ident = if recovery_kind(child, "identifier") { child }
+            else if recovery_kind(child, "initialized_identifier") || recovery_kind(child, "static_final_declaration") {
+                item_child(child, "identifier")
+            } else { continue }
+        let name = cpp_text(source, ident)
         if !item_emit(s, node, IT_FIELD, dart_signature_flags(name), name, signature, "") { return false }
     }
     true
@@ -123,18 +124,20 @@ needs { SyntaxWalkTree } {
             "constructor_signature" | "constant_constructor_signature" |
             "factory_constructor_signature" | "redirecting_factory_constructor_signature" => {
                 let name = dart_constructor_name(s, source, child)
-                let signature = item_strip_semicolons(dart_header(source, node, false))
+                let signature = item_strip_semicolons(dart_header(source, node))
                 return item_emit(s, node, IT_CONSTRUCTOR, IT_SIGNATURE, name, signature, "")
             },
             "getter_signature" | "setter_signature" => {
                 let name = item_name(source, item_child(child, "identifier"))
-                return item_emit(s, node, IT_METHOD, dart_signature_flags(name), name, dart_header(source, node, true), "")
+                // The body follows the node, so an arrow inside it is in a comment.
+                return item_emit(s, node, IT_METHOD, dart_signature_flags(name), name, item_text(source, node), "")
             },
             "operator_signature" => {
                 let name = dart_operator_name(cpp_text(source, node))
-                return item_emit(s, node, IT_METHOD, IT_SIGNATURE, name, dart_header(source, node, false), "")
+                return item_emit(s, node, IT_METHOD, IT_SIGNATURE, name, dart_header(source, node), "")
             },
-            "initialized_identifier_list" | "static_final_declaration_list" =>
+            // `identifier_list` holds the names of `covariant late final` fields.
+            "initialized_identifier_list" | "static_final_declaration_list" | "identifier_list" =>
                 return dart_fields(s, source, node, child),
             _ => (),
         }
@@ -164,7 +167,7 @@ needs { SyntaxWalkTree } {
     let ident = if kind == IT_MIXIN { item_child(node, "identifier") } else { cpp_field(node, "name") }
     let name = item_name(source, ident)
     if !item_emit(s, node, kind, dart_signature_flags(name), name,
-                  dart_header(source, node, false), "") { return false }
+                  dart_header(source, node), "") { return false }
     if kind == IT_CLASS || kind == IT_INTERFACE {
         let superclass = cpp_field(node, "superclass")
         let base = item_child(superclass, "type_identifier")

@@ -5,8 +5,9 @@ needs { SyntaxWalkTree } {
     let start = cpp_start(node)
     let end = cpp_end(node)
     if arrow {
-        let token = std.bytes.find(source, start, end, "=>")
-        if token < end { return item_trim(source[start..token + 2]) }
+        // Parameter and return types may hold arrows of their own.
+        let token = item_child(callable, "=>")
+        if token.id != 0 { return item_trim(source[start..cpp_end(token)]) }
     }
     // The body field skips braces inside parameter and return types.
     let body = cpp_field(callable, "body")
@@ -118,16 +119,26 @@ needs { SyntaxWalkTree } {
     true
 }
 
+// A class base is an expression. Only a dotted chain of names states a type.
+priv fn ts_base_name(source: [u8], base: TSNode) -> Option<str> needs { SyntaxWalkTree } {
+    let at = base
+    let tail = ""
+    while recovery_kind(at, "member_expression") && cpp_field(at, "optional_chain").id == 0 {
+        tail = "::${cpp_text(source, cpp_field(at, "property"))}$tail"
+        at = cpp_field(at, "object")
+    }
+    if !recovery_kind(at, "identifier") { return .None }
+    .Some("${cpp_text(source, at)}$tail")
+}
+
 priv fn ts_class_heritage(s: ItemSink, source: [u8], node: TSNode, owner: u32) -> bool
 needs { SyntaxWalkTree } {
     let heritage = item_find_child(s, node, ["class_heritage"])
     for clause in item_children(s, heritage) {
         match complexity_child_kind(clause) {
             "extends_clause" => {
-                let base = item_find_child(s, clause, ["identifier"])
-                if base.id != 0 && !ts_ref(s, clause, owner, IT_EXTENDS, cpp_text(source, base), "") {
-                    return false
-                }
+                if ts_base_name(source, cpp_field(clause, "value")) is .Some(name) &&
+                   !ts_ref(s, clause, owner, IT_EXTENDS, name, "") { return false }
             },
             "implements_clause" => {
                 if !ts_base_types(s, source, clause, owner, IT_IMPLEMENTS) { return false }

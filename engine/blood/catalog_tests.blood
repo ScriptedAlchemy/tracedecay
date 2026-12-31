@@ -25,5 +25,5 @@ test "the catalog lists its revision and every language with its extensions" {
 
 test "the addon ships every language of the registry" {
     let .Some(catalog) = shipped_catalog() else { assert false; return }
-    assert catalog.languages.len() == 52 && catalog.revision == "registry.v1.3c6943c306c35227"
+    assert catalog.languages.len() == 52 && catalog.revision == "registry.v1.5bc3d995e754241d"
 }

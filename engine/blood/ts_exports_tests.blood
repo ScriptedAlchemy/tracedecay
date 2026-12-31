@@ -24,12 +24,12 @@ test "TypeScript follows sixteen forwarding steps and keeps the first visit acro
     let _ = fixture_symbol(mut files[17], "run", "const")
     let shared = share_files(move files)
     let scopes = export_scopes(shared.view_linear())
-    for i in 0..17 { scopes[i].globs.push(i + 1) }
+    for i in 0..17 { scopes[i].globs.push(TsGlob { target: i + 1, type_only: false }) }
     let found = Vec.new<Option<str>>()
     found.push(exported(TsWorld { files: shared.view_linear(), scopes }, 1, "run"))
     found.push(exported(TsWorld { files: shared.view_linear(), scopes }, 0, "run"))
     for extra in [16u64, 17] {
-        scopes[0].globs.push(extra)
+        scopes[0].globs.push(TsGlob { target: extra, type_only: false })
         found.push(exported(TsWorld { files: shared.view_linear(), scopes }, 0, "run"))
     }
     release_files(move shared)
@@ -46,7 +46,7 @@ test "TypeScript globs exclude default and bind only one distinct occurrence" {
     second.symbols[2].occurrence = second.symbols[1].occurrence
     let files = share_files([move first, move second])
     let scopes = export_scopes(files.view_linear())
-    scopes[0].globs.push(1)
+    scopes[0].globs.push(TsGlob { target: 1, type_only: false })
     let world = TsWorld { files: files.view_linear(), scopes }
     let own = exported(world, 1, "default")
     let hidden = exported(world, 0, "default")
@@ -123,7 +123,7 @@ test "TypeScript propagates cancellation through a wide namespace export to the 
     let bound = ts_resolve_receiver(world, 0, 0, "instance.run", { _ => true }) catch { BindingStop.Interrupted => .None }
     // Without its clause the barrel is searched through 64 globs.
     scopes[1].exports = Vec.new<u32>()
-    for _ in 0..64 { scopes[1].globs.push(1) }
+    for _ in 0..64 { scopes[1].globs.push(TsGlob { target: 1, type_only: false }) }
     let stopped = false
     let wide = TsWorld { files: files.view_linear(), scopes }
     let _ = ts_resolve_receiver(wide, 0, 0, "instance.run", { _ => false }) catch {
@@ -135,4 +135,48 @@ test "TypeScript propagates cancellation through a wide namespace export to the 
     release_files(move files)
     assert bound is .Some(method) && method.file == 2 && method.row == 1
     assert stopped
+}
+
+// File 0 imports `draw` and `api` from file 1, which exports them from file 2
+// by clauses of one kind, named or whole.
+priv fn type_only_call(space: u32, star: bool, members: str, mixed: bool) -> bool {
+    let caller = fixture_file("m0.ts", "typescript")
+    module_fixture_import(mut caller, "call", if members.is_empty() { "draw" } else { "api" }, "./m1")
+    let barrel = fixture_file("m1.ts", "typescript")
+    if members.is_empty() { module_fixture_import(mut barrel, if star { "" } else { "draw" }, if star { "*" } else { "draw" }, "./m2") }
+    else { module_fixture_import(mut barrel, "api", "*", "./m2") }
+    barrel.imports[0].public = true
+    barrel.imports[0].glob = star
+    barrel.imports[0].space = space
+    if mixed {
+        module_fixture_import(mut barrel, "", "*", "./m2")
+        barrel.imports[1].public = true
+        barrel.imports[1].glob = true
+    }
+    let leaf = fixture_file("m2.ts", "typescript")
+    let _ = fixture_symbol(mut leaf, "draw", "function")
+    let files = share_files([move caller, move barrel, move leaf])
+    let scopes = Vec.new<TsScope>()
+    for i in 0..3 {
+        let scope = ts_scope()
+        if i < 2 { scope.targets.push(.Some(i + 1)) }
+        if mixed && i == 1 { scope.targets.push(.Some(2)) }
+        Shared.with(files.view_linear()[i], { file => ts_fill_scope(mut scope, file) })
+        scopes.push(move scope)
+    }
+    let world = TsWorld { files: files.view_linear(), scopes }
+    let found = ts_resolve_import(world, 0, 0, members, RELATION_CALLS, { _ => true }) catch {
+        BindingStop.Interrupted => .None,
+    }
+    release_files(move files)
+    found.is_some()
+}
+
+test "TypeScript type-only exports lead no call to a value" {
+    assert type_only_call(1, true, "", true)
+    for space in [0u32, 1] {
+        assert type_only_call(space, false, "", false) == (space == 0)
+        assert type_only_call(space, true, "", false) == (space == 0)
+        assert type_only_call(space, false, ".draw", false) == (space == 0)
+    }
 }

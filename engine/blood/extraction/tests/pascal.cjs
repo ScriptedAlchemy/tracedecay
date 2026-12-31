@@ -433,7 +433,35 @@ end.
       ['receives', 'kit.pas::Kit::Area', 'TBox', '60:0'],
       ['calls', 'kit.pas::Kit::Log', 'WriteLn', '68:2'],
       ['calls', 'kit.pas::Kit::Log', 'Flush', '69:2'],
-      ['calls', 'kit.pas::Kit::Log', 'Exit', '70:2'],
     ],
   });
+});
+
+test('control words call nothing in any case', async () => {
+  const file = await pascal('program A; procedure P; begin Exit; EXIT(1); Break; Continue; Halt; end; begin end.');
+  assert.deepEqual(file.calls(), ['Halt']);
+});
+
+test('published ends the access restriction before it', async () => {
+  const file = await pascal('program P; type T = class private x: Integer; published y: Integer; end; begin end.');
+  assert.deepEqual(file.all('field').map(node => [node.name, node.visibility]), [['x', 'private'], ['y', 'public']]);
+});
+
+test('a class constant is a member of its class', async () => {
+  const file = await pascal('program P; type T = class const K = 1; private const L = 2; end; begin end.');
+  assert.deepEqual(file.all('const').map(node => [node.name, node.visibility]), [['K', 'public'], ['L', 'private']]);
+  assert.deepEqual(file.members('T'), ['K', 'L']);
+});
+
+test('a qualified or generic method states its innermost class', async () => {
+  const file = await pascal('program P; procedure A.B.Run; begin end; procedure Node<T>.Walk; begin end; begin end.');
+  assert.deepEqual(file.names('method'), ['Run', 'Walk']);
+  assert.deepEqual(file.refs('receives'), ['B', 'Node']);
+});
+
+test('procedure constants stay private to their owner without capturing calls', async () => {
+  const file = await pascal('program P; procedure Q; const B=1; begin Run; end; begin end.');
+  assert.deepEqual(file.all('const').map(node => [node.qualifiedName, node.visibility]),
+    [['test.pas::P::Q::B', 'private']]);
+  assert.deepEqual(file.calls(file.node('Q')), ['Run']);
 });
