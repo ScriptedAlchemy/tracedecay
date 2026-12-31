@@ -142,8 +142,6 @@ priv fn built_call(text: [u8], v: PathValues, node: TSNode, depth: u64) -> str n
 priv fn spelled_path(path: str) -> bool { path == ".." || path.starts_with("./") || path.starts_with("../") || without_script_ending(path).replace("*", "").replace("/", "").len() > 0 }
 
 priv fn add_script_loads(mut r: LeadReader, text: [u8], tree: SyntaxTree) needs { std.Unsafe, HostTree } fails { ParseRefusal } {
-    r.leads.push(review_lead(.Open, "", COMPUTED))
-    if r.loads.is_empty() { return }
     let v = path_values(text, tree)?
     let texts = Set.new<str>()
     let seen = Set.new<str>()

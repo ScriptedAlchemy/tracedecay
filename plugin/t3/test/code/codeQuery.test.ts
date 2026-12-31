@@ -540,16 +540,15 @@ test('dead-code covers the whole project past the limit of one index', async t =
   assert.deepEqual((await ask()).rows, ['src/a.ts forgotten']);
 });
 
-test('dead-code reports an export that is only named where nothing leads to it', async t => {
+test('dead-code reports an export only when no text spells it and none leads to its module', async t => {
   const { ask, put } = await review(t, {
     'src/main.ts': "import { one } from './m';\none();\n",
     'src/m.ts': 'export function one() {}\nexport function batch() {}\n',
-    'lib/apart.ts': 'const batch = 1;\nconsole.log(batch);\n',
   });
   assert.deepEqual((await ask()).rows, ['src/m.ts batch']);
   assert.deepEqual((await ask({ filePath: 'src/m.ts' })).rows, ['src/m.ts batch']);
-  // A page, a setting or code in another language can use it in a way that no import shows.
-  for (const path of ['page.html', 'tools/run.py']) {
+  // A use can stand in any text.
+  for (const path of ['page.html', 'tools/run.py', 'lib/apart.ts']) {
     await put({ [path]: 'batch\n' });
     assert.deepEqual((await ask()).rows, [], path);
     await put({ [path]: '\n' });
@@ -559,7 +558,7 @@ test('dead-code reports an export that is only named where nothing leads to it',
   const large = '//'.padEnd(1024 * 1024, 'x');
   await put({ 'src/large.ts': large + "\nimport * as all from './m';\nObject.values(all);\n" });
   assert.deepEqual((await ask()).rows, []);
-  assert.match((await ask()).notes, /spells the name or the module: batch \(src\/large\.ts\)\./);
+  assert.match((await ask()).notes, /names the module: batch \(src\/large\.ts\)\./);
   await put({ 'src/large.ts': large });
   assert.deepEqual((await ask()).rows, ['src/m.ts batch']);
 });
@@ -572,7 +571,7 @@ test('dead-code withholds an export that a partly parsed file spells', async t =
   });
   for (const query of [{}, { filePath: 'src/m.ts' }]) assert.deepEqual((await ask(query)).rows, [], JSON.stringify(query));
   assert.match((await ask()).notes, /1 file was not read completely.*lib\/broken\.ts/);
-  await put({ 'lib/broken.ts': 'const batch = 1;\nconsole.log(batch);\n' });
+  await put({ 'lib/broken.ts': 'const more = ;\nfunction ( {\n' });
   assert.deepEqual((await ask()).rows, ['src/m.ts batch']);
 });
 

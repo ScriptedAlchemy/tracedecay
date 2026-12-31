@@ -44,9 +44,6 @@ priv fn tails_ending(o: PathOrder, end: str) -> [PathTail] {
     rows[0..std.slice.partition_point(rows, { tail => tail_of(o.paths[tail.path.to_u64()], tail).len() == end.len() })]
 }
 
-// The paths that end in this one, from a slash on.
-priv fn paths_ending(o: PathOrder, end: str) -> Vec<str> { [o.paths[tail.path.to_u64()].clone() for tail in tails_ending(o, end)] }
-
 // The paths with these folders in them, and with nothing in front when `whole`.
 // A path is in the folder that it names itself.
 priv fn paths_within(o: PathOrder, folders: str, whole: bool) -> Vec<str> {

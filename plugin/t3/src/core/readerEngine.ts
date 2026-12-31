@@ -170,8 +170,6 @@ export interface ReaderEngine extends CodeEngine, UsesEngine {
   unusedCandidates(): Promise<{ readonly names: string[]; readonly withheld: boolean }>;
   /** The first row names imports that need a setting. Then come imports that nobody can place, and each `wanted` export with its state. */
   unusedExports(facts: readonly (readonly string[])[]): Promise<string[][]>;
-  /** The words in the texts of each `[path, source]`, without its code and comments. */
-  texts(files: readonly (readonly [path: string, source: string])[]): Promise<string[]>;
   unused(hints: readonly (readonly [path: string, name: string])[], limit: number, shown?: Pick<Shown, 'identity'>): Promise<Page>;
   dependencies(path: string, direction: Direction, limit: number, shown?: Shown): Promise<Page>;
   impact(path: string, symbol?: string): Promise<Impact>;

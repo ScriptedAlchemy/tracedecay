@@ -60,7 +60,7 @@ typedef bool EngineEntry(const engine_JobGrant *, const engine_EngineRequest *, 
 extern EngineEntry td_job_index, td_job_outline, td_job_names, td_job_impact, td_job_facts, td_job_syntax,
     td_job_select, td_job_reached, td_job_account, td_job_search, td_job_dependencies, td_job_candidates, td_job_unused,
     td_job_map, td_job_places, td_job_leads, td_job_users, td_job_loaders, td_job_marks, td_job_room_program, td_job_program,
-    td_job_shapes, td_job_exports, td_job_texts;
+    td_job_shapes, td_job_exports;
 extern bool td_catalog(uint64_t *answer);
 
 #endif

@@ -10,7 +10,6 @@ test "paths in order answer like a look at each of them" {
         assert in_order(paths_from(order, text).to_vec()) == in_order([path.clone() for path in PLACES if path.starts_with(text)])
         assert in_order(paths_within(order, text, true)) == in_order([path.clone() for path in PLACES if path.starts_with(text)])
         assert in_order(paths_within(order, text, false)) == in_order([path.clone() for path in PLACES if "/$path/".contains("/$text")])
-        if !text.is_empty() { assert in_order(paths_ending(order, text)) == in_order([path.clone() for path in PLACES if "/$path".ends_with("/$text")]) }
     }
 }
 
@@ -32,7 +31,7 @@ priv fn wide_project(files: u64) -> Vec<Vec<str>> {
             review_lead(.Open, "~away$i", ""), review_lead(.Open, "#away$i", DEFAULT), review_lead(.Open, "@/far/away$i", ""), review_lead(.Open, "**/part$i/*", COMPUTED),
             review_lead(.Open, "**/part$i/*.ts", PATTERN)])])
         rows.push(["leads", "lib/part$i/file$i.py", lead_text([
-            review_lead(.Module, "away$i/more", ""), review_lead(.Open, "part$i/", START), review_lead(.Open, "**/part$i/**", COMPUTED)])])
+            review_lead(.Open, "away$i/more", ""), review_lead(.Open, "part$i/", START), review_lead(.Open, "**/part$i/**", COMPUTED)])])
     }
     rows.push(move listed)
     rows.push(["wanted", "src/part0/file0.ts", "hit"])
@@ -46,8 +45,8 @@ priv fn settled_within(rows: [Vec<str>]) -> Option<Vec<Vec<str>>> { settle_expor
 
 test "an import that can mean a whole project does not look at every module" {
     let .Some(settled) = settled_within(wide_project(250)) else { assert false; return }
-    // The names, one row for each import that keeps a file, and the export.
-    assert settled.len() == 752 && settled[1][3] == "250" && settled[751][2] == "alone"
+    // One row for each import that keeps a file, and the export.
+    assert settled.len() == 751 && settled[0][3] == "250" && settled[750][2] == "alone"
 }
 
 test "the graph stops when the job does" {

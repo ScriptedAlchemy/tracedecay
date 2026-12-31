@@ -20,8 +20,8 @@ priv const PATTERN: str = "pattern"
 // In front of a pattern that starts at the folder of the file or of a manifest
 // above it.
 priv const PROJECT: str = "^/"
-// The same as a pattern for a path that code computes. Such a file can also load whatever
-// it names in no text, so nothing else that it spells is a mere namesake.
+// The same as a pattern for a path that code computes. It imports nothing for
+// certain.
 priv const COMPUTED: str = "computed"
 
 // Like `imported_module`, with whatever the import adds to the path of a file.
@@ -41,7 +41,7 @@ priv struct LeadReader {
     spaces: Vec<(str, str)>
     values: Set<str>
     // What calls load by a path that is not one whole text, the names of loaders
-    // that the file makes, and whether it can load a module that no call names.
+    // that the file makes, and whether Python can load a module that no call names.
     loads: Vec<TSNode>
     loaders: Set<str>
     loose: bool
@@ -189,7 +189,6 @@ priv fn read_script_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
                 let name = cpp_text(text, node)
                 // `const load = require` makes another loader.
                 if name == "require" && cpp_field(cpp_parent(node), "value").id == node.id { let _new = r.loaders.insert(cpp_text(text, cpp_field(cpp_parent(node), "name"))) }
-                if name == "require" && !(complexity_child_kind(cpp_parent(node)) is "call_expression" | "variable_declarator" | "unary_expression" | "formal_parameters" | "required_parameter") { r.loose = true }
                 let _new = r.values.insert(name)
             },
         // Only in JavaScript is a type in a comment one.
@@ -325,7 +324,8 @@ priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree, broken: bool) -> Vec
         }
         if !recovery_step(walk.cursor, true) { break }
     }
-    if !r.loads.is_empty() || r.loose { if family == .Script { add_script_loads(mut r, text, tree)? } else if family == .Python { add_python_loads(mut r, text, tree)? } }
+    if family == .Script && !r.loads.is_empty() { add_script_loads(mut r, text, tree)? }
+    if family == .Python && (r.loose || !r.loads.is_empty()) { add_python_loads(mut r, text, tree)? }
     // The markup of a component can use a name in ways that its script does not.
     let hidden = broken || path.ends_with(".svelte") || path.ends_with(".astro")
     for (name, module) in r.spaces { r.leads.push(review_lead(if hidden || r.values.contains(name) { .Open } else { .Module }, module, "")) }
@@ -346,15 +346,10 @@ priv fn go_module(text: [u8]) -> Vec<Lead> {
     [review_lead(.Package, "", line[6..std.bytes.find(line, 0, line.len(), "//")].clone().replace("\"", "").trim().clone()) for line in std.text.from_utf8_lossy(text).lines() if line.starts_with("module ")]
 }
 
-// Every word of a crate's manifest, because one of them can be another crate.
-// Code spells a crate with underscores.
+// Code spells a crate with underscores. A library can have a name of its own.
 priv fn crate_leads(text: [u8]) -> Vec<Lead> {
-    let words = std.text.from_utf8_lossy(text).replace("-", "_")
     let leads = Vec.new<Lead>()
-    // A library can have a name of its own.
-    for line in words.lines() { if named_value(line.trim()) is .Some(name) { leads.push(review_lead(.Package, "", name)) } }
-    let at = 0u64
-    while next_token(words, mut at) is .Some(token) { if token.word { leads.push(review_lead(.Module, words[token.start..token.end].clone(), "")) } }
+    for line in std.text.from_utf8_lossy(text).replace("-", "_").lines() { if named_value(line.trim()) is .Some(name) { leads.push(review_lead(.Package, "", name)) } }
     leads
 }
 
