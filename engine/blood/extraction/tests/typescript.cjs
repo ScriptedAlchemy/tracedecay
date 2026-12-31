@@ -1181,7 +1181,7 @@ function f({ left: left, right: right, nested: [deep], ...rest }: Props) {
 }
 `;
   const file = await extract('bindings.ts', source);
-  assert.deepEqual(file.calls(file.node('f')), ['live', 'left', 'right']);
+  assert.deepEqual(file.calls(file.node('f')), ['left', 'right', 'live']);
   assert.deepEqual(receivers(file, source), [
     ['f', 'left', { by: 'property', name: 'Props', property: 'left' }],
     ['f', 'right', { by: 'property', name: 'Props', property: 'right' }],
