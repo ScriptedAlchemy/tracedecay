@@ -240,7 +240,7 @@ needs { std.Unsafe, HostTree } {
         },
         33 => {
             let member = false
-            item_roots(s, document, { node => item_perl(s, source, node, mut member) }) &&
+            item_roots(s, document, { node => item_perl(s, source, node, false, mut member) }) &&
                 (!member || item_close(s, root))
         },
         34 => {

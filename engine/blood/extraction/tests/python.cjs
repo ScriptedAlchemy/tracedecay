@@ -288,6 +288,63 @@ def f(p, q): return p.run(), q.get()
   assert.deepEqual(file.callsByOwner(), [['function', 'f', 2, ['p.run', 'q.get']]]);
 });
 
+test('Python relative and mixed imports retain every original path', async () => {
+  const file = await extract('pkg/consumer.py', `from .a import b
+from . import c
+from .. import d as renamed
+from m import (first, second as alias, third)
+`);
+  const paths = ['..d', '.a.b', '.c', 'm.first', 'm.second', 'm.third'];
+  assert.deepEqual(file.names('use').sort(), paths);
+  assert.deepEqual(file.refs('uses').sort(), paths);
+});
+
+test('Python local classes own their methods and receiver calls', async () => {
+  const file = await extract('local.py', `class Outer:
+    def outer(self):
+        before()
+        class Local:
+            def method(self): self.work()
+            def work(self): render()
+        after()
+if enabled:
+    class Conditional:
+        def method(self): self.load()
+    launch()
+`);
+  const local = file.node('Local', 'class');
+  assert.equal(local.qualifiedName, 'local.py::Outer::outer::Local');
+  assert.deepEqual(file.members('outer'), ['Local']);
+  assert.deepEqual(file.members('Local'), ['method', 'work']);
+  assert.deepEqual(file.callsByOwner(), [
+    ['method', 'outer', 1, ['before', 'after']],
+    ['method', 'method', 4, ['Outer::outer::Local::work']],
+    ['method', 'work', 5, ['render']],
+    ['init_block', '<module>', 7, ['launch']],
+    ['method', 'method', 9, ['Conditional::load']],
+  ]);
+});
+
+test('Python instance decorators retain self qualification', async () => {
+  const file = await extract('decorated.py', `def same(fn): return fn
+class Box:
+    @same
+    def wrapped(self): self.work()
+    @property
+    def value(self: Box): return self.work()
+    @staticmethod
+    def static(self): self.work()
+    @classmethod
+    def factory(self): self.work()
+`);
+  for (const name of ['wrapped', 'value']) {
+    assert.deepEqual(file.calls(file.node(name, 'method')), ['Box::work']);
+  }
+  for (const name of ['static', 'factory']) {
+    assert.deepEqual(file.calls(file.node(name, 'method')), ['self.work']);
+  }
+});
+
 test('test_fixture_python', async () => {
   const file = await fixture('sample.py');
   assert.deepEqual(file.names('file'), ['sample.py']);
@@ -387,7 +444,8 @@ if LIMIT_2:
       ['file', 'kit/kit.py', 'kit/kit.py', 'public', '0:0-41:0', null],
       ['use', 'kit/kit.py::sys', 'sys', 'private', '0:0-0:24', 'import os, sys as system'],
       ['use', 'kit/kit.py::os', 'os', 'private', '0:0-0:24', 'import os, sys as system'],
-      // A statement with an alias declares only its aliased names, by their original names.
+      ['use', 'kit/kit.py::pathlib.Path', 'pathlib.Path', 'private', '1:0-1:42',
+        'from pathlib import Path, PurePath as Pure'],
       ['use', 'kit/kit.py::pathlib.PurePath', 'pathlib.PurePath', 'private', '1:0-1:42',
         'from pathlib import Path, PurePath as Pure'],
       ['use', 'kit/kit.py::collections.deque', 'collections.deque', 'private', '2:0-2:42',
@@ -408,8 +466,7 @@ if LIMIT_2:
       ['method', 'kit/kit.py::Box::area', 'area', 'public', '26:4-26:30', 'def area(self, side)'],
       ['class', 'kit/kit.py::Box::Inner', 'Inner', 'public', '28:4-31:46', 'class Inner'],
       ['use', 'kit/kit.py::Box::Inner::json', 'json', 'private', '29:8-29:19', 'import json'],
-      // A name from a relative module repeats itself in place of the module.
-      ['use', 'kit/kit.py::Box::Inner::thing.thing', 'thing.thing', 'private', '30:8-30:31', 'from .late import thing'],
+      ['use', 'kit/kit.py::Box::Inner::.late.thing', '.late.thing', 'private', '30:8-30:31', 'from .late import thing'],
       ['method', 'kit/kit.py::Box::Inner::__len__', '__len__', 'public', '31:8-31:46', 'def __len__(self)'],
       ['method', 'kit/kit.py::Box::_last', '_last', 'private', '33:4-33:40', 'def _last(self)'],
       ['method', 'kit/kit.py::Box::late', 'late', 'public', '35:4-37:27', 'def late(self)'],
@@ -418,6 +475,7 @@ if LIMIT_2:
     edges: [
       ['contains', 'kit/kit.py', 'kit/kit.py::sys', 0],
       ['contains', 'kit/kit.py', 'kit/kit.py::os', 0],
+      ['contains', 'kit/kit.py', 'kit/kit.py::pathlib.Path', 1],
       ['contains', 'kit/kit.py', 'kit/kit.py::pathlib.PurePath', 1],
       ['contains', 'kit/kit.py', 'kit/kit.py::collections.deque', 2],
       ['contains', 'kit/kit.py', 'kit/kit.py::collections.OrderedDict', 2],
@@ -434,7 +492,7 @@ if LIMIT_2:
       ['contains', 'kit/kit.py::Box', 'kit/kit.py::Box::area@26:4', 26],
       ['contains', 'kit/kit.py::Box', 'kit/kit.py::Box::Inner', 28],
       ['contains', 'kit/kit.py::Box::Inner', 'kit/kit.py::Box::Inner::json', 29],
-      ['contains', 'kit/kit.py::Box::Inner', 'kit/kit.py::Box::Inner::thing.thing', 30],
+      ['contains', 'kit/kit.py::Box::Inner', 'kit/kit.py::Box::Inner::.late.thing', 30],
       ['contains', 'kit/kit.py::Box::Inner', 'kit/kit.py::Box::Inner::__len__', 31],
       ['contains', 'kit/kit.py::Box', 'kit/kit.py::Box::_last', 33],
       ['contains', 'kit/kit.py::Box', 'kit/kit.py::Box::late', 35],
@@ -443,6 +501,7 @@ if LIMIT_2:
     references: [
       ['uses', 'kit/kit.py::sys', 'sys', '0:0'],
       ['uses', 'kit/kit.py::os', 'os', '0:0'],
+      ['uses', 'kit/kit.py::pathlib.Path', 'pathlib.Path', '1:0'],
       ['uses', 'kit/kit.py::pathlib.PurePath', 'pathlib.PurePath', '1:0'],
       ['uses', 'kit/kit.py::collections.deque', 'collections.deque', '2:0'],
       ['uses', 'kit/kit.py::collections.OrderedDict', 'collections.OrderedDict', '2:0'],
@@ -465,10 +524,9 @@ if LIMIT_2:
       ['calls', 'kit/kit.py::Box', 'field', '16:11'],
       ['calls', 'kit/kit.py::Box::__init__', 'Box::grow', '19:13'],
       ['calls', 'kit/kit.py::Box::__init__', 'other.side', '19:18'],
-      // `self` stands for its class, except below a decorator or after an assignment.
-      ['calls', 'kit/kit.py::Box::area@22:4', 'self.grow', '23:15'],
+      ['calls', 'kit/kit.py::Box::area@22:4', 'Box::grow', '23:20'],
       ['uses', 'kit/kit.py::Box::Inner::json', 'json', '29:8'],
-      ['uses', 'kit/kit.py::Box::Inner::thing.thing', 'thing.thing', '30:8'],
+      ['uses', 'kit/kit.py::Box::Inner::.late.thing', '.late.thing', '30:8'],
       ['calls', 'kit/kit.py::Box::Inner::__len__', 'Box::Inner::count', '31:39'],
       ['calls', 'kit/kit.py::Box::_last', 'Box::grow', '33:33'],
       ['calls', 'kit/kit.py::Box::late', 'walk', '36:15'],

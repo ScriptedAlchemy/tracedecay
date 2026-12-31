@@ -38,17 +38,16 @@ priv fn planned_id(roster: SourceRoster, repository: [u8], parent: [u8]) -> str 
     std.text.from_utf8_lossy(id)
 }
 
-// These identities were minted by the first Rust planner. A build without a
-// parent has to keep them.
+// The snapshot and the extractor revisions of its languages determine the first generation.
 test "a first build keeps its exact generation ID" {
     let mixed = planned_roster(["app/main.py", "app/util.py", "src/lib.rs"], ["python", "python", "rust"],
         ["from app.util import go\n\ngo()\n", "def go():\n    return 1\n", "pub struct Holder;\n"])
     let single = planned_roster(["src/lib.rs"], ["rust"], ["pub struct Holder;\n"])
     let repository = b"repository.worker"
-    let first = "generation.v1.68e73d87.00000001.ee42e23d57bd9bcd5fbfa0329c2b8187a821ea9d91e60f7de7354f2a81150dce"
+    let first = "generation.v1.68e73d87.00000001.916f60bbb5b1eaa5c9d36d2c097ef5b682bba01e36b43d1dd3d1b7a805f9f5a4"
     assert planned_id(mixed, repository, []) == first
     assert planned_id(single, repository, []) ==
-        "generation.v1.68e73d87.00000001.8dafbb29ac8432e6d6a2eec273bf17bf78293f70496f5ed4bdddff5d6ca3060c"
+        "generation.v1.68e73d87.00000001.e9e84f4713a35324883d6f9857d5ec1cac3e16239d2eecec8271f8cb91319e5e"
 
     // The parent advances the sequence and is part of the fingerprint.
     let child = planned_id(mixed, repository, first)

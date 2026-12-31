@@ -117,10 +117,10 @@ priv fn revision_of(ordinals: [u32], expected: str) -> bool {
 
 // The expected values come from the serializer that this digest replaced.
 test "registry revisions keep their digests whatever the order of the ordinals" {
-    assert revision_of(all_ordinals(), "registry.v1.3c6943c306c35227")
-    assert revision_of([1], "registry.v1.e94ee8b632b8eaec")
-    assert revision_of([8, 6, 5], "registry.v1.ae56532ad5817611")
-    assert revision_of([5, 8, 6], "registry.v1.ae56532ad5817611")
+    assert revision_of(all_ordinals(), "registry.v1.5bbadd500dd6ea5d")
+    assert revision_of([1], "registry.v1.3f5cbf149432f4a5")
+    assert revision_of([8, 6, 5], "registry.v1.1564fa6c27ca83b6")
+    assert revision_of([5, 8, 6], "registry.v1.1564fa6c27ca83b6")
     assert revision_of([43], "registry.v1.60a61bed83931204")
     assert revision_of([], "registry.v1.909a80f72cead621")
 }
@@ -143,11 +143,11 @@ test "every compiled language is registered in the order of its ID" {
 test "descriptors keep parser aliases, folded extensions and sorted roots" {
     let .Some(rust) = compiled_language(1) else { assert false; return }
     assert rust.extensions == ["rs"] && rust.root_markers == ["Cargo.toml"]
-    assert rust.stable_member_spans && rust.extractor_revision == "extractor.rust.v24"
+    assert rust.stable_member_spans && rust.extractor_revision == "extractor.rust.v25"
     let .Some(ts) = compiled_language(5) else { assert false; return }
     assert ts.aliases == ["javascript", "typescript"]
     assert ts.root_markers == ["package.json", "tsconfig.json"]
-    assert ts.extractor_revision == "extractor.typescript.v22"
+    assert ts.extractor_revision == "extractor.typescript.v23"
     let .Some(cpp) = compiled_language(8) else { assert false; return }
     assert cpp.aliases == ["c++", "cpp"]
     assert cpp.extensions == ["cc", "cpp", "cxx", "hh", "hpp", "hxx"]

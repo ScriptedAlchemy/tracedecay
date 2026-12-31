@@ -363,3 +363,14 @@ var opened = 0;
     ],
   });
 });
+
+test('dart_accessor_signature_keeps_an_arrow_in_a_comment', async () => {
+  const file = await dart('abstract class Box { int get /* => */ x; }');
+  assert.equal(file.node('x', 'method').signature, 'int get /* => */ x;');
+});
+
+test('dart_covariant_late_final_fields', async () => {
+  const file = await dart('class C { covariant late final int x, _y; }');
+  assert.deepEqual(file.all('field').map(node => [node.name, node.visibility]), [['x', 'public'], ['_y', 'private']]);
+  assert.deepEqual(file.members('C'), ['x', '_y']);
+});

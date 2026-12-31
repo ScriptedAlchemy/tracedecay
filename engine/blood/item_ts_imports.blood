@@ -2,7 +2,10 @@ namespace engine
 
 priv fn ts_import_space(s: ItemSink, node: TSNode, forwarded: bool) -> u32
 needs { SyntaxWalkTree } {
-    if ts_has(s, node, "type") || (!forwarded && ts_has(s, node, "typeof")) { 0 } else { IT_VALUE }
+    // The grammar has no `export type *` and leaves that `type` in an error.
+    let error = item_find_child(s, node, ["ERROR"])
+    if ts_has(s, node, "type") || (error.id != 0 && ts_has(s, error, "type")) ||
+       (!forwarded && ts_has(s, node, "typeof")) { 0 } else { IT_VALUE }
 }
 
 priv fn ts_binding_name(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
@@ -39,8 +42,11 @@ priv fn ts_specifiers(s: ItemSink, source: [u8], node: TSNode, module: str, forw
 
 priv fn ts_namespace_binding(s: ItemSink, source: [u8], node: TSNode, module: str, flags: u32,
                              mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
-    let name = item_find_child(s, node, ["identifier"])
-    name.id == 0 || ts_binding(s, node, module, "*", cpp_text(source, name), flags, mut ctx)
+    // An export may quote its name or call it `default`.
+    let name = item_find_child(s, node, ["identifier", "string", "default"])
+    if name.id == 0 { return true }
+    let .Some(local) = ts_binding_name(s, source, name) else { return true }
+    ts_binding(s, node, module, "*", local, flags, mut ctx)
 }
 
 priv fn ts_side_effect(s: ItemSink, site: TSNode, module: str) -> bool needs { SyntaxWalkTree } {

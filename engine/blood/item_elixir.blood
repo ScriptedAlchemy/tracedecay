@@ -1,14 +1,15 @@
 namespace engine
 
 @derive(Copy, Eq)
-priv enum ElixirForm { Module, Function, PrivateFunction, Macro, Struct, Use, Other }
+priv enum ElixirForm { Module, Function, PrivateFunction, Macro, PrivateMacro, Struct, Use, Other }
 
 priv fn elixir_form(head: str) -> ElixirForm {
     match head {
         "defmodule" => .Module,
         "def" => .Function,
         "defp" => .PrivateFunction,
-        "defmacro" | "defmacrop" => .Macro,
+        "defmacro" => .Macro,
+        "defmacrop" => .PrivateMacro,
         "defstruct" => .Struct,
         "import" | "require" | "use" | "alias" => .Use,
         _ => .Other,
@@ -24,16 +25,30 @@ priv fn elixir_argument(source: [u8], call: TSNode) -> str needs { SyntaxWalkTre
     if argument.id == 0 { "?" } else { cpp_text(source, argument) }
 }
 
+// The name that a definition head declares, without its parameters and guard.
+priv fn elixir_definition_name(source: [u8], call: TSNode) -> str needs { SyntaxWalkTree } {
+    let head = cpp_named(item_child(call, "arguments"), 0)
+    if recovery_kind(head, "binary_operator") {
+        let op = cpp_field(head, "operator")
+        // A definition of an operator has the operator for its name.
+        if cpp_text(source, op) != "when" { return cpp_text(source, op) }
+        head = cpp_field(head, "left")
+        if recovery_kind(head, "binary_operator") { return cpp_text(source, cpp_field(head, "operator")) }
+    }
+    if recovery_kind(head, "call") { return elixir_head(source, head) }
+    if head.id == 0 { "?" } else { cpp_text(source, head) }
+}
+
 priv fn elixir_call_reference(name: str) -> bool {
     match elixir_form(name) {
-        .Module | .Function | .PrivateFunction | .Macro => false,
+        .Module | .Function | .PrivateFunction | .Macro | .PrivateMacro => false,
         .Struct | .Use | .Other => true,
     }
 }
 
 priv fn elixir_function(s: ItemSink, source: [u8], node: TSNode, flags: u32) -> bool
 needs { SyntaxWalkTree } {
-    if !item_emit(s, node, IT_FUNCTION, flags, elixir_argument(source, node),
+    if !item_emit(s, node, IT_FUNCTION, flags, elixir_definition_name(source, node),
                   item_first_line(source, node), "") { return false }
     item_walk(s, item_child(node, "do_block"), [], { site, kind =>
         if kind != "call" { return true }
@@ -56,8 +71,10 @@ needs { SyntaxWalkTree } {
             elixir_children(s, source, item_child(node, "do_block")) && item_close(s, node),
         .Function => elixir_function(s, source, node, IT_SIGNATURE),
         .PrivateFunction => elixir_function(s, source, node, IT_SIGNATURE | IT_PRIVATE),
-        .Macro => item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, elixir_argument(source, node),
+        .Macro => item_emit(s, node, IT_FUNCTION, IT_SIGNATURE, elixir_definition_name(source, node),
                             item_first_line(source, node), ""),
+        .PrivateMacro => item_emit(s, node, IT_FUNCTION, IT_SIGNATURE | IT_PRIVATE,
+                                   elixir_definition_name(source, node), item_first_line(source, node), ""),
         .Struct => item_emit(s, node, IT_CLASS, IT_SIGNATURE | IT_OWNER_NAME, "?",
                              item_first_line(source, node), ""),
         .Use => item_qualified(s, node, IT_USE, IT_PRIVATE | IT_FILE | IT_SIGNATURE,

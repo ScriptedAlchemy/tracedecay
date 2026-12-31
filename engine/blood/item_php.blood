@@ -62,7 +62,7 @@ needs { SyntaxWalkTree } {
                 let name = cpp_text(source, callee)
                 php_is_local(locals, complexity_child_kind(callee), name) || item_call(s, site, name)
             },
-            "method_call_expression" | "nullsafe_method_call_expression" | "static_call_expression" =>
+            "member_call_expression" | "nullsafe_member_call_expression" | "scoped_call_expression" =>
                 item_call_node(s, source, site, cpp_field(site, "name")),
             _ => true,
         }
@@ -80,29 +80,34 @@ needs { SyntaxWalkTree } {
     php_calls(s, source, body)
 }
 
-priv fn php_use_clause(source: [u8], clause: TSNode, grouped: bool) -> str needs { SyntaxWalkTree } {
-    let ident = php_name_node(clause, !grouped)
-    cpp_text(source, if ident.id == 0 { clause } else { ident })
+// The imported name comes before an `as` alias, which is a `name` too.
+priv fn php_use_clause(s: ItemSink, source: [u8], clause: TSNode) -> str needs { SyntaxWalkTree } {
+    for child in item_children(s, clause) {
+        if recovery_kind(child, "qualified_name") || recovery_kind(child, "name") { return cpp_text(source, child) }
+    }
+    cpp_text(source, clause)
 }
 
+// Reads a namespace import, or the traits that a class uses.
 priv fn php_uses(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let signature = item_text(source, node)
     for child in item_children(s, node) {
         match complexity_child_kind(child) {
             "namespace_use_clause" => {
-                if !item_import(s, node, php_use_clause(source, child, false), signature) { return false }
+                if !item_import(s, node, php_use_clause(s, source, child), signature) { return false }
             },
             "namespace_use_group" => {
-                let prefix = cpp_text(source, item_child(child, "namespace_name"))
+                // The prefix of a group stands beside it.
+                let prefix = cpp_text(source, item_child(node, "namespace_name"))
                 for clause in item_children(s, child) {
                     if !recovery_kind(clause, "namespace_use_clause") { continue }
-                    let item = php_use_clause(source, clause, true)
+                    let item = php_use_clause(s, source, clause)
                     let name = if prefix.is_empty() { item } else { "$prefix\\$item" }
                     if !item_import(s, node, name, signature) { return false }
                 }
             },
-            "qualified_name" | "name" => {
+            "qualified_name" | "name" | "relative_name" => {
                 if !item_import(s, node, cpp_text(source, child), signature) { return false }
             },
             _ => {},
@@ -134,11 +139,13 @@ priv fn php_inheritance(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let base = item_child(node, "base_clause")
     let ident = php_name_node(base, true)
+    if ident.id == 0 { ident = item_child(base, "relative_name") }
     if ident.id != 0 && !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, ident), "", "") {
         return false
     }
-    for child in item_children(s, item_child(node, "class_implements")) {
-        if recovery_kind(child, "qualified_name") || recovery_kind(child, "name") {
+    for child in item_children(s, item_child(node, "class_interface_clause")) {
+        if recovery_kind(child, "qualified_name") || recovery_kind(child, "name") ||
+           recovery_kind(child, "relative_name") {
             if !item_emit(s, child, IT_IMPLEMENTS, 0, cpp_text(source, child), "", "") { return false }
         }
     }
@@ -157,7 +164,8 @@ needs { SyntaxWalkTree } {
     } else {
         let keyword = if is_enum { "enum" } else if tag == "trait_declaration" { "trait" } else { "interface" }
         let kind = if is_enum { IT_ENUM } else { IT_TRAIT }
-        if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE, name, "$keyword $name", "") { return false }
+        if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE, name, "$keyword $name", "") ||
+           is_enum && !php_inheritance(s, source, node) { return false }
     }
     for child in item_children(s, body) {
         let ok = match complexity_child_kind(child) {
@@ -189,7 +197,7 @@ needs { SyntaxWalkTree } {
             item_emit(s, node, IT_MODULE, IT_SCOPE | IT_SIGNATURE, name, "namespace $name", "") &&
                 php_children(s, source, item_child(node, "compound_statement")) && item_close(s, node)
         },
-        "use_declaration" => php_uses(s, source, node),
+        "namespace_use_declaration" | "use_declaration" => php_uses(s, source, node),
         "const_declaration" => item_each_child(node) { child =>
             !recovery_kind(child, "const_element") || php_leaf(s, source, child, IT_CONST)
         },

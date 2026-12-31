@@ -5,33 +5,70 @@ needs { SyntaxWalkTree } {
     item_each_child(node) { child => item_julia(s, source, child) }
 }
 
+priv fn julia_first(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let index: u32 = 0
+    loop {
+        let child = cpp_named(node, index)
+        if child.id == 0 || !SyntaxWalkTree.node_extra(child) { return child }
+        index += 1
+    }
+}
+
+priv fn julia_declaration_name(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let part = node
+    while part.id != 0 {
+        match complexity_child_kind(part) {
+            "identifier" | "operator" | "field_expression" | "interpolation_expression" => return part,
+            "signature" | "type_head" | "call_expression" | "typed_expression" | "where_expression" |
+            "binary_expression" | "parametrized_type_expression" => part = julia_first(part),
+            _ => return TSNode { id: 0, ..part },
+        }
+    }
+    part
+}
+
+priv fn julia_import(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let signature = item_text(source, node)
+    for i in 0..cpp_named_count(node).to_u64() {
+        let target = cpp_named(node, i.to_u32())
+        if SyntaxWalkTree.node_extra(target) { continue }
+        let module = if complexity_child_kind(target) is "selected_import" | "import_alias" {
+            julia_first(target)
+        } else { target }
+        let name = cpp_text(source, module)
+        if !name.is_empty() &&
+           !item_emit(s, node, IT_USE, IT_PRIVATE | IT_SIGNATURE, name, signature, "") { return false }
+    }
+    true
+}
+
 priv fn item_julia(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
-    match kind {
-        "import_statement" | "using_statement" => {
-            let text = cpp_text(source, node)
-            return item_emit(s, node, IT_USE, IT_FILE | IT_PRIVATE | IT_SIGNATURE,
-                             item_word(text, 1) ?? "?", item_trim(text), "")
-        },
-        "function_definition" | "macro_definition" | "struct_definition" |
-        "abstract_definition" | "module_definition" => (),
+    let ident = match kind {
+        "import_statement" | "using_statement" => return julia_import(s, source, node),
+        "function_definition" | "macro_definition" =>
+            julia_declaration_name(item_named_child(node, ["signature"])),
+        "abstract_definition" | "struct_definition" =>
+            julia_declaration_name(item_named_child(node, ["type_head"])),
+        "module_definition" => cpp_field(node, "name"),
         _ => return julia_children(s, source, node),
     }
-    let ident = cpp_field(node, "name")
-    if ident.id == 0 { return true }
     let name = cpp_text(source, ident)
+    if name.is_empty() { return true }
     let signature = item_first_line(source, node)
     let flags = item_spelled(node)
     match kind {
         "module_definition" => item_emit(s, node, IT_MODULE, IT_SCOPE, name, "", "") &&
-            julia_children(s, source, cpp_field(node, "body")) && item_close(s, node),
+            item_each_child(node) { child => child.id == ident.id || item_julia(s, source, child) } &&
+            item_close(s, node),
         "macro_definition" => item_emit(s, node, IT_FUNCTION, flags, "@$name", signature, ""),
-        "abstract_definition" => item_emit(s, node, IT_CLASS, flags, name, signature, ""),
-        "struct_definition" => item_emit(s, node, IT_CLASS, flags | IT_SELF_PARENT, name, signature, ""),
+        "abstract_definition" | "struct_definition" => item_emit(s, node, IT_CLASS, flags, name, signature, ""),
         _ => item_emit(s, node, IT_FUNCTION, flags, name, signature, "") &&
-            item_calls(s, source, cpp_field(node, "body"),
-                       ["function_definition", "macro_definition", "struct_definition"],
-                       "call_expression", { site => cpp_field(site, "function") }),
+            item_calls(s, source, node,
+                       ["signature", "function_definition", "macro_definition", "struct_definition",
+                        "arrow_function_expression", "quote_statement"],
+                       "call_expression", { site => julia_first(site) }),
     }
 }

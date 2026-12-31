@@ -1,21 +1,25 @@
 namespace engine
 
-priv fn erlang_attribute_atom(text: str) -> bool {
-    match text {
-        "module" | "type" | "opaque" | "spec" | "callback" => false,
-        _ => true,
-    }
+// The text of a field, or `?` where recovery left none.
+priv fn erlang_name(source: [u8], node: TSNode, field: str) -> str needs { SyntaxWalkTree } {
+    let name = cpp_field(node, field)
+    if name.id == 0 { "?" } else { cpp_text(source, name) }
 }
 
-priv fn erlang_attribute(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
-needs { SyntaxWalkTree } {
-    for child in item_children(s, node) {
-        if recovery_kind(child, "atom") {
-            let text = cpp_text(source, child)
-            if erlang_attribute_atom(text) { return .Some(move text) }
-        }
+// A call names a function by an atom, alone or behind a module. A call of a variable or
+// of a computed value names none.
+priv fn erlang_call(s: ItemSink, source: [u8], site: TSNode) -> bool needs { SyntaxWalkTree } {
+    let callee = cpp_field(site, "expr")
+    let remote = cpp_parent(site)
+    if recovery_kind(callee, "remote") {
+        remote = callee
+        callee = cpp_field(callee, "fun")
     }
-    .None
+    if !recovery_kind(callee, "atom") { return true }
+    let name = cpp_text(source, callee)
+    if !recovery_kind(remote, "remote") { return item_call(s, site, name) }
+    let owner = erlang_name(source, cpp_field(remote, "module"), "module")
+    item_call(s, site, "${owner}:$name")
 }
 
 priv fn erlang_function(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -25,35 +29,24 @@ needs { SyntaxWalkTree } {
     let name = cpp_text(source, cpp_field(first, "name"))
     let arity = cpp_named_count(cpp_field(first, "args"))
     item_emit(s, node, IT_FUNCTION, item_spelled(node), "$name/$arity", item_first_line(source, node), "") &&
-        item_calls(s, source, cpp_field(first, "body"), [], "call", { site => cpp_field(site, "function") })
+        item_walk(s, cpp_field(first, "body"), [], { site, kind => kind != "call" || erlang_call(s, source, site) })
 }
 
 priv fn item_erlang(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     match complexity_child_kind(node) {
         "fun_decl" => erlang_function(s, source, node),
-        "module_attribute" => {
-            let text = cpp_text(source, node)
-            if !text.starts_with("-module") { return true }
+        "module_attribute" =>
             item_qualified(s, node, IT_MODULE, IT_FILE | IT_SIGNATURE,
-                           erlang_attribute(s, source, node) ?? "?", item_trim(text), "", "module")
-        },
+                           erlang_name(source, node, "name"), item_text(source, node), "", "module"),
         "type_alias" | "opaque" =>
-            item_qualified(s, node, IT_CLASS, IT_FILE | item_spelled(node), erlang_attribute(s, source, node) ?? "?",
+            item_qualified(s, node, IT_CLASS, IT_FILE | item_spelled(node),
+                           erlang_name(source, cpp_field(node, "name"), "name"),
                            item_first_line(source, node), "", "type"),
         "spec" => {
-            let .Some(name) = erlang_attribute(s, source, node) else { return true }
-            item_emit(s, node, IT_CALL, IT_PARENT | IT_ZERO_COLUMNS, name, "", "")
+            let name = cpp_field(node, "fun")
+            name.id == 0 || item_emit(s, node, IT_CALL, IT_PARENT | IT_ZERO_COLUMNS, cpp_text(source, name), "", "")
         },
         _ => item_each_child(node) { child => item_erlang(s, source, child) },
-    }
-}
-
-test "Erlang attribute names skip only exact unquoted keywords" {
-    for name in ["module", "type", "opaque", "spec", "callback"] {
-        assert !erlang_attribute_atom(name)
-    }
-    for name in ["'module'", "types", "spec_helper", "module_info", "export"] {
-        assert erlang_attribute_atom(name)
     }
 }

@@ -164,8 +164,12 @@ test('test_fixture_php', async () => {
   const file = await fixture('sample.php');
   assert.deepEqual(file.names('file'), ['sample.php']);
   assert.deepEqual(file.names('module'), [String.raw`App\Http`]);
-  // The `use` declarations in class bodies name traits.
-  assert.deepEqual(file.names('use'), ['Timestamps', 'Loggable']);
+  // Namespace imports come first. The `use` declarations in class bodies name traits.
+  assert.deepEqual(file.names('use'), [
+    String.raw`Psr\Log\LoggerInterface`, String.raw`App\Contracts\Connectable`, 'RuntimeException',
+    'Timestamps', 'Loggable',
+  ]);
+  assert.deepEqual(file.refs('implements'), ['ConnectionInterface']);
   assert.deepEqual(file.names('trait'), ['ConnectionInterface', 'Timestamps', 'Loggable']);
   assert.deepEqual(file.names('class'), ['Connection', 'Pool']);
   assert.deepEqual(file.members('Connection'), [
@@ -176,7 +180,8 @@ test('test_fixture_php', async () => {
   assert.deepEqual(file.nodes.filter(node => node.visibility === 'private' && node.kind !== 'use').map(node => node.name),
     ['connectedAt', 'port', 'connected', 'validatePort', 'size']);
   assert.deepEqual(file.refs('extends'), ['Connection']);
-  assert.deepEqual(file.calls(), ['error_log', 'log_message', 'log_message']);
+  assert.deepEqual(file.calls(),
+    ['error_log', 'log_message', 'log_message', 'markConnected', '__construct', 'log', 'connect']);
 });
 
 test('parsed_walks_preserve_canonical_rows_and_borrow_source', () =>
@@ -226,8 +231,9 @@ namespace Last { class Box {} }
   assert.deepEqual(file.everything(), {
     nodes: [
       ['file', 'kit/kit.php', 'kit/kit.php', 'public', '0:0-37:0', null],
-      // A namespace without braces holds nothing. The `use` of a class outside a class has no node.
+      // A namespace without braces holds nothing.
       ['module', String.raw`kit/kit.php::App\Kit`, String.raw`App\Kit`, 'public', '1:0-1:18', String.raw`namespace App\Kit`],
+      ['use', String.raw`kit/kit.php::App\Base`, String.raw`App\Base`, 'private', '3:0-3:13', String.raw`use App\Base;`],
       ['const', 'kit/kit.php::LIMIT', 'LIMIT', 'public', '5:6-5:15', 'LIMIT = 3'],
       ['const', 'kit/kit.php::OTHER', 'OTHER', 'public', '5:17-5:26', 'OTHER = 4'],
       ['class', 'kit/kit.php::Box', 'Box', 'public', '7:0-28:1',
@@ -267,6 +273,7 @@ namespace Last { class Box {} }
     ],
     edges: [
       ['contains', 'kit/kit.php', String.raw`kit/kit.php::App\Kit`, 1],
+      ['contains', 'kit/kit.php', String.raw`kit/kit.php::App\Base`, 3],
       ['contains', 'kit/kit.php', 'kit/kit.php::OTHER', 5],
       ['contains', 'kit/kit.php', 'kit/kit.php::LIMIT', 5],
       ['annotates', 'kit/kit.php::@Attribute', 'kit/kit.php::Box', 7],
@@ -298,9 +305,11 @@ namespace Last { class Box {} }
       ['contains', 'kit/kit.php::Last', 'kit/kit.php::Last::Box', 37],
     ],
     references: [
+      ['uses', String.raw`kit/kit.php::App\Base`, String.raw`App\Base`, '3:0'],
       ['annotates', 'kit/kit.php::@Attribute', 'Attribute', '7:2'],
-      // `implements`, and what an interface extends, have no reference.
+      // What an interface extends has no reference.
       ['extends', 'kit/kit.php::Box', 'Base', '8:19'],
+      ['implements', 'kit/kit.php::Box', 'Shape', '8:43'],
       ['uses', String.raw`kit/kit.php::Box::\App\Named`, String.raw`\App\Named`, '10:4'],
       ['uses', 'kit/kit.php::Box::Sized', 'Sized', '10:4'],
       ['annotates', 'kit/kit.php::Box::@Column@12:6', 'Column', '12:6'],
@@ -308,11 +317,47 @@ namespace Last { class Box {} }
       ['annotates', 'kit/kit.php::Box::@Pure', 'Pure', '16:6'],
       ['annotates', String.raw`kit/kit.php::Box::@Late\Slow`, String.raw`Late\Slow`, '16:12'],
       // `nested` is local, so a call by its bare name in any case has no row. A class in a body is skipped.
-      // Calls with `->` and `::`, and `new`, have no rows either.
+      // `new` has no row either.
       ['calls', 'kit/kit.php::Box::area', 'deep', '19:28'],
+      ['calls', 'kit/kit.php::Box::area', 'grow', '22:8'],
+      ['calls', 'kit/kit.php::Box::area', 'make', '23:8'],
       ['calls', 'kit/kit.php::Box::area', String.raw`Util\nested`, '24:15'],
       ['calls', 'kit/kit.php::Box::area', '$callback', '24:34'],
+      ['implements', 'kit/kit.php::Suit', 'Shape', '32:29'],
       ['calls', 'kit/kit.php::late', 'grow', '34:37'],
     ],
   });
+});
+
+test('php_namespace_imports_and_member_calls', async () => {
+  const file = await extract('app.php', String.raw`<?php
+use Lib\X;
+use Lib\Y as Z;
+use function Lib\help;
+use Lib\Deep\{A, B as C, Sub\D as E};
+
+function run($x) {
+    $x->first();
+    $x?->second();
+    X::third();
+}
+`);
+  const imports = [
+    String.raw`Lib\X`, String.raw`Lib\Y`, String.raw`Lib\help`,
+    String.raw`Lib\Deep\A`, String.raw`Lib\Deep\B`, String.raw`Lib\Deep\Sub\D`,
+  ];
+  assert.deepEqual(file.names('use').sort(), [...imports].sort());
+  assert.deepEqual(file.refs('uses').sort(), [...imports].sort());
+  assert.deepEqual(file.calls(file.node('run')), ['first', 'second', 'third']);
+});
+
+test('php_relative_names_and_interfaces', async () => {
+  const file = await extract('bases.php', String.raw`<?php
+class X extends namespace\Y implements I, \Lib\J, namespace\K {
+    use namespace\T;
+}
+`);
+  assert.deepEqual(file.refs('extends'), [String.raw`namespace\Y`]);
+  assert.deepEqual(file.refs('implements'), ['I', String.raw`\Lib\J`, String.raw`namespace\K`]);
+  assert.deepEqual(file.refs('uses'), [String.raw`namespace\T`]);
 });

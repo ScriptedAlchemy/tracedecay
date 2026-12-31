@@ -135,3 +135,16 @@ test('a file of every declaration has these rows and no others', async () => {
     ],
   });
 });
+
+test('PERFORM targets numeric paragraph names', async () => {
+  const file = await extract('x.cob', `       IDENTIFICATION DIVISION.
+       PROGRAM-ID. X.
+       PROCEDURE DIVISION.
+       MAIN.
+           PERFORM 123.
+       123.
+           STOP RUN.
+`);
+  assert.deepEqual(file.names('function'), ['MAIN', '123']);
+  assert.deepEqual(file.everything().references, [['calls', 'x.cob::X::MAIN', '123', '4:11']]);
+});
