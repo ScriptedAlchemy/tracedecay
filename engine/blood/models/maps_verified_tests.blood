@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: choose_edges, fill_nodes, cut_rows, cut_review
+
 // The choice and the cut of a map with small limits, against oracles that work
 // on whole states: a set of nodes is a bit mask, and a cut is the first state
 // of a list that fits.
@@ -59,6 +61,7 @@ priv fn kept_nodes(edges: [MapEdge]) -> Vec<u64> {
     nodes
 }
 
+// Subjects: choose_edges, fill_nodes
 test "a map takes every edge that fits and then lets the files take turns" {
     verify_resolution(1250, maps_choice, ["one node too many"])
 }
@@ -129,6 +132,7 @@ priv fn maps_cut(code: u64, mutant: u64) -> bool {
     cut.review.is_none()
 }
 
+// Subjects: cut_rows, cut_review
 test "a frame takes the least useful rows and keeps every row that fits" {
     verify_resolution(98304 * 2, maps_cut, ["a node with an edge gives way"])
 }

@@ -61,7 +61,7 @@ priv fn text_keys(shape: u64) -> Vec<str> {
         "id name qualifiedName kind language path startLine startColumn endLine endColumn signature isExported",
         "id kind name qualifiedName path language startLine startColumn endLine endColumn signature isExported",
         "symbol score highlights", "path", "path digest verified", "summary notRead unresolvedImports withheld rows",
-        "nodes files sourceDigests resultLimitReached matches", "names withheld",
+        "nodes files sourceDigests resultLimitReached matches edges", "names withheld",
         "notRead guesses uncheckedImports structures rows", "nodes edges filesIndexed unresolved truncated unused",
         "id path kind unresolved", "id source target kind authority", "candidates limited", "id path name startLine",
         "path basis declarations functions classes methods types fields imports calls branches loops awaits writes exports shape",
