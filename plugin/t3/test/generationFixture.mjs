@@ -82,6 +82,8 @@ export async function providerLayer(stores, selection, generate, otherModels = [
       models: [model, ...otherModels].map(slug => ({ slug, name: slug, isCustom: true, capabilities: null })),
     })) },
     textGeneration: { generateFeature: generate },
+    // Never retired or superseded: the fixture keeps one instance for the whole test.
+    orchestrationAdapter: {},
   };
   const settings = layerTest({ pluginGeneration, providerInstances: { [instanceId]: { driver, enabled: true, config: {} } } });
   return Layer.mergeAll(
