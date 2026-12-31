@@ -33,15 +33,21 @@ test('a page keeps its property order and says where a declaration stands for an
 
   const uses = await engine.dependencies('src/b.ts', 'imported-by', 50);
   assert.equal(uses.unresolvedImports, true);
-  assert.deepEqual(names(uses), ['caller', 'spare', 'a.ts', './b', 'nowhere']);
-  const [caller, , file, statement] = uses.rows.nodes;
+  assert.deepEqual(names(uses), ['caller', 'spare', 'a.ts', 'b.ts', './b', 'nowhere']);
+  // One edge joins the two files at the statement that links them.
+  const link = { source: 'file:src/a.ts', target: 'file:src/b.ts', kind: 'imports', confidence: null, resolvedBy: 'module_resolved',
+    provenance: null, evidenceGrade: 'static-candidate', line: 1, column: 0, referenceName: './b', candidateTargets: [] };
+  assert.deepEqual(uses.rows.edges, [link]);
+  const [caller, , file, , statement] = uses.rows.nodes;
   // Columns count UTF-16 units, and the first line starts behind the signature.
   assert.deepEqual([caller.startLine, caller.startColumn, caller.endColumn], [3, 7, 'export function caller() { "😀"; return greet(); }'.length]);
   assert.equal(json(file), json({ id: 'file:src/a.ts', name: 'a.ts', qualifiedName: 'src/a.ts', kind: 'file', language: 'typescript',
     path: 'src/a.ts', startLine: 1, startColumn: 0, endLine: 5, endColumn: 0, signature: null, isExported: false }));
   assert.equal(json(statement), json({ id: 'import:src/a.ts:3', kind: 'import', name: './b', qualifiedName: './b', path: 'src/a.ts',
     language: 'typescript', startLine: 1, startColumn: 0, endLine: 1, endColumn: 28, signature: null, isExported: false }));
-  assert.deepEqual(names(await engine.dependencies('src/a.ts', 'imports', 50)), ['greet', 'greeting', 'b.ts']);
+  const imports = await engine.dependencies('src/a.ts', 'imports', 50);
+  assert.deepEqual(names(imports), ['greet', 'greeting', 'b.ts', 'a.ts']);
+  assert.deepEqual(imports.rows.edges, [link]);
   assert.equal((await engine.dependencies('src/none.ts', 'imports', 50)).rows, undefined);
 });
 

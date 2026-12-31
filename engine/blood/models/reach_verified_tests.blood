@@ -39,12 +39,18 @@ priv fn resolution_prefix(list: Listing, mask: u64, limit: u64) -> bool {
 
 // One callable per file keeps graph nodes and display keys distinct.
 priv fn resolution_nodes(count: u64, tests: u64, mut index: SealedIndex) -> StoredGeneration {
+    resolution_kinds(Vec.filled(count, "function"), tests, mut index)
+}
+
+// The declaration of file `i` has kind `kinds[i]`.
+priv fn resolution_kinds(kinds: [str], tests: u64, mut index: SealedIndex) -> StoredGeneration {
+    let count = kinds.len()
     let generation = StoredGeneration { id: [], files: Vec.new_linear<Shared<StoredFile>>(),
         symbols: [], edges: [], imports: [], abstentions: 0 }
     for i in 0..count {
         let is_test = resolution_bit(tests, i)
         let file = resolution_file(if is_test { "$i.test.ts" } else { "$i.ts" }, "typescript")
-        let _ = resolution_symbol(mut file, "render", "function", "public")
+        let _ = resolution_symbol(mut file, "render", kinds[i], "public")
         generation.files.push_linear(Shared.new(move file))
         generation.symbols.push(FileRow { file: i.to_u32(), row: 0 })
         index.places.push(i.to_u32())
@@ -92,6 +98,70 @@ priv fn resolution_impact(code: u64, mutant: u64) -> bool {
 
 test "resolution impact callers are direct and attributed tests are transitive before display cuts" {
     verify_resolution(512 * 8, resolution_impact, ["cut exact fit", "report indirect callers", "drop transitive tests"])
+}
+
+// Every declaration that owns call sites in a test file runs when the tests
+// do, and module-level code runs as its file loads. Check every three-node
+// graph of non-self calls, every test-file subset and every kind of caller:
+// callers are the resolved direct callers, and tests are exactly the
+// test-file declarations that reach the selection. A resolved caller in a
+// test file is therefore always one of its tests.
+priv fn resolution_direct_tests(code: u64, mutant: u64) -> bool {
+    let owners = ["function", "method", "init_block"]
+    let tests = code / 64 % 8
+    let kinds = Vec.new<str>()
+    let modules = 0u64
+    let rest = code / 512
+    for i in 0..3 {
+        kinds.push(owners[rest % 3].clone())
+        if rest % 3 == 2 { modules |= 1u64 << i }
+        rest /= 3
+    }
+    let index = empty_index()
+    let generation = resolution_kinds(kinds, tests, mut index)
+    defer release_generation(move generation)
+    let d = Vec.filled(9, 99u64)
+    let bit = 0u64
+    for i in 0..3 {
+        d[i * 3 + i] = 0
+        for j in 0..3 {
+            if i == j { continue }
+            if resolution_bit(code % 64, bit) {
+                generation.edges.push(StoredEdge { from: i.to_u32(), to: j.to_u32(), kind: RELATION_CALLS,
+                    authority: 2, start: 1, end: 3 })
+                d[i * 3 + j] = 1
+            }
+            bit += 1
+        }
+    }
+    for k in 0..3 {
+        for i in 0..3 {
+            for j in 0..3 { d[i * 3 + j] = std.num.min(d[i * 3 + j], d[i * 3 + k] + d[k * 3 + j]) }
+        }
+    }
+    let .Some(roots) = test_roots(generation, MAX_TEST_REACH, { => true }) else { return false }
+    if roots.limited { return false }
+    index.tests = move roots.words
+    let view = sealed_view(generation, index)
+    let attributed = if mutant == 1 { tests & (7 ^ modules) } else { tests }
+    for seed in 0..3 {
+        let direct = 0u64
+        let reached = 0u64
+        for i in 0..3 {
+            if i != seed && d[i * 3 + seed] == 1 { direct |= 1u64 << i }
+            if d[i * 3 + seed] < 99 { reached |= 1u64 << i }
+        }
+        let query = QueryWindow { file: seed.to_u32(), name: .Some(b"render"), line: 0, restricted: false }
+        let answer = answer_impact(view, query, 3, { => true }) catch { Stop.Refused => return false }
+        let shown = if mutant == 2 { attributed & reached & (7 ^ direct) } else { attributed & reached }
+        if answer.selection != .Unique || !resolution_prefix(answer.callers, direct, 3) ||
+           !resolution_prefix(answer.tests, shown, 3) { return false }
+    }
+    true
+}
+
+test "resolution tests include every resolved caller in a test file, module code too" {
+    verify_resolution(512 * 27, resolution_direct_tests, ["module code is no test", "drop direct test callers"])
 }
 
 // The visit budget includes every seed. For any cut, all omitted nodes

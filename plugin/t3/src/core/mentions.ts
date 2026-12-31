@@ -81,7 +81,9 @@ export const openMentions = Effect.fn('TraceDecay.openMentions')(function* <E>(
   const left = Math.max(0, others.length - mostHolders), open = places.length + morePlaces, reasons = [];
   // A few of each file, so that one file does not hide the others.
   const perFile = Map.groupBy(places, place => place.path).values().flatMap(rows => rows.slice(0, 3));
-  const shown = [...new Set(perFile.map(({ path, line, name, form }) => `${short(path)}${line ? ':' + line : ''}${several ? ' ' + name.slice(0, 64) : ''} (${form})`))].slice(0, placesShown);
+  // The one-based column tells a place apart from a resolved use on the same line.
+  const shown = [...new Set(perFile.map(({ path, line, column, name, form }) =>
+    `${short(path)}${line ? `:${line}:${column + 1}` : ''}${several ? ' ' + name.slice(0, 64) : ''} (${form})`))].slice(0, placesShown);
   if (open) reasons.push(`${open} ${open === 1 ? 'place holds' : 'places hold'} ${several ? 'one of the followed names' : 'the name'} and ${open === 1 ? 'was' : 'were'} not resolved: ` +
     shown.join(', ') + (open > shown.length ? `, … and ${open - shown.length} more` : ''));
   if (left) reasons.push(`${left} more files can hold the name and were not looked at`);

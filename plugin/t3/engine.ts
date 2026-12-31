@@ -1360,8 +1360,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // The symbols of one file need that file alone, which is a walk that goes nowhere.
     const alone = code?.operation === 'symbols' && path && source(path);
     const walks = code && (inspect ? retained?.walk !== undefined : alone || (followed.has(code.operation) && path && (!code.to || other)));
+    // The impact tool follows the uses of one named declaration as code-query impact does,
+    // so that a test that reaches it through other declarations is read as well.
+    const reach: Extract<ReaderCode, { operation: 'impact' }> | undefined = !code && !graph && input.symbol !== undefined && path
+      ? { operation: 'impact', symbol: { name: input.symbol, filePath: path } } : undefined;
     // Every question about one declaration goes on from the last one's walk.
-    const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
+    const walkKey = code ? JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to])
+      : reach && JSON.stringify([reach.operation, reach.symbol]);
     let walk: ReaderWalk | undefined = walks ? (inspect ? retained?.walk : alone ? { starts: [path] } : retained?.walk && retained.walk.key === walkKey ? resumed(retained.walk) :
       { key: walkKey!, starts: [...new Set([path, other].filter((value): value is string => !!value))], rounds: [] }) : undefined;
     const memo: Memo = new Map();
@@ -1431,13 +1436,18 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const native: ReaderNative = use => engines.runNative(slot, use);
     // Until this question makes a generation of its own, the last one belongs to an earlier answer.
     const answered = retained?.generation;
-    const walked = code && follows(code) && (walk || (!graph && !path && snapshot.omitted > 0))
-      ? yield* followWalk({ code, asked, key: walkKey!, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
+    const follower = code && follows(code) ? code : reach;
+    const following = follower && (walk || reach || (!graph && !path && snapshot.omitted > 0))
+      ? followWalk({ code: follower, asked, key: walkKey!, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
         if (hosted && !(yield* confirmSample(next.snapshot.head, next.snapshot.files)))
           return yield* Effect.fail(Object.assign(new Error('Checkout changed before indexing'), { code: 'ESTALE' }));
         return yield* engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk },
           slot.current?.generation !== answered);
       }) }) : undefined;
+    // The impact tool has no timeout to report. Out of time, it answers from the first sample and says it is cut.
+    let outOfTime = false;
+    const walked = following && (yield* (reach ? following.pipe(Effect.catchIf(Cause.isTimeoutError,
+      () => Effect.sync(() => { outOfTime = true; return undefined; }))) : following));
     if (walked) {
       slot = walked.slot ?? slot;
       snapshot = walked.snapshot;
@@ -1556,7 +1566,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       ({ ...row, sha256: current.roster.get(row.path), ...(qualifiedName !== undefined && { qualifiedName }) }));
     const { leftOut, importers, ...rows } = impact;
     const found = { ...rows, symbols: cited(rows.symbols), callers: cited(rows.callers), tests: cited(rows.tests) };
-    const coverage = factsCoverage(impact.coverage, { notRead: leftOut });
+    // A walk that stopped early can leave out callers and tests further away.
+    const coverage = { ...factsCoverage(impact.coverage, { notRead: leftOut }), ...((outOfTime || walked?.stopped) && { resultLimitReached: true }) };
     return bounded({ state: 'ready', ...found, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0]!.sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });

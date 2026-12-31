@@ -415,7 +415,10 @@ test('multiline module statements and binding sites have separate verified UTF-1
   const noDeclaration = await run({ operation: 'affected', filePath: 'src/use.ts', lineRanges: [{ start: 1, end: 4 }] });
   assert.deepEqual(noDeclaration.nodes, []);
   const outbound = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
-  assert.deepEqual(names(outbound), ['greet', 'separate', 'defs.ts']);
+  assert.deepEqual(names(outbound), ['greet', 'separate', 'defs.ts', 'use.ts']);
+  assert.deepEqual(outbound.edges.map(({ source, target, kind, line, column, referenceName }) =>
+    [source, target, kind, line, column, referenceName]),
+  [['file:src/use.ts', 'file:src/defs.ts', 'imports', 1, prefix.length, './defs.js']]);
 });
 
 test('removing only the call preserves dependency evidence without claiming callers or test reachability', async t => {
@@ -1483,7 +1486,7 @@ test('impact stops at a file that loads itself or only forwards the name, and na
   assert.ok(['plain.ts', 'labels.ts', 'sizes.ts'].every(name => !names(impact).includes(name)));
   const reads = await run({ operation: 'references', symbol: { name: 'limit', filePath: 'lib/base.ts' } });
   assert.equal(reads.coverage.state, 'partial');
-  assert.ok(reads.coverage.limitations[0]?.includes('app/page.ts:3 (a use that is no resolved call)'));
+  assert.ok(reads.coverage.limitations[0]?.includes('app/page.ts:3:52 (a use that is no resolved call)'));
   // Two classes made in one function are two uses.
   assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'Own', filePath: 'app/page.ts' } })).sort(), ['Own', 'make', 'page']);
 });
@@ -1507,10 +1510,10 @@ test('an answer that follows uses lists the mentions that it cannot explain and 
   for (const name of ['Popup', 'Bar'])
     assert.deepEqual(names(await run({ operation: 'callers', symbol: { name, filePath: 'lib/menu.ts' } })), [name, 'menu']);
   const method = await run(of('open'));
-  assert.ok(said(method, 'app/box.ts:1 (a member of something)'));
+  assert.ok(said(method, 'app/box.ts:1:34 (a member of something)'));
   await writeFile(join(root, 'app/two.ts'), "import { used } from '../lib/a';\nexport function two() { [{ used }][0].used(); }\n");
   const unbound = await run(of('used'));
-  assert.ok(said(unbound, 'app/two.ts:2 (a use that is no resolved call)'));
+  assert.ok(said(unbound, 'app/two.ts:2:28 (a use that is no resolved call)'));
   // A deeper question goes on from the same walk, so both answers share one index.
   const tests = await run({ operation: 'tests', symbol: of('used').symbol });
   assert.equal((await run(of('used'))).index.generation, tests.index.generation);
@@ -1531,7 +1534,9 @@ async function lists(
       await writeFile(join(root, path), text);
     }
     const [note = ''] = (await run(question)).coverage.limitations ?? [];
-    assert.ok(place ? note.includes(place) : !note.includes(' not resolved: '), `${label}: ${note}`);
+    // Each listed line also names its column, which these rows leave open.
+    const at = place && new RegExp(place.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/(:\d+)(?=[ ,]|$)/g, '$1:\\d+'));
+    assert.ok(at ? at.test(note) : !note.includes(' not resolved: '), `${label}: ${note}`);
     for (const path of Object.keys(files)) {
       const original = base[path];
       await (original === undefined ? rm(join(root, path)) : writeFile(join(root, path), original));
@@ -1613,7 +1618,7 @@ test('an answer without users warns that the declaration can still be used, and 
   assert.ok((await first('loud', 'lib.rs')).includes('`loud` has #[no_mangle], so'));
   // The call goes through the interface, and can run the method of the class.
   assert.ok((await first('purgeExpired', 'store/store.ts', { line: 3 })).startsWith(none('purgeExpired') +
-    '1 place holds the name and was not resolved: store/use.ts:2 (a member of something); '));
+    '1 place holds the name and was not resolved: store/use.ts:2:45 (a member of something); '));
   assert.match(await first('purgeExpired', 'store/store.ts'), /^Several declarations have this name, so no users were looked for\./);
   const tests = await run({ operation: 'tests', symbol: { name: 'rebuildIndex', filePath: 'lib/index-tasks.ts' } });
   assert.match(tests.coverage.limitations[0] ?? '', /^No test of `rebuildIndex` was found\. That does not show that it is untested: /);

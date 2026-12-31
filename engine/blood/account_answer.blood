@@ -31,7 +31,7 @@ priv fn put_places(mut rows: AccountRows, path: str, places: [OpenSite], words: 
     for place in places {
         let .Some(form) = place_form(place.form) else { return false }
         let name = text_cell(mut rows.tape, group_word(words, ends, place.name))
-        let cells = [file, number_cell(place.line), name, text_cell(mut rows.tape, form)]
+        let cells = [file, number_cell(place.line), name, text_cell(mut rows.tape, form), number_cell(place.column)]
         put_record(mut rows.places, SHAPE_PLACE, cells)
     }
     true

@@ -583,7 +583,8 @@ explains each difference using the numbered rules below.
 ## Preserved evidence
 
 - Resolved calls report the spelling of a single identifier at the verified
-  call site. A span containing a larger expression
+  call site. Each call site is its own edge, so a function that calls another
+  twice has two edges with different columns. A span containing a larger expression
   supplies no inferred name. File imports report the module specifier, and
   binding imports report the imported name.
 
@@ -592,8 +593,12 @@ explains each difference using the numbered rules below.
 - `impact` follows incoming dependencies, including named bindings and resolved
   file imports (6), to a default depth of three. Both survive call removal.
   Containment and annotations do not propagate impact.
-- `dependencies` includes the related file node, its declarations, and one node
-  per top-level import statement. The statement span covers all its bindings.
+- `dependencies` includes the queried and related file nodes, the related
+  file's declarations, and one node per top-level import statement. The
+  statement span covers all its bindings. One edge runs from the importing
+  file node to the imported one, at its first import statement, or at its
+  first call or use when no import links the two.
+- Module-level code in a test file counts as a test of what it calls.
 - Ambiguous selections cite the candidates and abstain from choosing one.
   File nodes cannot become symbol candidates.
 - A freshness query identifies the edited path as stale before the next
