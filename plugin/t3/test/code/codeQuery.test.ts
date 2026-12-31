@@ -396,6 +396,39 @@ test('dead-code checks mentions outside the graph sample and drops hints after a
   assert.throws(() => decode({ operation: 'dead-code' }), Schema.isSchemaError);
 });
 
+test('dead-code answers when one of its functions is named like a common word', async t => {
+  const { read, workspace } = await fixture(t);
+  const put = (path: string, text: string) => writeFile(join(workspace.cwd, path), text);
+  const filePath = 'file.ts', spare = Array.from({ length: 29 }, (_, i) => 'spare' + i);
+  await put(filePath, ['run', ...spare].map(name => `function ${name}() {}`).join('\n'));
+  // With a separate Git pattern for each name, this file alone takes longer than a query may.
+  await put('history.txt', 'run this line and nothing else in the file\n'.repeat(40_000));
+  const hints = await read({ operation: 'dead-code', filePath });
+  assert.deepEqual(hints.nodes.map(row => row.name), spare);
+});
+
+test('dead-code counts whole words, whatever stands beside them', async t => {
+  const { read, workspace } = await fixture(t);
+  const put = (path: string, text: string | Buffer) => writeFile(join(workspace.cwd, path), text);
+  const filePath = 'file.ts';
+  const used = ['take', 'take_all', 'take_all_now', 'accented', 'quoted', 'latin'], spare = ['spare', 'spare_all'];
+  await put(filePath, [...used, ...spare].map(name => `function ${name}() {}`).join('\n'));
+  await put('used.txt', 'take take_all\r\ntake_all_now\n\u00e9accented $quoted\nxspare spare_ spare_all2 Spare');
+  await put('latin.txt', Buffer.from('\xe9latin\n', 'latin1'));
+  const hints = await read({ operation: 'dead-code', filePath });
+  assert.deepEqual(hints.nodes.map(row => row.name), spare);
+});
+
+test('dead-code reviews arrow functions like any other function', async t => {
+  const { read, workspace } = await fixture(t);
+  const filePath = 'file.ts';
+  await writeFile(join(workspace.cwd, filePath), [
+    'const spare = () => 1;', 'const called = () => 2;', 'const passed = async (value: number) => value;',
+    'export const shared = () => [called(), [3].map(passed)];', 'const table = { entry: () => 4 };', 'export default table;',
+  ].join('\n'));
+  assert.deepEqual((await read({ operation: 'dead-code', filePath })).nodes.map(row => row.name), ['spare']);
+});
+
 test('framework pages stay discoverable while unused helpers in the same module are flagged', async t => {
   const { read, workspace } = await fixture(t);
   const pages: [dir: string, page: string, component: string, hook: string, helper: string][] = [

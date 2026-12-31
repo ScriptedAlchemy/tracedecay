@@ -18,7 +18,8 @@ priv fn symbol_role(file: StoredFile, row: u32) -> SymbolRole {
     if std.bytes.eq(kind, "annotation_usage") {
         return SymbolRole { callable: false, marker: test_annotation(fact_bytes(file.text, symbol.name)) }
     }
-    for word in ["function", "method", "struct_method", "abstract_method", "constructor", "arrow_function", "procedure"] {
+    // A test file's module-level code runs as a test when the file loads.
+    for word in ["function", "method", "struct_method", "abstract_method", "constructor", "arrow_function", "procedure", "init_block"] {
         if std.bytes.eq(kind, word) { return SymbolRole { callable: true, marker: false } }
     }
     SymbolRole { callable: false, marker: false }

@@ -55,7 +55,7 @@ priv fn text_keys(shape: u64) -> Vec<str> {
         "generation partialPaths coverage headCommit",
         "notRead state scope relationSemantics filesListed filesIndexed filesPartial filesUnsupported edgeAbstentions testProviderState testAttributionLimited resultLimitReached",
         "summary coverage partialPaths", "generation path selection symbols callers tests coverage sourceDigest importers leftOut",
-        "path name line qualifiedName", "truncated places morePlaces unreadable", "path line name form", "state names nodes digest",
+        "path name line qualifiedName", "truncated places morePlaces unreadable", "path line name form column", "state names nodes digest",
         "path names partial language", "revision languages", "name extensions",
         "id name qualifiedName kind language path startLine endLine startColumn endColumn identity signature isExported",
         "id name qualifiedName kind language path startLine startColumn endLine endColumn signature isExported",
@@ -79,7 +79,7 @@ priv fn text_api() -> AnswerValues needs { TextObserver } {
         record: TextObserver.record().raw(), flag: 0, list: 0, element: 0, open: 0, close: 0, words: 0, failure: 0 }
 }
 
-// 108,062 masks include even subsets a particular writer never emits. A field's
+// 108,110 masks include even subsets a particular writer never emits. A field's
 // value names its original slot, so removing a field cannot shift later ones.
 priv fn text_records(shape: u64, mutant: bool) -> bool {
     if SHAPE_COUNT != 50 { return false }

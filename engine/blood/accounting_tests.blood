@@ -58,3 +58,14 @@ test "a stopped line scan never assigns a partial line number" {
     assert !locate_places(1, text, false, mut sites, { => checks += 1; checks == 1 })
     assert checks == 2 && sites[0].line == 0
 }
+
+test "a place names its UTF-16 column, which a new line starts again" {
+    // "é" is one code unit in two bytes and "😀" two units in four bytes.
+    let text = std.bytes.of_str("a(é, \"😀 x\")\n  x")
+    let starts = [2u64, 12, 18]
+    let sites = Vec.from_fn(3, { i => OpenSite { start: starts[i], name: 0, line: 0, form: 0 } })
+    assert locate_places(3, text, false, mut sites, { => true })
+    assert [site.line for site in sites] == [1u32, 1, 2] && [site.column for site in sites] == [2u32, 9, 2]
+    assert locate_places(3, text, true, mut sites, { => true })
+    assert [site.line for site in sites] == [0u32, 0, 0] && [site.column for site in sites] == [0u32, 0, 0]
+}

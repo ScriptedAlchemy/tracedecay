@@ -123,7 +123,7 @@ export async function checkCallRemoval(root: string, sources: Awaited<ReturnType
     assert.deepEqual(ambiguous.selection.candidates.map(label).sort(), alternatives);
     await check('callees', live ? direct : [invoke], live ? [defs, use] : [use], calls, true);
 
-    // Both directions show the same relation, between the two files.
+    // Both directions show the same relations between the two files: the import statement, and the call while it remains.
     const joined = [[useFile, defsFile, 'imports', 1, 0, './defs'],
       ...live ? [[useFile, defsFile, 'calls', 2, callerLine.indexOf('greet()'), 'greet']] : []];
     await check('imports', [...declarations, defsFile, useFile], [defs, use], joined);

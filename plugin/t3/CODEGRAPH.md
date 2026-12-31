@@ -586,7 +586,8 @@ explains each difference using the numbered rules below.
 ## Preserved evidence
 
 - Resolved calls report the spelling of a single identifier at the verified
-  call site. A span containing a larger expression
+  call site. Each call site is its own edge, so a function that calls another
+  twice has two edges with different columns. A span containing a larger expression
   supplies no inferred name. File imports report the module specifier, and
   binding imports report the imported name.
 
@@ -596,11 +597,13 @@ explains each difference using the numbered rules below.
   file imports (6), to a default depth of three. Both survive call removal.
   Containment and annotations do not propagate impact.
 - `dependencies` includes the queried and related file nodes, the related
-  declarations, and one node per top-level import statement of an importer. The
-  statement span covers all its bindings. Its edges join file nodes: one per
-  import statement, and one for the calls and one for the other uses between two
-  files, at their first site. Files and edges come before declarations, so a
-  `limit` cuts the declarations first.
+  file's declarations, and one node per top-level import statement. The
+  statement span covers all its bindings. Edges join the file nodes, from the
+  importing or using file: one per import statement, and one for the calls and
+  one for the other uses between two files, at their first site. Each shown file
+  gets its first edge before any file gets a further one. A `limit` also caps the
+  edges and never drops a shown file's first edge.
+- Module-level code in a test file counts as a test of what it calls.
 - In JavaScript and TypeScript, a call through a name taken from
   `await import("./module")` binds in the scope of that `const`, as it would
   through a static import. A `let`, a name taken twice, a default value and a call

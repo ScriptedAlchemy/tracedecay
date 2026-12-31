@@ -106,12 +106,24 @@ test "a marked function is a test and what it reaches must fit the limit" {
 
 test "every callable kind of a test file is a test" {
     let kinds = ["function", "method", "struct_method", "abstract_method", "constructor", "arrow_function", "procedure",
-        "struct", "field", "impl", "annotation_usage", "export"]
+        "init_block", "struct", "field", "impl", "annotation_usage", "export"]
     let symbols = Vec.new<RootSymbol>()
     for kind in kinds { symbols.push(RootSymbol { kind: kind.clone(), name: "test", tested: true }) }
     let generation = root_generation(symbols, [])
-    assert select_roots(generation, 7) == .Some(RootAnswer { limited: false, bits: 127 })
-    assert select_roots(generation, 6) == .Some(RootAnswer { limited: true, bits: 4095 })
+    assert select_roots(generation, 8) == .Some(RootAnswer { limited: false, bits: 255 })
+    assert select_roots(generation, 7) == .Some(RootAnswer { limited: true, bits: 8191 })
+    release_generation(move generation)
+}
+
+test "module-level code is a test only in a test file" {
+    // The test file's module block calls the production function, as a script
+    // that checks a result at the top level does.
+    let symbols = [RootSymbol { kind: "function", name: "area", tested: false },
+        RootSymbol { kind: "init_block", name: "<module>", tested: false },
+        RootSymbol { kind: "init_block", name: "<module>", tested: true }]
+    let generation = root_generation(symbols, [sample_edge(2, 0, RELATION_CALLS)])
+    assert select_roots(generation, 2) == .Some(RootAnswer { limited: false, bits: 4 })
+    assert select_roots(generation, 1) == .Some(RootAnswer { limited: true, bits: 4 })
     release_generation(move generation)
 }
 

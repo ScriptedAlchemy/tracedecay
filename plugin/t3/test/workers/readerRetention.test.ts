@@ -65,6 +65,11 @@ async function fixture(t: TestContext) {
         if (this.closed) throw new Error('Closed owner was queried');
         return { sourceDigest: 'fixture', symbols: [], callers: [], tests: [] };
       }
+      // The walk that follows uses reaches nothing in a fixture without symbols.
+      async reached() {
+        if (this.closed) throw new Error('Closed owner was queried');
+        return [];
+      }
       cancel() {
         this.cancelled++;
         this.reject?.(Object.assign(new Error('Cancelled'), { name: 'AbortError' }));

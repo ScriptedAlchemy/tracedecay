@@ -29,6 +29,7 @@ import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.ts';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { unreadCount } from './src/core/graphCoverage.ts';
+import { recordedSelector } from './src/core/walkScope.ts';
 import { workerReads } from './src/core/readLimits.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession.ts';
@@ -1359,8 +1360,13 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // The symbols of one file need that file alone, which is a walk that goes nowhere.
     const alone = code?.operation === 'symbols' && path && source(path);
     const walks = code && (inspect ? retained?.walk !== undefined : alone || (followed.has(code.operation) && path && (!code.to || other)));
+    // The impact tool follows the uses of one named declaration as code-query impact does,
+    // so that a test that reaches it through other declarations is read as well.
+    const reach: Extract<ReaderCode, { operation: 'impact' }> | undefined = !code && !graph && input.symbol !== undefined && path
+      ? { operation: 'impact', symbol: { name: input.symbol, filePath: path } } : undefined;
     // Every question about one declaration goes on from the last one's walk.
-    const walkKey = code && JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to]);
+    const walkKey = code ? JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to])
+      : reach && JSON.stringify([reach.operation, reach.symbol]);
     let walk: ReaderWalk | undefined = walks ? (inspect ? retained?.walk : alone ? { starts: [path] } : retained?.walk && retained.walk.key === walkKey ? resumed(retained.walk) :
       { key: walkKey!, starts: [...new Set([path, other].filter((value): value is string => !!value))], rounds: [] }) : undefined;
     const memo: Memo = new Map();
@@ -1411,7 +1417,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       limited: snapshot.limited, listed: snapshot.listed, failed: snapshot.failed, relevant: snapshot.relevant, leftOut: "leftOut" in snapshot ? snapshot.leftOut : undefined, walk };
     // A bare name was looked up in this same sample before. The engine still holds the walk that
     // followed from there, and indexing the sample again would only drop it.
-    if (!walk && code && followed.has(code.operation) && retained?.walk && retained.walk.key === walkKey && retained.walk.from === snapshot.fingerprint) {
+    if (!walk && (reach || (code && followed.has(code.operation))) && retained?.walk && retained.walk.key === walkKey && retained.walk.from === snapshot.fingerprint) {
       const held = resumed(retained.walk), sampled = yield* sampleWalk(held);
       if (sampled) {
         walk = held;
@@ -1430,21 +1436,30 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const native: ReaderNative = use => engines.runNative(slot, use);
     // Until this question makes a generation of its own, the last one belongs to an earlier answer.
     const answered = retained?.generation;
-    const walked = code && follows(code) && (walk || (!graph && !path && snapshot.omitted > 0))
-      ? yield* followWalk({ code, asked, key: walkKey!, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
+    const follower = code && follows(code) ? code : reach;
+    const sampledGeneration = slot.current?.generation;
+    // A sample of the whole checkout holds every use already.
+    const following = follower && (walk || (!graph && (reach || !path) && snapshot.omitted > 0))
+      ? followWalk({ code: follower, asked, key: walkKey!, walk, sampled: snapshot, native, sampleWalk, index: next => Effect.gen(function* () {
         if (hosted && !(yield* confirmSample(next.snapshot.head, next.snapshot.files)))
           return yield* Effect.fail(Object.assign(new Error('Checkout changed before indexing'), { code: 'ESTALE' }));
         return yield* engines.index(checkout, next.snapshot, { ...sampleSelector, relevant: next.snapshot.relevant, walk: next.walk },
           slot.current?.generation !== answered);
       }) }) : undefined;
+    // The impact tool has no timeout to report. Out of time, it answers from the first sample and says it is cut.
+    let outOfTime = false;
+    const walked = following && (yield* (reach ? following.pipe(Effect.catchIf(Cause.isTimeoutError,
+      () => Effect.sync(() => { outOfTime = true; return undefined; }))) : following));
     if (walked) {
       slot = walked.slot ?? slot;
       snapshot = walked.snapshot;
       sampleSelector = { ...sampleSelector, relevant: snapshot.relevant, walk: walked.walk };
     }
     const current = slot.current as ReaderGeneration;
-    // Identical samples can have distinct selectors. Refresh follows the most recent one.
-    if ((reused || walked) && sampleSelector) Object.assign(current, sampleSelector);
+    // Identical samples can have distinct selectors. Refresh follows the most recent code question. The impact tool
+    // changes only a generation that its own walk indexed.
+    const selector = recordedSelector(sampleSelector, reach ? 'tool' : walked ? 'code' : 'none', current.generation !== sampledGeneration);
+    if ((reused || walked) && selector) Object.assign(current, selector);
     // Only the hints transferred to this generation can leave the unfinished scan.
     if (unfinished && code && code.operation !== 'status') {
       for (const [path, hint] of current.declarations ?? []) if (unfinished.get(path) === hint) unfinished.delete(path);
@@ -1555,7 +1570,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       ({ ...row, sha256: current.roster.get(row.path), ...(qualifiedName !== undefined && { qualifiedName }) }));
     const { leftOut, importers, ...rows } = impact;
     const found = { ...rows, symbols: cited(rows.symbols), callers: cited(rows.callers), tests: cited(rows.tests) };
-    const coverage = factsCoverage(impact.coverage, { notRead: leftOut });
+    // A walk that stopped early can leave out callers and tests further away.
+    const coverage = { ...factsCoverage(impact.coverage, { notRead: leftOut }), ...((outOfTime || walked?.stopped) && { resultLimitReached: true }) };
     return bounded({ state: 'ready', ...found, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0]!.sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
@@ -2632,8 +2648,15 @@ const unusedLimitations = [
 const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root: string, paths: string[], names: readonly string[]) {
   const counts = new Map(names.map(name => [name, 0]));
   if (counts.size) {
-    const count = (options: readonly string[], paths: readonly string[] = []) => git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
-      '--threads=4', '--no-color', '-I', '-h', '-o', '-w', '-F', '-f', '-', '--', ...paths], { patterns: [...counts.keys()] }).pipe(
+    const grep = (match: readonly string[], patterns: readonly string[], options: readonly string[], paths: readonly string[]) =>
+      git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
+        '--threads=4', '--no-color', '-I', '-h', '-o', ...match, '-f', '-', '--', ...paths], { patterns });
+    // At each match, Git searches the rest of the file again for every other pattern. One pattern reads a file once.
+    // `-w` would drop a word that begins with another name, so the pattern has its own edges. Candidates are ASCII words.
+    const word = `(?<![A-Za-z0-9_])(?:${[...counts.keys()].join('|')})(?![A-Za-z0-9_])`;
+    const count = (options: readonly string[], paths: readonly string[] = []) => grep(['-P'], [word], options, paths).pipe(
+      // Git can be built without these patterns.
+      Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], [...counts.keys()], options, paths)),
       Effect.map(output => { for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name)! + 1); }),
       Effect.catchIf(error => error.code === 1, () => Effect.void));
     const untracked = ['--untracked', '--exclude-standard'];

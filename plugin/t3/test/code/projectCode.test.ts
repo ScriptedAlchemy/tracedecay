@@ -453,6 +453,13 @@ test('multiline module statements and binding sites have separate verified UTF-1
   assert.deepEqual(noDeclaration.nodes, []);
   const outbound = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
   assert.deepEqual(names(outbound), ['use.ts', 'defs.ts', 'greet', 'separate']);
+  assert.deepEqual(outbound.edges.map(({ source, target, kind, line, column, referenceName }) =>
+    [source, target, kind, line, column, referenceName]),
+  [
+    ['file:src/use.ts', 'file:src/defs.ts', 'imports', 1, prefix.length, './defs.js'],
+    ['file:src/use.ts', 'file:src/defs.ts', 'imports', 4, 0, './defs'],
+    ['file:src/use.ts', 'file:src/defs.ts', 'calls', 5, 'export function caller() { '.length, 'greet'],
+  ]);
 });
 
 test('removing only the call preserves dependency evidence without claiming callers or test reachability', async t => {
@@ -1520,7 +1527,7 @@ test('impact stops at a file that loads itself or only forwards the name, and na
   assert.ok(['plain.ts', 'labels.ts', 'sizes.ts'].every(name => !names(impact).includes(name)));
   const reads = await run({ operation: 'references', symbol: { name: 'limit', filePath: 'lib/base.ts' } });
   assert.equal(reads.coverage.state, 'partial');
-  assert.ok(reads.coverage.limitations[0]?.includes('app/page.ts:3 (a use that is no resolved call)'));
+  assert.ok(reads.coverage.limitations[0]?.includes('app/page.ts:3:52 (a use that is no resolved call)'));
   // Two classes made in one function are two uses.
   assert.deepEqual(names(await run({ operation: 'callers', symbol: { name: 'Own', filePath: 'app/page.ts' } })).sort(), ['Own', 'make', 'page']);
 });
@@ -1544,10 +1551,10 @@ test('an answer that follows uses lists the mentions that it cannot explain and 
   for (const name of ['Popup', 'Bar'])
     assert.deepEqual(names(await run({ operation: 'callers', symbol: { name, filePath: 'lib/menu.ts' } })), [name, 'menu']);
   const method = await run(of('open'));
-  assert.ok(said(method, 'app/box.ts:1 (a member of something)'));
+  assert.ok(said(method, 'app/box.ts:1:34 (a member of something)'));
   await writeFile(join(root, 'app/two.ts'), "import { used } from '../lib/a';\nexport function two() { [{ used }][0].used(); }\n");
   const unbound = await run(of('used'));
-  assert.ok(said(unbound, 'app/two.ts:2 (a use that is no resolved call)'));
+  assert.ok(said(unbound, 'app/two.ts:2:28 (a use that is no resolved call)'));
   // A deeper question goes on from the same walk, so both answers share one index.
   const tests = await run({ operation: 'tests', symbol: of('used').symbol });
   assert.equal((await run(of('used'))).index.generation, tests.index.generation);
@@ -1568,7 +1575,9 @@ async function lists(
       await writeFile(join(root, path), text);
     }
     const [note = ''] = (await run(question)).coverage.limitations ?? [];
-    assert.ok(place ? note.includes(place) : !note.includes(' not resolved: '), `${label}: ${note}`);
+    // Each listed line also names its column, which these rows leave open.
+    const at = place && new RegExp(place.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/(:\d+)(?=[ ,]|$)/g, '$1:\\d+'));
+    assert.ok(at ? at.test(note) : !note.includes(' not resolved: '), `${label}: ${note}`);
     for (const path of Object.keys(files)) {
       const original = base[path];
       await (original === undefined ? rm(join(root, path)) : writeFile(join(root, path), original));
@@ -1650,7 +1659,7 @@ test('an answer without users warns that the declaration can still be used, and 
   assert.ok((await first('loud', 'lib.rs')).includes('`loud` has #[no_mangle], so'));
   // The call goes through the interface, and can run the method of the class.
   assert.ok((await first('purgeExpired', 'store/store.ts', { line: 3 })).startsWith(none('purgeExpired') +
-    '1 place holds the name and was not resolved: store/use.ts:2 (a member of something); '));
+    '1 place holds the name and was not resolved: store/use.ts:2:45 (a member of something); '));
   assert.match(await first('purgeExpired', 'store/store.ts'), /^Several declarations have this name, so no users were looked for\./);
   const tests = await run({ operation: 'tests', symbol: { name: 'rebuildIndex', filePath: 'lib/index-tasks.ts' } });
   assert.match(tests.coverage.limitations[0] ?? '', /^No test of `rebuildIndex` was found\. That does not show that it is untested: /);
@@ -1926,4 +1935,55 @@ test('world review checks private declarations across files before display limit
   await writeFile(join(root, 'notes.txt'), 'externallyMentioned reviewMe lateHelper');
   assert.deepEqual((await read({ reviewUnused: true })).unused?.candidates, []);
   assert.equal((await read({ head: '0'.repeat(40), reviewUnused: true })).unused, undefined);
+});
+
+test('an impact tool walk leaves no trace on a generation that other questions share', async t => {
+  // The checkout of the host comparison: a test reaches greet only through caller.
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-walk-scope-')));
+  t.onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src'));
+  await writeFile(join(root, symbol.filePath), definition);
+  await writeFile(join(root, 'src/use.ts'), 'import { greet } from "./defs";\nexport function caller() { return greet(); }\n');
+  await writeFile(join(root, 'src/reach.test.ts'), 'import { caller } from "./use";\nexport function reaches() { caller(); }\n');
+  const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=test@example.invalid', ...args],
+    { cwd: root, env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  git('init', '-q', '-b', 'main');
+  git('add', '.');
+  git('commit', '-qm', 'start');
+  const open = (projectId: string) => {
+    const reader = openReader({ projectId, workspaceRoot: root });
+    t.onTestFinished(() => reader.close());
+    return reader;
+  };
+  type Impact = Reply & { generation: string; reused: boolean; tests: { name: string; path: string }[] };
+  type Code = Reply & { index: { generation: number; state: string; changedPaths: string[]; indexedAt: unknown } };
+  const affected = { projectCode: { operation: 'affected', filePath: symbol.filePath, lineRanges: [{ start: 2, end: 2 }] } };
+  const freshness = { projectCode: { operation: 'freshness' } };
+  const tool = async (reader: ReturnType<typeof open>) => {
+    const answer = await reader.query(null, { path: symbol.filePath, symbol: symbol.name }) as Impact;
+    assert.equal(answer.state, 'ready');
+    // The impact tool keeps its own scope: its walk reaches the test that calls greet through caller.
+    assert.deepEqual(answer.tests.map(row => [row.path, row.name]), [['src/reach.test.ts', 'reaches']]);
+    return answer;
+  };
+  // The same code question in every reader. Two also ask the impact tool: one twice after it, one before it.
+  const after = open('tool-after'), only = open('code-only'), first = open('tool-first');
+  const baseline = await only.query(null, affected) as Code;
+  const asked = await after.query(null, affected) as Code;
+  assert.deepEqual(asked.coverage, baseline.coverage);
+  // Each walk reuses the generation that the code question indexed, so it must leave that generation as it was.
+  for (const answer of [await tool(after), await tool(after)]) assert.equal(answer.reused, true);
+  await tool(first);
+  assert.deepEqual((await first.query(null, affected) as Code).coverage, baseline.coverage);
+  await writeFile(join(root, symbol.filePath), definition.replace('hello', 'goodbye'));
+  const [shared, ...others] = await Promise.all([only, after, first].map(reader => reader.query(null, freshness))) as Code[];
+  assert.equal(shared!.index.state, 'stale');
+  assert.deepEqual(shared!.index.changedPaths, [symbol.filePath]);
+  assert.equal(shared!.index.generation, asked.index.generation);
+  // Each generation describes the files it holds, whatever the impact tool walked over it.
+  for (const answer of others) {
+    assert.deepEqual(answer.index, { ...shared!.index, indexedAt: answer.index.indexedAt });
+    assert.deepEqual(answer.coverage, shared!.coverage);
+  }
+  await tool(after);
 });

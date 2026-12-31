@@ -1,7 +1,6 @@
 plugin/t3/test/evidence/captureEvidence.test.ts
 plugin/t3/test/workers/checkModels.test.ts
 plugin/t3/test/checkout/checkoutRoot.test.ts
-plugin/t3/test/checkout/checkoutRootRepos.test.ts
 plugin/t3/test/memory/citation.test.ts
 plugin/t3/test/standalone/cliOperations.test.ts
 plugin/t3/test/standalone/cliOperationsSchema.test.ts

@@ -51,7 +51,7 @@ priv fn reviewed_method(name: [u8], signature: [u8]) -> bool {
 priv fn reviewed_symbol(file: StoredFile, row: StoredSymbol) -> bool {
     let kind = fact_bytes(file.text, row.kind)
     let name = fact_bytes(file.text, row.name)
-    let callable = std.bytes.eq(kind, "function")
+    let callable = std.bytes.eq(kind, "function") || std.bytes.eq(kind, "arrow_function")
     if !callable && std.bytes.eq(kind, "method") && std.bytes.eq(fact_bytes(file.text, file.language), "java") {
         if row.signature is .Some(span) { callable = reviewed_method(name, fact_bytes(file.text, span)) }
     }

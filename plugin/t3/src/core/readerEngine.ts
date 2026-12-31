@@ -49,7 +49,7 @@ type ReaderCoverage = Coverage & {
 type ReaderIndex = Indexed & { readonly generation: string; readonly coverage: ReaderCoverage };
 type ReaderOutline = Awaited<ReturnType<CodeEngine['outline']>> & { readonly coverage: ReaderCoverage };
 
-type PageRows = Pick<CodeResult, 'nodes' | 'files' | 'sourceDigests'> & { readonly resultLimitReached: boolean };
+type PageRows = Pick<CodeResult, 'nodes' | 'files' | 'sourceDigests'> & Partial<Pick<CodeResult, 'edges'>> & { readonly resultLimitReached: boolean };
 type SelectionRows = PageRows &
   Pick<CodeResult, 'edges' | 'unresolvedReferences' | 'selection' | 'symbolGroups' | 'pathSearch'>;
 
@@ -82,7 +82,7 @@ type Reached = {
 
 type Account = {
   readonly truncated: boolean;
-  readonly places: readonly { readonly path: string; readonly line: number; readonly name: string; readonly form: string }[];
+  readonly places: readonly { readonly path: string; readonly line: number; readonly name: string; readonly form: string; readonly column: number }[];
   readonly morePlaces: number;
   readonly unreadable: readonly string[];
 };
