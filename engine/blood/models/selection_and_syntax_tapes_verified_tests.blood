@@ -1,6 +1,6 @@
 namespace engine
 
-// Subjects: write_selection, vacant_tape, syntax_tape, settle_syntax, syntax_answer
+// Subjects: selection_tape, vacant_tape, syntax_tape, settle_syntax, syntax_answer
 
 // Check nested fields for 64 selection layouts and packed syntax rows
 // for all five four-node trees with any non-root rows filtered.
@@ -64,7 +64,7 @@ priv fn text_selection(index: u64, mutant: bool) -> bool {
     true
 }
 
-// Subjects: write_selection, vacant_tape
+// Subjects: selection_tape, vacant_tape
 test "text selection and vacant answers keep nested fields aligned" {
     verify_text(text_selection, 64, "copy the open import into the limit flag")
     let asked = ReadAsk.Selection { query: text_query(.Status, 0), identity: false, frame: .None }
