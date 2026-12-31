@@ -3,6 +3,11 @@ namespace engine
 @derive(Copy, Eq)
 priv enum GoExpansionState { Unseen, Visiting, Done }
 
+priv struct GoExpansion {
+    methods: Vec<u64>
+    known: bool
+}
+
 priv struct GoExpansionFrame {
     index: u64
     next: u64
@@ -22,12 +27,11 @@ priv fn go_embedded_interface(world: GoWorld, embed: GoEmbed) -> Option<u64> {
     .Some(world.owners[owner].interfaces[0])
 }
 
-// All methods of each interface. An interface that is generic, empty or embeds
-// a type outside the project stays undecided. It gets no methods here, so it
-// never gains an implementor.
-priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
+// An empty interface is a known method set. A generic interface or an
+// embedding we cannot resolve leaves the whole method set undecided.
+priv fn go_expand(world: GoWorld) -> Vec<GoExpansion> {
     let count = world.interfaces.len()
-    let expanded = Vec.filled<Vec<u64>>(count, [])
+    let expanded = Vec.filled(count, GoExpansion { methods: [], known: false })
     let state = Vec.filled<GoExpansionState>(count, .Unseen)
     let stack = Vec.new<GoExpansionFrame>()
     for root in 0..count {
@@ -40,7 +44,7 @@ priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
             let next = stack[top].next
             if !world.interfaces[index].generic {
                 if next == world.interfaces[index].embeds.len() {
-                    expanded[index] = stack[top].methods.items()
+                    expanded[index] = GoExpansion { methods: stack[top].methods.items(), known: true }
                 } else if go_embedded_interface(world, world.interfaces[index].embeds[next]) is .Some(target) {
                     if state[target] == .Unseen {
                         stack.push(go_expansion_frame(world, target))
@@ -48,8 +52,8 @@ priv fn go_expand(world: GoWorld) -> Vec<Vec<u64>> {
                         continue
                     }
                     // A back edge contributes no methods, even if its target has direct methods.
-                    if state[target] == .Visiting || !expanded[target].is_empty() {
-                        for method in expanded[target] { stack[top].methods.insert(method) }
+                    if state[target] == .Visiting || expanded[target].known {
+                        for method in expanded[target].methods { stack[top].methods.insert(method) }
                         stack[top].next += 1
                         continue
                     }

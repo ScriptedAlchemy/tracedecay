@@ -121,3 +121,8 @@ test('a file with an error keeps the pairs around it', async () => {
     lost: ['retained parse incomplete: [SyntaxErrors]; first Error at 2:1'],
   });
 });
+
+test('TOML signatures exclude CRLF and preserve the comment', async () => {
+  const file = await extract('x.toml', 'a=1\r\nb=2 # note\r\n');
+  assert.deepEqual(file.all('const').map(node => node.signature), ['a=1', 'b=2 # note']);
+});

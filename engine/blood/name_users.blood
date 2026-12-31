@@ -53,14 +53,13 @@ priv fn package_names(wanted: [WantedName], mut q: Inquiry) -> Map<str, str> fai
 }
 
 // The same declarations under the names that Rust and Python files give them.
-// Python passes such a name on, and Rust resolves a path to its end.
+// Each alias can be exported again under another name.
 priv fn renamed(wanted: [WantedName], mut q: Inquiry) -> Vec<WantedName> fails { Gap } {
     let found = Vec.new<WantedName>()
     let seen = Set.new<str>()
     for row in wanted { let _seen = seen.insert("${row.path}\n${row.name}") }
     for row in wanted {
-        let python = row.path.ends_with(".py")
-        if !python && !row.path.ends_with(".rs") { continue }
+        if !row.path.ends_with(".py") && !row.path.ends_with(".rs") { continue }
         let pending: Vec<str> = [row.name.clone()]
         let read = Set.new<str>()
         let at = 0u64
@@ -78,7 +77,7 @@ priv fn renamed(wanted: [WantedName], mut q: Inquiry) -> Vec<WantedName> fails {
                     if lead.kind != .Alias || lead.name != name || !seen.insert("${row.path}\n${lead.other}") { return }
                     found.push(WantedName { name: lead.other.clone(), path: row.path.clone(), kind: row.kind.clone(), visibility: row.visibility.clone(),
                         qualified: row.qualified.clone() })
-                    if python { pending.push(lead.other.clone()) }
+                    pending.push(lead.other.clone())
                 }
             }
         }

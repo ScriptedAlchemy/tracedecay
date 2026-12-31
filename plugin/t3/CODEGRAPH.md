@@ -125,8 +125,8 @@ which nearby files matter. It asks the word index and the engine, and goes on st
 
 1. Read the file of the declaration.
 2. Ask the engine which declarations the walk has reached so far.
-3. Look up the files that hold their names. Follow JavaScript re-exports and
-   Python import aliases through successive names, including JavaScript default
+3. Look up the files that hold their names. Follow JavaScript and Rust re-exports
+   and Python import aliases through successive names, including JavaScript default
    exports, until no new name or forwarding module is found. A JavaScript file
    also has to hold the name of a module that leads
    there, or it is not even read. Keep a file only if one of its imports, a barrel, a package name, its

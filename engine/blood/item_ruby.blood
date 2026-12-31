@@ -22,8 +22,8 @@ needs { SyntaxWalkTree } {
         let site = SyntaxWalkTree.current_node(s.cursor)
         if ruby_require(source, site) is .Some(path) {
             if !item_emit(s, site, IT_IMPORT_SIDE_EFFECT, 0, path, "", "") { return false }
-        } else if SyntaxWalkTree.first_child(s.cursor) { continue }
-        if !recovery_step(s.cursor, false) { return true }
+        }
+        if !recovery_step(s.cursor, true) { return true }
     }
 }
 
@@ -35,19 +35,6 @@ needs { SyntaxWalkTree } {
     let receiver = cpp_field(site, "receiver")
     if receiver.id == 0 || recovery_kind(receiver, "self") { return item_call(s, site, name) }
     item_call(s, site, item_member_name(source, receiver, name))
-}
-
-priv fn ruby_singleton_name(s: ItemSink, source: [u8], node: TSNode) -> str
-needs { SyntaxWalkTree } {
-    let name = "<anonymous>"
-    for child in item_children(s, node) {
-        match complexity_child_kind(child) {
-            "identifier" => name = cpp_text(source, child),
-            "method_parameters" | "body_statement" => break,
-            _ => (),
-        }
-    }
-    name
 }
 
 priv fn ruby_superclass(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -95,8 +82,7 @@ needs { SyntaxWalkTree } {
         _ => return true,
     }
     let name = match tag {
-        "singleton_method" => ruby_singleton_name(s, source, node),
-        "method" => item_name(source, item_find_child(s, node, ["identifier"])),
+        "method" | "singleton_method" => item_name(source, cpp_field(node, "name")),
         _ => item_name(source, item_find_child(s, node, ["constant"])),
     }
     if kind == IT_FUNCTION || kind == IT_METHOD {

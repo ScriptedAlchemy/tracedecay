@@ -110,7 +110,16 @@ priv fn python_module(index: PythonIndex, world: ModuleWorld, file: u64, row: u6
     python_exact_module(index, base)
 }
 
-// The one star import that brings in `name`.
+priv fn python_same_target(left: ModuleTarget, right: ModuleTarget) -> bool {
+    match left {
+        .Symbol(a) => right is .Symbol(b) && a.file == b.file && a.row == b.row,
+        .File(a) => right is .File(b) && a == b,
+        .Dir(a) => right is .Dir(b) && a == b,
+        _ => false,
+    }
+}
+
+// The unique target brought in by the star imports for `name`.
 priv fn python_glob_member(index: PythonIndex, world: ModuleWorld, file: u64, name: str, depth: u64,
                            mut steps: u64, admit: u64 -> bool) -> ModuleTarget fails { BindingStop } {
     let found: ModuleTarget = .Missing
@@ -120,8 +129,7 @@ priv fn python_glob_member(index: PythonIndex, world: ModuleWorld, file: u64, na
         if module is .External | .Missing { continue }
         let target = python_member(index, world, module, name, depth, mut steps, admit)?
         if target is .Missing { continue }
-        // A name re-exported from a dependency still competes.
-        if !(found is .Missing) { return .Missing }
+        if !(found is .Missing) && !python_same_target(found, target) { return .Missing }
         found = move target
     }
     found

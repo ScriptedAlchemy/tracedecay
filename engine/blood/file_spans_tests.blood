@@ -11,6 +11,14 @@ test "Swift member spans skip Unicode whitespace and preserve a dot even when th
     assert spans[1].leading_dot && spans[1].exact.is_none()
 }
 
+test "a column cannot cross a CRLF into another line" {
+    let source = "a\r\nx"
+    let valid = span_reference("x", 0)
+    valid.line = 1
+    let spans = file_spans(source, line_starts(source), 0, [span_reference("a", 0), span_reference("x", 3), valid])
+    assert spans[0].exact.is_some() && spans[1].exact.is_none() && spans[2].exact.is_some()
+}
+
 test "an invalid offset cannot prove even an empty token but EOF can" {
     let overflow = span_reference("", 1)
     overflow.line = 1

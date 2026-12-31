@@ -235,8 +235,8 @@ val low = load()
         '@deprecated\nclass Box[T <: Side, +U](val side: Side, var lid: Lid, label: String) extends Base[T](side) with Opener',
       ],
       ['annotation_usage', 'Box.scala::@deprecated', 'deprecated', 'private', '5:0-5:11', '@deprecated'],
-      // Only a type parameter with a variance has a row, so `T` has none.
-      // Its qualified name does not say its name.
+      // The qualified name of a type parameter does not say its name.
+      ['generic_param', 'Box.scala::<generic>', 'T', 'private', '6:10-6:11', 'T'],
       ['generic_param', 'Box.scala::<generic>', 'U', 'private', '6:21-6:23', '+U'],
       // Every parameter of a class is a value. One without `val` or `var` is private.
       ['val', 'Box.scala::<param>', 'side', 'public', '6:25-6:39', 'val side: Side'],
@@ -283,6 +283,7 @@ val low = load()
       ['contains', 'Box.scala', 'Box.scala::java.io._', 3],
       ['annotates', 'Box.scala::@deprecated', 'Box.scala::Box', 5],
       ['contains', 'Box.scala', 'Box.scala::Box', 5],
+      ['contains', 'Box.scala::Box', 'Box.scala::<generic>@6:10', 6],
       ['contains', 'Box.scala::Box', 'Box.scala::<generic>@6:21', 6],
       ['contains', 'Box.scala::Box', 'Box.scala::<param>@6:25', 6],
       ['contains', 'Box.scala::Box', 'Box.scala::<param>@6:55', 6],
@@ -326,8 +327,7 @@ val low = load()
       // The arguments of a base count as a base.
       ['extends', 'Box.scala::Box', '(side)', '6:85'],
       ['extends', 'Box.scala::Box', 'Opener', '6:97'],
-      // A call that is the whole value or body is lost, and only the calls inside it are kept.
-      // So `build`, `f`, `load`, `this.open` and `shut` in `close` have no rows.
+      ['calls', 'Box.scala::Box::inner', 'build', '7:22'],
       ['calls', 'Box.scala::Box::inner', 'make', '7:28'],
       ['annotates', 'Box.scala::Box::@tailrec', 'tailrec', '11:2'],
       // A local definition gives its calls to `open`. `side` and `pending` are members of Box
@@ -335,8 +335,22 @@ val low = load()
       ['calls', 'Box.scala::Box::open@11:2', 'shut', '13:63'],
       ['calls', 'Box.scala::Box::open@11:2', 'new Hinge', '14:16'],
       ['calls', 'Box.scala::Box::open@11:2', 'grow', '15:4'],
+      ['calls', 'Box.scala::Box::open@17:2', 'this.open', '17:21'],
+      ['calls', 'Box.scala::Opener::close', 'shut', '24:22'],
       ['extends', 'Box.scala::Tools', 'Kit', '29:21'],
+      ['calls', 'Box.scala::top', 'f', '37:23'],
       ['calls', 'Box.scala::top', 'g', '37:25'],
+      ['calls', 'Box.scala::low', 'load', '38:10'],
     ],
   });
+});
+
+test('a call that is the whole body or value of a definition has a row', async () => {
+  const file = await scala('def f() = g()\nval x = h()\nvar y = new Box()\ndef z() = i[Int]()');
+  assert.deepEqual(file.calls(), ['g', 'h', 'new Box', 'i']);
+});
+
+test('an invariant type parameter has a row', async () => {
+  const file = await scala('class Box[T]\ntrait Map[K <: Key, +V, F[_]]');
+  assert.deepEqual(file.names('generic_param'), ['T', 'K', 'V', 'F']);
 });

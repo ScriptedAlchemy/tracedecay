@@ -11,6 +11,46 @@ priv fn cross_same_crate(index: CrossIndex, source: u64, target: u64) -> bool {
     source == target || !(from.module == .Some("") && to.module == .Some(""))
 }
 
+priv fn cross_declares_module(index: CrossIndex, file: StoredFile, id: u64, path: str) -> bool {
+    for i in 0..file.symbols.len() {
+        if stored_is(file, .Some(file.symbols[i].kind), "module") &&
+           stored_is(file, .Some(index.files[id].symbols[i].path), path) {
+            return true
+        }
+    }
+    false
+}
+
+// The module of a declaration: that of its file, then the inline modules that
+// its path starts with.
+priv fn cross_declaring_module(index: CrossIndex, file: StoredFile, id: u64, module: str, path: str) -> str {
+    let parts = path.split("::")
+    let inside = module.clone()
+    let prefix = ""
+    for i in 0..parts.len() - 1 {
+        if i > 0 { prefix.push("::") }
+        prefix.push(parts[i])
+        if !cross_declares_module(index, file, id, prefix) { break }
+        if !inside.is_empty() { inside.push("/") }
+        inside.push(parts[i])
+    }
+    inside
+}
+
+// A private Rust item is visible only inside the module that declares it. A
+// member of a trait implementation is as visible as its trait.
+priv fn cross_accessible(index: CrossIndex, files: [Shared<StoredFile>], access: u64, target: CrossTarget) -> bool {
+    if target.file == access { return true }
+    Shared.with(files[target.file], { file =>
+        if !stored_is(file, .Some(file.symbols[target.symbol].visibility), "private") { return true }
+        let path = stored_word(file, index.files[target.file].symbols[target.symbol].path)
+        if path.starts_with("<") || path.contains("::<") { return true }
+        let .Some(from) = index.files[access].module else { return false }
+        let .Some(module) = index.files[target.file].module else { return false }
+        path_within(cross_declaring_module(index, file, target.file, module, path), from)
+    })
+}
+
 // Whether `reference` spells `path`, with or without the module in front.
 priv fn cross_spells(reference: [u8], prefix: str, path: [u8]) -> bool {
     if path.len() == 0 || !std.bytes.ends_with(reference, path) { return false }

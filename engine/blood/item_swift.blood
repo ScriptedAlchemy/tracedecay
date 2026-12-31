@@ -15,9 +15,34 @@ priv fn swift_type_name(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkT
     if ident.id == 0 { node } else { ident }
 }
 
+// A qualified type such as Outer.Inner, without its type arguments.
+priv fn swift_qualified_name(s: ItemSink, source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let name = ""
+    for part in item_children(s, node) {
+        if !recovery_kind(part, "type_identifier") { continue }
+        let text = cpp_text(source, part)
+        name = if name.is_empty() { text } else { "$name.$text" }
+    }
+    if name.is_empty() { cpp_text(source, node) } else { name }
+}
+
 priv fn swift_annotation(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    item_annotation_use(s, source, node, swift_type_name(s, item_find_child(s, node, ["user_type"])))
+    let ty = item_find_child(s, node, ["user_type"])
+    if ty.id == 0 { return item_annotation_use(s, source, node, ty) }
+    let name = swift_qualified_name(s, source, ty)
+    item_emit(s, node, IT_ANNOTATION, IT_SIGNATURE, name, item_text(source, node), "")
+}
+
+// Every name that a pattern binds. A tuple pattern binds several.
+priv fn swift_pattern_names(s: ItemSink, source: [u8], pattern: TSNode) -> Vec<str>
+needs { SyntaxWalkTree } {
+    let names = Vec.new<str>()
+    let _ = item_walk(s, pattern, [], { site, kind =>
+        if kind == "simple_identifier" { names.push(cpp_text(source, site)) }
+        true
+    })
+    names
 }
 
 priv fn swift_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
@@ -40,17 +65,18 @@ needs { SyntaxWalkTree } {
 priv fn swift_members(s: ItemSink, source: [u8], children: Vec<TSNode>) -> Set<str>
 needs { SyntaxWalkTree } {
     let names = Set.new<str>()
+    let patterns = Vec.new<TSNode>()
     for property in children {
         if !recovery_kind(property, "property_declaration") { continue }
         // A declaration such as var first, second: Int repeats the name field.
         SyntaxWalkTree.reset(s.cursor, property)
         let _ = item_scan(s.cursor) { child =>
-            if item_on_field(s.cursor, "name") {
-                let ident = item_child(child, "simple_identifier")
-                if ident.id != 0 { names.insert(cpp_text(source, ident)) }
-            }
+            if item_on_field(s.cursor, "name") { patterns.push(child) }
             true
         }
+    }
+    for pattern in patterns {
+        for name in swift_pattern_names(s, source, pattern) { names.insert(name.clone()) }
     }
     names
 }
@@ -130,7 +156,8 @@ priv fn swift_name(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> str ne
         IT_ALIAS | IT_INTERFACE => cpp_field(node, "name"),
         _ => {
             let ident = cpp_field(node, "name")
-            if kind == IT_EXTENSION || recovery_kind(ident, "user_type") { swift_type_name(s, ident) } else { ident }
+            if kind == IT_EXTENSION { return swift_qualified_name(s, source, ident) }
+            if recovery_kind(ident, "user_type") { swift_type_name(s, ident) } else { ident }
         },
     }
     item_name(source, name)
@@ -169,8 +196,13 @@ priv fn swift_declare(s: ItemSink, source: [u8], node: TSNode, kind: u32, parent
     }
     if kind == IT_PROPERTY || kind == IT_CONST {
         let flags = IT_SIGNATURE | swift_visibility(s, source, node)
-        return item_emit(s, node, kind, flags, name, item_first_line(source, node), "") &&
-            swift_annotations(s, source, node)
+        let signature = item_first_line(source, node)
+        let names = swift_pattern_names(s, source, cpp_field(node, "name"))
+        if names.is_empty() { names.push(move name) }
+        for bound in names {
+            if !item_emit(s, node, kind, flags, bound, signature, "") { return false }
+        }
+        return swift_annotations(s, source, node)
     }
     if parent == IT_INTERFACE { return item_emit_line(s, source, node, kind, 0, name) }
     if kind == IT_METHOD || kind == IT_FUNCTION || kind == IT_CONSTRUCTOR {
@@ -180,7 +212,6 @@ priv fn swift_declare(s: ItemSink, source: [u8], node: TSNode, kind: u32, parent
             swift_calls(s, source, node, members) && swift_annotations(s, source, node)
     }
     if !item_emit_line(s, source, node, kind, 0, name) { return false }
-    if kind == IT_ENUM || kind == IT_EXTENSION { return true }
     if kind == IT_CLASS {
         for child in item_children(s, node) {
             if !recovery_kind(child, "inheritance_specifier") { continue }

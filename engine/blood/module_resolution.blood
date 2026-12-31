@@ -69,6 +69,12 @@ priv fn module_kind(world: ModuleWorld, at: FileRow) -> str {
     module_text(world, at.file.to_u64(), module_symbol(world, at).kind)
 }
 
+priv fn module_private(world: ModuleWorld, at: FileRow) -> bool {
+    Shared.with(world.files[at.file.to_u64()], { file =>
+        stored_is(file, .Some(file.symbols[at.row.to_u64()].visibility), "private")
+    })
+}
+
 priv fn module_qualified(world: ModuleWorld, at: FileRow) -> str {
     module_text(world, at.file.to_u64(), module_symbol(world, at).qualified)
 }

@@ -153,8 +153,7 @@ test "resolution Rust imports and qualified calls agree across file and row perm
     verify_resolution(20 * 20 * 20, resolution_rust_graph, ["reuse ordinal after sort", "first conflict wins"])
 }
 
-// An import misses render renamed to paint, and the released engine does the same.
-test "KNOWN BUG: Rust named imports lose renamed re-exports" {
+test "resolution follows renamed Rust re-exports for imports and calls" {
     let leaf = resolution_file("src/leaf.rs", "rust")
     let _ = resolution_symbol(mut leaf, "render", "function", "public")
     let barrel = resolution_file("src/barrel.rs", "rust")
@@ -165,18 +164,17 @@ test "KNOWN BUG: Rust named imports lose renamed re-exports" {
     defer release_files(move files)
     let shared = files.view_linear()
     let .Some(index) = cross_index(shared, [CROSS_RUST; 3], { _ => true }) else { assert false; return }
-    assert cross_dependency(index, shared, 0, 0, { _ => true }) is .Some(.None)
+    assert cross_dependency(index, shared, 0, 0, { _ => true }) is .Some(.Some(hit)) && hit.file == 2 && hit.symbol == 0
     for name in ["paint", "crate::barrel::paint"] {
         let found = Shared.with(shared[0], { source =>
             cross_select(index, shared, source, 0, name, RELATION_CALLS, { _ => true })
         })
         let .Some(call) = found else { assert false; return }
-        if name == "paint" { assert call.is_empty() } else { assert call.len() == 1 && call[0].file == 2 }
+        assert call.len() == 1 && call[0].file == 2 && call[0].symbol == 0
     }
 }
 
-// The private render hides the star export from b, and the released engine does the same.
-test "KNOWN BUG: a private TypeScript function steals an exported star binding" {
+test "a private TypeScript function leaves an exported star binding" {
     let caller = resolution_file("main.ts", "typescript")
     resolution_import(mut caller, "./a", "render", "render", false)
     resolution_call(mut caller, "render")
@@ -189,7 +187,7 @@ test "KNOWN BUG: a private TypeScript function steals an exported star binding" 
     defer release_files(move files)
     for imports in [false, true] {
         let table = typescript_bindings(files.view_linear(), imports, { _ => true })
-        assert table is .Some(rows) && rows.rows[0].symbol is .Some(hit) && hit.file == 1
+        assert table is .Some(rows) && rows.rows[0].symbol is .Some(hit) && hit.file == 2
     }
 }
 
@@ -222,10 +220,9 @@ priv fn resolution_namespace(reverse: bool) -> Option<u32> {
     .Some(hit.file)
 }
 
-// Two different namespaces called api should be ambiguous in either star order.
-test "KNOWN BUG: TypeScript namespace ambiguity follows the first star" {
-    assert resolution_namespace(false) == .Some(4)
-    assert resolution_namespace(true) == .Some(5)
+test "TypeScript namespaces that differ are ambiguous in either star order" {
+    assert resolution_namespace(false) == .None
+    assert resolution_namespace(true) == .None
 }
 
 // End-to-end through an index barrel and an aliased caller. Cross all

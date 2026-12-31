@@ -37,8 +37,7 @@ test "resolution Rust restricted re-exports respect module boundaries and crate 
     verify_resolution(40, resolution_visibility, ["pub(crate) leaks", "text prefix counts as ancestor"])
 }
 
-// A sibling imports a private function through crate::a despite the module boundary.
-test "KNOWN BUG: a private Rust sibling declaration binds by crate path" {
+test "resolution excludes private Rust siblings reached by crate path" {
     let a = resolution_file("src/a.rs", "rust")
     let _ = resolution_symbol(mut a, "render", "function", "private")
     let b = resolution_file("src/b.rs", "rust")
@@ -47,11 +46,10 @@ test "KNOWN BUG: a private Rust sibling declaration binds by crate path" {
     defer release_files(move files)
     let shared = files.view_linear()
     let .Some(index) = cross_index(shared, [CROSS_RUST; 2], { _ => true }) else { assert false; return }
-    assert cross_dependency(index, shared, 1, 0, { _ => true }) is .Some(.Some(hit)) && hit.file == 0
+    assert cross_dependency(index, shared, 1, 0, { _ => true }) is .Some(.None)
 }
 
-// Private Go functions and Java methods acquire call edges from another package.
-test "KNOWN BUG: package lookups bind private Go functions and Java methods" {
+test "resolution package lookups exclude private Go functions and Java methods across packages" {
     let manifest = resolution_file("go.mod", "go")
     let _ = resolution_symbol(mut manifest, "example.org/app", "module", "public")
     let app = resolution_file("main.go", "go")
@@ -74,6 +72,5 @@ test "KNOWN BUG: package lookups bind private Go functions and Java methods" {
     let files = resolution_share([move manifest, move app, move util, move java, move tool])
     defer release_files(move files)
     let .Some(table) = module_bindings(files.view_linear(), false, { _ => true }) else { assert false; return }
-    assert table.rows[0].symbol is .Some(go_hit) && go_hit.file == 2 && go_hit.row == 1
-    assert table.rows[1].symbol is .Some(java_hit) && java_hit.file == 4 && java_hit.row == method
+    assert table.rows.len() == 2 && table.rows[0].symbol.is_none() && table.rows[1].symbol.is_none()
 }

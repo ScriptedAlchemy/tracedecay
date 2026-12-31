@@ -8,8 +8,13 @@ priv fn component_mark(source: [u8], start: u64, end: u64, open: bool, svelte: b
         let to = token_trim_end(source, from, end)
         return to - from == 3 && token_starts(source, from, to, "---")
     }
-    if open { return token_starts(source, from, end, "</script") }
-    token_starts(source, from, end, "<script") && std.bytes.find_byte(source, from, end, '>') < end
+    let tag = if open { "</script" } else { "<script" }
+    if !token_starts(source, from, end, tag) { return false }
+    let after = from + tag.len()
+    let next = token_trim_start(source, after, end)
+    if next == end { return false }
+    if source[next] == '>' { return true }
+    !open && next > after && std.bytes.find_byte(source, next, end, '>') < end
 }
 
 // Files whose script is masked before it is parsed.

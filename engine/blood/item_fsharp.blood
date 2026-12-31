@@ -1,10 +1,22 @@
 namespace engine
 
+// The name of a value bound to one name. A pattern that takes a value apart has none.
+priv fn fsharp_value_name(left: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let pattern = item_child(left, "identifier_pattern")
+    let path = item_child(pattern, "long_identifier_or_op")
+    if cpp_named_count(pattern) != 1 { return TSNode { id: 0, ..left } }
+    let long = item_child(path, "long_identifier")
+    if cpp_named_count(long) == 1 { return cpp_named(long, 0) }
+    let ident = item_child(path, "identifier")
+    if ident.id == 0 { item_child(path, "op_identifier") } else { ident }
+}
+
 priv fn fsharp_binding(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let left = item_find_child(s, node, ["function_declaration_left", "value_declaration_left"])
-    let ident = item_child(left, "identifier")
-    if ident.id == 0 { ident = item_child(left, "operator_name") }
+    let ident = if recovery_kind(left, "value_declaration_left") { fsharp_value_name(left) }
+                else { item_child(left, "identifier") }
+    if ident.id == 0 { ident = item_child(left, "op_identifier") }
     if ident.id == 0 { return true }
     let kind = if cpp_named_count(item_child(node, "function_declaration_left")) > 1 { IT_FUNCTION } else { IT_CONST }
     item_emit(s, node, kind, item_spelled(node), cpp_text(source, ident), item_first_line(source, node), "") &&
@@ -23,19 +35,40 @@ needs { SyntaxWalkTree } {
     item_each_child(node) { child => item_fsharp(s, source, child) }
 }
 
+// One of the types that a `type ... and ...` declares, with the `let`s of its body.
+// Members have no rows.
+priv fn fsharp_type(s: ItemSink, source: [u8], site: TSNode, defn: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let ident = cpp_field(item_child(defn, "type_name"), "type_name")
+    if ident.id == 0 { return true }
+    item_emit(s, site, IT_CLASS, IT_SCOPE | item_spelled(site), cpp_text(source, ident),
+              item_first_line(source, site), "") &&
+        item_each_child(item_child(defn, "type_extension_elements")) { child =>
+            !recovery_kind(child, "function_or_value_defn") || fsharp_binding(s, source, child)
+        } &&
+        item_close(s, site)
+}
+
 priv fn item_fsharp(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
         "function_or_value_defn" => fsharp_binding(s, source, node),
         "type_definition" => {
-            let ident = item_child(node, "type_name")
-            if ident.id == 0 { ident = item_child(node, "identifier") }
-            if ident.id == 0 { return true }
-            item_emit(s, node, IT_CLASS, item_spelled(node), cpp_text(source, ident),
-                      item_first_line(source, node), "")
+            let first = true
+            for i in 0..cpp_count(node).to_u64() {
+                let defn = cpp_child(node, i.to_u32())
+                if item_child(defn, "type_name").id == 0 { continue }
+                // The first type also spans the keyword and the attributes.
+                let site = if first { node } else { defn }
+                first = false
+                if !fsharp_type(s, source, site, defn) { return false }
+            }
+            true
         },
+        // The `namespace` keyword has the same kind as the declaration.
         "module_defn" | "named_module" | "namespace" => {
+            if !SyntaxWalkTree.node_named(node) { return true }
             let ident = item_child(node, "long_identifier")
             if ident.id == 0 { ident = item_child(node, "identifier") }
             if ident.id == 0 && kind != "namespace" { return true }
@@ -44,10 +77,10 @@ needs { SyntaxWalkTree } {
             item_emit(s, node, IT_MODULE, flags, name, "", "") &&
                 fsharp_children(s, source, node) && item_close(s, node)
         },
-        "open_decl" => {
+        "import_decl" => {
             let text = cpp_text(source, node)
             item_qualified(s, node, IT_USE, IT_FILE | IT_PRIVATE | IT_SIGNATURE,
-                           fsharp_open_name(text), item_trim(text), "", "open")
+                           item_after_keyword(fsharp_open_name(text), "type "), item_trim(text), "", "open")
         },
         _ => fsharp_children(s, source, node),
     }

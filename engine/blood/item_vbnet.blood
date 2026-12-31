@@ -15,6 +15,39 @@ needs { SyntaxWalkTree } {
     IT_PRIVATE
 }
 
+// The grammar's identifiers are ASCII, so a name stops before its first other letter.
+priv fn vbnet_type_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let end = cpp_end(node)
+    if node.id == 0 || end >= source.len() || source[end] < 128 { return item_name(source, node) }
+    while end < source.len() {
+        let next = std.bytes.decode_utf8_at(source, end) catch { std.Malformed { .. } => break }
+        if !label_scalar(next.c) { break }
+        end = scalar_end(source, end)
+    }
+    std.text.from_utf8_slice(source[cpp_start(node)..end]) ?? ""
+}
+
+priv fn vbnet_opens_type(line: [u8]) -> bool {
+    let index: u64 = 0
+    loop {
+        match item_word(line, index) ?? "" {
+            "Class" | "Structure" | "Interface" => return true,
+            "Public" | "Private" | "Protected" | "Friend" | "Partial" | "Shadows" |
+            "MustInherit" | "NotInheritable" => index += 1,
+            _ => return false,
+        }
+    }
+}
+
+// The grammar can take the names after `Inherits` or `Implements` for fields.
+priv fn vbnet_in_clause(source: [u8], start: u64) -> bool
+requires start <= source.len()
+{
+    let line = if std.bytes.rfind_byte(source[0..start], '\n') is .Some(at) { at + 1 } else { 0 }
+    let from = token_trim_start(source, line, start)
+    token_starts(source, from, start, "Inherits ") || token_starts(source, from, start, "Implements ")
+}
+
 priv fn vbnet_annotations(s: ItemSink, source: [u8], block: TSNode) -> bool
 needs { SyntaxWalkTree } {
     for attr in item_children(s, block) {
@@ -29,8 +62,9 @@ needs { SyntaxWalkTree } {
 
 priv fn vbnet_class_refs(s: ItemSink, source: [u8], node: TSNode, decl: TSNode) -> bool
 needs { SyntaxWalkTree } {
+    let is_interface = complexity_child_kind(node) == "interface_block"
     let prev = cpp_prev(decl)
-    while prev.id != 0 {
+    while !is_interface && prev.id != 0 {
         match complexity_child_kind(prev) {
             "attribute_block" => {
                 if !vbnet_annotations(s, source, prev) { return false }
@@ -43,15 +77,30 @@ needs { SyntaxWalkTree } {
 
     // Tree-sitter can split Inherits and Implements across fields and ERROR nodes.
     let offset: u32 = 0
+    let nested: u64 = 0
     let start = cpp_start(node)
     let end = cpp_end(node)
     while start < end {
         let stop = std.bytes.find_byte(source, start, end, '\n')
         let from = token_trim_start(source, start, stop)
-        if token_starts(source, from, stop, "Inherits ") {
+        if offset > 0 && vbnet_opens_type(source[from..stop]) {
+            nested += 1
+        } else if token_starts(source, from, stop, "End Class") ||
+                  token_starts(source, from, stop, "End Structure") ||
+                  token_starts(source, from, stop, "End Interface") {
+            if nested > 0 { nested -= 1 }
+        } else if nested > 0 {
+            // A nested type's bases are not this type's.
+        } else if token_starts(source, from, stop, "Inherits ") {
             let base = item_trim(source[from + 9..stop])
-            if !base.is_empty() && !item_reference_line(s, node, IT_EXTENDS, base, offset) {
-                return false
+            // Only an interface lists several bases. A comma of a generic base is not a separator.
+            // A base is one line, so a newline splits nothing off.
+            let separator = if is_interface && !base.contains("(") { "," } else { "\n" }
+            for raw in base.split(separator) {
+                let name = item_trim(raw)
+                if !name.is_empty() && !item_reference_line(s, node, IT_EXTENDS, name, offset) {
+                    return false
+                }
             }
         } else if token_starts(source, from, stop, "Implements ") {
             for raw in item_trim(source[from + 11..stop]).split(",") {
@@ -93,13 +142,17 @@ needs { SyntaxWalkTree } {
 priv fn vbnet_fields(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     let text = item_text(source, node)
-    if text.starts_with("Inherits") || text.starts_with("erializable") ||
-       text.starts_with("Implements") { return true }
+    if text.starts_with("Inherits") || text.starts_with("Implements") ||
+       vbnet_in_clause(source, cpp_start(node)) { return true }
     let flags = IT_SIGNATURE | vbnet_visibility(s, node, source)
     for child in item_children(s, node) {
         if !recovery_kind(child, "variable_declarator") { continue }
-        let name = cpp_text(source, cpp_field(child, "name"))
-        if name == "Inherits" || name.starts_with("erializable") { continue }
+        let ident = cpp_field(child, "name")
+        let name = cpp_text(source, ident)
+        // A name that starts inside a word is what recovery left of that word.
+        let start = cpp_start(ident)
+        let fragment = start > 0 && start < source.len() && cpp_header_word(source[start - 1])
+        if name == "Inherits" || fragment { continue }
         if !item_emit(s, node, IT_FIELD, flags, name, text, "") { return false }
     }
     true
@@ -122,7 +175,7 @@ needs { SyntaxWalkTree } {
 priv fn vbnet_block(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
 needs { SyntaxWalkTree } {
     let decl = cpp_parent(node)
-    let name = item_name(source, cpp_field(node, "name"))
+    let name = vbnet_type_name(source, cpp_field(node, "name"))
     let signature = if kind == IT_ENUM { "Enum $name" } else { item_first_line(source, node) }
     if signature.is_empty() {
         let keyword = if kind == IT_STRUCT { "Structure" }
@@ -134,10 +187,17 @@ needs { SyntaxWalkTree } {
     if !item_emit(s, node, kind, IT_SIGNATURE, name, signature, "") {
         return false
     }
-    if (kind == IT_CLASS || kind == IT_INNER_CLASS) && !vbnet_class_refs(s, source, node, decl) {
+    if (kind == IT_CLASS || kind == IT_INNER_CLASS || kind == IT_INTERFACE) &&
+       !vbnet_class_refs(s, source, node, decl) {
         return false
     }
     item_open(s, node)
+}
+
+priv fn vbnet_delegate(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let name = vbnet_type_name(source, cpp_field(node, "name"))
+    item_emit(s, node, IT_DELEGATE, IT_SIGNATURE, name, item_first_line(source, node), "")
 }
 
 @derive(Copy)
@@ -182,7 +242,9 @@ needs { SyntaxWalkTree } {
                     "enum_block" => IT_ENUM,
                     _ => 0,
                 }
-                if kind == 0 { true } else {
+                if tag == "delegate_declaration" {
+                    vbnet_delegate(s, source, current)
+                } else if kind == 0 { true } else {
                     children = if kind == IT_ENUM { .Some(.Variants) } else { .Some(.Members) }
                     vbnet_block(s, source, current, kind)
                 }
@@ -192,6 +254,7 @@ needs { SyntaxWalkTree } {
                 "constructor_declaration" => vbnet_callable(s, source, current, IT_CONSTRUCTOR),
                 "property_declaration" => vbnet_property(s, source, current),
                 "field_declaration" => vbnet_fields(s, source, current),
+                "delegate_declaration" => vbnet_delegate(s, source, current),
                 "type_declaration" => {
                     children = .Some(.TypeDeclaration(true))
                     true

@@ -61,6 +61,8 @@ priv fn file_reference_start(source: [u8], lines: [u32], reference: FileRef) -> 
     let line = lines[reference.line.to_u64()].to_u64()
     if line > source.len() || reference.column > source.len() - line { return .None }
     let start = line + reference.column.to_u64()
+    let next = reference.line.to_u64() + 1
+    if next < lines.len() && start >= lines[next].to_u64() { return .None }
     if char_boundary(source, start) { .Some(start) } else { .None }
 }
 
