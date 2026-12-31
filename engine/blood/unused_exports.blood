@@ -13,6 +13,11 @@ priv struct ModuleGraph {
     // The files of each module path, and those of each last name of one.
     modules: Map<str, Vec<str>>
     names: Map<str, Vec<str>>
+    // The module paths and the folders in their order.
+    order: PathOrder
+    places: PathOrder
+    // Files with a default export.
+    defaults: Set<str>
     // The manifest of each package, crate or Go module. A folder and a name stand
     // for a package that has this name only there.
     packages: Map<str, str>
@@ -36,6 +41,7 @@ priv struct ModuleGraph {
     folders: Set<str>
     // Whole imports that nobody can place, with how many files they keep.
     unplaced: Vec<Vec<str>>
+    spans: ReviewSpans
 }
 
 priv fn pair_key(one: str, other: str) -> str { "$one\n$other" }
@@ -58,9 +64,8 @@ priv fn files_of(rows: Map<str, Vec<str>>, name: str, from: str) -> Vec<str> {
 // The files whose module path starts like this, for Python in any folder.
 priv fn files_below(g: ModuleGraph, start: str, from: str) -> Vec<str> {
     let found = Vec.new<str>()
-    let inner = from.ends_with(".py") && !start.starts_with("./")
-    let path = if start.starts_with("./") { start[2..start.len()].clone() } else { start.clone() }
-    for module in g.modules.keys_view() { if module.starts_with(path) || (inner && "/$module/".contains("/$path")) { found.append_move(files_of(g.modules, module, from)) } }
+    let near = start.starts_with("./")
+    for module in paths_within(g.order, if near { start[2..start.len()].clone() } else { start.clone() }, near || !from.ends_with(".py")) { found.append_move(files_of(g.modules, module, from)) }
     found
 }
 
@@ -154,9 +159,10 @@ priv fn plain_import(text: str) -> str {
 }
 
 // Every start of an import that leads nowhere without a setting.
-priv fn aliased_names(g: ModuleGraph) -> Set<str> {
+priv fn aliased_names(g: ModuleGraph, check: () -> bool) -> Option<Set<str>> {
     let names = Set.new<str>()
     for path in g.leads.keys_view() {
+        if !check() { return .None }
         if !script_file(path) { continue }
         for lead in g.leads.get_cloned(path) ?? [] {
             if !(lead.kind is .Open | .Module | .Forward) || lead.module.starts_with("./") || lead.name == PATTERN || lead.name == COMPUTED { continue }
@@ -165,7 +171,7 @@ priv fn aliased_names(g: ModuleGraph) -> Set<str> {
             for end in 1..=text.len() { if end == text.len() || text.byte(end) == '/' { let _new = names.insert(text[0..end].clone()) } }
         }
     }
-    names
+    .Some(move names)
 }
 
 priv fn named_modules(g: ModuleGraph, from: str, text: str) -> Vec<str> { [file.clone() for file in files_of(g.names, base_name(text), from) if "/${file_modules(file)[0]}".ends_with("/$text")] }
@@ -179,7 +185,9 @@ priv fn python_files(g: ModuleGraph, from: str, text: str) -> Option<Vec<str>> {
     }
     let found = named_modules(g, from, text)
     if !found.is_empty() { return .Some(move found) }
-    if files_below(g, "${first_part(text)}/", from).is_empty() { .Some([]) } else { .None }
+    let top = "${first_part(text)}/"
+    let known = std.slice.any(paths_within(g.order, top, false), { module => !files_of(g.modules, module, from).is_empty() })
+    if known { .None } else { .Some([]) }
 }
 
 priv fn go_files(g: ModuleGraph, from: str, text: str) -> Option<Vec<str>> {
@@ -207,7 +215,7 @@ priv fn matching_files(g: ModuleGraph, pattern: str, from: str, glob: bool) -> V
     let plain = without_script_ending(pattern)
     let found = Vec.new<str>()
     if base_name(plain).contains("*") {
-        for module in g.modules.keys_view() {
+        for module in paths_like(g.order, pattern) {
             for file in files_of(g.modules, module, from) {
                 if path_matches(pattern, "$module${file_ending(file)}") || (!(glob && plain != pattern) && path_matches(plain, module)) { found.push(file.clone()) }
             }
@@ -223,51 +231,57 @@ priv fn matching_files(g: ModuleGraph, pattern: str, from: str, glob: bool) -> V
 // The files that an import can mean that nobody can place: those with its last
 // name, and any file of its project for a certain alias without one. A name that
 // can be a package keeps no more, or `three` would keep them all.
-priv fn possible_files(g: ModuleGraph, from: str, text: str) -> Vec<str> {
+priv fn possible_files(mut g: ModuleGraph, from: str, text: str) -> Vec<u64> {
     let path = without_script_ending(plain_import(text))
     if path.ends_with("/index") { path = path[0..path.len() - 6].clone() }
-    let found = files_of(g.names, base_name(path), from)
+    let found: Vec<u64> = [name_span(mut g, base_name(path), from)]
     // A relative path leads to a form of that file or into that folder.
-    if text.starts_with("./") { found.append_move(files_below(g, "$path/", from)); return found }
+    if text.starts_with("./") { found.push(folder_span(mut g, "$path/", from)); return found }
     if script_file(from) {
-        for path in alias_paths(g, from, text, false, false) { found.append_move(files_of(g.modules, without_script_ending(path), from)); found.append_move(files_below(g, "./$path", from)) }
+        for path in alias_paths(g, from, text, false, false) { found.push(module_span(mut g, without_script_ending(path), from)); found.push(folder_span(mut g, "./$path", from)) }
         if !alias_name(package_of_import(path)) && !alias_lost(g, from, text) { return found }
     }
-    if !found.is_empty() && (from.ends_with(".py") || package_of_import(path) != path) { return found }
-    for folder in folders_above(from) {
-        if g.listed.contains("$folder${if from.ends_with(".py") { "pyproject.toml" } else { "package.json" }}") { return files_below(g, folder, from) }
-    }
-    files_below(g, "", from)
+    if !empty_spans(g, found) && (from.ends_with(".py") || package_of_import(path) != path) { return found }
+    let manifest = if from.ends_with(".py") { "pyproject.toml" } else { "package.json" }
+    let home = ""
+    for folder in folders_above(from) { if g.listed.contains("$folder$manifest") { home = folder.clone(); break } }
+    [folder_span(mut g, home, from)]
 }
 
 priv fn follow_open(mut g: ModuleGraph, from: str, lead: Lead) {
     let files = Vec.new<str>()
+    let spans = Vec.new<u64>()
     let placed = true
     if lead.name == PATTERN || lead.name == COMPUTED {
         placed = lead.name == PATTERN
         if lead.module.starts_with(PROJECT) {
             for folder in folders_above(from) {
-                if folder.is_empty() || folder == folder_of(from) || g.listed.contains("${folder}package.json") { files.append_move(matching_files(g, completed_path(folder, lead.module[PROJECT.len()..lead.module.len()]), from, placed)) }
+                if folder.is_empty() || folder == folder_of(from) || g.listed.contains("${folder}package.json") { spans.push(pattern_span(mut g, completed_path(folder, lead.module[PROJECT.len()..lead.module.len()]), from, placed)) }
             }
-        } else if !lead.module.is_empty() { files = matching_files(g, lead.module, from, placed) }
+        } else if !lead.module.is_empty() { spans.push(pattern_span(mut g, lead.module, from, placed)) }
     } else if lead.name == START {
         let paths = if script_file(from) { alias_paths(g, from, lead.module, true, true) } else { [] }
-        if lead.module.starts_with("./") || from.ends_with(".py") { files = files_below(g, lead.module, from) }
-        else if !paths.is_empty() { for path in paths { files.append_move(files_below(g, "./$path", from)) } }
-        else if script_files(g, from, lead.module).is_none() { files = possible_files(g, from, lead.module); placed = false }
+        if lead.module.starts_with("./") || from.ends_with(".py") { spans.push(folder_span(mut g, lead.module, from)) }
+        else if !paths.is_empty() { for path in paths { spans.push(folder_span(mut g, "./$path", from)) } }
+        else if script_files(g, from, lead.module).is_none() { spans = possible_files(mut g, from, lead.module); placed = false }
     // Most texts name no module, and nobody asks why.
     } else if lead.name == EXACT && from.ends_with(".py") && !lead.module.starts_with("./") { files = named_modules(g, from, lead.module) }
     else if imported_files(g, from, lead.module) is .Some(found) { files = found }
     // Nothing imports a text that leads nowhere.
     else if lead.name == EXACT { return }
-    else { files = possible_files(g, from, lead.module); placed = false }
+    else { spans = possible_files(mut g, from, lead.module); placed = false }
     if !placed { let _new = g.unsure.insert(from.clone()) }
-    let kept = Set.new<str>()
+    let user: Option<str> = if placed && !runner_file(from) { .Some(from.clone()) } else { .None }
+    // A module with a default export gives only that.
+    let plain = lead.name == DEFAULT
     for file in files {
-        if placed && file != from && !runner_file(from) { let _new = g.imported.insert(file.clone()) }
-        if lead.name != DEFAULT || !std.slice.any(g.leads.get_cloned(file) ?? [], { own => own.kind == .Own }) { let _new = g.open.insert(file.clone()); let _kept = kept.insert(file.clone()) }
+        if user.is_some() && file != from { let _new = g.imported.insert(file.clone()) }
+        if !(plain && g.defaults.contains(file)) { let _new = g.open.insert(file.clone()) }
     }
-    if !placed && !kept.is_empty() && lead.name != COMPUTED { g.unplaced.push([UNPLACED.clone(), from.clone(), lead.module.clone(), "${kept.len()}"]) }
+    for at in spans { keep_span(mut g, at, plain, user) }
+    if placed || spans.is_empty() || lead.name == COMPUTED { return }
+    let kept = count_spans(mut g, spans, plain)
+    if kept > 0 { g.unplaced.push([UNPLACED.clone(), from.clone(), lead.module.clone(), "$kept"]) }
 }
 
 priv fn follow_import(mut g: ModuleGraph, from: str, lead: Lead) {
@@ -352,11 +366,13 @@ priv fn offer_package(mut g: ModuleGraph, manifest: str) {
     for file in package_files(g, manifest, .None) ?? (if named { files_below(g, folder_of(manifest), "a.ts") } else { [] }) { offer_file(mut g, file) }
 }
 
-priv fn read_graph(rows: [Vec<str>]) -> ModuleGraph {
-    let g = ModuleGraph { listed: Set.new(), leads: Map.new(), modules: Map.new(), names: Map.new(), packages: Map.new(), pairs: Set.new(), imported: Set.new(),
+// None when the job stops.
+priv fn read_graph(rows: [Vec<str>], check: () -> bool) -> Option<ModuleGraph> {
+    let g = ModuleGraph { listed: Set.new(), leads: Map.new(), modules: Map.new(), names: Map.new(), order: path_order([]), places: path_order([]), defaults: Set.new(), packages: Map.new(), pairs: Set.new(), imported: Set.new(),
         passed: Map.new(), open: Set.new(), unsure: Set.new(), given: Set.new(),
-        outside: Set.new(), aliases: Map.new(), folders: Set.new(), unplaced: [] }
+        outside: Set.new(), aliases: Map.new(), folders: Set.new(), unplaced: [], spans: new_spans() }
     for row in rows {
+        if !check() { return .None }
         if row[0] == "listed" {
             for path in row[1..row.len()] {
                 let _new = g.listed.insert(path.clone())
@@ -366,11 +382,27 @@ priv fn read_graph(rows: [Vec<str>]) -> ModuleGraph {
         if row[0] == "leads" && row.len() == 3 { let _ = g.leads.insert(row[1].clone(), read_leads(row[2])) }
     }
     let files = g.leads.keys_view().to_vec()
-    for path in files { add_file(mut g, path) }
-    for row in rows { if row[0] == "link" && row.len() == 3 { link_modules(mut g, row[1], row[2], files) } }
-    let names = aliased_names(g)
+    for path in files {
+        if !check() { return .None }
+        add_file(mut g, path)
+        if g.leads.get_view(path) is .Some(leads) && std.slice.any(leads.view_of(), { lead => lead.kind == .Own }) { let _new = g.defaults.insert(path.clone()) }
+    }
+    for row in rows {
+        if row[0] != "link" || row.len() != 3 { continue }
+        if !check() { return .None }
+        link_modules(mut g, row[1], row[2], files)
+    }
+    g.order = path_order(g.modules.keys_view())
+    g.places = path_order(g.folders.items_view())
+    let names = aliased_names(g, check)?
     // The first round finds the base folders for the paths of the second one.
-    for _ in 0..2 { for row in rows { if row[0] == "setting" && row.len() == 3 { read_setting(mut g, row[1], row[2], names) } } }
+    for _ in 0..2 {
+        for row in rows {
+            if row[0] != "setting" || row.len() != 3 { continue }
+            if !check() { return .None }
+            read_setting(mut g, row[1], row[2], names)
+        }
+    }
     // SvelteKit has this alias without a setting.
     for path in files { if base_name(path) == "package.json" && g.folders.contains("${folder_of(path)}src/lib") { g.aliases.push_entry("$$lib", ModuleAlias { folder: folder_of(path), key: "$$lib", paths: ["${folder_of(path)}src/lib"], certain: true }) } }
     let automatic = Vec.new<str>()
@@ -380,11 +412,12 @@ priv fn read_graph(rows: [Vec<str>]) -> ModuleGraph {
         if std.slice.any(automatic, { folder => path.starts_with(folder) }) { let _new = g.unsure.insert(path.clone()) }
         if lead_family(path) == .Manifest || base_name(path) == "go.mod" { continue }
         for lead in g.leads.get_cloned(path) ?? [] {
+            if !check() { return .None }
             if lead.kind == .Open { follow_open(mut g, path, lead) }
             if lead.kind is .Module | .Forward { follow_import(mut g, path, lead) }
         }
     }
-    g
+    .Some(move g)
 }
 
 // Every file through which others can take an export of this one: itself, its
@@ -493,9 +526,9 @@ priv const UNPLACED: str = ""
 // that spell its name and cannot. In front stand the names that only a setting
 // can place, and the imports that nobody can. None when the job stops.
 priv fn settle_exports(rows: [Vec<str>], check: () -> bool) -> Option<Vec<Vec<str>>> {
-    let g = read_graph(rows)
+    let g = read_graph(rows, check)?
     let names: Vec<str> = [UNPLACED.clone()]
-    for name in aliased_names(g).items_view() { if !name.contains("/") { names.push(name.clone()) } }
+    for name in aliased_names(g, check)?.items_view() { if !name.contains("/") { names.push(name.clone()) } }
     let settled: Vec<Vec<str>> = [move names]
     settled.append_cloned(g.unplaced)
     let known = Map.new<str, Option<Vec<str>>>()

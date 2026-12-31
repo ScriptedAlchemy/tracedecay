@@ -103,9 +103,10 @@ priv fn named_paths(g: ModuleGraph, move from: Vec<str>, texts: [str], guess: bo
     }
     if !guess { return found }
     for text in spelled {
-        let end = "/${without_script_ending(joined_path("", text[0..std.bytes.find_byte(text, 0, text.len(), '*')].clone().replace("../", "")))}"
-        for path in g.folders.items_view() { if end != "/" && "/$path".ends_with(end) { found.push(path.clone()) } }
-        for path in g.modules.keys_view() { if end != "/" && "/$path".ends_with(end) { found.push(path.clone()) } }
+        let end = without_script_ending(joined_path("", text[0..std.bytes.find_byte(text, 0, text.len(), '*')].clone().replace("../", "")))
+        if end.is_empty() { continue }
+        found.append_move(paths_ending(g.places, end))
+        found.append_move(paths_ending(g.order, end))
     }
     found
 }
@@ -185,7 +186,9 @@ priv fn alias_starts(alias: ModuleAlias, text: str) -> bool { text == alias.key 
 // setting a known one.
 priv fn alias_lost(g: ModuleGraph, from: str, import: str) -> bool {
     let text = plain_import(import)
-    std.slice.any(g.aliases.get_cloned(first_part(text)) ?? [], { alias => !alias.certain && alias.paths.is_empty() && alias_starts(alias, text) }) && alias_paths(g, from, import, false, true).is_empty()
+    if g.aliases.get_view(first_part(text)) is .Some(known) {
+        std.slice.any(known.view_of(), { alias => !alias.certain && alias.paths.is_empty() && alias_starts(alias, text) }) && alias_paths(g, from, import, false, true).is_empty()
+    } else { false }
 }
 
 // The paths that an import means by its aliases: those of a setting above the
@@ -193,10 +196,15 @@ priv fn alias_lost(g: ModuleGraph, from: str, import: str) -> bool {
 priv fn alias_paths(g: ModuleGraph, from: str, import: str, above: bool, certain: bool) -> Vec<str> {
     let text = plain_import(import)
     let found = Vec.new<str>()
-    let known = g.aliases.get_cloned(first_part(text)) ?? []
-    known.append_move(g.aliases.get_cloned("") ?? [])
+    for key in [first_part(text), ""] { if g.aliases.get_view(key) is .Some(known) { add_alias_paths(g, known.view_of(), if above { from } else { "" }, text, certain, mut found) } }
+    found
+}
+
+// Those of these aliases. A file `below` the folder of one is needed for it to
+// count, unless that is empty.
+priv fn add_alias_paths(g: ModuleGraph, known: [ModuleAlias], below: str, text: str, certain: bool, mut found: Vec<str>) {
     for alias in known {
-        if (above && !from.starts_with(alias.folder)) || (certain && !alias.certain) || !alias_starts(alias, text) { continue }
+        if (!below.is_empty() && !below.starts_with(alias.folder)) || (certain && !alias.certain) || !alias_starts(alias, text) { continue }
         let start = if alias.key.is_empty() { "" } else { "${alias.key}/" }
         let rest = text[std.num.min(start.len(), text.len())..text.len()].clone()
         for path in alias.paths {
@@ -208,5 +216,4 @@ priv fn alias_paths(g: ModuleGraph, from: str, import: str, above: bool, certain
             found.push(if rest.ends_with("/") { "$whole/" } else { whole })
         }
     }
-    found
 }

@@ -1,0 +1,64 @@
+namespace engine
+
+priv const PLACES: [str; 12] = ["a", "a/b", "a/b/c", "a/b-c", "a/b.c/d", "ab/b", "b", "b/a/b", "c/a/b/index", "c/ab/c", "pkg/pkg", "ü/b"]
+
+priv fn in_order(move paths: Vec<str>) -> Vec<str> { paths.sort(); paths }
+
+test "paths in order answer like a look at each of them" {
+    let order = path_order(PLACES.to_vec())
+    for text in ["", "a", "a/", "a/b", "a/b/", "b", "b/", "ab/", "pkg/", "ü/", "x/", "c/a/", "b/c"] {
+        assert in_order(paths_from(order, text).to_vec()) == in_order([path.clone() for path in PLACES if path.starts_with(text)])
+        assert in_order(paths_within(order, text, true)) == in_order([path.clone() for path in PLACES if path.starts_with(text)])
+        assert in_order(paths_within(order, text, false)) == in_order([path.clone() for path in PLACES if "/$path/".contains("/$text")])
+        if !text.is_empty() { assert in_order(paths_ending(order, text)) == in_order([path.clone() for path in PLACES if "/$path".ends_with("/$text")]) }
+    }
+}
+
+test "no path that a pattern matches is left out" {
+    let order = path_order(PLACES.to_vec())
+    for pattern in ["**", "*", "a/*", "a/**", "a/b*", "a/b/**", "**/b", "**/b*", "**/a/*", "**/a/b/**", "a/**/c", "**/pkg/*", "*/b", "a/b.c/*", "**/x/*"] {
+        let near = paths_like(order, pattern)
+        assert std.slice.all(PLACES, { path => near.contains(path) || !(path_matches(pattern, path) || path_matches(pattern, "$path.ts")) })
+    }
+}
+
+// A project in which every file has imports that can mean many others.
+priv fn wide_project(files: u64) -> Vec<Vec<str>> {
+    let listed: Vec<str> = ["listed", "package.json"]
+    let rows = Vec.new<Vec<str>>()
+    for i in 0..files {
+        for path in ["src/part$i/file$i.ts", "lib/part$i/file$i.py"] { listed.push(path.clone()) }
+        rows.push(["leads", "src/part$i/file$i.ts", lead_text([
+            review_lead(.Open, "@/away$i", ""), review_lead(.Open, "#away$i", DEFAULT), review_lead(.Open, "**/part$i/*", COMPUTED),
+            review_lead(.Open, "**/part$i/*.ts", PATTERN)])])
+        rows.push(["leads", "lib/part$i/file$i.py", lead_text([
+            review_lead(.Module, "away$i/more", ""), review_lead(.Open, "part$i/", START), review_lead(.Open, "**/part$i/**", COMPUTED)])])
+    }
+    rows.push(move listed)
+    rows.push(["wanted", "src/part0/file0.ts", "hit"])
+    rows
+}
+
+// Fewer than 64 million steps are enough. With a look at every module for each
+// import it takes more than 2 billion.
+@budget(max_steps: 128000000)
+priv fn settled_within(rows: [Vec<str>]) -> Option<Vec<Vec<str>>> { settle_exports(rows, { => true }) }
+
+test "an import that can mean a whole project does not look at every module" {
+    let .Some(settled) = settled_within(wide_project(250)) else { assert false; return }
+    // The names, one row for each import that nobody can place, and the export.
+    assert settled.len() == 502 && settled[1][3] == "250" && settled[501][2] == "alone"
+}
+
+test "the graph stops when the job does" {
+    let rows = wide_project(20)
+    let asked = 0u64
+    let _all = settle_exports(rows, { => asked += 1; true })
+    // Reading the rows, the files and the leads all ask.
+    assert asked > 200
+    for last in 0..asked {
+        let left = last
+        let stopped = settle_exports(rows, { => if left == 0 { false } else { left -= 1; true } })
+        assert stopped.is_none() && left == 0
+    }
+}

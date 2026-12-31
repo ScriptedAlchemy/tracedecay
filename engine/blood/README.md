@@ -459,7 +459,9 @@ bitmap then names potential tests, which select no route.
   export of all files as unused, kept or in a file that nothing but a test or a
   story imports. [Settings](unused_settings.blood) place an alias and name code that
   a tool loads. An import that nobody can place keeps whatever it could mean, and
-  no other name in its file is a mere namesake. The host indexes only the files with
+  no other name in its file is a mere namesake. That can be the whole checkout for
+  each of thousands of imports, so [sorted paths](unused_spans.blood) answer each
+  such question once. The host indexes only the files with
   a hint, and the [answer](unused_answer.blood) [parses](unused_syntax.blood) one
   again only where a Python decorator or an escaped spelling could use the
   declaration. It reads attributes from the text.

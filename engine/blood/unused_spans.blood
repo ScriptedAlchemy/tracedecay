@@ -1,0 +1,145 @@
+namespace engine
+
+// Which files a folder, a pattern or the end of a path means. Thousands of
+// imports can ask that, and each answer can be the whole checkout. Paths in
+// order find an answer without a look at every module, and a question that was
+// asked before is not answered again.
+
+@derive(Copy)
+priv struct PathTail { path: u32, at: u32 }
+
+// Paths in their order, and what stands behind each slash of one, in the order
+// of that text.
+priv struct PathOrder { paths: Vec<str>, tails: Vec<PathTail> }
+
+priv fn tail_of(path: [u8], tail: PathTail) -> [u8] { path[tail.at.to_u64()..] }
+
+priv fn path_order(names: [str]) -> PathOrder {
+    let paths = names.to_vec()
+    paths.sort()
+    let tails = Vec.with_capacity<PathTail>(paths.len() * 4)
+    for i in 0..paths.len() {
+        tails.push(PathTail { path: i.to_u32(), at: 0 })
+        for at in 0..paths[i].len() { if paths[i].byte(at) == '/' { tails.push(PathTail { path: i.to_u32(), at: (at + 1).to_u32() }) } }
+    }
+    tails.sort_by { a, b => std.bytes.cmp(tail_of(paths[a.path.to_u64()], a), tail_of(paths[b.path.to_u64()], b)) }
+    PathOrder { paths, tails }
+}
+
+// The paths that start like this.
+priv fn paths_from(o: PathOrder, start: str) -> [str] {
+    let first = std.slice.partition_point(o.paths, { path => std.bytes.cmp(path, start) == .Less })
+    o.paths[first..first + std.slice.partition_point(o.paths[first..], { path => path.starts_with(start) })]
+}
+
+// The tails that start like this.
+priv fn tails_from(o: PathOrder, start: str) -> [PathTail] {
+    let first = std.slice.partition_point(o.tails, { tail => std.bytes.cmp(tail_of(o.paths[tail.path.to_u64()], tail), start) == .Less })
+    o.tails[first..first + std.slice.partition_point(o.tails[first..], { tail => std.bytes.starts_with(tail_of(o.paths[tail.path.to_u64()], tail), start) })]
+}
+
+// The tails that are this text, which come first of those.
+priv fn tails_ending(o: PathOrder, end: str) -> [PathTail] {
+    let rows = tails_from(o, end)
+    rows[0..std.slice.partition_point(rows, { tail => tail_of(o.paths[tail.path.to_u64()], tail).len() == end.len() })]
+}
+
+// The paths that end in this one, from a slash on.
+priv fn paths_ending(o: PathOrder, end: str) -> Vec<str> { [o.paths[tail.path.to_u64()].clone() for tail in tails_ending(o, end)] }
+
+// The paths with these folders in them, and with nothing in front when `whole`.
+// A path is in the folder that it names itself.
+priv fn paths_within(o: PathOrder, folders: str, whole: bool) -> Vec<str> {
+    if whole || folders.is_empty() { return paths_from(o, folders).to_vec() }
+    let seen = Set.new<u32>()
+    if folders.ends_with("/") { for tail in tails_ending(o, folders[0..folders.len() - 1].clone()) { let _new = seen.insert(tail.path) } }
+    for tail in tails_from(o, folders) { let _new = seen.insert(tail.path) }
+    [o.paths[at.to_u64()].clone() for at in seen.items_view()]
+}
+
+// The paths that this pattern can match: those that start with its folders in
+// front of the first star, or have the ones behind `**/` in them.
+priv fn paths_like(o: PathOrder, pattern: str) -> Vec<str> {
+    let deep = pattern.starts_with("$ANY/")
+    let start = if deep { ANY.len() + 1 } else { 0 }
+    let folders = pattern[start..std.bytes.find_byte(pattern, start, pattern.len(), '*')]
+    paths_within(o, folders[0..after_last(folders, "/")].clone(), !deep)
+}
+
+// The files that one question means, and how many of them have no default
+// export. `kept` says for which kind of import they were kept already, and
+// `user` which file was the first to import them.
+priv struct ReviewSpan { files: Set<str>, plain: u64, kept: Vec<bool>, user: Option<str> }
+
+// Questions by their text, and the answers in the order of the questions.
+priv struct ReviewSpans { asked: Map<str, u64>, spans: Vec<ReviewSpan>, counts: Map<str, u64> }
+
+priv fn new_spans() -> ReviewSpans { ReviewSpans { asked: Map.new(), spans: [], counts: Map.new() } }
+
+// Only files of one language can answer a question.
+priv fn span_question(kind: str, text: str, from: str) -> str { "$kind\n${if script_file(from) { ".ts" } else { file_ending(from) }}\n$text" }
+
+priv fn add_span(mut g: ModuleGraph, question: str, files: [str]) -> u64 {
+    let span = ReviewSpan { files: Set.new(), plain: 0, kept: [false, false], user: .None }
+    for file in files { if span.files.insert(file.clone()) && !g.defaults.contains(file) { span.plain += 1 } }
+    let at = g.spans.spans.len()
+    g.spans.spans.push(move span)
+    let _ = g.spans.asked.insert(question.clone(), at)
+    at
+}
+
+priv fn module_span(mut g: ModuleGraph, module: str, from: str) -> u64 {
+    let question = span_question("module", module, from)
+    g.spans.asked.lookup(question) ?? add_span(mut g, question, files_of(g.modules, module, from))
+}
+
+priv fn name_span(mut g: ModuleGraph, name: str, from: str) -> u64 {
+    let question = span_question("name", name, from)
+    g.spans.asked.lookup(question) ?? add_span(mut g, question, files_of(g.names, name, from))
+}
+
+priv fn folder_span(mut g: ModuleGraph, start: str, from: str) -> u64 {
+    let question = span_question("below", start, from)
+    g.spans.asked.lookup(question) ?? add_span(mut g, question, files_below(g, start, from))
+}
+
+priv fn pattern_span(mut g: ModuleGraph, pattern: str, from: str, glob: bool) -> u64 {
+    let question = span_question(if glob { "glob" } else { "pattern" }, pattern, from)
+    g.spans.asked.lookup(question) ?? add_span(mut g, question, matching_files(g, pattern, from, glob))
+}
+
+priv fn empty_spans(g: ModuleGraph, spans: [u64]) -> bool { std.slice.all(spans, { at => g.spans.spans[at].files.is_empty() }) }
+
+// How many files these spans mean together, without those with a default export
+// when `plain`.
+priv fn count_spans(mut g: ModuleGraph, spans: [u64], plain: bool) -> u64 {
+    let question = "$plain${std.text.join(["$at" for at in spans], " ")}"
+    if g.spans.counts.lookup(question) is .Some(count) { return count }
+    let most = spans[0]
+    for at in spans { if g.spans.spans[at].files.len() > g.spans.spans[most].files.len() { most = at } }
+    let more = Set.new<str>()
+    for at in spans {
+        if at == most { continue }
+        for file in g.spans.spans[at].files.items_view() { if !g.spans.spans[most].files.contains(file) && !(plain && g.defaults.contains(file)) { let _new = more.insert(file.clone()) } }
+    }
+    let count = more.len() + (if plain { g.spans.spans[most].plain } else { g.spans.spans[most].files.len() })
+    let _ = g.spans.counts.insert(question, count)
+    count
+}
+
+// Keeps every export of these files, or only of those without a default export
+// when `plain`. With a `user` that file imports them.
+priv fn keep_span(mut g: ModuleGraph, at: u64, plain: bool, user: Option<str>) {
+    if !g.spans.spans[at].kept[0] && !g.spans.spans[at].kept[if plain { 1u64 } else { 0 }] {
+        for file in g.spans.spans[at].files.items_view() { if !(plain && g.defaults.contains(file)) { let _new = g.open.insert(file.clone()) } }
+        g.spans.spans[at].kept[if plain { 1u64 } else { 0 }] = true
+    }
+    let .Some(from) = user else { return }
+    // No file imports itself. The first one to ask is imported by the next.
+    if g.spans.spans[at].user is .Some(first) {
+        if first != from && g.spans.spans[at].files.contains(first) { let _new = g.imported.insert(first.clone()) }
+        return
+    }
+    for file in g.spans.spans[at].files.items_view() { if file != from { let _new = g.imported.insert(file.clone()) } }
+    g.spans.spans[at].user = .Some(from.clone())
+}
