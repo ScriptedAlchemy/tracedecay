@@ -19,8 +19,8 @@ priv struct ModuleGraph {
     // A folder with a manifest and a crate that this names, a file with an import
     // that leads to another one, and a file with a package it imports.
     pairs: Set<str>
-    // Files that one imports that is no test, those that pass on all of each file,
-    // and files that keep every export.
+    // Files that something other than a test or story imports, the files that
+    // pass on all of each file, and files that keep every export.
     imported: Set<str>
     passed: Map<str, Vec<str>>
     open: Set<str>
@@ -135,7 +135,7 @@ priv fn alias_name(package: str) -> bool {
     package.is_empty() || package.byte(0) is '$' | '#' | '~' | '/' || package.starts_with("@/") || (package.starts_with("@") && !package.contains("/"))
 }
 
-// Whether neither the language nor a manifest has the package.
+// Whether neither Node nor a manifest knows the package.
 priv fn undeclared(g: ModuleGraph, package: str) -> bool {
     !package.contains(":") && !NODE_MODULES.contains(" $package ") && !g.packages.contains(package) && !g.outside.contains(package) && !g.outside.contains("@types/$package")
 }
@@ -253,7 +253,7 @@ priv fn add_file(mut g: ModuleGraph, path: str) {
         else if lead.kind == .Passed { let _new = g.given.insert(if lead.module == "*" { crate_folder(g, path) } else { lead.module.clone() }) }
     }
     if manifest { return }
-    // The code around imports a package, and that offers what it holds.
+    // `__init__.py` is what its package offers.
     if base_name(path) == "__init__.py" { let _new = g.open.insert(path.clone()) }
     for module in file_modules(path) {
         let name = base_name(module)
@@ -336,11 +336,39 @@ priv fn ways_to(g: ModuleGraph, path: str) -> Option<Vec<str>> {
     .Some(move ways)
 }
 
-// Names that Next, Remix, React Router, Nuxt, SvelteKit, Astro and Storybook
-// read from a file.
-priv const FRAMEWORK_NAMES: str = " metadata generateMetadata viewport generateViewport generateStaticParams generateImageMetadata generateSitemaps dynamic dynamicParams revalidate fetchCache runtime preferredRegion maxDuration experimental_ppr alt size contentType config proxy middleware register onRequestError reportWebVitals getServerSideProps getStaticProps getStaticPaths GET HEAD POST PUT PATCH DELETE OPTIONS ALL loader clientLoader action clientAction clientMiddleware ErrorBoundary CatchBoundary HydrateFallback Component Layout headers handle links meta shouldRevalidate handleError handleDataRequest streamTimeout getLoadContext load actions prerender partial ssr csr trailingSlash entries handleFetch reroute transport match fallback onRequest collections decorators parameters globalTypes initialGlobals argTypes args loaders tags render play beforeEach beforeAll "
+// What a framework reads from a file by its name. That counts below a manifest
+// with one of its packages, where `@a/` is a whole scope, and below its
+// settings. The name of a request method counts everywhere.
+priv const FRAMEWORKS: [(str, str); 10] = [
+    ("", " GET HEAD POST PUT PATCH DELETE OPTIONS ALL "),
+    (" next next.config ", " metadata generateMetadata viewport generateViewport generateStaticParams generateImageMetadata generateSitemaps dynamic dynamicParams revalidate fetchCache runtime preferredRegion maxDuration experimental_ppr alt size contentType config proxy middleware register onRequestError onRouterTransitionStart reportWebVitals getServerSideProps getStaticProps getStaticPaths "),
+    (" @remix-run/ @react-router/ remix.config react-router.config ", " loader clientLoader action clientAction middleware clientMiddleware unstable_middleware unstable_clientMiddleware ErrorBoundary CatchBoundary HydrateFallback Component Layout headers handle links meta shouldRevalidate handleError handleDataRequest streamTimeout getLoadContext "),
+    (" @sveltejs/kit svelte.config ", " load actions prerender ssr csr trailingSlash config entries init handle handleFetch handleError handleValidationError reroute transport match fallback "),
+    (" astro astro.config ", " getStaticPaths prerender partial onRequest collections "),
+    (" storybook @storybook/ .storybook ", " decorators parameters globalTypes initialGlobals argTypes args loaders tags render play beforeEach beforeAll "),
+    (" expo-router ", " unstable_settings ErrorBoundary generateStaticParams "),
+    (" gatsby gatsby-config ", " Head query config getServerData createPages createSchemaCustomization sourceNodes onCreateNode onCreatePage onCreateWebpackConfig onPreInit onPreBuild onPostBuild wrapPageElement wrapRootElement onRenderBody onPreRenderHTML onClientEntry onRouteUpdate shouldUpdateScroll "),
+    (" wrangler @cloudflare/ ", " onRequest onRequestGet onRequestHead onRequestPost onRequestPut onRequestPatch onRequestDelete onRequestOptions "),
+    (" @tanstack/react-router @tanstack/react-start @tanstack/solid-router @tanstack/solid-start @solidjs/start ", " Route ServerRoute route "),
+]
 
-// Whether something in this file can use an export that has the name.
+// Whether the manifest or a setting in this folder has one of these signs.
+priv fn brings_in(g: ModuleGraph, folder: str, signs: str) -> bool {
+    let packages = g.leads.get_cloned("${folder}package.json") ?? []
+    std.slice.any(packages, { lead =>
+        let slash = std.bytes.find_byte(lead.module, 0, lead.module.len(), '/')
+        lead.kind == .Module && (signs.contains(" ${lead.module} ") || (slash < lead.module.len() && signs.contains(" ${lead.module[0..slash + 1]} ")))
+    }) || std.slice.any(signs.split(" "), { sign => sign.contains(".") && (g.modules.contains("$folder$sign") || g.folders.contains("$folder$sign")) })
+}
+
+priv fn framework_reads(g: ModuleGraph, path: str, name: str) -> bool {
+    for (signs, names) in FRAMEWORKS {
+        if names.contains(" $name ") && (signs.is_empty() || std.slice.any(folders_above(path), { folder => brings_in(g, folder, signs) })) { return true }
+    }
+    false
+}
+
+// Whether `from` can use an export of `path`, which others reach through `ways`.
 priv fn can_use(g: ModuleGraph, ways: [str], path: str, from: str) -> bool {
     if !same_language(path, from) { return true }
     match lead_family(path) {
@@ -377,7 +405,7 @@ priv fn export_state(g: ModuleGraph, ways: Option<Vec<str>>, path: str, name: st
     let .Some(files) = ways else { return "kept" }
     if !g.imported.contains(path) { return "alone" }
     let family = lead_family(path)
-    if family == .Script && FRAMEWORK_NAMES.contains(" $name ") { return "kept" }
+    if family == .Script && framework_reads(g, path, name) { return "kept" }
     if family == .Rust && given_away(g, path) { return "kept" }
     // Whoever imports a default export names it.
     if g.leads.get_view(path) is .Some(leads) && std.slice.any(leads.view_of(), { lead => lead.kind == .Own && lead.name == name }) { return "kept" }

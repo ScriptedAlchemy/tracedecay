@@ -2,7 +2,8 @@
 // alone first, which leaves the declarations that their own file spells once. The word index and the imports of the
 // checkout then rule out most of them, and Git's own search of all text has the last word. Whatever could not be
 // read, or cannot be followed, keeps a declaration out of the answer: a missing hint costs less than a wrong one.
-import { posix } from 'node:path';
+import { lstat } from 'node:fs/promises';
+import { join, posix } from 'node:path';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import { argumentBatches, listNames } from './checkoutListing.ts';
@@ -47,8 +48,15 @@ const moduleName = (path: string) => posix.basename(path.replace(/\.[^./]+$/, ''
 /** Whether a page has a path that ends in this module, or a notebook its name. */
 const spellsModule = (name: string, text: string, path: string) => new RegExp(path.endsWith('.ipynb') ? `\\b${RegExp.escape(name)}\\b` :
   `[/"'\`=]${RegExp.escape(name)}(?:\\.\\w+)*["'\`?#\\s>]`).test(text);
-/** How often each file spells each of these names as a whole word, in all text that Git shows or only in `batches` of files. */
-const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, paths: readonly string[], names: readonly string[], batches?: readonly (readonly string[])[]) {
+/** What an import of a script has around the name of a module. */
+const quoted = ['(?<=["\'`/])', '(?=(?:\\.\\w+)*["\'`?#])'] as const;
+/**
+ * How often each file spells each of these names as a whole word, in all text that Git shows or only in `batches` of files.
+ * `options` say which text of those files counts, and `edges` what stands around a name.
+ */
+const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, paths: readonly string[], names: readonly string[], batches?: readonly (readonly string[])[],
+  { options = ['--untracked', '--exclude-standard'], edges = ['(?<![A-Za-z0-9_])', '(?![A-Za-z0-9_])'] }: { readonly options?: readonly string[]; readonly edges?: readonly [string, string] } = {},
+) {
   const found = new Map(names.map(name => [name, new Map<string, number>()]));
   if (!found.size) return found;
   const grep = (match: readonly string[], patterns: readonly string[], options: readonly string[], paths: readonly string[]) =>
@@ -56,7 +64,8 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
       '-I', '-z', '-o', ...match, '-f', '-', '--', ...paths], { patterns });
   // At each match, Git searches the rest of the file again for every other pattern. One pattern reads a file once.
   // `-w` would drop a word that begins with another name. Names with one first letter stand together, or every word would be compared with them all.
-  const word = `(?<![A-Za-z0-9_])(?:${[...Map.groupBy(found.keys(), name => name[0])].map(([first, names]) => `${first}(?:${names.map(name => name.slice(1)).join('|')})`).join('|')})(?![A-Za-z0-9_])`;
+  const word = `${edges[0]}(?:${[...Map.groupBy(found.keys(), name => name[0]!)].map(([first, names]) =>
+    `${RegExp.escape(first)}(?:${names.map(name => RegExp.escape(name.slice(1))).join('|')})`).join('|')})${edges[1]}`;
   const count = (options: readonly string[], paths: readonly string[] = []) => grep(['-P'], [word], options, paths).pipe(
     // Git can be built without these patterns.
     Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], [...found.keys()], options, paths)),
@@ -67,15 +76,38 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
       }
     }),
     Effect.catchIf(error => error.code === 1, () => Effect.void));
-  const untracked = ['--untracked', '--exclude-standard'];
-  const each = (batches: readonly (readonly string[])[]) => Effect.forEach(batches, batch => count(untracked, batch), { concurrency: 2, discard: true });
+  const each = (batches: readonly (readonly string[])[]) => Effect.forEach(batches, batch => count(options, batch), { concurrency: 2, discard: true });
   if (batches) yield* each(batches);
   else if (yield* HostFiles) {
     const { others } = yield* listNames(root, paths);
     yield* count([]);
     yield* each(argumentBatches(others));
-  } else yield* count(untracked);
+  } else yield* count(options);
   return found;
+});
+
+/**
+ * Which of these names and modules stand in code that the checkout does not hold: tracked files that a sparse checkout
+ * leaves out, whose text Git still has, and submodules. `unsearched` are those that Git could not search.
+ */
+const beyond = Effect.fn('TraceDecay.beyondCheckout')(function* (root: string, submodules: readonly string[], names: readonly string[], modules: readonly string[], budget: number | undefined) {
+  const spelled = new Set<string>(), imported = new Set<string>(), unsearched: string[] = [];
+  // Only scripts quote what they import.
+  const inQuotes = modules.filter(path => /\.[cm]?[jt]sx?$/.test(path)).map(moduleName), asWords = modules.filter(path => !/\.[cm]?[jt]sx?$/.test(path)).map(moduleName);
+  const look = Effect.fnUntraced(function* (root: string, batches: readonly (readonly string[])[], options?: readonly string[]) {
+    const read = (names: readonly string[], more: { readonly edges?: readonly [string, string] } = {}) => Effect.map(spellings(root, [], [...new Set(names)].filter(Boolean), batches, { ...more, ...(options && { options }) }),
+      found => [...found].filter(([, files]) => files.size).map(([name]) => name));
+    for (const name of yield* read(names)) spelled.add(name);
+    for (const name of [...yield* read(inQuotes, { edges: quoted }), ...yield* read(asWords)]) imported.add(name);
+  });
+  const left = (yield* git(root, ['ls-files', '-t', '-z'])).split('\0').filter(row => row.startsWith('S ')).map(row => row.slice(2));
+  const places = [...left.length ? [{ name: count(left.length, 'file') + ' of a sparse checkout', look: look(root, chunks(left, mostSearched.indexed).flatMap(argumentBatches), ['--cached']) }] : [],
+    ...submodules.map(path => ({ name: path, look: Effect.andThen(Effect.tryPromise(() => lstat(join(root, path, '.git'))), look(join(root, path), [[]])) }))];
+  for (const { name, look } of places) {
+    const searched = budget === undefined ? look : Effect.timeout(look, budget);
+    if ((yield* Effect.result(searched))._tag === 'Failure') unsearched.push(name);
+  }
+  return { spelled, imported, unsearched };
 });
 
 const total = (files: ReadonlyMap<string, number> | undefined) => files?.values().reduce((sum, count) => sum + count, 0) ?? 0;
@@ -121,9 +153,11 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   // The imports of every file say who can use an export, so a review of one file reads them all too.
   const paths = [...new Set([...path ? [path] : [], ...[...uses.listed].filter(name => manifest.test(name) && tier(name) < 2), ...sources])], clock = yield* Clock.Clock;
   const scan = yield* discover(root, paths, reviewed, editorDocuments, files => native(engine => engine.declarationNames(files, true)), reviewed,
-    hosted ? () => clock.currentTimeMillisUnsafe() - asked > sample.scanMs : undefined, undefined, own);
+    hosted ? () => clock.currentTimeMillisUnsafe() - asked > sample.scanMs : undefined, undefined, own,
+    // A review keeps names and imports, not text, so it is no sample that has to stay small.
+    { files: Infinity, bytes: Infinity });
   for (const [path, file] of scan.files) known.set(path, file);
-  const unread = scan.stopped || scan.limited ? paths.length - known.size - scan.failed - scan.missing : 0;
+  const unread = scan.stopped ? paths.length - known.size - scan.failed - scan.missing.length : 0;
   // T3 looks for a few names at once. For those of a whole project the index reads the files, like a search.
   const words = path ? yield* uses.sourceWords() : yield* openWords(api, root, sources, editorDocuments, yield* left(sample.wordMs));
   // Some generated files only say so in their first lines.
@@ -169,7 +203,8 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     [...chunks(within, mostSearched.indexed).flatMap(argumentBatches), ...chunks(text.leftOut, mostSearched.large)]);
   // Nobody parses the imports of a page, a notebook or a source that the index left out. One that never spells a module
   // cannot import it, but `.` in a page beside an index file can.
-  const modules = [...new Set([...apart.values()].flatMap(({ ways }) => ways.map(moduleName)))];
+  const ways = [...new Set([...apart.values()].flatMap(({ ways }) => ways))], modules = [...new Set(ways.map(moduleName))];
+  const away = names.length ? yield* beyond(root, uses.submodules, names, ways, yield* left(sample.wordMs)) : undefined;
   // A broken script still says what it quotes. Python, Rust and Go do not quote what they import.
   const large = [...known.values().filter(file => file.partial && /\.(?:py|rs|go)$/.test(file.path)).map(file => file.path),
     ...text.leftOut.filter(name => /\.(?:[cm]?[jt]sx?|py|rs|go)$/.test(name) || unparsed.test(name))].filter(name => tier(name) < 2);
@@ -180,13 +215,13 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     for (const path of paths) if (spellsModule(modules[at]!, (yield* uses.read(path)) ?? '', path)) { inPages.add(modules[at]!); break; }
   }
   const inLarge = large.length ? yield* spellings(root, [], [...new Set(modules.map(longestWord))].filter(name => /^\w+$/.test(name)), chunks(large, mostSearched.large)) : undefined;
-  const hidden = (path: string) => inPages.has(moduleName(path)) || (!!inLarge && inLarge.get(longestWord(moduleName(path)))?.size !== 0) ||
+  const hidden = (path: string) => inPages.has(moduleName(path)) || !!away?.imported.has(moduleName(path)) || (!!inLarge && inLarge.get(longestWord(moduleName(path)))?.size !== 0) ||
     (/(?:^|\/)index\.[^/]+$/.test(path) && [...uses.listed].some(name => unparsed.test(name) && name.startsWith(path.slice(0, path.lastIndexOf('/') + 1))));
   const doubtful = new Set<string>(), kept = new Map<string, string[]>();
   for (const { path, name } of hints) {
     const files = spelled.get(name), exported = apart.get(path + '\n' + name);
     if (files?.get(path) !== 1 || (exported && waiting)) continue;
-    if (exported?.ways.some(hidden) || !files.keys().every(other => other === path || exported?.harmless.has(other))) { if (exported) doubtful.add(name); continue; }
+    if (away?.spelled.has(name) || exported?.ways.some(hidden) || !files.keys().every(other => other === path || exported?.harmless.has(other))) { if (exported) doubtful.add(name); continue; }
     kept.set(path, [...kept.get(path) ?? [], name]);
   }
 
@@ -221,7 +256,7 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     if (page.rows) { pages.push(page.rows); shown += page.rows.nodes.length; }
   }
 
-  const { failed, missing } = scan;
+  const { failed } = scan;
   const partial = [...new Set([...known.values().filter(file => source(file.path) && (!file.functions || file.partial)).map(file => file.path), ...lost])].sort();
   const notes: string[] = [];
   if (path) {
@@ -251,15 +286,13 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     }
   }
   if (waiting) notes.push(`${count(waiting, 'source file')} ${waiting === 1 ? 'has' : 'have'} not been read yet, so no export was reviewed. ` +
-    (words.stuck || scan.limited ? 'One question cannot read more.' : 'Ask again to include them.'));
-  // The imports that keep most stand first.
+    (words.stuck ? 'One question cannot read more.' : 'Ask again to include them.'));
   const unknown = [...unplaced].map(([module, rows]) => ({ module, rows: rows.map(row => ({ file: row[1]!, files: Number(row[3]) })).sort((a, b) => b.files - a.files) }))
     .map(({ module, rows }) => ({ module, ...rows[0]! })).sort((a, b) => b.files - a.files);
   if (unknown.length) notes.push(listed('These imports could not be placed, so the exports they could mean were kept: ',
     unknown.map(({ module, file, files }) => `\`${module}\` in ${file} (${count(files, 'file')})`), 1024));
   if (failed) notes.push(`${count(failed, 'file')} could not be read. A name that stands there is not reported.`);
-  const absent = [missing && count(missing, 'tracked file'), uses.submodules && count(uses.submodules, 'submodule')].filter(Boolean);
-  if (absent.length) notes.push(`This checkout does not hold ${absent.join(' and ')}. Code there can use what is reported.`);
+  if (away?.unsearched.length) notes.push(listed('Code in these places could not be searched and can use what is reported: ', away.unsearched, 512));
   if (doubtful.size) notes.push(listed(`${count(doubtful.size, 'export')} had no import that leads to a use, but text that was not followed spells the name or the module: `,
     [...doubtful].sort(), 512));
   const read = [...known.values()];

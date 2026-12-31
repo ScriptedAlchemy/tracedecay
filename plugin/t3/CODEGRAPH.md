@@ -552,7 +552,9 @@ An export stays out of the answer unless all of this holds:
   such check, so an exported name of a public library can be reported.
 - **No page or notebook names the module.** Vue, Svelte, Astro, MDX, HTML and
   notebook files can import one in ways that the review does not parse.
-- **No framework reads the name**, like `metadata` in Next or `loader` in Remix. A
+- **No framework reads the name**, like `metadata` in Next or `loader` in Remix.
+  This counts below a `package.json` with a package of the framework and below its
+  settings file. The names of request methods, like `GET`, count everywhere. A
   default export, a decorator or an attribute that can register code also keeps
   an export. So do the rules for private functions: tests, `main`, `init`,
   `test_*` and names wrapped in double underscores are skipped, and so are C and
@@ -566,11 +568,13 @@ note. Generated files are read as possible users and are not reviewed. Copies of
 other projects are only searched for names.
 
 Until every file is read, the answer has no exports. In T3 one question can end
-before that. Ask again to go on. One scan stops at 32,768 files or 128 MiB, and
-asking again does not go past that. Results are kept for 15 minutes, for one
+before that. Ask again to go on. The size of the checkout sets no limit. Results are kept for 15 minutes, for one
 checkout at a time, and the next request only reads files that changed. Notes in
-`coverage.limitations` count the files that were reviewed, skipped or not read,
-and the tracked files and submodules that the checkout does not hold.
+`coverage.limitations` count the files that were reviewed, skipped or not read.
+
+Git also searches the files that a sparse checkout leaves out and the submodules
+that are checked out. A name there keeps a hint out, and so does a quoted path of
+the module. A note names the submodules that could not be searched.
 
 Comments, strings, namesakes and functions that call themselves can hide unused
 code. Reflection, a path that code computes in full, an alias that no settings

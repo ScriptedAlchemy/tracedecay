@@ -243,9 +243,10 @@ export const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
   root: string, paths: readonly string[], previous: ReadonlyMap<string, Hint> | undefined, editorDocuments: EditorDocuments | undefined,
   parse: Parse | undefined, unfinished: Map<string, Hint> | undefined,
   enough: ((window: readonly Hint[], next: string | undefined) => boolean) | undefined, phase: ((path: string) => number) | undefined, own: Own | undefined,
+  most: { readonly files: number; readonly bytes: number } = sample.declarations,
 ) {
-  const files = new Map<string, Hint>();
-  let ours: ReadonlySet<string> | undefined, batch: { path: string; source: string | Buffer | undefined }[] = [], window: Hint[] = [], size = 0, failed = 0, missing = 0, bytes = 0, limited = false, stopped = false;
+  const files = new Map<string, Hint>(), missing: string[] = [];
+  let ours: ReadonlySet<string> | undefined, batch: { path: string; source: string | Buffer | undefined }[] = [], window: Hint[] = [], size = 0, failed = 0, bytes = 0, limited = false, stopped = false;
   const flush = Effect.fn(function* (parse: Parse, next?: string) {
     for (const row of batch.length ? yield* parse(batch) : []) {
       const file = Object.assign(files.get(row.path)!, row); // The engine answers for the files of this batch.
@@ -271,8 +272,8 @@ export const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
       const document = editorDocuments?.get(path);
       const file: EditorFile | DiskFile | Hint | null | undefined = document
         ? { path, source: document.text, sha: document.digest, size: document.size, editor: true } : reads.get(path)?.success;
-      if (!file) { missingSource(reads.get(path)?.failure) ? missing++ : failed++; continue; }
-      if (files.size === sample.declarations.files || bytes + file.size > sample.declarations.bytes) {
+      if (!file) { missingSource(reads.get(path)?.failure) ? missing.push(path) : failed++; continue; }
+      if (files.size === most.files || bytes + file.size > most.bytes) {
         limited = true;
         break;
       }
@@ -486,7 +487,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     } : undefined, score ? phase : undefined));
     if (!found.stopped) unread = false;
     limited = found.limited;
-    unread ||= limited || found.failed + found.missing > 0;
+    unread ||= limited || found.failed + found.missing.length > 0;
     let remaining = sample.declarations.bytes - found.bytes;
     for (const [path, file] of declarations ?? []) {
       if (found.files.size === sample.declarations.files) break;
@@ -641,7 +642,7 @@ const sorted = new WeakMap<Listing, ReturnType<typeof sortNames>>();
 function sortNames({ cached, others, note, modules, links }: Listing) {
   const plain = (names: readonly string[]) => names.filter(name => logicalPath(name));
   const names = { note, cached: plain(cached), others: plain(others),
-    tracked: new Set(cached).difference(modules).difference(links), submodules: modules.size,
+    tracked: new Set(cached).difference(modules).difference(links), submodules: [...modules],
     // Git lists another repository in this folder as one name.
     nested: others.filter(name => name.endsWith('/')),
     odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };

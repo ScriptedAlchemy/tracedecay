@@ -1572,7 +1572,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
   });
 
-  // A review reads the checkout in its own way and leaves the graph of the last question alone.
+  // A review leaves the graph of the last question alone.
   const readUnused = Effect.fn('TraceDecay.readUnused')(function* (checkout: Checkout, checkoutPath: string,
     { filePath, limit = 50 }: Extract<typeof ProjectCodeQuery.Type, { operation: 'dead-code' }>,
     { asked, own, confirmSample, editorDocuments }: { asked: number; own: OwnReaderFiles; confirmSample: ConfirmReaderSample; editorDocuments: EditorDocuments | undefined }) {

@@ -187,7 +187,7 @@ needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
 priv const TYPE_MARKS: [str; 3] = ["#[derive]", "#[repr]", "#[non_exhaustive]"]
 
 // Drops the exports of a file with a mark through which other code can use
-// them. A private function has its rules above.
+// them. `drop_implicit` judges private functions.
 priv fn drop_marked(view: SealedView, source: SourceFile, place: u64, mut ids: Vec<u64>) {
     if !std.slice.any(ids, { id => view.anchors[id].file.to_u64() == place }) { return }
     let text = std.text.from_utf8_lossy(source.text)

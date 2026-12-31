@@ -30,7 +30,6 @@ priv fn reviewed_export(path: str, f: FileFacts, row: DeclarationFact) -> bool {
     !(grammar_at(fact_bytes(f.text, row.signature), 0) is '{' | '[') && row.visibility == 0 && reviewed_kind(row.kind) && row.qualified.len == path.len() + 2 + row.name.len && reviewed_name(fact_bytes(f.text, row.name))
 }
 
-// Those of these names that the text spells once.
 priv fn spelled_once(source: [u8], names: [str]) -> Vec<str> {
     let counts = Map.new<str, u64>()
     for name in names { let _ = counts.insert(name.clone(), 0) }

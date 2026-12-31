@@ -168,7 +168,7 @@ export interface ReaderEngine extends CodeEngine, UsesEngine {
   search(terms: readonly string[], limit: number, tiers: readonly { readonly path: string; readonly tier: number }[],
     shown?: Shown): Promise<Page<PageRows & Pick<CodeResult, 'matches'>>>;
   unusedCandidates(): Promise<{ readonly names: string[]; readonly withheld: boolean }>;
-  /** Settles each `wanted` export as its path, its name and its state. An unused one goes on with the files that lead to it, an empty text and the files that spell it. */
+  /** The first row names imports that need a setting. Then come imports that nobody can place, and each `wanted` export with its state. */
   unusedExports(facts: readonly (readonly string[])[]): Promise<string[][]>;
   unused(hints: readonly (readonly [path: string, name: string])[], limit: number, shown?: Pick<Shown, 'identity'>): Promise<Page>;
   dependencies(path: string, direction: Direction, limit: number, shown?: Shown): Promise<Page>;

@@ -183,7 +183,6 @@ const table: readonly Row[] = [
   offered('dead twin: an entry for another file', { name: 'store', main: './src/anchor.ts' }, ['src/shop.ts hit']),
   offered('dead twin: a private package', { name: 'store', private: true, main: './src/shop.ts' }, ['src/shop.ts hit']),
 
-  // Rust.
   crate('pub use of a module', 'pub use shop::api;'), crate('pub use of a list', 'pub use shop::{api::{*}};'), crate('pub use behind a string', 'const A: &str = "src/*";\npub use shop::api::*;'),
   crate('pub use of a parent', 'pub use shop::*;'), crate('pub use of the crate', 'pub use crate::*;'),
   crate('dead twin: pub use in a string and of something else', 'const A: &str = "pub use shop::api::*;"; // pub use shop::api;\npub use std::fmt;', ['src/shop/api.rs hit']),
@@ -193,7 +192,6 @@ const table: readonly Row[] = [
   ['a renamed crate of a workspace', { 'Cargo.toml': '[workspace]\nmembers = ["one", "two"]\n', 'one/Cargo.toml': '[package]\nname = "one"\n', 'one/src/lib.rs': 'mod api;\npub fn run() { api::anchor() }\n',
     'one/src/api.rs': 'pub fn hit() {}\npub fn anchor() {}\n', 'two/Cargo.toml': '[package]\nname = "two"\n[dependencies]\nkit = { package = "one", path = "../one" }\n', 'two/src/main.rs': 'fn main() { kit::hit() }\n' }, []],
 
-  // Python.
   module('getattr on a package', 'import pkg.mod\ngetattr(pkg.mod, n)\n'), module('import_module', "import importlib\nimportlib.import_module('pkg.mod')\n"),
   module('__import__', "__import__('pkg.mod', fromlist=['*'])\n"), module('an import behind another one', 'import sys; import pkg.mod as m\nm.__dict__[n]\n'),
   module('an import behind a condition', 'if x: import pkg.mod as m\nvars(m)\n'), module('a module from its package', 'from pkg import mod\nvars(mod)\n'),
@@ -205,7 +203,6 @@ const table: readonly Row[] = [
   module('a broken file', 'import pkg.mod\ndef (:\ngetattr(pkg.mod, n)\n'), module('dead twin: a broken file', 'def (:\n', {}, ['pkg/mod.py hit']),
   module('dead twin: names from a module', 'import os, json\nfrom pkg.mod import (\n    anchor as a,  # one\n)\na(os, json)\n', {}, ['pkg/mod.py hit']),
 
-  // Go.
   ...([['a dot import', 'package main\n\nimport . "x.y/store/api"\n\nfunc main() { Hit() }\n'], ['a build tag', '//go:build never\n\npackage main\n\nimport "x.y/store/api"\n\nfunc main() { api.Hit() }\n'],
     ['a linked name', 'package main\n\nimport _ "unsafe"\n\n//go:linkname hit x.y/store/api.Hit\nfunc hit()\n']] as const).map(([name, use]): Row => [name, {
     'go.mod': 'module x.y/store\n', 'api/api.go': 'package api\n\nfunc Hit() {}\n\nfunc Anchor() {}\n', 'main.go': 'package main\n\nimport "x.y/store/api"\n\nfunc main() { api.Anchor() }\n', 'cmd/use.go': use }, []]),
@@ -215,8 +212,23 @@ const table: readonly Row[] = [
 
   // Names that a framework reads.
   script('a story', '', { 'Btn.stories.tsx': 'export const Primary = {};\n', 'list.ts': "import './Btn.stories';\n", 'shop.ts': 'export function anchor() {}\n' }),
-  ['a Remix root', { 'app/root.tsx': 'export function ErrorBoundary() {}\nexport function shouldRevalidate() {}\nexport function idle() {}\n', 'app/entry.ts': "import './root';\n" }, ['app/root.tsx idle']],
-  ['a Next page', { 'app/page.tsx': "export const metadata = {};\nexport const dynamic = 'auto';\nexport const revalidate = 1;\nexport const idle = 1;\n", 'app/more.ts': "import './page';\n" }, ['app/page.tsx idle']],
+  ...([
+    ['a Remix root', 'app/root.tsx', ['ErrorBoundary', 'shouldRevalidate'], { 'package.json': '{"dependencies":{"@remix-run/react":"2"}}' }],
+    ['a React Router route', 'app/routes/shop.tsx', ['loader', 'meta'], { 'package.json': '{"devDependencies":{"@react-router/dev":"7"}}' }],
+    ['a Next page', 'app/page.tsx', ['metadata', 'dynamic', 'revalidate'], { 'package.json': '{"dependencies":{"next":"15"}}' }],
+    ['a Next page below a manifest of its own', 'web/app/page.tsx', ['metadata', 'size'], { 'package.json': '{"dependencies":{"next":"15"}}', 'web/package.json': '{"private":true}' }],
+    ['a Next page with settings alone', 'app/page.tsx', ['metadata'], { 'next.config.mjs': 'export default {};\n' }],
+    ['a SvelteKit page', 'src/routes/page.ts', ['load', 'prerender'], { 'package.json': '{"devDependencies":{"@sveltejs/kit":"2"}}' }],
+    ['an Astro page', 'src/pages/shop.ts', ['getStaticPaths', 'prerender'], { 'package.json': '{"dependencies":{"astro":"5"}}' }],
+    ['a Storybook preview', '.storybook/preview.ts', ['decorators', 'parameters'], {}],
+    ['an Expo screen', 'app/shop.tsx', ['unstable_settings', 'ErrorBoundary'], { 'package.json': '{"dependencies":{"expo-router":"4"}}' }],
+  ] satisfies [string, string, string[], Files][]).flatMap(([name, path, read, settings]): Row[] => {
+    const page = { [path]: [...read, 'idle'].map(name => `export const ${name} = 1;\n`).join(''), 'src/first.ts': `import '${'../' + path.replace(/\.tsx?$/, '')}';\n` };
+    // The same names in a project that has the framework somewhere else, or not at all, are like any other.
+    const moved = Object.fromEntries(Object.entries(settings).map(([file, text]) => ['other/' + file, text]));
+    return [[name, { ...page, ...settings }, [`${path} idle`]], ...path.startsWith('.') ? [] : [[`dead twin: ${name}`, { ...page, ...moved }, [...read, 'idle'].map(name => `${path} ${name}`)] satisfies Row]];
+  }),
+  ['a handler of a request in any project', { 'api/shop.ts': 'export function GET() {}\nexport function idle() {}\n', 'api/all.ts': "import './shop';\n" }, ['api/shop.ts idle']],
   ['a Nuxt composable', { 'nuxt.config.ts': 'export default {};\n', 'composables/shop.ts': text, 'composables/anchor.ts': anchor, 'composables/late.ts': 'export default () => hit();\n' }, []],
 
   // Imports in the form of TypeScript's output.
@@ -246,8 +258,8 @@ async function checkout(files: Files) {
   git('init', '-q', '-b', 'main', '--template=');
   await put(files);
   const reader = createWorker({ projectId: 'test', workspaceRoot: root }, createRequire(import.meta.url)(nativeAddon));
-  const review = async () => {
-    const answer = frame(await reader.query({ input: { projectCode: { operation: 'dead-code', limit: 200 } } })) as unknown as ProjectCodeAnswer;
+  const review = async (filePath?: string) => {
+    const answer = frame(await reader.query({ input: { projectCode: { operation: 'dead-code', limit: 200, ...(filePath && { filePath }) } } })) as unknown as ProjectCodeAnswer;
     return { rows: answer.nodes.map(row => `${row.path} ${row.name}`), notes: answer.coverage.limitations.join('\n') };
   };
   return { root, git, put, review, [Symbol.asyncDispose]: async () => { await reader.close(); await rm(root, { recursive: true, force: true }); } };
@@ -283,7 +295,7 @@ test('a review follows what changes between two requests and says what it could 
   await rm(join(root, 'later.ts'));
   const gone = await review();
   assert.deepEqual(gone.rows, idle, 'a deletion');
-  assert.match(gone.notes, /This checkout does not hold 1 tracked file\./);
+  assert.doesNotMatch(gone.notes, /could not be searched/);
   git('checkout', '-q', '-f', 'topic');
   assert.deepEqual(await rows(), [], 'a file that is back');
   git('checkout', '-q', 'main');
@@ -293,3 +305,43 @@ test('a review follows what changes between two requests and says what it could 
   assert.deepEqual(kept.rows, []);
   assert.match(kept.notes, /could not be placed[^\n]*: `@store` in use\.ts \(\d files\)/);
 });
+
+test('a review looks into tracked files that a sparse checkout leaves out', async () => {
+  const use = "import { hit } from './shop';\nhit();\n", whole = "import * as all from './shop';\nall[name]();\n";
+  for (const [away, rows] of [[use, []], [whole, []], ["import { other } from './shops';\n", ['shop.ts hit']]] as const) {
+    await using shop = await checkout({ 'shop.ts': text, 'anchor.ts': anchor, 'away.ts': away });
+    shop.git('add', '-A');
+    shop.git('commit', '-qm', 'one');
+    shop.git('update-index', '--skip-worktree', 'away.ts');
+    await rm(join(shop.root, 'away.ts'));
+    assert.deepEqual((await shop.review()).rows, rows, away);
+  }
+});
+
+test('a review looks into submodules and says which ones it cannot search', async () => {
+  const use = "import { hit } from '../../shop';\nhit();\n", whole = "import * as all from '../../shop';\nall[name]();\n";
+  for (const [inside, rows] of [[use, []], [whole, []], ['export const other = 1;\n', ['shop.ts hit']]] as const) {
+    await using part = await checkout({ 'use.ts': inside });
+    part.git('add', '-A');
+    part.git('commit', '-qm', 'one');
+    await using shop = await checkout({ 'shop.ts': text, 'anchor.ts': anchor });
+    shop.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', part.root, 'vendor/part');
+    shop.git('add', '-A');
+    shop.git('commit', '-qm', 'one');
+    const here = await shop.review();
+    assert.deepEqual([here.rows, /could not be searched/.test(here.notes)], [rows, false], inside);
+    shop.git('submodule', '--quiet', 'deinit', '--force', 'vendor/part');
+    const gone = await shop.review();
+    assert.deepEqual(gone.rows, ['shop.ts hit']);
+    assert.match(gone.notes, /could not be searched and can use what is reported: vendor\/part\./);
+  }
+});
+
+test('a review reads more text than one search for declarations', async () => {
+  const pads = Object.fromEntries(Array.from({ length: 132 }, (_, i) => [`pads/${i}.ts`, '\n'.repeat(1024 * 1024)]));
+  await using shop = await checkout({ ...pads, 'src/shop.ts': text, 'src/anchor.ts': anchor });
+  for (const path of [undefined, 'src/shop.ts']) {
+    const { rows, notes } = await shop.review(path);
+    assert.deepEqual(rows, ['src/shop.ts hit'], notes);
+  }
+}, 120_000);

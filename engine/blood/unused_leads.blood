@@ -53,7 +53,6 @@ priv fn add_mentions(mut r: LeadReader, text: [u8], start: u64, end: u64, broken
     }
 }
 
-// `import`, `export` with its default or a path, and what they take.
 priv fn read_statement(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWalkTree } {
     let clause = item_named_child(node, ["import_clause", "import_require_clause", "export_clause", "namespace_export"])
     let source = cpp_field(node, "source")
