@@ -1,18 +1,18 @@
 # Project code queries and CodeGraph
 
-The [TraceDecay reader](engine.mjs) supports the comparison queries from the
+The [TraceDecay reader](engine.ts) supports the comparison queries from the
 T3 fork's CodeGraph worker. A resolved import establishes a dependency. Only a call
 establishes a caller or a step on a route to a test.
 
 ## Who owns a read
 
-T3 and standalone use the same [Effect reader](src/core/codeEngines.mjs).
+T3 and standalone use the same [Effect reader](src/core/codeEngines.ts).
 Each reader admits one read at a time. The [host limits](src/core/readLimits.ts)
 decide whether a second read waits within its deadline (standalone sessions)
 or is refused immediately (the T3 worker). Cancelling a waiter leaves the
 active read alone. Cancelling active work holds the permit until Git exits
 or the native job settles. Otherwise a retry could race a previous index build.
-The [Git service](src/core/git.mjs) retries a failed spawn once on `EAGAIN`.
+The [Git service](src/core/git.ts) retries a failed spawn once on `EAGAIN`.
 
 The reader chooses the source sample and verifies it before publishing.
 The [native engine](../../engine/node/README.md#shared-checkout-reads)
@@ -121,7 +121,7 @@ about the same checkout does not use them.
 
 `callers`, `references`, `impact`, `tests`, `affected` and `path` follow uses of
 a declaration. In a checkout too large for one sample the reader does not guess
-which nearby files matter. It asks the word index, and goes on step by step:
+which nearby files matter. It asks the word index and the engine, and goes on step by step:
 
 1. Read the file of the declaration.
 2. Ask the engine which declarations the walk has reached so far.
@@ -130,7 +130,8 @@ which nearby files matter. It asks the word index, and goes on step by step:
    exports, until no new name or forwarding module is found. A JavaScript file
    also has to hold the name of a module that leads
    there, or it is not even read. Keep a file only if one of its imports, a barrel, a package name, its
-   crate or its module can lead to the declaration. The engine still has to
+   crate or its module can lead to the declaration. The engine decides this. `src/core/nameUses.ts`
+   gives it the paths, words and files that it asks for. It still has to
    resolve every use before it becomes an edge.
 4. Add the files that such a path runs through: barrels, enclosing Rust modules,
    `package.json`, `tsconfig.json`, `Cargo.toml` and `go.mod`. Index the result,
@@ -156,7 +157,7 @@ An answer needs the names of the tracked files and of those that are neither
 tracked nor ignored. Git reads the tracked ones from its index, which is quick.
 To find the others it looks into every folder. On a checkout of 40,000 files that
 takes two seconds, and over ten on a busy disk. `listNames` in
-`src/core/checkoutListing.mjs` avoids this where it can.
+`src/core/checkoutListing.ts` avoids this where it can.
 
 #### While a listing is kept
 
@@ -224,7 +225,7 @@ lost with it. A question that runs out of time therefore waits for that read to 
 
 A T3 host that sends `checkoutSearch: 1` with a question can search the tracked files as Git
 stored them. A question about whole names then sends T3 the names instead of asking for the
-text of every file. `canHold` in `src/core/wordIndex.mjs` finds the files for a bare name this
+text of every file. `canHold` in `src/core/wordIndex.ts` finds the files for a bare name this
 way, and `findWords` those that can use a declaration. A search takes up to 32 terms, and about as long for one
 as for all of them. Each barrel on the way to a use is one more name to look for, so a chain of them took one search
 each. The first search therefore also asks for `export *`. The reader then reads up to 64 files of the declaration's own

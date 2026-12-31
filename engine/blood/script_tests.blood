@@ -1,0 +1,89 @@
+namespace engine
+
+test "a name and a text mean what their escapes spell" {
+    assert unescaped(b"plain") == "plain" && unescaped(b"a\\u0062\\x63") == "abc" && unescaped(b"\\u{1F338}") == "🌸"
+    assert unescaped(b"a\\\nb") == "ab" && unescaped(b"\\n\\t\\'\\q") == "\n\t'q" && unescaped(b"end\\") == "end\\"
+}
+
+test "a number is named by its value" {
+    for (text, value) in [("7", "7"), ("0x10", "16"), ("1_000", "1000"), ("0b11", "3"), ("0o17", "15"), ("1.50", "1.5"), ("1n", "1n")] {
+        assert plain_number(text) == value
+    }
+}
+
+test "lines end where the compiler ends them" {
+    let lines = script_lines(b"a\r\nb\rc\nd\xE2\x80\xA8e")
+    assert lines == [0u32, 3, 5, 7, 11]
+}
+
+priv fn project(files: [str]) -> Map<str, u64> {
+    let paths = Map.new<str, u64>()
+    for i in 0..files.len() { paths.insert(files[i].clone(), i) }
+    paths
+}
+
+test "a relative import finds the file that the compiler takes" {
+    let paths = project(["src/a.ts", "src/a.js", "src/b.tsx", "src/c/index.ts", "src/c.js", "src/d.mjs", "src/e.mts", "src/f.js.ts", "index.ts", "src/g.jsx"])
+    for (specifier, file) in [("./a", 0u64), ("./a.js", 0), ("./b", 2), ("./b.js", 2), ("./c", 3), ("./c.js", 4), ("./d.mjs", 5), ("./e.mjs", 6),
+        ("./f.js", 7), ("../index", 8), ("../src/./a", 0), ("./g", 9)] {
+        assert script_resolve(paths, "src/main.ts", specifier) == .Some(file)
+    }
+    for specifier in ["a", "/src/a", "./missing", "../../src/a", "./a.mjs", "@scope/a", "", ".", "..", "../", "./c/", "../src/..", "./c/."] {
+        assert script_resolve(paths, "src/main.ts", specifier) == .None
+    }
+}
+
+// What the parser gets in place of a text, which has to have its length.
+priv fn fitted(source: str) -> str {
+    let text = fit_script(source)
+    if text.len() == source.len() { std.text.from_utf8_lossy(text) } else { "" }
+}
+
+test "the parser gets a text of the same length without what it cannot read" {
+    assert fitted("let a: import('./b').C") == "let a: _____________.C"
+    assert fitted("let a: typeof import('./b')") == "let a: ____________________"
+    assert fitted("await import('./b')") == "await _____________"
+    assert fitted("a.import('./b')") == "a.import('./b')" && fitted("import(name)") == "import(name)" && fitted("important('b')") == "important('b')"
+    assert fitted("type A<in out T> = 1") == "type A<       T> = 1" && fitted("type A<S, out T extends B> = 1") == "type A<S,     T extends B> = 1"
+    assert fitted("f<in>(a)") == "f<in>(a)" && fitted("a < in") == "a < in"
+    assert fitted("export type * from './b'") == "export      * from './b'"
+    assert fitted("export type A = 1") == "export type A = 1"
+    assert fitted("a\rb\r\nc") == "a\nb\r\nc"
+}
+
+priv fn separated(source: str) -> str {
+    let text = std.bytes.of_str(source)
+    let _ = separate_signatures(mut text)
+    std.text.from_utf8_lossy(text)
+}
+
+test "a signature on a line of its own ends the one before it" {
+    assert separated("{ <A>(a: A): B<A>\n  <C>(c: C): D }") == "{ <A>(a: A): B<A>\n ;<C>(c: C): D }"
+    assert separated("{ a(): B\n  // <why>\n\n  <C>(c: C): D }") == "{ a(): B\n  // <why>\n\n ;<C>(c: C): D }"
+    assert separated("{ a(): B\n  <\n    C\n  >(c: C): D }") == "{ a(): B\n ;<\n    C\n  >(c: C): D }"
+    // An arrow, a comparison and a list that goes on do not end there.
+    for text in ["(a) =>\n  <C>(c: C) => d", "a\n  < b", "f(a,\n  <C>(c: C) => d)", "return (\n  <C>d</C>)"] { assert separated(text) == text }
+}
+
+test "a list in angle brackets ends at its own bracket" {
+    assert closing_angle(b"<A, B<C>>(d)", 0) == .Some(8) && closing_angle(b"<(a: A) => B>", 0) == .Some(12)
+    assert closing_angle(b"<{ a: b; c: d }>", 0) == .Some(15) && closing_angle(b"<'>'>", 0) == .Some(4)
+    assert closing_angle(b"< b; c >", 0) == .None && closing_angle(b"< b) >", 0) == .None && closing_angle(b"< b", 0) == .None
+}
+
+test "only some declarations share a name" {
+    for (sort, known, joins) in [(ScriptSort.Block, ScriptSort.Block, false), (.Variable, .Variable, true), (.Variable, .Block, false),
+        (.Function, .Class, true), (.Class, .Function, true), (.Class, .Class, false), (.Interface, .Class, true), (.Block, .Interface, true),
+        (.Enum, .Enum, true), (.Enum, .Block, false), (.Module, .Class, true), (.Module, .Variable, false), (.Space, .Block, true),
+        (.Type, .Interface, false), (.Type, .Block, true), (.Import, .Import, false), (.Block, .Import, true), (.Parameter, .Parameter, true)] {
+        assert script_joins(sort, known) == joins
+    }
+}
+
+test "a shape mixes one word after the other" {
+    // FNV-1a over the bytes of `a` and `foobar`.
+    assert mix_shape(2166136261, 97) == 0xE40C292C
+    let hash = 2166136261u32
+    for byte in b"foobar" { hash = mix_shape(hash, byte.to_u32()) }
+    assert hash == 0xBF9CF968
+}

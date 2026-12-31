@@ -43,4 +43,5 @@ jobs:
         shell: bash
         env:
           TRACEDECAY_ENGINE_ADDON: ${{ steps.engine.outputs.path }}
-        run: node --test engine/node/tests/*.cjs
+        # Several files start workers under a deadline. Keep their startups separate.
+        run: node --test --test-concurrency=1 engine/node/tests/*.cjs

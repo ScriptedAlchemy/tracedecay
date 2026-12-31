@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { physicalPath } from './checkoutRoot.ts';
-import { checkoutMembers, folderCensus, proveMember, submodulePaths, withheldCheckouts, type MemberRow } from './memberCheckouts.mjs';
+import { checkoutMembers, folderCensus, proveMember, submodulePaths, withheldCheckouts, type MemberRow } from './memberCheckouts.ts';
 import { checkoutIdentity, digest, queryCheckout, type CheckoutIdentity } from './standaloneIdentity.ts';
 
 const state = Schema.Literals(['active', 'archived']);

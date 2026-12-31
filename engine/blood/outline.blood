@@ -17,29 +17,13 @@ priv fn outline_tests(file: StoredFile) -> Vec<bool> {
     tests
 }
 
-priv fn outline_file(file: StoredFile, mut files: TapeList, mut symbols: TapeList, mut tape: Tape) {
-    let path = text_cell(mut tape, fact_bytes(file.text, file.path))
-    file_cells(mut files, mut tape, file, path)
-    let tests = outline_tests(file)
-    for i in 0..file.symbols.len() {
-        let id = text_cell(mut tape, fact_bytes(file.text, file.symbols[i].occurrence))
-        symbol_cells(mut symbols, mut tape, file, file.symbols[i], std.u64.MAX,
-            SymbolCells { id, path, tested: flag_cell(tests[i]), potential: CELL_ABSENT })
-    }
-}
-
-// The declarations of `records` with the identities that a generation gives
-// them, but no relations. A file that was not read has none.
-priv fn outline_tape(report: GenerationReport, records: [Shared<StoredFile>]) -> Tape {
+// What an outline job answers. The engine keeps the declarations for the
+// questions that follow.
+priv fn outlined_tape(report: GenerationReport, found: Option<SealedView>) -> Tape {
     let tape = new_tape()
-    let files = new_list()
-    let symbols = new_list()
-    for record in records {
-        Shared.with(record, { file =>
-            if file.outcome != FILE_OMITTED { outline_file(file, mut files, mut symbols, mut tape) }
-        })
-    }
-    let root: Vec<u64> = [CELL_RECORD | (SHAPE_OUTLINE << 3), list_cell(mut tape, move files), list_cell(mut tape, move symbols)]
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_OUTLINE << 3)]
+    if found is .Some(view) { push_summary(view_census(view), language_list(view, mut tape), mut root) }
+    else { push_summary(AnswerCensus { nodes: 0, edges: 0, files: 0, pending: 0 }, list_cell(mut tape, new_list()), mut root) }
     push_coverage(report, false, mut tape, mut root)
     root.push(partial_list(report, mut tape))
     tape.root = move root

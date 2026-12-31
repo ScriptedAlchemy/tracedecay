@@ -51,7 +51,11 @@ function reader(answer: (query: { known?: string }) => PlaceResult | Promise<Pla
 const tick = () => act(async () => { await new Promise(resolve => setImmediate(resolve)); });
 const settle = async () => { for (let i = 0; i < 8; i++) await tick(); };
 async function until(found: () => unknown) {
-  for (let i = 0; i < 400 && !found(); i++) await tick();
+  // A busy worker can run hundreds of immediates before the index digest completes.
+  await vi.waitUntil(async () => {
+    await tick();
+    return found();
+  });
 }
 const recheck = async () => { await act(async () => { await vi.advanceTimersByTimeAsync(4100); }); await settle(); };
 const button = (name: string | RegExp) => screen.getByRole('button', { name });

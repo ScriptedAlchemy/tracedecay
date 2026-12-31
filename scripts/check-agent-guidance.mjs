@@ -14,7 +14,7 @@ import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const standalone = path.join(repository, "plugin/t3/standalone.mjs");
+const standalone = path.join(repository, "plugin/t3/standalone.ts");
 const PI = "plugin/pi/";
 
 function listMcpTools(directory) {

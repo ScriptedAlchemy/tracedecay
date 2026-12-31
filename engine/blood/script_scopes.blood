@@ -1,0 +1,532 @@
+namespace engine
+
+// What each name of one script means where it stands: the scopes of the file,
+// the declarations that bind their names, and the names that it exports.
+
+// What a declaration makes of its name.
+@derive(Copy, Eq)
+priv enum ScriptSort { Variable, Block, Parameter, Function, Class, Enum, Module, Space, Interface, Type, TypeParameter, Import }
+
+// One name of one scope. Declarations that can share a name merge.
+priv struct ScriptSymbol {
+    name: str
+    sorts: Vec<ScriptSort>
+    declarations: Vec<u64>
+    // The first declaration that is there at run time.
+    value: Option<u64>
+    // What stands for another symbol, which `script_modules` looks up.
+    alias: Option<ScriptAlias>
+    reassigned: bool = false
+}
+
+// `node` is the import, the export or the assignment. An empty name is the
+// whole module.
+@derive(Copy)
+priv enum ScriptAlias { Imported { specifier: u64, name: Option<u64>, whole: bool }, Local(u64), Entity(u64) }
+
+priv struct ScriptScope {
+    node: u64
+    outer: Option<u64>
+    // Where the body of a function starts, whose variables its parameters cannot see.
+    body: Option<u64>
+    names: Map<str, u64>
+}
+
+priv struct ScriptScopes {
+    scopes: Vec<ScriptScope>
+    symbols: Vec<ScriptSymbol>
+    // The innermost scope around each node, and the one that a node opens.
+    around: Vec<u32>
+    exports: Map<str, u64>
+    // Undeclared names that a JavaScript file gives a member, which declares
+    // them for every file.
+    extended: Map<str, u64>
+    // The specifiers of `export *`.
+    stars: Vec<u64>
+    // Whether other files can import this one.
+    module: bool
+    // Whether that is so by its syntax or its extension. Names at the top of
+    // any other file are global.
+    external: bool
+    // Whether it uses `require` or `module.exports` and no import or export.
+    common: bool
+    // Whether it is JavaScript, where `require` brings in names.
+    plain: bool
+}
+
+// A name or a literal as the program sees it.
+priv fn script_value(t: ScriptTree, node: u64) -> str {
+    let text = script_text(t, node)
+    match script_kind(t, node) {
+        TS_STRING_LITERAL | TS_NO_SUBSTITUTION_TEMPLATE_LITERAL => unescaped(text[1..std.num.max(text.len(), 2) - 1]),
+        TS_NUMERIC_LITERAL => plain_number(text),
+        _ => unescaped(text),
+    }
+}
+
+priv fn hex_digit(byte: u8) -> u64 {
+    if std.text.is_ascii_digit(byte) { return (byte - '0').to_u64() }
+    let low = byte | 32
+    if low >= 'a' && low <= 'f' { (low - 'a').to_u64() + 10 } else { 16 }
+}
+
+priv fn digits_value(digits: [u8], radix: u64) -> Option<u64> {
+    if digits.is_empty() || digits.len() > 13 { return .None }
+    let value = 0u64
+    for byte in digits {
+        if hex_digit(byte) >= radix { return .None }
+        value = value * radix + hex_digit(byte)
+    }
+    .Some(value)
+}
+
+// The character that the digits of an escape at `at` stand for, and what follows.
+priv fn escaped_character(text: [u8], at: u64, count: u64) -> (Option<u64>, u64) {
+    if at < text.len() && text[at] == '{' {
+        let end = std.bytes.find_byte(text, at, text.len(), '}')
+        return (digits_value(text[at + 1..end], 16), std.num.min(end + 1, text.len()))
+    }
+    let end = std.num.min(at + count, text.len())
+    (digits_value(text[at..end], 16), end)
+}
+
+priv fn unescaped(text: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    let start = 0u64
+    let at = std.bytes.find_byte(text, 0, text.len(), '\\')
+    while at + 1 < text.len() {
+        out.push_bytes(text[start..at])
+        let kind = text[at + 1]
+        start = at + 2
+        match kind {
+            'n' => out.push_byte('\n'),
+            't' => out.push_byte('\t'),
+            'r' => out.push_byte('\r'),
+            'b' => out.push_byte(8),
+            'f' => out.push_byte(12),
+            'v' => out.push_byte(11),
+            '0' => out.push_byte(0),
+            '\n' => {},
+            'x' | 'u' => {
+                let (code, next) = escaped_character(text, start, if kind == 'x' { 2 } else { 4 })
+                if code is .Some(scalar) { let _ = out.push_scalar(scalar.to_u32()) }
+                start = next
+            },
+            // Any other character stands for itself.
+            _ => start -= 1,
+        }
+        at = std.bytes.find_byte(text, std.num.min(at + 2, text.len()), text.len(), '\\')
+        at = std.num.max(at, std.num.min(start, text.len()))
+        if at < text.len() && text[at] != '\\' { at = std.bytes.find_byte(text, at, text.len(), '\\') }
+    }
+    out.push_bytes(text[start..])
+    std.text.from_utf8_lossy(out)
+}
+
+// How JavaScript prints a number that is the name of a property.
+priv fn plain_number(text: [u8]) -> str {
+    let digits: Vec<u8> = [byte for byte in text if byte != '_']
+    let spelled = std.text.from_utf8_lossy(digits)
+    if digits.len() > 2 && digits[0] == '0' {
+        let radix = match digits[1] | 32 { 'x' => 16u64, 'o' => 8, 'b' => 2, _ => 0 }
+        if radix > 0 { return if digits_value(digits.view_of()[2..], radix) is .Some(value) { "$value" } else { move spelled } }
+    }
+    if digits.len() < 16 && (digits.len() == 1 || digits[0] != '0') && !digits.any({ byte => !std.text.is_ascii_digit(byte) }) { return spelled }
+    let value = std.num.parse_f64(spelled) ?? return spelled
+    if value < 9007199254740992.0 && value == value.to_u64().to_f64() { "${value.to_u64()}" } else { "$value" }
+}
+
+priv fn script_scope_opens(t: ScriptTree, node: u64) -> bool {
+    let kind = script_kind(t, node)
+    if script_function(kind) { return true }
+    match kind {
+        TS_BLOCK => {
+            // The body of a function shares the scope of its parameters.
+            let parent = script_parent(t, node)
+            !(parent is .Some(around) && script_function(script_kind(t, around)))
+        },
+        TS_FOR_STATEMENT | TS_FOR_IN_STATEMENT | TS_FOR_OF_STATEMENT | TS_CASE_BLOCK | TS_CATCH_CLAUSE | TS_MODULE_DECLARATION |
+        TS_CLASS_DECLARATION | TS_CLASS_EXPRESSION | TS_INTERFACE_DECLARATION | TS_TYPE_ALIAS_DECLARATION | TS_FUNCTION_TYPE |
+        TS_CONSTRUCTOR_TYPE | TS_CALL_SIGNATURE | TS_CONSTRUCT_SIGNATURE | TS_METHOD_SIGNATURE | TS_MAPPED_TYPE | TS_INFER_TYPE |
+        TS_CLASS_STATIC_BLOCK_DECLARATION | TS_SOURCE_FILE => true,
+        _ => false,
+    }
+}
+
+priv fn script_open(mut s: ScriptScopes, node: u64, outer: Option<u64>, body: Option<u64>) -> u64 {
+    s.scopes.push(ScriptScope { node, outer, body, names: Map.new() })
+    s.scopes.len() - 1
+}
+
+priv fn script_value_sort(sort: ScriptSort) -> bool {
+    match sort { .Space | .Interface | .Type | .TypeParameter => false, _ => true }
+}
+
+// Whether a declaration can join one that has its name already. This is the
+// compiler's table: only the first of two that cannot is known by the name.
+priv fn script_joins(sort: ScriptSort, known: ScriptSort) -> bool {
+    let runs = script_value_sort(known) && known != .Import
+    let types = match known { .Class | .Enum | .Interface | .Type | .TypeParameter => true, _ => false }
+    match sort {
+        .Parameter | .Space => true,
+        .Import => known != .Import,
+        .Variable => !runs || known == .Variable || known == .Parameter,
+        .Block => !runs,
+        .Function => !runs || known == .Function || known == .Module || known == .Class,
+        .Class => (!runs && !types) || known == .Module || known == .Interface || known == .Function,
+        .Enum => (!runs && !types) || known == .Enum || known == .Module,
+        .Module => !runs || known == .Function || known == .Class || known == .Enum || known == .Module,
+        .Interface => !types || known == .Interface || known == .Class,
+        .Type => !types,
+        .TypeParameter => !types || known == .TypeParameter,
+    }
+}
+
+// Binds the name in the scope, or adds a declaration to what it is there
+// already. A function is known before the statements in front of it.
+priv fn script_bind(mut s: ScriptScopes, scope: u64, name: str, node: u64, sort: ScriptSort, alias: Option<ScriptAlias>) -> u64 {
+    let symbol = s.scopes[scope].names.lookup(name) ?? s.symbols.len()
+    if symbol < s.symbols.len() && s.symbols[symbol].sorts.any({ known => !script_joins(sort, known) }) {
+        if sort != .Function || s.symbols[symbol].sorts.contains(.Function) { return symbol }
+        symbol = s.symbols.len()
+    }
+    if symbol == s.symbols.len() {
+        s.symbols.push(ScriptSymbol { name: name.clone(), sorts: [], declarations: [], value: .None, alias })
+        s.scopes[scope].names.insert(name.clone(), symbol)
+    }
+    s.symbols[symbol].sorts.push(sort)
+    s.symbols[symbol].declarations.push(node)
+    if script_value_sort(sort) && s.symbols[symbol].value.is_none() { s.symbols[symbol].value = .Some(node) }
+    symbol
+}
+
+// The scope that a `var` belongs to.
+priv fn script_function_scope(t: ScriptTree, s: ScriptScopes, scope: u64) -> u64 {
+    let at = scope
+    loop {
+        match script_kind(t, s.scopes[at].node) {
+            TS_SOURCE_FILE | TS_MODULE_DECLARATION | TS_CLASS_STATIC_BLOCK_DECLARATION => return at,
+            kind => if script_function(kind) { return at },
+        }
+        at = s.scopes[at].outer ?? return at
+    }
+}
+
+priv fn script_exports(t: ScriptTree, node: u64) -> bool { script_modified(t, node, TS_EXPORT_KEYWORD) }
+
+// A declaration that is exported where it stands.
+priv fn script_export(t: ScriptTree, mut s: ScriptScopes, node: u64, scope: u64, symbol: u64) {
+    if scope != 0 || !script_exports(t, node) { return }
+    let name = if script_modified(t, node, TS_DEFAULT_KEYWORD) { "default" } else { s.symbols[symbol].name.clone() }
+    s.exports.insert(move name, symbol)
+}
+
+// Each name in a pattern, with the element that binds it.
+priv fn script_bind_pattern(t: ScriptTree, mut s: ScriptScopes, declaration: u64, scope: u64, sort: ScriptSort, exported: bool) {
+    let open = [declaration].to_vec()
+    while open.try_pop() is .Some(bound) {
+        let .Some(name) = script_child(t, bound, .Name) else { continue }
+        match script_kind(t, name) {
+            TS_OBJECT_BINDING_PATTERN | TS_ARRAY_BINDING_PATTERN => {
+                for element in script_children(t, name, .Element) { if script_kind(t, element) == TS_BINDING_ELEMENT { open.push(element) } }
+            },
+            TS_IDENTIFIER => {
+                let required = required_module(t, bound)
+                let alias: Option<ScriptAlias> = .None
+                if required is .Some(specifier) && s.plain { alias = .Some(required_alias(t, bound, specifier)) }
+                let word = script_value(t, name)
+                let symbol = script_bind(mut s, scope, word, bound, sort, alias)
+                if exported { s.exports.insert(move word, symbol) }
+            },
+            _ => {},
+        }
+    }
+}
+
+// The specifier of `require('x')`, as the value of a declaration of a
+// JavaScript file, or of the pattern around an element.
+priv fn required_module(t: ScriptTree, bound: u64) -> Option<u64> {
+    let declaration = bound
+    if script_kind(t, bound) == TS_BINDING_ELEMENT {
+        let pattern = script_parent(t, bound)?
+        if script_kind(t, pattern) != TS_OBJECT_BINDING_PATTERN || script_child(t, bound, .Initializer).is_some() { return .None }
+        declaration = script_parent(t, pattern)?
+    }
+    if script_kind(t, declaration) != TS_VARIABLE_DECLARATION { return .None }
+    let value = script_child(t, declaration, .Initializer)?
+    while script_kind(t, value) == TS_PROPERTY_ACCESS_EXPRESSION && declaration == bound { value = script_child(t, value, .Expression)? }
+    required_specifier(t, value)
+}
+
+priv fn required_specifier(t: ScriptTree, call: u64) -> Option<u64> {
+    if script_kind(t, call) != TS_CALL_EXPRESSION { return .None }
+    let callee = script_child(t, call, .Expression)?
+    if script_kind(t, callee) != TS_IDENTIFIER || !std.bytes.eq(script_text(t, callee), "require") { return .None }
+    let given = script_children(t, call, .Argument)
+    if given.len() != 1 { return .None }
+    match script_kind(t, given[0]) { TS_STRING_LITERAL | TS_NO_SUBSTITUTION_TEMPLATE_LITERAL => .Some(given[0]), _ => .None }
+}
+
+priv fn required_alias(t: ScriptTree, bound: u64, specifier: u64) -> ScriptAlias {
+    if script_kind(t, bound) == TS_BINDING_ELEMENT {
+        return .Imported { specifier, name: either(script_child(t, bound, .PropertyName), script_child(t, bound, .Name)), whole: false }
+    }
+    let value = script_child(t, bound, .Initializer) ?? bound
+    if script_kind(t, value) == TS_PROPERTY_ACCESS_EXPRESSION { return .Imported { specifier, name: script_child(t, value, .Name), whole: false } }
+    .Imported { specifier, name: .None, whole: true }
+}
+
+priv fn script_bind_import(t: ScriptTree, mut s: ScriptScopes, node: u64) {
+    let .Some(specifier) = script_child(t, node, .Module) else { return }
+    let .Some(clause) = script_child(t, node, .Clause) else { return }
+    if script_child(t, clause, .Name) is .Some(name) {
+        let _ = script_bind(mut s, 0, script_value(t, name), clause, .Import, .Some(.Imported { specifier, name: .None, whole: false }))
+    }
+    let .Some(bindings) = script_child(t, clause, .Clause) else { return }
+    if script_kind(t, bindings) == TS_NAMESPACE_IMPORT {
+        if script_child(t, bindings, .Name) is .Some(name) {
+            let _ = script_bind(mut s, 0, script_value(t, name), bindings, .Import, .Some(.Imported { specifier, name: .None, whole: true }))
+        }
+        return
+    }
+    for each in script_children(t, bindings, .Element) {
+        let .Some(name) = script_child(t, each, .Name) else { continue }
+        let wanted = either(script_child(t, each, .PropertyName), .Some(name))
+        let _ = script_bind(mut s, 0, script_value(t, name), each, .Import, .Some(.Imported { specifier, name: wanted, whole: false }))
+    }
+}
+
+priv fn script_put_export(mut s: ScriptScopes, name: str, node: u64, alias: Option<ScriptAlias>) {
+    if s.exports.contains(name) { return }
+    s.symbols.push(ScriptSymbol { name: name.clone(), sorts: [], declarations: [node], value: .Some(node), alias })
+    s.exports.insert(name.clone(), s.symbols.len() - 1)
+}
+
+priv fn script_bind_export(t: ScriptTree, mut s: ScriptScopes, node: u64) {
+    let specifier = script_child(t, node, .Module)
+    let .Some(clause) = script_child(t, node, .Clause) else {
+        if specifier is .Some(star) { s.stars.push(star) }
+        return
+    }
+    if script_kind(t, clause) == TS_NAMESPACE_EXPORT {
+        if script_child(t, clause, .Name) is .Some(name) && specifier is .Some(from) {
+            script_put_export(mut s, script_value(t, name), clause, .Some(.Imported { specifier: from, name: .None, whole: true }))
+        }
+        return
+    }
+    for each in script_children(t, clause, .Element) {
+        let .Some(name) = script_child(t, each, .Name) else { continue }
+        let wanted = script_child(t, each, .PropertyName) ?? name
+        let alias: ScriptAlias = if specifier is .Some(from) { .Imported { specifier: from, name: .Some(wanted), whole: false } } else { .Local(wanted) }
+        script_put_export(mut s, script_value(t, name), each, .Some(alias))
+    }
+}
+
+// Whether an expression is a name or a path of names.
+priv fn script_entity(t: ScriptTree, node: u64) -> bool {
+    let value = node
+    while script_kind(t, value) == TS_PROPERTY_ACCESS_EXPRESSION { value = script_child(t, value, .Expression) ?? return false }
+    script_kind(t, value) == TS_IDENTIFIER
+}
+
+priv fn script_bind_node(t: ScriptTree, mut s: ScriptScopes, node: u64, scope: u64) {
+    let kind = script_kind(t, node)
+    match kind {
+        TS_VARIABLE_DECLARATION => {
+            let list = script_parent(t, node) ?? 0
+            let statement = script_parent(t, list) ?? 0
+            let hoisted = script_kind(t, list) == TS_VARIABLE_DECLARATION_LIST && t.nodes[list].detail == TS_VAR_KEYWORD
+            let own = if hoisted { script_function_scope(t, s, scope) } else { scope }
+            script_bind_pattern(t, mut s, node, own, if hoisted { .Variable } else { .Block }, own == 0 && script_exports(t, statement))
+        },
+        // The key of an index signature is known nowhere.
+        TS_PARAMETER => if script_parent(t, node) is .Some(holder) && script_kind(t, holder) != TS_INDEX_SIGNATURE {
+            script_bind_pattern(t, mut s, node, scope, .Parameter, false)
+        },
+        TS_FUNCTION_DECLARATION | TS_CLASS_DECLARATION | TS_ENUM_DECLARATION | TS_MODULE_DECLARATION | TS_INTERFACE_DECLARATION |
+        TS_TYPE_ALIAS_DECLARATION => {
+            let sort: ScriptSort = match kind {
+                TS_FUNCTION_DECLARATION => .Function,
+                TS_CLASS_DECLARATION => .Class,
+                TS_ENUM_DECLARATION => .Enum,
+                TS_INTERFACE_DECLARATION => .Interface,
+                TS_TYPE_ALIAS_DECLARATION => .Type,
+                _ => if script_instantiated(t, node) { .Module } else { .Space },
+            }
+            if script_child(t, node, .Name) is .Some(name) {
+                let symbol = script_bind(mut s, scope, script_value(t, name), node, sort, .None)
+                script_export(t, mut s, node, scope, symbol)
+            } else if script_modified(t, node, TS_DEFAULT_KEYWORD) { script_put_export(mut s, "default", node, .None) }
+        },
+        TS_TYPE_PARAMETER => if script_child(t, node, .Name) is .Some(name) {
+            let _ = script_bind(mut s, scope, script_value(t, name), node, .TypeParameter, .None)
+        },
+        TS_IMPORT_DECLARATION => script_bind_import(t, mut s, node),
+        TS_IMPORT_EQUALS_DECLARATION => {
+            let .Some(name) = script_child(t, node, .Name) else { return }
+            let .Some(module) = script_child(t, node, .Module) else { return }
+            let alias: ScriptAlias = if script_kind(t, module) == TS_EXTERNAL_MODULE_REFERENCE {
+                .Imported { specifier: script_child(t, module, .Expression) ?? module, name: .None, whole: true }
+            } else { .Entity(module) }
+            let symbol = script_bind(mut s, scope, script_value(t, name), node, .Import, .Some(alias))
+            script_export(t, mut s, node, scope, symbol)
+        },
+        TS_EXPORT_DECLARATION => script_bind_export(t, mut s, node),
+        TS_EXPORT_ASSIGNMENT => {
+            let .Some(value) = script_child(t, node, .Expression) else { return }
+            let name = if t.nodes[node].detail == TS_EQUALS_TOKEN { "export=" } else { "default" }
+            script_put_export(mut s, name, node, if script_entity(t, value) { .Some(.Entity(value)) } else { .None })
+        },
+        _ => {},
+    }
+}
+
+// Whether a namespace holds anything at run time.
+priv fn script_instantiated(t: ScriptTree, node: u64) -> bool {
+    let .Some(body) = script_child(t, node, .Body) else { return true }
+    if script_kind(t, body) == TS_MODULE_DECLARATION { return script_instantiated(t, body) }
+    script_children(t, body, .Statement).any({ statement => match script_kind(t, statement) {
+        TS_INTERFACE_DECLARATION | TS_TYPE_ALIAS_DECLARATION => false,
+        TS_IMPORT_DECLARATION | TS_IMPORT_EQUALS_DECLARATION => script_exports(t, statement),
+        TS_MODULE_DECLARATION => script_instantiated(t, statement),
+        _ => true,
+    } })
+}
+
+// `exports.name = value` and `module.exports = value` of a JavaScript file.
+priv fn script_bind_common(t: ScriptTree, mut s: ScriptScopes, node: u64) {
+    if script_kind(t, node) != TS_BINARY_EXPRESSION || !script_has(t, node, .Token, TS_EQUALS_TOKEN) { return }
+    let .Some(left) = script_child(t, node, .Left) else { return }
+    if script_kind(t, left) != TS_PROPERTY_ACCESS_EXPRESSION { return }
+    let .Some(base) = script_child(t, left, .Expression) else { return }
+    let .Some(name) = script_child(t, left, .Name) else { return }
+    let right = script_child(t, node, .Right) ?? node
+    if exports_object(t, base) { script_put_export(mut s, script_value(t, name), node, if script_entity(t, right) { .Some(.Entity(right)) } else { .None }) }
+    else if exports_object(t, left) {
+        // The first assignment declares `module` where it stands.
+        if s.scopes[0].names.lookup("module").is_none() { let _ = script_bind(mut s, 0, "module", base, .Parameter, .None) }
+        let members = script_children(t, right, .Element)
+        let shorthand = script_kind(t, right) == TS_OBJECT_LITERAL_EXPRESSION && !members.is_empty() &&
+            !members.any({ member => script_kind(t, member) != TS_SHORTHAND_PROPERTY_ASSIGNMENT })
+        if shorthand {
+            for member in members {
+                if script_child(t, member, .Name) is .Some(own) { script_put_export(mut s, script_value(t, own), member, .Some(.Local(own))) }
+            }
+        } else { script_put_export(mut s, "export=", node, if script_entity(t, right) { .Some(.Entity(right)) } else { .None }) }
+    }
+}
+
+// `exports` or `module.exports`.
+priv fn exports_object(t: ScriptTree, node: u64) -> bool {
+    std.bytes.eq(script_text(t, node), "exports") || std.bytes.eq(script_text(t, node), "module.exports")
+}
+
+// Whether something in a JavaScript file makes it a CommonJS module.
+priv fn script_common(t: ScriptTree) -> bool {
+    for node in 0..t.nodes.len() {
+        match script_kind(t, node) {
+            TS_CALL_EXPRESSION => {
+                let .Some(callee) = script_child(t, node, .Expression) else { continue }
+                if script_kind(t, callee) == TS_IDENTIFIER && std.bytes.eq(script_text(t, callee), "require") &&
+                   script_children(t, node, .Argument).len() == 1 { return true }
+            },
+            TS_BINARY_EXPRESSION => {
+                let .Some(left) = script_child(t, node, .Left) else { continue }
+                if script_kind(t, left) != TS_PROPERTY_ACCESS_EXPRESSION || !script_has(t, node, .Token, TS_EQUALS_TOKEN) { continue }
+                let base = script_child(t, left, .Expression) ?? left
+                if exports_object(t, left) || exports_object(t, base) { return true }
+            },
+            _ => {},
+        }
+    }
+    false
+}
+
+// Whether an import, an export or `import.meta` makes the file a module.
+priv fn script_module(t: ScriptTree) -> bool {
+    for node in script_children(t, 0, .Statement) {
+        match script_kind(t, node) {
+            TS_IMPORT_DECLARATION | TS_EXPORT_DECLARATION | TS_EXPORT_ASSIGNMENT => return true,
+            TS_IMPORT_EQUALS_DECLARATION => if script_child(t, node, .Module) is .Some(module) && script_kind(t, module) == TS_EXTERNAL_MODULE_REFERENCE { return true },
+            _ => {},
+        }
+        if script_exports(t, node) { return true }
+    }
+    for node in 0..t.nodes.len() {
+        if script_kind(t, node) == TS_META_PROPERTY && t.source[script_start(t, node)] == 'i' { return true }
+    }
+    false
+}
+
+priv fn script_scopes(t: ScriptTree, path: str) -> ScriptScopes {
+    let typed = script_typed(path)
+    let written = script_module(t)
+    let external = written || path.ends_with(".cjs") || path.ends_with(".mjs") || path.ends_with(".cts") || path.ends_with(".mts")
+    let common = !typed && !written && script_common(t)
+    let s = ScriptScopes { scopes: [], symbols: [], around: Vec.filled(t.nodes.len(), 0u32), exports: Map.new(), extended: Map.new(), stars: [],
+        module: external || common, external, common, plain: !typed }
+    let _ = script_open(mut s, 0, .None, .None)
+    if common { let _ = script_bind(mut s, 0, "exports", 0, .Parameter, .None) }
+    // Pairs of a scope and the row after it.
+    let open = [(0u64, t.nodes.len())].to_vec()
+    for node in 1..t.nodes.len() {
+        while open[open.len() - 1].1 <= node { let _ = open.try_pop() }
+        let scope = open[open.len() - 1].0
+        s.around[node] = scope.to_u32()
+        // A declaration binds its name outside the scope that it opens.
+        script_bind_node(t, mut s, node, scope)
+        if common { script_bind_common(t, mut s, node) }
+        if !script_scope_opens(t, node) { continue }
+        let kind = script_kind(t, node)
+        let outer = scope
+        if kind == TS_FUNCTION_EXPRESSION || kind == TS_CLASS_EXPRESSION {
+            // The own name is only known inside, behind the parameters.
+            if script_child(t, node, .Name) is .Some(name) {
+                outer = script_open(mut s, node, .Some(scope), .None)
+                let _ = script_bind(mut s, outer, script_value(t, name), node, .Function, .None)
+            }
+        }
+        let inner = script_open(mut s, node, .Some(outer), if script_function(kind) { script_child(t, node, .Body) } else { .None })
+        open.push((inner, script_after(t, node)))
+    }
+    if !typed { extend_globals(t, mut s) }
+    s
+}
+
+// `console.log = value` as a statement of the file.
+priv fn extend_globals(t: ScriptTree, mut s: ScriptScopes) {
+    for statement in script_children(t, 0, .Statement) {
+        let assigned = script_child(t, statement, .Expression) ?? statement
+        if script_kind(t, assigned) != TS_BINARY_EXPRESSION || !script_has(t, assigned, .Token, TS_EQUALS_TOKEN) { continue }
+        let left = script_child(t, assigned, .Left) ?? assigned
+        if script_kind(t, left) != TS_PROPERTY_ACCESS_EXPRESSION || !script_entity(t, left) || exports_object(t, left) { continue }
+        let root = left
+        let member = left
+        while script_child(t, root, .Expression) is .Some(base) {
+            member = root
+            root = base
+        }
+        if script_child(t, member, .Name) is .Some(first) && std.bytes.eq(script_text(t, first), "prototype") { continue }
+        let name = script_value(t, root)
+        if name == "exports" || name == "module" || s.extended.contains(name) || script_lookup(s, statement, name, false).is_some() { continue }
+        s.symbols.push(ScriptSymbol { name: name.clone(), sorts: [], declarations: [root], value: .Some(root), alias: .None })
+        s.extended.insert(move name, s.symbols.len() - 1)
+    }
+}
+
+// Whether a parameter asks for a variable of the body.
+priv fn script_hidden(scope: ScriptScope, symbol: ScriptSymbol, node: u64) -> bool {
+    let .Some(body) = scope.body else { return false }
+    node < body && symbol.declarations[0] >= body && symbol.sorts.any({ sort => sort == .Variable || sort == .Block })
+}
+
+// The symbol of a name where it stands. Types are left out unless `typed`.
+priv fn script_lookup(s: ScriptScopes, node: u64, name: str, typed: bool) -> Option<u64> {
+    let scope: Option<u64> = .Some(s.around[node].to_u64())
+    while scope is .Some(at) {
+        if s.scopes[at].names.lookup(name) is .Some(symbol) && (typed || s.symbols[symbol].value.is_some()) &&
+            !script_hidden(s.scopes[at], s.symbols[symbol], node) { return .Some(symbol) }
+        scope = s.scopes[at].outer
+    }
+    .None
+}

@@ -1,0 +1,225 @@
+namespace engine
+
+// Where a call or a name in a script leads, and what state a call holds.
+
+// The function that a declaration of a name puts behind it.
+priv fn declared_function(w: ScriptWorld, at: ScriptRef, made: bool) -> Option<ScriptRef> {
+    let t = w.files[at.file].tree
+    let kind = script_kind(t, at.node)
+    let node = at.node
+    if made && script_class(kind) {
+        let members = script_children(t, at.node, .Element)
+        node = members[members.find_index({ member => script_kind(t, member) == TS_CONSTRUCTOR && script_child(t, member, .Body).is_some() })?]
+    }
+    match kind {
+        TS_VARIABLE_DECLARATION | TS_PROPERTY_ASSIGNMENT | TS_PROPERTY_DECLARATION => node = script_unwrap(t, script_child(t, at.node, .Initializer)?),
+        TS_EXPORT_ASSIGNMENT => node = script_unwrap(t, script_child(t, at.node, .Expression)?),
+        _ => {},
+    }
+    if w.files[at.file].rooms.contains(node) { .Some(ScriptRef { file: at.file, node }) } else { .None }
+}
+
+// A name that something assigns again can mean another value by the time of a call.
+priv fn declared_mutable(w: ScriptWorld, at: ScriptRef) -> bool {
+    let t = w.files[at.file].tree
+    if script_kind(t, at.node) != TS_VARIABLE_DECLARATION { return false }
+    let .Some(list) = script_parent(t, at.node) else { return true }
+    t.nodes[list].detail != TS_CONST_KEYWORD
+}
+
+priv fn room_id(w: ScriptWorld, at: ScriptRef) -> str {
+    if w.files[at.file].rooms.lookup(at.node) is .Some(room) { w.files[at.file].ids[room].clone() } else { "" }
+}
+
+priv fn unresolved_call() -> StepFacts { StepFacts { binding: .Some(.Unresolved) } }
+
+// A call resolves when its name leads to one body of these files and nothing
+// can change that. One through a member is a candidate, because a subclass or
+// an assignment can put another body there.
+priv fn script_call(w: ScriptWorld, mut values: ScriptValues, file: u64, node: u64) -> StepFacts {
+    let own = w.files[file]
+    let t = own.tree
+    let made = script_kind(t, node) == TS_NEW_EXPRESSION
+    let .Some(callee) = script_child(t, node, .Expression) else { return unresolved_call() }
+    let called = script_unwrap(t, callee)
+    let outside = script_outside(w, file, called)
+    if !outside.is_empty() {
+        let facts = if made { unresolved_call() } else { held_state(w, file, node, called, outside) }
+        facts.module = move outside
+        return facts
+    }
+    if own.rooms.contains(called) {
+        if made && script_kind(t, called) == TS_ARROW_FUNCTION { return unresolved_call() }
+        return StepFacts { target: room_id(w, ScriptRef { file, node: called }), binding: .Some(.Resolved) }
+    }
+    let declarations: Vec<ScriptRef> = []
+    let direct = false
+    let mutable = false
+    match script_kind(t, called) {
+        TS_IDENTIFIER => {
+            for name in script_find(w, file, called, script_value(t, called), false) {
+                if script_through_types(w, name) { return unresolved_call() }
+                let .Some(.Symbol { file: other, symbol }) = script_canonical(w, name) else { return unresolved_call() }
+                declarations.append_move(refs(other, script_symbol(w, other, symbol).declarations))
+                mutable = mutable || script_symbol(w, other, symbol).reassigned
+            }
+            direct = true
+        },
+        TS_PROPERTY_ACCESS_EXPRESSION | TS_ELEMENT_ACCESS_EXPRESSION => {
+            let base = script_child(t, called, .Expression) ?? called
+            if script_kind(t, base) == TS_IDENTIFIER && script_lookup(own.scopes, base, script_value(t, base), false) is .Some(symbol) {
+                let name = ScriptName.Symbol { file, symbol }
+                if script_through_types(w, name) { return unresolved_call() }
+                direct = own.scopes.symbols[symbol].declarations.any({ at => script_kind(t, at) == TS_NAMESPACE_IMPORT })
+            }
+            if direct && namespace_member(w, file, called) is .Some(name) {
+                if script_through_types(w, name) { return unresolved_call() }
+                mutable = name_reassigned(w, name)
+            }
+            let .Some(members) = accessed_members(w, mut values, file, called) else { return unresolved_call() }
+            declarations = move members
+        },
+        _ => return unresolved_call(),
+    }
+    let bodies: Vec<ScriptRef> = []
+    for at in declarations {
+        mutable = mutable || declared_mutable(w, at)
+        if declared_function(w, at, made) is .Some(body) && !bodies.contains(body) { bodies.push(body) }
+    }
+    if bodies.len() != 1 { return unresolved_call() }
+    let body = bodies[0]
+    if made && script_kind(w.files[body.file].tree, body.node) == TS_ARROW_FUNCTION { return unresolved_call() }
+    let sure = direct && !mutable && !own.broken && !w.files[body.file].broken
+    StepFacts { target: room_id(w, body), binding: .Some(if sure { .Resolved } else { .Candidate }) }
+}
+
+// The exported symbol that `namespace.name` means.
+priv fn namespace_member(w: ScriptWorld, file: u64, access: u64) -> Option<ScriptName> {
+    let t = w.files[file].tree
+    let base = script_child(t, access, .Expression)?
+    let name = either(script_child(t, access, .Name), script_child(t, access, .Argument))?
+    let asked: Vec<ScriptName> = []
+    let outer = script_entity_name(w, file, base, mut asked)?
+    script_member_name(w, script_canonical(w, outer)?, script_value(t, name))
+}
+
+priv fn name_reassigned(w: ScriptWorld, name: ScriptName) -> bool {
+    if script_canonical(w, name) is .Some(.Symbol { file, symbol }) { script_symbol(w, file, symbol).reassigned } else { false }
+}
+
+// What a read or a write refers to, seen from the function that `owner` is.
+priv fn script_reference(w: ScriptWorld, file: u64, owner: u64, syntax: u64) -> (FlowReference, str) {
+    let own = w.files[file]
+    let t = own.tree
+    let at = match script_kind(t, syntax) {
+        TS_VARIABLE_DECLARATION => script_child(t, syntax, .Name) ?? syntax,
+        TS_BINARY_EXPRESSION => script_unwrap(t, script_child(t, syntax, .Left) ?? syntax),
+        TS_DELETE_EXPRESSION | TS_PREFIX_UNARY_EXPRESSION | TS_POSTFIX_UNARY_EXPRESSION => script_unwrap(t, script_child(t, syntax, .Expression) ?? syntax),
+        _ => syntax,
+    }
+    match script_kind(t, at) {
+        TS_PROPERTY_ACCESS_EXPRESSION | TS_ELEMENT_ACCESS_EXPRESSION => return (.Member, ""),
+        TS_IDENTIFIER => {},
+        _ => return (.Unknown, ""),
+    }
+    let .Some(.Symbol { file: other, symbol }) = script_first(w, file, at, script_value(t, at), false) else { return (.Unknown, "") }
+    // A global name belongs to no function here.
+    if other != file { return (if w.files[other].scopes.external { .Module } else { .Unknown }, "") }
+    let known = own.scopes.symbols[symbol]
+    let around = script_parent(t, known.value ?? known.declarations[0])
+    while around is .Some(node) {
+        if script_runs(t, node) { return (if node == owner { .Local } else { .Captured }, "") }
+        around = script_parent(t, node)
+    }
+    if !own.scopes.external { return (.Unknown, "") }
+    // The compiler finds the property that a shorthand makes, not the import behind it.
+    let shorthand = script_parent(t, at) is .Some(holder) && script_kind(t, holder) == TS_SHORTHAND_PROPERTY_ASSIGNMENT
+    (.Module, if shorthand { "" } else { script_outside(w, file, at) })
+}
+
+// What the exports of known frameworks hold. The number is the argument that
+// lists what an effect or a memo depends on.
+priv fn react_state(name: str) -> Option<(FlowRole, Option<u64>)> {
+    match name {
+        "useState" | "useReducer" | "useSyncExternalStore" | "useOptimistic" | "useActionState" => .Some((.State, .None)),
+        "useRef" => .Some((.Ref, .None)),
+        "useEffect" | "useLayoutEffect" | "useInsertionEffect" => .Some((.Effect, .Some(1))),
+        "useImperativeHandle" => .Some((.Effect, .Some(2))),
+        "useContext" | "createContext" => .Some((.Context, .None)),
+        "useMemo" | "useCallback" => .Some((.Memo, .Some(1))),
+        "memo" => .Some((.Memo, .None)),
+        _ => .None,
+    }
+}
+
+priv fn framework_state(module: str, name: str) -> Option<(FlowRole, Option<u64>)> {
+    match module {
+        "react" | "preact/hooks" | "preact/compat" => react_state(name),
+        "preact" => if name == "createContext" { .Some((.Context, .None)) } else { .None },
+        "@preact/signals" | "@preact/signals-react" | "@preact/signals-core" => match name {
+            "signal" | "useSignal" => .Some((.State, .None)),
+            "computed" | "useComputed" => .Some((.Memo, .None)),
+            "effect" | "useSignalEffect" => .Some((.Effect, .None)),
+            _ => .None,
+        },
+        "vue" => match name {
+            "ref" | "shallowRef" | "reactive" | "shallowReactive" => .Some((.State, .None)),
+            "computed" => .Some((.Memo, .None)),
+            "watch" => .Some((.Effect, .Some(0))),
+            "watchEffect" | "watchPostEffect" => .Some((.Effect, .None)),
+            "provide" | "inject" => .Some((.Context, .None)),
+            _ => .None,
+        },
+        "solid-js" => match name {
+            "createSignal" => .Some((.State, .None)),
+            "createEffect" => .Some((.Effect, .None)),
+            "createMemo" => .Some((.Memo, .None)),
+            "createContext" | "useContext" => .Some((.Context, .None)),
+            _ => .None,
+        },
+        "svelte/store" => match name {
+            "writable" | "readable" => .Some((.State, .None)),
+            "derived" => .Some((.Memo, .Some(0))),
+            _ => .None,
+        },
+        _ => .None,
+    }
+}
+
+// The export of the module that a callee names, by its own name there.
+priv fn exported_word(w: ScriptWorld, file: u64, called: u64) -> str {
+    let own = w.files[file]
+    let t = own.tree
+    let member = script_kind(t, called) == TS_PROPERTY_ACCESS_EXPRESSION
+    let base = if member { script_child(t, called, .Expression) ?? called } else { called }
+    if script_kind(t, base) != TS_IDENTIFIER { return "" }
+    let .Some(symbol) = script_lookup(own.scopes, base, script_value(t, base), false) else { return "" }
+    let bound = own.scopes.symbols[symbol].declarations[0]
+    let kind = script_kind(t, bound)
+    let word: Option<u64> = if member {
+        // `import React from 'react'` and `import * as React` both carry the exports as members.
+        if kind == TS_NAMESPACE_IMPORT || kind == TS_IMPORT_CLAUSE { script_child(t, called, .Name) } else { .None }
+    } else if kind == TS_IMPORT_SPECIFIER { either(script_child(t, bound, .PropertyName), script_child(t, bound, .Name)) } else { .None }
+    if word is .Some(name) { script_value(t, name) } else { "" }
+}
+
+priv const SHOWN_DEPENDENCIES: u64 = 24
+
+priv fn state_waits(t: ScriptTree, argument: Option<u64>) -> StepWaits {
+    let .Some(given) = argument else { return .Always }
+    let list = script_unwrap(t, given)
+    let elements = script_children(t, list, .Element)
+    let read = script_kind(t, list) == TS_ARRAY_LITERAL_EXPRESSION && elements.len() <= SHOWN_DEPENDENCIES &&
+        !elements.any({ element => script_kind(t, element) == TS_SPREAD_ELEMENT })
+    if read { .Listed([std.text.from_utf8_lossy(script_text(t, element)) for element in elements]) } else { .Dynamic }
+}
+
+// The state that a call holds, by the module that its callee comes from.
+priv fn held_state(w: ScriptWorld, file: u64, node: u64, called: u64, module: str) -> StepFacts {
+    let facts = unresolved_call()
+    let .Some((role, place)) = framework_state(module, exported_word(w, file, called)) else { return facts }
+    let t = w.files[file].tree
+    facts.role = .Some(role)
+    if place is .Some(position) { facts.waits = state_waits(t, script_children(t, node, .Argument).get_cloned(position)) }
+    facts
+}

@@ -297,7 +297,7 @@ priv fn increments_retained(s: u64, substitute: bool) -> bool {
         SourceInput { path: b"app.ts", text: std.slice.to_vec(content_digest("main")), kind: .Retained, rank: .None },
         SourceInput { path: b"leaf.ts", text: std.slice.to_vec(digest), kind: .Retained, rank: .None },
     ]
-    let inputs = SourceInputs { files: move files, remaining: ROSTER_BYTES, row: 0 }
+    let inputs = SourceInputs { files: move files, longest: SOURCE_BYTES, remaining: ROSTER_BYTES, row: 0 }
     let result = try capture_with(move inputs, old.files.view_linear(), INCREMENTS_REPO, catalog,
         { _, _, _ => .Err("unexpected parse") }, { => true })
     let allowed = present == 1 && !changed

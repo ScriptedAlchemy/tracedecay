@@ -44,7 +44,7 @@ priv fn read_all(sources: [Shared<SourceFile>], fresh: [FreshFile]) -> Vec<Resul
 priv fn run_build(sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], workers: u64, mut end: Option<JobStop>,
                   read: [FreshFile] -> Vec<Result<StoredFile, FileStop>>, admit: u64 -> bool, check: () -> bool) -> StoredGeneration {
     end = .None
-    build_generation_files(b"built", sources, parent, workers, read, admit, check) catch {
+    build_generation_files(b"built", sources, parent, workers, false, read, admit, check) catch {
         stop => {
             end = .Some(move stop)
             empty_generation([])

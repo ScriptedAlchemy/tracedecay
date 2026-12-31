@@ -4,8 +4,8 @@ import { isAbsolute, join, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { physicalPath } from './checkoutRoot.ts';
-import { git, gitLines } from './git.mjs';
-import { isBare, tracksInside, withheldCheckouts } from './memberCheckouts.mjs';
+import { git, gitLines } from './git.ts';
+import { isBare, tracksInside, withheldCheckouts } from './memberCheckouts.ts';
 import { codePath } from './path.ts';
 
 

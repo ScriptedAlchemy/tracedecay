@@ -1,6 +1,6 @@
 namespace engine
 
-// Subjects: write_selection, vacant_tape, syntax_tape, settle_syntax, syntax_answer
+// Subjects: selection_tape, vacant_tape, syntax_tape, settle_syntax, syntax_answer
 
 // Check nested fields for 64 selection layouts and packed syntax rows
 // for all five four-node trees with any non-root rows filtered.
@@ -15,63 +15,62 @@ priv fn text_empty_list(tape: Tape, cell: u64) -> bool {
         tape.lists[cell >> 3].cells.is_empty()
 }
 
-// Independent positional decoder for the flattened selection and its
-// summary, members and path. Distinct fields use independent bits.
+// Independent positional decoder for the flattened answer, its summary, the
+// choice inside its rows and the route. Distinct fields use independent bits.
 priv fn text_selection_is(t: Tape, state: str, bits: u64, path: u64) -> bool {
     let cells = t.root.view_of()
-    if cells.len() < 20 || cells[0] != 57 || cells[1] != 65 || !text_cell_is(t, cells[7], state) { return false }
+    if cells.len() < 13 || cells[0] != 57 || cells[1] != 65 || !text_cell_is(t, cells[7], state) { return false }
     for i in 2..6 { if cells[i] != 4 { return false } }
-    if !text_empty_list(t, cells[6]) { return false }
-    for i in 8..14 { if !text_empty_list(t, cells[i]) { return false } }
-    for k in 0..3 {
-        if cells[k + 14] != 5 + ((bits >> k) & 1) * 8 { return false }
-    }
-    let at = 17u64
-    if bits & 8 != 0 {
-        if cells.len() < 24 || cells[at] != 89 || !text_empty_list(t, cells[at + 1]) ||
-            cells[at + 2] != 28 || !text_empty_list(t, cells[at + 3]) || cells[at + 4] != 13 { return false }
-        at += 4
-    } else if cells[at] != 0 { return false }
-    if cells[at + 1] != 0 { return false }
-    at += 2
-    if path == 0 { return cells.len() == at + 1 && cells[at] == 0 }
-    if cells.len() != at + 5 || cells[at] != 81 || cells[at + 1] != 5 ||
-        cells[at + 2] != 20 || cells[at + 3] != 13 { return false }
-    let last = cells[at + 4]
-    if path == 1 { last == 0 } else { text_cell_is(t, last, if path == 2 { "from" } else { "to" }) }
+    if !text_empty_list(t, cells[6]) || cells[8] != 5 + (bits & 1) * 8 || cells[10] != 4 || cells[11] != 0 { return false }
+    // One note says that open references were cut.
+    let notes = t.lists[cells[9] >> 3]
+    if cells[9] & 7 != 2 || notes.count != (bits >> 2 & 1) { return false }
+    if state == "unavailable" || bits & 8 != 0 { return cells.len() == 13 && cells[12] == 0 }
+    if cells.len() < 23 || cells[12] != 321 || cells[17] != 89 || !text_cell_is(t, cells[18], state) { return false }
+    for i in [13u64, 14, 15, 16, 19, 20] { if !text_empty_list(t, cells[i]) { return false } }
+    if cells[21] != 5 + (bits >> 1 & 1) * 8 || cells[22] != 0 { return false }
+    if path == 0 { return cells.len() == 24 && cells[23] == 0 }
+    if cells.len() != 29 || cells[23] != 81 || cells[24] != 5 || cells[25] != 20 || cells[26] != 13 || cells[27] != 28 { return false }
+    if path == 1 { cells[28] == 8 } else { text_cell_is(t, cells[28], if path == 2 { "from" } else { "to" }) }
 }
 
+// A callers answer without rows of its own. The last bit leaves the rows out.
 priv fn text_selection(index: u64, mutant: bool) -> bool {
     let bits = index % 16
     let path = index / 16
     let out = nothing_picked(1)
-    out.open_import = bits & 1 != 0
     out.truncated = bits & 2 != 0
     out.references_truncated = bits & 4 != 0
-    if bits & 8 != 0 { out.namesakes = .Some(3); out.members_truncated = true }
     if path != 0 {
         let open: Option<OpenEnd> = if path == 1 { .None } else if path == 2 { .Some(.From) } else { .Some(.To) }
         out.path = .Some(PickedPath { found: false, visited: 2, truncated: true, open })
     }
     let records = Vec.new_linear<Shared<StoredFile>>()
     defer std.Vec.drain_with(move records, { move file => Shared.release(move file) })
+    let sources = Vec.new_linear<Shared<SourceFile>>()
+    defer std.Vec.drain_with(move sources, { move file => Shared.release(move file) })
     let view = SealedView { records: records.view_linear(), symbols: [], edges: [], imports: [], files: [],
         places: [], anchors: [], declarations: [], references: [], tests: [], limited: false, languages: [], statements: [] }
-    let names = ["unavailable", "not-required", "not-found", "matched", "ambiguous"]
-    let states = [Answer.Unavailable, .Census, .Missing, .Matched, .Ambiguous]
-    for i in 0..5 {
-        let t = write_selection(view, states[i], out)
-        if mutant { t.root[16] = t.root[15] }
+    let names = ["not-required", "not-found", "ambiguous"]
+    let states = [Answer.Census, .Missing, .Ambiguous]
+    for i in 0..3 {
+        let shown = show_selection(view, .Callers, false, states[i], out)
+        let drawn = fit_selection(view, sources.view_linear(), 3, false, .None, mut shown)
+        let rows: Option<DrawnSelection> = if bits & 8 != 0 { .None } else { .Some(move drawn) }
+        let t = selection_tape(view, names[i], bits & 1 != 0, .None, 0, shown.notes, move rows)
+        if mutant && bits & 8 == 0 { t.root[21] = t.root[8] }
         if !text_selection_is(t, names[i], bits, path) { return false }
     }
     true
 }
 
-// Subjects: write_selection, vacant_tape
+// Subjects: selection_tape, vacant_tape
 test "text selection and vacant answers keep nested fields aligned" {
-    verify_text(text_selection, 64, "copy truncation into references flag")
-    assert text_selection_is(vacant_tape(.Selection(text_query(.Status, 0))), "not-required", 0, 0)
-    assert text_selection_is(vacant_tape(.Selection(text_query(.Symbols, 1))), "unavailable", 0, 0)
+    verify_text(text_selection, 64, "copy the open import into the limit flag")
+    let asked = ReadAsk.Selection { query: text_query(.Status, 0), identity: false, frame: .None }
+    assert text_selection_is(vacant_tape(asked), "not-required", 8, 0)
+    let listed = ReadAsk.Selection { query: text_query(.Symbols, 1), identity: false, frame: .None }
+    assert text_selection_is(vacant_tape(listed), "unavailable", 0, 0)
     let t = vacant_tape(.Facts { resolve: false })
     assert t.root.len() == 7 && t.root[0] == 1
     for i in 1..7 { assert text_empty_list(t, t.root[i]) }

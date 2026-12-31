@@ -141,7 +141,7 @@ test('impact and project symbols exclude attributes while keeping same-named dec
   const file = await engine.impact(path);
   const outline = await engine.selectProjectCodeV1('symbols', 10, 1, path);
   assert.deepEqual(file.symbols.map(row => row.name).sort(), ['check', 'test']);
-  assert.deepEqual(outline.symbols.map(row => row.name).sort(), ['check', 'test']);
+  assert.deepEqual(outline.rows.nodes.map(row => row.name).sort(), ['check', 'test']);
   assert.equal((await engine.impact(path, 'cfg')).selection, 'symbol_not_found');
   assert.equal((await engine.impact(path, 'test')).selection, 'symbol');
 });
@@ -644,6 +644,18 @@ test('syntax rows are preorder with nested spans, fields and operators', async t
   assert.ok((await engine.syntax('a.cs')).names.includes('class_declaration'));
 });
 
+test('markup and plain JavaScript are read with the grammar that their path names', async t => {
+  const engine = open(t);
+  // The TypeScript grammar takes `<b>` for a type assertion, and JavaScript has no assertions.
+  await engine.index([{ path: 'a.tsx', source: 'const a = <b>text</b>;\n' }, { path: 'a.jsx', source: 'const a = <b>text</b>;\n' },
+    { path: 'a.ts', source: 'const a = <b>c;\n' }]);
+  for (const path of ['a.tsx', 'a.jsx']) {
+    const { names } = await engine.syntax(path);
+    assert.ok(names.includes('jsx_element') && !names.includes('ERROR'), path);
+  }
+  assert.ok((await engine.syntax('a.ts')).names.includes('type_assertion'));
+});
+
 test('a tree past the row limit returns no prefix', async t => {
   const engine = open(t);
   // The module, two rows per statement and one per comment.
@@ -772,13 +784,12 @@ test('bounded callers follow source order across project identities', async t =>
   for (const project of ['hosted', 'standalone']) {
     const engine = open(t, project);
     await engine.index([{ path, source }]);
-    const result = await engine.selectProjectCodeV1('callers', 3, 1, path, 'target');
-    assert.equal(result.truncated, true);
-    assert.deepEqual(result.symbols.map(row => row.name), ['target', 'first', 'second']);
-    const names = new Map(result.symbols.map(row => [row.id, row.name]));
-    assert.deepEqual(result.relations.map(edge => names.get(edge.source)), ['first', 'first', 'second']);
-    const sites = result.relations.map(edge => edge.startByte);
-    assert.ok(sites[0] < sites[1] && sites[1] < sites[2]);
+    const { rows: result } = await engine.selectProjectCodeV1('callers', 3, 1, path, 'target');
+    assert.equal(result.resultLimitReached, true);
+    assert.deepEqual(result.nodes.map(row => row.name), ['target', 'first', 'second']);
+    const names = new Map(result.nodes.map(row => [row.id, row.name]));
+    assert.deepEqual(result.edges.map(edge => names.get(edge.source)), ['first', 'first', 'second']);
+    assert.deepEqual(result.edges.map(edge => [edge.line, edge.column]), [[2, 13], [2, 23], [3, 14]]);
   }
 });
 
@@ -818,7 +829,7 @@ test('test routes follow the active generation across sample replacement and res
     const impact = await engine.impact(path, 'target');
     assert.deepEqual(impact.tests.map(row => row.name), expected ? ['caller'] : []);
     const selection = await engine.selectProjectCodeV1('tests', 50, 3, path, 'target');
-    assert.equal(selection.symbolGroups[0].tests.length, Number(expected));
+    assert.equal(selection.rows.symbolGroups[0].tests.length, Number(expected));
   };
   await index('#[test]\n');
   await check(true);
@@ -847,30 +858,31 @@ test('closing a sample releases its engine without disturbing another checkout',
   assert.deepEqual(current.symbols.map(row => row.name), ['other']);
 });
 
-test('bounded native caller reads return unresolved member sites without classifying them', async t => {
+test('calls through a likely receiver stay guesses and are only taken when the caller asks', async t => {
   const engine = open(t);
   await engine.index([
     { path: 'chunk.rs', source: 'pub struct Chunk;\nimpl Chunk { pub fn update(&mut self) {} }' },
     { path: 'link.rs', source: 'pub fn caller(new_chunk: &mut Chunk) {\n' +
       '  new_chunk.update();\n'.repeat(201) + '}' },
   ]);
-  const metadata = await engine.selectProjectCodeV1('callers', 1, 2, 'chunk.rs', 'update');
-  assert.deepEqual(metadata.memberCalls.sources, []);
-  assert.equal(metadata.memberCalls.sameNameCount, 1);
-  assert.deepEqual(metadata.unresolved, []);
-  const result = await engine.selectProjectCodeV1('callers', 1, 2, 'chunk.rs', 'update', {
-    member: { exact: 'chunk.update', suffix: '_chunk.update' },
-  });
-  assert.equal(result.state, 'matched');
-  assert.deepEqual(result.symbols.map(row => row.name), ['update']);
-  assert.deepEqual(result.relations, []);
-  assert.deepEqual(result.memberCalls.sources.map(row => row.name), ['caller']);
-  assert.equal(result.memberCalls.sameNameCount, 1);
-  assert.equal(result.memberCalls.truncated, true);
-  const calls = result.unresolved.filter(row => row.name === 'new_chunk.update');
-  assert.equal(calls.length, 200);
-  assert.ok(calls.every(row => row.kind === 'calls' && row.source === result.memberCalls.sources[0].id));
-  assert.ok(result.unresolved.length <= 201);
+  const plain = await engine.selectProjectCodeV1('callers', 200, 2, 'chunk.rs', 'update');
+  // The caller has to count the methods of this name first.
+  assert.equal(plain.method, 'update');
+  assert.deepEqual([plain.guessed, plain.notes], [0, []]);
+  assert.deepEqual([plain.rows.nodes.length, plain.rows.edges, plain.rows.unresolvedReferences], [1, [], []]);
+  const result = await engine.selectProjectCodeV1('callers', 200, 2, 'chunk.rs', 'update', { member: true });
+  assert.deepEqual([result.state, result.method, result.guessed], ['matched', undefined, 1]);
+  assert.deepEqual(result.notes, ['Rust receiver names suggest possible direct calls. The receiver types are unresolved.',
+    'Some unresolved calls were left out to make room for the relations.']);
+  const { nodes: [update, caller], edges, unresolvedReferences: open_, resultLimitReached } = result.rows;
+  assert.deepEqual([update.name, caller.name, resultLimitReached], ['update', 'caller', true]);
+  assert.deepEqual([edges.length, open_.length], [200, 200]);
+  assert.ok(edges.every((edge, i) => edge.source === caller.id && edge.target === update.id && edge.resolvedBy === 'heuristic_candidate' &&
+    edge.provenance === 'heuristic' && edge.evidenceGrade === 'heuristic-candidate' && edge.line === i + 2 && edge.column === 12));
+  assert.ok(open_.every(row => row.name === 'new_chunk.update' && row.kind === 'calls' && row.from === caller.id && row.candidates[0] === update.id));
+  // Without room for its caller a guess joins nothing.
+  const narrow = await engine.selectProjectCodeV1('callers', 1, 2, 'chunk.rs', 'update', { member: true });
+  assert.deepEqual([narrow.rows.nodes.length, narrow.rows.edges, narrow.guessed, narrow.rows.resultLimitReached], [1, [], 0, true]);
 });
 
 test('one native walk serves impact and every graph selection with verified calls', async t => {
@@ -883,8 +895,8 @@ test('one native walk serves impact and every graph selection with verified call
   ].join('\n') }]);
   const byId = new Map((await engine.facts()).symbols.map(row => [row.id, row.name]));
   const select = async (operation, name, filter, depth = 3) => {
-    const value = await engine.selectProjectCodeV1(operation, 50, depth, path, name, filter);
-    return { ...value, names: value.nodes.map(id => byId.get(id)) };
+    const { state, rows } = await engine.selectProjectCodeV1(operation, 50, depth, path, name, filter);
+    return { state, ...rows, names: rows?.nodes.map(node => node.name) };
   };
   // The mention is a real dependency edge, but it does not call anything.
   const mentions = (await engine.facts()).relations.filter(row => byId.get(row.target) === 'Item');
@@ -914,27 +926,27 @@ test('one native walk serves impact and every graph selection with verified call
     ['outer', ['calls_outer'], ['calls_outer']],
   ]);
   assert.deepEqual(combined.files.map(file => file.path), [path]);
-  assert.equal(combined.symbols.length, 3);
-  assert.deepEqual(combined.relations.map(row => [byId.get(row.source), byId.get(row.target)]), [
+  assert.equal(combined.nodes.length, 3);
+  assert.deepEqual(combined.edges.map(row => [byId.get(row.source), byId.get(row.target)]), [
     ['outer', 'inner'], ['calls_outer', 'outer'],
   ]);
-  const capped = await engine.selectProjectCodeV1('callees', 1, 1, path, 'outer');
-  assert.equal(capped.truncated, true);
-  assert.deepEqual(capped.nodes.map(id => byId.get(id)), ['outer']);
-  assert.deepEqual(capped.relations, []);
-  const reopened = await engine.selectProjectCodeV1('callees', 2, 1, path, 'outer');
-  assert.deepEqual(reopened.nodes.map(id => byId.get(id)), ['outer', 'inner']);
-  assert.equal(reopened.truncated, false);
-  assert.equal(reopened.relations.length, 1);
+  const { rows: capped } = await engine.selectProjectCodeV1('callees', 1, 1, path, 'outer');
+  assert.equal(capped.resultLimitReached, true);
+  assert.deepEqual(capped.nodes.map(node => node.name), ['outer']);
+  assert.deepEqual(capped.edges, []);
+  const { rows: reopened } = await engine.selectProjectCodeV1('callees', 2, 1, path, 'outer');
+  assert.deepEqual(reopened.nodes.map(node => node.name), ['outer', 'inner']);
+  assert.equal(reopened.resultLimitReached, false);
+  assert.equal(reopened.edges.length, 1);
   const missing = await select('path', 'inner', { to: { name: 'absent' } });
   assert.deepEqual([missing.state, missing.pathSearch.unresolvedEndpoint, missing.names], ['not-found', 'to', []]);
 
   const missingStart = await select('path', 'absent', { to: { name: 'inner' } });
   assert.deepEqual([missingStart.state, missingStart.pathSearch.unresolvedEndpoint, missingStart.names], ['not-found', 'from', []]);
   const withheld = await select('path', 'inner', { to: { path: 'other.rs', name: 'outer' } });
-  assert.deepEqual([withheld.state, withheld.pathSearch, withheld.candidates], ['unavailable', undefined, []]);
+  assert.deepEqual([withheld.state, withheld.names], ['unavailable', undefined]);
   const narrow = await engine.selectProjectCodeV1('path', 2, 3, path, 'calls_outer', { to: { name: 'inner' } });
-  assert.deepEqual([narrow.state, narrow.pathSearch], ['unavailable', undefined]);
+  assert.deepEqual([narrow.state, narrow.rows], ['unavailable', undefined]);
   const maxName = '😀'.repeat(256);
   assert.equal((await select('callers', maxName)).state, 'not-found');
 
@@ -944,7 +956,7 @@ test('one native walk serves impact and every graph selection with verified call
     ['path', 50, 6, path, 'inner'], ['path', 50, 9, path, 'inner', { to: { name: 'outer' } }],
     ['callers', 50, 1, path, 'inner', { to: { name: 'outer' } }], ['impact', 50, 5, path, 'inner'],
     ['tests', 50, 3, path], ['affected', 50, 3], ['affected', 50, 3, path, undefined, { ranges: [{ start: 3, end: 2 }] }],
-    ['callees', 50, 1, path, 'inner', { member: { exact: 'a.b', suffix: '_a.b' } }],
+    ['callees', 50, 1, path, 'inner', { member: true }],
     ['symbols', 50, 1, path, undefined, { ranges: [{ start: 1, end: 1 }] }],
   ];
   for (const args of rejected) {
@@ -994,7 +1006,10 @@ test('impact keeps symbol evidence when attribution exceeds the work budget', as
   assert.deepEqual(impact.symbols, [{ path: 'tests/dense.rs', name: 'target', line: 1 }]);
   assert.equal(impact.coverage.testAttributionLimited, true);
   assert.deepEqual(impact.tests, []);
-  assert.equal((await engine.selectProjectCodeV1('tests', 50, 3, 'tests/dense.rs', 'target')).state, 'unavailable');
+  // Nobody can say which tests reach it, so the declaration stands alone.
+  const alone = await engine.selectProjectCodeV1('tests', 50, 3, 'tests/dense.rs', 'target');
+  assert.deepEqual([alone.state, alone.rows.nodes.map(node => node.name), alone.rows.edges, alone.rows.symbolGroups, alone.rows.resultLimitReached],
+    ['matched', ['target'], [], undefined, true]);
   const expected = Array.from({ length: 600 }, (_, i) => 'candidate_' + i).sort().slice(0, 256);
   assert.deepEqual(impact.callers.map(row => row.name), expected);
   assert.equal(impact.coverage.resultLimitReached, true);
@@ -1060,7 +1075,7 @@ test('retained CRLF anchors preserve mixed reference evidence across ordinal cha
       assert.equal(covered(source, row), row.name);
     }
     const result = await engine.selectProjectCodeV1('symbols', 5, 1, path, undefined, { line: 72 });
-    assert.deepEqual(result.symbols.map(row => row.name), ['caller']);
+    assert.deepEqual(result.rows.nodes.map(row => row.name), ['caller']);
     assert.equal(result.summary.pending, facts.unresolved.length);
   };
   await verify();
@@ -1099,10 +1114,10 @@ test('a line that holds a credential is indexed like any other and survives rete
   assert.ok(facts.symbols.some(row => row.path === path && row.name === 'hidden'));
   assert.deepEqual(impact.symbols, [{ path, name: 'hidden', line: 2 }]);
   assert.equal(impact.sourceDigest, digest(source));
-  assert.deepEqual(outline.symbols.map(row => row.name), ['lookup', 'hidden', 'invoke']);
-  assert.equal(outline.truncated, false);
+  assert.deepEqual(outline.rows.nodes.map(row => row.name), ['lookup', 'hidden', 'invoke']);
+  assert.equal(outline.rows.resultLimitReached, false);
   const matches = await engine.selectProjectCodeV1('symbols', 10, 1, undefined, 'lookup');
-  assert.deepEqual(matches.symbols.map(row => row.path), [path, 'ahead.ts']);
+  assert.deepEqual(matches.rows.nodes.map(row => row.path), [path, 'ahead.ts']);
 });
 
 test('candidate limits preserve ambiguity across batches and distinguish empty ranges', async t => {
@@ -1114,14 +1129,14 @@ test('candidate limits preserve ambiguity across batches and distinguish empty r
     { path, pathRank: 1, source },
   ]);
   const choice = await engine.selectProjectCodeV1('callers', 1, 1, undefined, 'duplicate');
-  assert.deepEqual([choice.state, choice.truncated, choice.symbols.map(row => row.path)], ['ambiguous', true, [path]]);
+  assert.deepEqual([choice.state, choice.rows.resultLimitReached, choice.rows.selection.candidates.map(row => row.path)], ['ambiguous', true, [path]]);
   const last = await engine.selectProjectCodeV1('symbols', 1, 1, path, undefined, { line: 261 });
-  assert.deepEqual(last.symbols.map(row => row.name), ['f259']);
+  assert.deepEqual(last.rows.nodes.map(row => row.name), ['f259']);
   const none = await engine.selectProjectCodeV1('affected', 1, 1, path, undefined, { ranges: [] });
-  assert.deepEqual([none.symbolGroups, none.nodes, none.truncated], [undefined, [], false]);
+  assert.deepEqual([none.rows.symbolGroups, none.rows.nodes, none.rows.resultLimitReached], [undefined, [], false]);
   const all = await engine.selectProjectCodeV1('affected', 1, 1, path);
-  assert.equal(all.truncated, true);
-  assert.equal(all.symbolGroups.length, 1);
+  assert.equal(all.rows.resultLimitReached, true);
+  assert.equal(all.rows.symbolGroups.length, 1);
 });
 
 test('Python imports survive call removal and rebind only to a current declaration', async t => {
@@ -1190,32 +1205,44 @@ test('facts, selections and reach keep their property order and leave absent val
     assert.deepEqual([property.writable, property.enumerable, property.configurable], [true, true, true], name);
   }
 
-  const always = 'summary state symbols candidates nodes files relations unresolved unresolvedImports truncated unresolvedTruncated';
+  const always = 'summary state unresolvedImports notes guessed', drawn = 'nodes edges files unresolvedReferences selection sourceDigests resultLimitReached';
   const select = (...args) => engine.selectProjectCodeV1(...args);
   const status = await select('status', 1, 1);
   assert.equal(keys(status), always);
   assert.equal(keys(status.summary), 'nodes edges files pending indexedLanguages');
-  const callers = await select('callers', 50, 2, 'a.ts', 'run', { member: { exact: 'box.run', suffix: '_box.run' } });
-  assert.equal(keys(callers), always + ' memberCalls');
-  assert.equal(keys(callers.memberCalls), 'sources sameNameCount incompleteSources truncated');
-  assert.equal(json(callers.memberCalls.sources[0]), json(symbol('caller')));
-  // A selection never claims that a declaration is a test.
-  assert.equal(json((await select('symbols', 50, 1, 'c.rs', 'checks')).symbols), json([{ id, identity, ...shown, test: false }]));
-  const references = await select('references', 50, 1, 'a.ts', 'target');
-  assert.equal(json(references.relations.slice(2)), json([
-    { source: 'file:b.ts', target: symbol('target').id, kind: 'imports', authority: 'name_resolved', startByte: 23, endByte: 23, name: 'target' },
-    { source: 'file:a.ts', target: symbol('target').id, kind: 'contains', authority: 'file_membership', startByte: 0, endByte: 0 },
-  ]));
-  const affected = await select('affected', 50, 3, 'c.rs');
-  assert.equal(keys(affected), always + ' symbolGroups');
+  const callers = await select('callers', 50, 2, 'a.ts', 'run', undefined, { identity: true });
+  assert.equal(keys(callers), always + ' rows');
+  assert.equal(keys(callers.rows), drawn);
+  const { nodes: [run], selection } = callers.rows;
+  assert.equal(json(run), json({ id: symbol('run').id, name: 'run', qualifiedName: 'a.ts::Box::run', kind: 'method', language: 'typescript',
+    path: 'a.ts', startLine: 2, endLine: 2, startColumn: 19, endColumn: 45, identity: symbol('run').identity, signature: symbol('run').signature,
+    isExported: true }));
+  assert.equal(json(selection), json({ state: 'matched', candidates: [run] }));
+  assert.equal(json(callers.rows.sourceDigests), json([{ path: 'a.ts', digest: facts.files[0].digest.slice('sha256:'.length), verified: true }]));
+  // Without the option no answer shows the logical identity.
+  assert.ok(!json((await select('callers', 50, 2, 'a.ts', 'run')).rows).includes(symbol('run').identity));
+  const references = (await select('references', 50, 1, 'a.ts', 'target')).rows;
+  const edge = { target: symbol('target').id, confidence: null };
+  assert.equal(json(references.edges.slice(1).map(({ kind, resolvedBy, source, line, column, referenceName, ...rest }) =>
+    [kind, resolvedBy, source, line, column, referenceName, rest])), json([
+    ['calls', 'name_resolved', symbol('caller').id, 4, 35, 't'],
+    ['imports', 'name_resolved', 'file:b.ts', 2, 9, 'target'],
+    ['contains', 'file_membership', 'file:a.ts', null, null, null],
+  ].map(row => [...row, { ...edge, provenance: null, evidenceGrade: 'static-candidate', candidateTargets: [] }])));
+  assert.equal(keys(references.edges[0]), 'source target kind confidence resolvedBy provenance evidenceGrade line column referenceName candidateTargets');
+  const { unresolvedReferences: [absent] } = (await select('callees', 50, 1, 'b.ts', 'caller')).rows;
+  assert.equal(json(absent), json({ from: symbol('caller').id, name: 'box.run', kind: 'calls', filePath: 'b.ts', language: 'typescript',
+    line: 4, column: 40, candidates: [] }));
+  const affected = (await select('affected', 50, 3, 'c.rs')).rows;
+  assert.equal(keys(affected), drawn + ' symbolGroups');
   assert.equal(json(affected.symbolGroups), json([
     { symbol: symbol('plain').id, callers: [id], tests: [id] }, { symbol: id, callers: [], tests: [] },
   ]));
-  const path = await select('path', 50, 3, 'c.rs', 'checks', { to: { name: 'plain' } });
-  assert.equal(keys(path), always + ' pathSearch');
-  assert.equal(json(path.pathSearch), json({ found: true, visitedSymbols: 2, walkTruncated: false }));
-  assert.equal(json((await select('path', 50, 3, 'c.rs', 'checks', { to: { name: 'none' } })).pathSearch),
-    json({ found: false, visitedSymbols: 0, walkTruncated: false, unresolvedEndpoint: 'to' }));
+  const path = (await select('path', 50, 3, 'c.rs', 'checks', { to: { name: 'plain' } })).rows;
+  assert.equal(keys(path), drawn + ' pathSearch');
+  assert.equal(json(path.pathSearch), json({ found: true, visitedSymbols: 2, walkTruncated: false, maxDepth: 3, unresolvedEndpoint: null }));
+  assert.equal(json((await select('path', 50, 3, 'c.rs', 'checks', { to: { name: 'none' } })).rows.pathSearch),
+    json({ found: false, visitedSymbols: 0, walkTruncated: false, maxDepth: 3, unresolvedEndpoint: 'to' }));
   assert.equal(json(await engine.reached('callers', 1, 2, 'c.rs', 'plain')), json([
     { path: 'c.rs', name: 'plain', qualifiedName: 'c.rs::plain', kind: 'function', visibility: 'private', hop: 0 },
     { path: 'c.rs', name: 'checks', qualifiedName: 'c.rs::checks', kind: 'function', visibility: 'private', hop: 1 },
@@ -1243,8 +1270,7 @@ test('native status returns the retained census without graph rows and rejects s
     nodes: facts.symbols.length, edges: facts.relations.length, files: facts.files.length,
     pending: facts.unresolved.length, indexedLanguages: ['rust'],
   });
-  for (const key of ['files', 'symbols', 'relations', 'unresolved']) assert.deepEqual(status[key], []);
-  assert.equal(status.truncated, false);
+  assert.equal(status.rows, undefined);
   assert.throws(() => engine.selectProjectCodeV1('status', 1, 1, path), { code: 'InvalidArg' });
   assert.throws(() => engine.selectProjectCodeV1('status', 1, 1, undefined, 'target'), { code: 'InvalidArg' });
   await engine.index([{ path, source: 'pub fn replacement() {}\n' }]);
@@ -2354,8 +2380,8 @@ test('import projection preserves the final binding after a full batch', async t
   assert.equal(facts.imports.length, 1025);
   assert.equal(facts.imports.at(-1).importedName, 'target');
   const result = await engine.selectProjectCodeV1('references', 50, 1, 'a.ts', 'target');
-  assert.deepEqual(result.relations.filter(row => row.kind === 'imports')
-    .map(row => [row.source, row.name, row.authority]), [['file:b.ts', 'target', 'name_resolved']]);
+  assert.deepEqual(result.rows.edges.filter(row => row.kind === 'imports')
+    .map(row => [row.source, row.referenceName, row.resolvedBy]), [['file:b.ts', 'target', 'name_resolved']]);
 });
 
 test('impact follows module imports after bindings and excludes function-local uses', async t => {
@@ -2367,8 +2393,8 @@ test('impact follows module imports after bindings and excludes function-local u
     { path: 'd.ts', source: "import './b'; import './c';" },
   ]);
   const select = operation => engine.selectProjectCodeV1(operation, 50, 4, 'a.ts', 'target');
-  const imports = result => result.relations.filter(row => row.kind === 'imports')
-    .map(row => [row.source, row.name, row.authority]);
+  const imports = result => result.rows.edges.filter(row => row.kind === 'imports')
+    .map(row => [row.source, row.referenceName, row.resolvedBy]);
   const bindings = [['file:b.ts', 'target', 'name_resolved'], ['file:c.ts', 'target', 'name_resolved']];
   assert.deepEqual(imports(await select('impact')), [...bindings, ['file:d.ts', './c', 'module_resolved']]);
   assert.deepEqual(imports(await select('references')), bindings);
@@ -2381,9 +2407,9 @@ test('references show the file only when there is no enclosing declaration', asy
     const references = name => engine.selectProjectCodeV1('references', 50, depth, 'a.ts', name);
     const outer = await references('Container');
     const inner = await references('method');
-    const parents = result => result.relations.map(row => [row.kind, row.authority, row.source]);
+    const parents = result => result.rows.edges.map(row => [row.kind, row.resolvedBy, row.source]);
     assert.deepEqual(parents(outer), [['contains', 'file_membership', 'file:a.ts']]);
-    assert.deepEqual(parents(inner), [['contains', 'syntax_exact', outer.symbols[0].id]]);
+    assert.deepEqual(parents(inner), [['contains', 'syntax_exact', outer.rows.nodes[0].id]]);
   }
 });
 

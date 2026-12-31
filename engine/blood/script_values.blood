@@ -1,0 +1,609 @@
+namespace engine
+
+// What a value in a script can be, as far as its own text says: an object
+// written in the project, an instance of one of its classes, a declared type.
+// A call through a member leads to a body only when this finds one. Whatever
+// it cannot follow is unknown, and an unknown value has no members, so a room
+// never claims a target that the source does not show. Libraries are unknown
+// throughout, with the promises and arrays that they define.
+
+@derive(Copy, Eq, Hash)
+priv enum ValuePart {
+    Object(ScriptRef)
+    Instance(ScriptRef)
+    Class(ScriptRef)
+    Function(ScriptRef)
+    Module(u64)
+    // An interface, a type literal or a namespace.
+    Declared(ScriptRef)
+    // `globalThis`, which has every global name.
+    Globals
+}
+
+// One of `choices`. A choice is all of its parts at once. `known` is false
+// when some choice cannot be told.
+priv struct ScriptValue { known: bool, choices: Vec<Vec<ValuePart>> }
+
+// What is known already, by declaration. A declaration that needs itself is unknown.
+priv struct ScriptValues {
+    declared: Map<ScriptRef, ScriptValue>
+    returned: Map<ScriptRef, ScriptValue>
+    members: Map<ScriptRef, MemberTable>
+    depth: u64
+}
+
+// The members of an object, a class or a type, each name with its rows in
+// their order. A constructor adds the parameters that are properties, and in
+// JavaScript what it assigns to `this`.
+priv struct MemberTable { named: Map<str, Vec<u64>>, assigned: Map<str, Vec<u64>>, spreads: Vec<u64> }
+
+priv const VALUE_DEPTH: u64 = 48
+
+priv fn script_values() -> ScriptValues { ScriptValues { declared: Map.new(), returned: Map.new(), members: Map.new(), depth: 0 } }
+
+priv fn unknown_value() -> ScriptValue { ScriptValue { known: false, choices: [] } }
+
+priv fn value_of(part: ValuePart) -> ScriptValue { ScriptValue { known: true, choices: [[part]] } }
+
+// Nothing a member could be read from, like `undefined`.
+priv fn no_value() -> ScriptValue { ScriptValue { known: true, choices: [] } }
+
+priv fn value_either(move first: ScriptValue, second: ScriptValue) -> ScriptValue {
+    first.known = first.known && second.known
+    for choice in second.choices { if !first.choices.contains(choice) { first.choices.push(choice.clone()) } }
+    first
+}
+
+// The declarations of a member. Every choice must have it.
+priv fn value_member(w: ScriptWorld, mut c: ScriptValues, value: ScriptValue, name: str) -> Option<Vec<ScriptRef>> {
+    if !value.known || value.choices.is_empty() { return .None }
+    let found: Vec<ScriptRef> = []
+    for choice in value.choices {
+        let before = found.len()
+        for part in choice {
+            for member in part_member(w, mut c, part, name)? { if !found.contains(member) { found.push(member) } }
+        }
+        if found.len() == before && !value_has(w, mut c, choice, name) { return .None }
+    }
+    .Some(found)
+}
+
+priv fn value_has(w: ScriptWorld, mut c: ScriptValues, choice: [ValuePart], name: str) -> bool {
+    for part in choice { if part_member(w, mut c, part, name) is .Some(members) && !members.is_empty() { return true } }
+    false
+}
+
+// The name of a member, unless only a run would tell it.
+priv fn member_name(t: ScriptTree, member: u64) -> Option<str> {
+    let own = script_child(t, member, .Name)?
+    match script_kind(t, own) {
+        TS_COMPUTED_PROPERTY_NAME => {
+            let value = script_child(t, own, .Expression)?
+            match script_kind(t, value) {
+                TS_STRING_LITERAL | TS_NO_SUBSTITUTION_TEMPLATE_LITERAL | TS_NUMERIC_LITERAL => .Some(script_value(t, value)),
+                _ => .None,
+            }
+        },
+        TS_IDENTIFIER | TS_PRIVATE_IDENTIFIER | TS_STRING_LITERAL | TS_NUMERIC_LITERAL => .Some(script_value(t, own)),
+        _ => .None,
+    }
+}
+
+priv fn put_member(mut table: Map<str, Vec<u64>>, t: ScriptTree, holder: u64, row: u64) {
+    if member_name(t, holder) is .Some(name) { table.push_entry(name.clone(), row) }
+}
+
+priv fn member_table(t: ScriptTree, holder: u64, typed: bool) -> MemberTable {
+    let table = MemberTable { named: Map.new(), assigned: Map.new(), spreads: [] }
+    for member in script_children(t, holder, .Element) {
+        match script_kind(t, member) {
+            TS_SPREAD_ASSIGNMENT => table.spreads.push(member),
+            TS_CONSTRUCTOR => {
+                for parameter in script_children(t, member, .Parameter) {
+                    if script_child(t, parameter, .Modifier).is_some() { put_member(mut table.named, t, parameter, parameter) }
+                }
+                if !typed { put_assigned(mut table.assigned, t, member) }
+            },
+            _ => put_member(mut table.named, t, member, member),
+        }
+    }
+    table
+}
+
+// `this.name = value` in the constructor of a JavaScript class.
+priv fn put_assigned(mut table: Map<str, Vec<u64>>, t: ScriptTree, constructor: u64) {
+    for node in constructor..script_after(t, constructor) {
+        if script_kind(t, node) != TS_BINARY_EXPRESSION || !script_has(t, node, .Token, TS_EQUALS_TOKEN) { continue }
+        let .Some(left) = script_child(t, node, .Left) else { continue }
+        if script_kind(t, left) != TS_PROPERTY_ACCESS_EXPRESSION { continue }
+        if script_child(t, left, .Expression) is .Some(base) && script_kind(t, base) == TS_THIS_KEYWORD { put_member(mut table, t, left, node) }
+    }
+}
+
+priv fn know_members(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) {
+    if !c.members.contains(at) { c.members.insert(at, member_table(w.files[at.file].tree, at.node, script_typed(w.files[at.file].path))) }
+}
+
+priv fn members_named(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef, name: str) -> Vec<u64> {
+    know_members(w, mut c, at)
+    if c.members.get_view(at) is .Some(table) { table.named.get_cloned(name) ?? [] } else { [] }
+}
+
+priv fn refs(file: u64, nodes: [u64]) -> Vec<ScriptRef> { [ScriptRef { file, node } for node in nodes] }
+
+// The members of one part. None says that a part cannot be followed.
+priv fn part_member(w: ScriptWorld, mut c: ScriptValues, part: ValuePart, name: str) -> Option<Vec<ScriptRef>> {
+    match part {
+        .Object(at) => object_member(w, mut c, at, name),
+        .Instance(at) => class_member(w, mut c, at, name, false),
+        .Class(at) => class_member(w, mut c, at, name, true),
+        .Function(at) => merged_member(w, mut c, at, name),
+        .Module(module) => {
+            let .Some(found) = script_exported(w, module, name) else { return .Some([]) }
+            name_declarations(w, found)
+        },
+        .Declared(at) => declared_member(w, mut c, at, name),
+        .Globals => {
+            let found: Vec<ScriptRef> = []
+            if w.globals.get_view(name) is .Some(places) { for place in places { found.append_move(name_declarations(w, place)?) } }
+            .Some(move found)
+        },
+    }
+}
+
+// The declarations of a symbol behind its aliases.
+priv fn name_declarations(w: ScriptWorld, name: ScriptName) -> Option<Vec<ScriptRef>> {
+    let .Symbol { file, symbol } = script_canonical(w, name)? else { return .Some([]) }
+    .Some(refs(file, script_symbol(w, file, symbol).declarations))
+}
+
+// A later property hides an earlier one, also one that was spread. An object
+// with something unknown spread into it is unknown.
+priv fn object_member(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef, name: str) -> Option<Vec<ScriptRef>> {
+    let t = w.files[at.file].tree
+    let members = members_named(w, mut c, at, name)
+    let spreads = if c.members.get_view(at) is .Some(table) { table.spreads.clone() } else { [] }
+    for spread in spreads { if !part_at(w, mut c, at.file, spread, .Expression).known { return .None } }
+    members.append_move(move spreads)
+    members.sort()
+    let accessors: Vec<u64> = []
+    for i in 0..members.len() {
+        let member = members[members.len() - 1 - i]
+        match script_kind(t, member) {
+            TS_SPREAD_ASSIGNMENT => {
+                let spread = part_at(w, mut c, at.file, member, .Expression)
+                if value_member(w, mut c, spread, name) is .Some(found) && !found.is_empty() { return .Some(found) }
+            },
+            TS_GET_ACCESSOR | TS_SET_ACCESSOR => accessors.push(member),
+            _ => return .Some(refs(at.file, [member])),
+        }
+    }
+    .Some(refs(at.file, accessors))
+}
+
+priv fn class_member(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef, name: str, own_side: bool) -> Option<Vec<ScriptRef>> {
+    let t = w.files[at.file].tree
+    let found = [member for member in members_named(w, mut c, at, name) if script_modified(t, member, TS_STATIC_KEYWORD) == own_side]
+    if found.is_empty() && !own_side && c.members.get_view(at) is .Some(table) { found = table.assigned.get_cloned(name) ?? [] }
+    if !found.is_empty() { return .Some(refs(at.file, found)) }
+    if own_side && merged_member(w, mut c, at, name) is .Some(merged) && !merged.is_empty() { return .Some(merged.clone()) }
+    let .Some(base) = class_base(t, at.node) else { return .Some([]) }
+    c.depth += 1
+    let value = if c.depth < VALUE_DEPTH { value_at(w, mut c, at.file, base) } else { unknown_value() }
+    let inherited: Option<Vec<ScriptRef>> = .None
+    if value.known && value.choices.len() == 1 && value.choices[0].len() == 1 {
+        if value.choices[0][0] is .Class(parent) { inherited = class_member(w, mut c, parent, name, own_side) }
+    }
+    c.depth -= 1
+    inherited
+}
+
+// What a namespace adds to the function or class whose name it shares.
+priv fn merged_member(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef, name: str) -> Option<Vec<ScriptRef>> {
+    let own = w.files[at.file]
+    let kind = script_kind(own.tree, at.node)
+    if kind != TS_FUNCTION_DECLARATION && kind != TS_CLASS_DECLARATION { return .Some([]) }
+    let .Some(word) = script_child(own.tree, at.node, .Name) else { return .Some([]) }
+    let symbol = script_lookup(own.scopes, at.node, script_value(own.tree, word), true)?
+    for node in own.scopes.symbols[symbol].declarations {
+        if script_kind(own.tree, node) == TS_MODULE_DECLARATION { return declared_member(w, mut c, ScriptRef { file: at.file, node }, name) }
+    }
+    .Some([])
+}
+
+priv fn class_base(t: ScriptTree, class: u64) -> Option<u64> {
+    for clause in script_children(t, class, .Heritage) {
+        if t.nodes[clause].detail == TS_EXTENDS_KEYWORD { return script_child(t, script_child(t, clause, .Element)?, .Expression) }
+    }
+    .None
+}
+
+priv fn declared_member(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef, name: str) -> Option<Vec<ScriptRef>> {
+    let t = w.files[at.file].tree
+    let kind = script_kind(t, at.node)
+    if kind == TS_MODULE_DECLARATION {
+        let word = script_value(t, script_child(t, at.node, .Name)?)
+        let symbol = script_lookup(w.files[at.file].scopes, at.node, word, true)?
+        let .Some(found) = script_member_name(w, .Symbol { file: at.file, symbol }, name) else { return .Some([]) }
+        return name_declarations(w, found)
+    }
+    let found = members_named(w, mut c, at, name)
+    if !found.is_empty() || kind != TS_INTERFACE_DECLARATION { return .Some(refs(at.file, found)) }
+    for clause in script_children(t, at.node, .Heritage) {
+        for parent in script_children(t, clause, .Element) {
+            let value = named_type(w, mut c, at.file, script_child(t, parent, .Expression)?)
+            if !value.known { return .None }
+            if value_member(w, mut c, value, name) is .Some(members) && !members.is_empty() { return .Some(members) }
+        }
+    }
+    .Some([])
+}
+
+// The value that a declaration gives its name.
+priv fn declared_value(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) -> ScriptValue {
+    if c.declared.get_view(at) is .Some(known) { return known.to_owned() }
+    if c.depth >= VALUE_DEPTH { return unknown_value() }
+    c.declared.insert(at, unknown_value())
+    c.depth += 1
+    let value = fresh_value(w, mut c, at)
+    c.depth -= 1
+    c.declared.insert(at, value.clone())
+    value
+}
+
+priv fn fresh_value(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) -> ScriptValue {
+    let t = w.files[at.file].tree
+    let kind = script_kind(t, at.node)
+    match kind {
+        TS_CLASS_DECLARATION | TS_CLASS_EXPRESSION => return value_of(.Class(at)),
+        TS_FUNCTION_DECLARATION | TS_FUNCTION_EXPRESSION | TS_ARROW_FUNCTION | TS_METHOD_DECLARATION | TS_METHOD_SIGNATURE => return value_of(.Function(at)),
+        TS_MODULE_DECLARATION => return value_of(.Declared(at)),
+        TS_GET_ACCESSOR => return returned_value(w, mut c, at),
+        TS_SHORTHAND_PROPERTY_ASSIGNMENT => return if script_child(t, at.node, .Name) is .Some(name) { value_at(w, mut c, at.file, name) } else { unknown_value() },
+        TS_BINARY_EXPRESSION => return if script_child(t, at.node, .Right) is .Some(right) { value_at(w, mut c, at.file, right) } else { unknown_value() },
+        TS_EXPORT_ASSIGNMENT => return if script_child(t, at.node, .Expression) is .Some(value) { value_at(w, mut c, at.file, value) } else { unknown_value() },
+        TS_BINDING_ELEMENT => return element_value(w, mut c, at),
+        TS_VARIABLE_DECLARATION | TS_PARAMETER | TS_PROPERTY_ASSIGNMENT | TS_PROPERTY_DECLARATION | TS_PROPERTY_SIGNATURE => {},
+        _ => return unknown_value(),
+    }
+    if script_child(t, at.node, .Token) is .Some(token) && script_kind(t, token) == TS_DOT_DOT_DOT_TOKEN { return unknown_value() }
+    if script_child(t, at.node, .Type) is .Some(annotation) { return typed_value(w, mut c, at.file, annotation) }
+    if script_child(t, at.node, .Initializer) is .Some(initial) { return value_at(w, mut c, at.file, initial) }
+    if kind == TS_PARAMETER { context_value(w, mut c, at) } else { unknown_value() }
+}
+
+// `const { a: b = c } = value`
+priv fn element_value(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) -> ScriptValue {
+    let t = w.files[at.file].tree
+    let .Some(pattern) = script_parent(t, at.node) else { return unknown_value() }
+    let .Some(around) = script_parent(t, pattern) else { return unknown_value() }
+    if script_kind(t, pattern) != TS_OBJECT_BINDING_PATTERN || script_child(t, at.node, .Token).is_some() { return unknown_value() }
+    let whole = declared_value(w, mut c, ScriptRef { file: at.file, node: around })
+    let .Some(name) = either(script_child(t, at.node, .PropertyName), script_child(t, at.node, .Name)) else { return unknown_value() }
+    if script_kind(t, name) == TS_COMPUTED_PROPERTY_NAME { return unknown_value() }
+    let value = if value_member(w, mut c, whole, script_value(t, name)) is .Some(members) { members_value(w, mut c, members) } else { unknown_value() }
+    if script_child(t, at.node, .Initializer) is .Some(initial) { return value_either(move value, value_at(w, mut c, at.file, initial)) }
+    value
+}
+
+// A parameter of a function that is given to another one takes the type that
+// the other one states for it.
+priv fn context_value(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) -> ScriptValue {
+    let t = w.files[at.file].tree
+    let .Some(function) = script_parent(t, at.node) else { return unknown_value() }
+    let place = script_children(t, function, .Parameter).index_of(at.node) ?? 0
+    let .Some((file, annotation)) = context_type(w, mut c, at.file, function) else { return unknown_value() }
+    let own = w.files[file].tree
+    if script_kind(own, annotation) != TS_FUNCTION_TYPE { return unknown_value() }
+    let given = script_children(own, annotation, .Parameter)
+    if place >= given.len() { return unknown_value() }
+    declared_value(w, mut c, ScriptRef { file, node: given[place] })
+}
+
+// The annotation that says what an argument has to be.
+priv fn context_type(w: ScriptWorld, mut c: ScriptValues, file: u64, argument: u64) -> Option<(u64, u64)> {
+    let t = w.files[file].tree
+    let call = script_parent(t, argument)?
+    if script_kind(t, call) != TS_CALL_EXPRESSION { return .None }
+    let place = script_children(t, call, .Argument).index_of(argument) ?? return .None
+    let callee = value_at(w, mut c, file, script_child(t, call, .Expression)?)
+    if !callee.known || callee.choices.len() != 1 || callee.choices[0].len() != 1 { return .None }
+    let .Function(target) = callee.choices[0][0] else { return .None }
+    let parameters = script_children(w.files[target.file].tree, target.node, .Parameter)
+    if place >= parameters.len() { return .None }
+    .Some((target.file, script_child(w.files[target.file].tree, parameters[place], .Type)?))
+}
+
+// Several declarations of one name are overloads, which only a call tells apart.
+priv fn members_value(w: ScriptWorld, mut c: ScriptValues, members: [ScriptRef]) -> ScriptValue {
+    let value = no_value()
+    let functions = 0u64
+    for member in members {
+        if script_kind(w.files[member.file].tree, member.node) == TS_SET_ACCESSOR { continue }
+        let own = declared_value(w, mut c, member)
+        if own.choices.any({ choice => choice[0] is .Function(_) }) { functions += 1 }
+        value = value_either(move value, own)
+    }
+    if functions > 1 || value.choices.is_empty() { unknown_value() } else { value }
+}
+
+priv fn name_value(w: ScriptWorld, mut c: ScriptValues, name: ScriptName) -> ScriptValue {
+    let .Some(found) = script_canonical(w, name) else { return unknown_value() }
+    match found {
+        .Whole(module) => value_of(.Module(module)),
+        .Symbol { file, symbol } => {
+            let own = script_symbol(w, file, symbol)
+            let functions = [node for node in own.declarations if script_kind(w.files[file].tree, node) == TS_FUNCTION_DECLARATION]
+            if functions.len() > 1 { return unknown_value() }
+            let .Some(node) = own.value else { return unknown_value() }
+            declared_value(w, mut c, ScriptRef { file, node })
+        },
+    }
+}
+
+// What a call of the function gives back: its annotation, or whatever it returns.
+priv fn returned_value(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) -> ScriptValue {
+    if c.returned.get_view(at) is .Some(known) { return known.to_owned() }
+    if c.depth >= VALUE_DEPTH { return unknown_value() }
+    c.returned.insert(at, unknown_value())
+    c.depth += 1
+    let value = fresh_return(w, mut c, at)
+    c.depth -= 1
+    c.returned.insert(at, value.clone())
+    value
+}
+
+priv fn fresh_return(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) -> ScriptValue {
+    let t = w.files[at.file].tree
+    if script_child(t, at.node, .Type) is .Some(annotation) { return typed_value(w, mut c, at.file, annotation) }
+    // A promise and an iterator come from the library.
+    if script_modified(t, at.node, TS_ASYNC_KEYWORD) || script_has(t, at.node, .Token, TS_ASTERISK_TOKEN) { return unknown_value() }
+    let .Some(body) = script_child(t, at.node, .Body) else { return unknown_value() }
+    if script_kind(t, body) != TS_BLOCK { return value_at(w, mut c, at.file, body) }
+    let value = no_value()
+    let row = body + 1
+    while row < script_after(t, body) {
+        let kind = script_kind(t, row)
+        if script_function(kind) || script_class(kind) {
+            row = script_after(t, row)
+            continue
+        }
+        if kind == TS_RETURN_STATEMENT && script_child(t, row, .Expression) is .Some(given) { value = value_either(move value, value_at(w, mut c, at.file, given)) }
+        row += 1
+    }
+    value
+}
+
+// The value of an expression.
+priv fn value_at(w: ScriptWorld, mut c: ScriptValues, file: u64, node: u64) -> ScriptValue {
+    if c.depth >= VALUE_DEPTH { return unknown_value() }
+    c.depth += 1
+    let value = expression_value(w, mut c, file, node)
+    c.depth -= 1
+    value
+}
+
+priv fn part_at(w: ScriptWorld, mut c: ScriptValues, file: u64, node: u64, role: ScriptRole) -> ScriptValue {
+    if script_child(w.files[file].tree, node, role) is .Some(part) { value_at(w, mut c, file, part) } else { unknown_value() }
+}
+
+priv fn expression_value(w: ScriptWorld, mut c: ScriptValues, file: u64, node: u64) -> ScriptValue {
+    let t = w.files[file].tree
+    let at = ScriptRef { file, node }
+    match script_kind(t, node) {
+        TS_PARENTHESIZED_EXPRESSION | TS_NON_NULL_EXPRESSION | TS_SATISFIES_EXPRESSION | TS_EXPRESSION_WITH_TYPE_ARGUMENTS => part_at(w, mut c, file, node, .Expression),
+        TS_AS_EXPRESSION | TS_TYPE_ASSERTION_EXPRESSION => {
+            let .Some(annotation) = script_child(t, node, .Type) else { return unknown_value() }
+            if std.bytes.eq(script_text(t, annotation), "const") { part_at(w, mut c, file, node, .Expression) } else { typed_value(w, mut c, file, annotation) }
+        },
+        // Awaiting anything but a promise gives the value itself.
+        TS_AWAIT_EXPRESSION => part_at(w, mut c, file, node, .Expression),
+        TS_IDENTIFIER => {
+            let word = script_value(t, node)
+            let .Some(name) = script_first(w, file, node, word, false) else {
+                return match word { "undefined" => no_value(), "globalThis" => value_of(.Globals), _ => unknown_value() }
+            }
+            name_value(w, mut c, name)
+        },
+        TS_THIS_KEYWORD => this_value(w, mut c, at),
+        TS_SUPER_KEYWORD => super_value(w, mut c, at),
+        TS_PROPERTY_ACCESS_EXPRESSION | TS_ELEMENT_ACCESS_EXPRESSION => {
+            let .Some(members) = accessed_members(w, mut c, file, node) else { return unknown_value() }
+            members_value(w, mut c, members)
+        },
+        TS_CALL_EXPRESSION => {
+            let callee = part_at(w, mut c, file, node, .Expression)
+            called_value(w, mut c, callee)
+        },
+        TS_NEW_EXPRESSION => {
+            let class = part_at(w, mut c, file, node, .Expression)
+            if !class.known || class.choices.len() != 1 || class.choices[0].len() != 1 { return unknown_value() }
+            if class.choices[0][0] is .Class(made) { value_of(.Instance(made)) } else { unknown_value() }
+        },
+        TS_OBJECT_LITERAL_EXPRESSION => value_of(.Object(at)),
+        TS_ARROW_FUNCTION | TS_FUNCTION_EXPRESSION => value_of(.Function(at)),
+        TS_CLASS_EXPRESSION => value_of(.Class(at)),
+        TS_CONDITIONAL_EXPRESSION => {
+            let then = part_at(w, mut c, file, node, .Then)
+            value_either(move then, part_at(w, mut c, file, node, .Else))
+        },
+        TS_BINARY_EXPRESSION => {
+            let .Some(token) = script_child(t, node, .Token) else { return unknown_value() }
+            match script_kind(t, token) {
+                TS_BAR_BAR_TOKEN | TS_QUESTION_QUESTION_TOKEN => {
+                    let left = part_at(w, mut c, file, node, .Left)
+                    value_either(move left, part_at(w, mut c, file, node, .Right))
+                },
+                // What is false on the left has no members, and a reader asks before it goes on.
+                TS_EQUALS_TOKEN | TS_COMMA_TOKEN | TS_AMPERSAND_AMPERSAND_TOKEN => part_at(w, mut c, file, node, .Right),
+                _ => unknown_value(),
+            }
+        },
+        TS_NULL_KEYWORD | TS_VOID_EXPRESSION => no_value(),
+        _ => unknown_value(),
+    }
+}
+
+priv fn called_value(w: ScriptWorld, mut c: ScriptValues, callee: ScriptValue) -> ScriptValue {
+    if !callee.known || callee.choices.is_empty() { return unknown_value() }
+    let value = no_value()
+    for choice in callee.choices {
+        if choice.len() != 1 { return unknown_value() }
+        let result = match choice[0] {
+            .Function(target) => returned_value(w, mut c, target),
+            .Declared(target) if script_kind(w.files[target.file].tree, target.node) == TS_FUNCTION_TYPE => returned_value(w, mut c, target),
+            _ => unknown_value(),
+        }
+        value = value_either(move value, result)
+    }
+    value
+}
+
+// The declarations that `base.name` or `base['name']` can mean.
+priv fn accessed_members(w: ScriptWorld, mut c: ScriptValues, file: u64, node: u64) -> Option<Vec<ScriptRef>> {
+    let t = w.files[file].tree
+    let name = if script_kind(t, node) == TS_PROPERTY_ACCESS_EXPRESSION { script_child(t, node, .Name)? } else {
+        let key = script_unwrap(t, script_child(t, node, .Argument)?)
+        match script_kind(t, key) { TS_STRING_LITERAL | TS_NO_SUBSTITUTION_TEMPLATE_LITERAL | TS_NUMERIC_LITERAL => key, _ => return .None }
+    }
+    let base = part_at(w, mut c, file, node, .Expression)
+    value_member(w, mut c, base, script_value(t, name))
+}
+
+// The class or the object that `this` belongs to. A static member stands on
+// the class itself.
+priv fn this_owner(t: ScriptTree, node: u64) -> Option<(u64, bool)> {
+    let at = node
+    loop {
+        let inner = at
+        at = script_parent(t, at)?
+        let kind = script_kind(t, at)
+        if script_class(kind) {
+            if script_kind(t, inner) == TS_HERITAGE_CLAUSE { return .None }
+            return .Some((at, script_modified(t, inner, TS_STATIC_KEYWORD) || script_kind(t, inner) == TS_CLASS_STATIC_BLOCK_DECLARATION))
+        }
+        match kind {
+            TS_FUNCTION_DECLARATION => return .None,
+            TS_METHOD_DECLARATION | TS_GET_ACCESSOR | TS_SET_ACCESSOR | TS_FUNCTION_EXPRESSION => {
+                let holder = script_parent(t, at)?
+                if script_kind(t, holder) == TS_PROPERTY_ASSIGNMENT { holder = script_parent(t, holder)? }
+                if script_kind(t, holder) == TS_OBJECT_LITERAL_EXPRESSION { return .Some((holder, false)) }
+                if !script_class(script_kind(t, holder)) { return .None }
+            },
+            _ => {},
+        }
+    }
+}
+
+// The type that a function states for its `this`.
+priv fn stated_this(t: ScriptTree, node: u64) -> Option<u64> {
+    let at = node
+    loop {
+        at = script_parent(t, at)?
+        let kind = script_kind(t, at)
+        if script_class(kind) { return .None }
+        if script_function(kind) && kind != TS_ARROW_FUNCTION {
+            let first = script_child(t, at, .Parameter)?
+            let name = script_child(t, first, .Name)?
+            return if std.bytes.eq(script_text(t, name), "this") { script_child(t, first, .Type) } else { .None }
+        }
+    }
+}
+
+priv fn this_value(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) -> ScriptValue {
+    let t = w.files[at.file].tree
+    if stated_this(t, at.node) is .Some(annotation) { return typed_value(w, mut c, at.file, annotation) }
+    let .Some((owner, own_side)) = this_owner(t, at.node) else { return unknown_value() }
+    let owned = ScriptRef { file: at.file, node: owner }
+    if script_class(script_kind(t, owner)) { return value_of(if own_side { .Class(owned) } else { .Instance(owned) }) }
+    // An object takes the type that its place states, and so does its `this`.
+    let .Some(holder) = script_parent(t, owner) else { return unknown_value() }
+    if script_kind(t, holder) == TS_VARIABLE_DECLARATION && script_child(t, holder, .Type) is .Some(annotation) { return typed_value(w, mut c, at.file, annotation) }
+    if context_type(w, mut c, at.file, owner) is .Some((file, annotation)) { return typed_value(w, mut c, file, annotation) }
+    value_of(.Object(owned))
+}
+
+priv fn super_value(w: ScriptWorld, mut c: ScriptValues, at: ScriptRef) -> ScriptValue {
+    let t = w.files[at.file].tree
+    let .Some((owner, own_side)) = this_owner(t, at.node) else { return unknown_value() }
+    if !script_class(script_kind(t, owner)) { return unknown_value() }
+    let .Some(base) = class_base(t, owner) else { return unknown_value() }
+    let value = value_at(w, mut c, at.file, base)
+    if own_side || !value.known || value.choices.len() != 1 || value.choices[0].len() != 1 { return value }
+    if value.choices[0][0] is .Class(parent) { value_of(.Instance(parent)) } else { unknown_value() }
+}
+
+// The values that a type allows.
+priv fn typed_value(w: ScriptWorld, mut c: ScriptValues, file: u64, node: u64) -> ScriptValue {
+    if c.depth >= VALUE_DEPTH { return unknown_value() }
+    c.depth += 1
+    let value = type_value(w, mut c, file, node)
+    c.depth -= 1
+    value
+}
+
+priv fn type_value(w: ScriptWorld, mut c: ScriptValues, file: u64, node: u64) -> ScriptValue {
+    let t = w.files[file].tree
+    let at = ScriptRef { file, node }
+    match script_kind(t, node) {
+        TS_TYPE_REFERENCE => if script_child(t, node, .Name) is .Some(name) { named_type(w, mut c, file, name) } else { unknown_value() },
+        TS_TYPE_LITERAL | TS_FUNCTION_TYPE => value_of(.Declared(at)),
+        TS_PARENTHESIZED_TYPE => if script_child(t, node, .Element) is .Some(inner) { typed_value(w, mut c, file, inner) } else { unknown_value() },
+        TS_TYPE_OPERATOR => if t.nodes[node].detail == TS_READONLY_KEYWORD && script_child(t, node, .Type) is .Some(inner) { typed_value(w, mut c, file, inner) } else { unknown_value() },
+        TS_UNION_TYPE => {
+            let value = no_value()
+            for part in script_children(t, node, .Element) { value = value_either(move value, typed_value(w, mut c, file, part)) }
+            value
+        },
+        TS_INTERSECTION_TYPE => {
+            let parts: Vec<ValuePart> = []
+            for part in script_children(t, node, .Element) {
+                let value = typed_value(w, mut c, file, part)
+                if !value.known || value.choices.len() != 1 { return unknown_value() }
+                parts.append_copy(value.choices[0])
+            }
+            ScriptValue { known: true, choices: [parts] }
+        },
+        TS_LITERAL_TYPE => if script_child(t, node, .Expression) is .Some(value) && script_kind(t, value) == TS_NULL_KEYWORD { no_value() } else { unknown_value() },
+        TS_UNDEFINED_KEYWORD | TS_VOID_KEYWORD | TS_NEVER_KEYWORD => no_value(),
+        TS_THIS_TYPE => this_value(w, mut c, at),
+        TS_TYPE_QUERY => {
+            let .Some(name) = script_child(t, node, .Name) else { return unknown_value() }
+            let asked: Vec<ScriptName> = []
+            if script_entity_name(w, file, name, mut asked) is .Some(found) { return name_value(w, mut c, found) }
+            if std.bytes.eq(script_text(t, name), "globalThis") { value_of(.Globals) } else { unknown_value() }
+        },
+        TS_INDEXED_ACCESS_TYPE => {
+            let parts = script_children(t, node, .Element)
+            if parts.len() != 2 || script_kind(t, parts[1]) != TS_LITERAL_TYPE { return unknown_value() }
+            let .Some(key) = script_child(t, parts[1], .Expression) else { return unknown_value() }
+            let base = typed_value(w, mut c, file, parts[0])
+            if value_member(w, mut c, base, script_value(t, key)) is .Some(members) { members_value(w, mut c, members) } else { unknown_value() }
+        },
+        _ => unknown_value(),
+    }
+}
+
+// The type with this name, which is a path of names or an expression of them.
+priv fn named_type(w: ScriptWorld, mut c: ScriptValues, file: u64, name: u64) -> ScriptValue {
+    let asked: Vec<ScriptName> = []
+    let .Some(entity) = script_entity_name(w, file, name, mut asked) else { return unknown_value() }
+    let .Some(.Symbol { file: other, symbol }) = script_canonical(w, entity) else { return unknown_value() }
+    let t = w.files[other].tree
+    let parts: Vec<ValuePart> = []
+    for node in script_symbol(w, other, symbol).declarations {
+        let at = ScriptRef { file: other, node }
+        match script_kind(t, node) {
+            TS_CLASS_DECLARATION | TS_CLASS_EXPRESSION => parts.push(.Instance(at)),
+            TS_INTERFACE_DECLARATION => parts.push(.Declared(at)),
+            TS_TYPE_ALIAS_DECLARATION => return if script_child(t, node, .Type) is .Some(value) { typed_value(w, mut c, other, value) } else { unknown_value() },
+            // A type parameter has the members of what it extends.
+            TS_TYPE_PARAMETER => {
+                let bound: Option<u64> = if script_child(t, node, .Type) is .Some(value) && std.bytes.find_byte(t.source, script_start(t, node), script_start(t, value), '=') == script_start(t, value) { .Some(value) } else { .None }
+                return if bound is .Some(value) { typed_value(w, mut c, other, value) } else { unknown_value() }
+            },
+            _ => {},
+        }
+    }
+    if parts.is_empty() { unknown_value() } else { ScriptValue { known: true, choices: [parts] } }
+}

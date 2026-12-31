@@ -29,12 +29,15 @@ priv fn line_starts(source: [u8]) -> Vec<u32> {
 priv const NAME_UNITS: u64 = 512
 priv const QUALIFIED_UNITS: u64 = 2048
 
-// The anchor keeps its span either way. It gains a site only when the
-// declaration starts and ends on the lines that its symbol claims.
-priv fn locate(source: [u8], lines: [u32], line: u32, span: u32, anchor: Anchor) -> Anchor {
+// The bytes of a declaration on the lines that its symbol claims, without the
+// blank text around them. None is a symbol that starts or ends elsewhere.
+@derive(Copy)
+priv struct DeclaredSpan { start: u32, end: u32, after_last: u32 }
+
+priv fn declared_span(source: [u8], lines: [u32], line: u32, span: u32, anchor: Anchor) -> Option<DeclaredSpan> {
     let first = line.to_u64()
     let after = first + span.to_u64()
-    if first >= lines.len() || after == 0 || after > lines.len() { return anchor }
+    if first >= lines.len() || after == 0 || after > lines.len() { return .None }
     let start = std.num.max(lines[first], anchor.start)
     let end = anchor.end
     if after < lines.len() { end = std.num.min(end, lines[after]) }
@@ -43,12 +46,19 @@ priv fn locate(source: [u8], lines: [u32], line: u32, span: u32, anchor: Anchor)
     if end != lines[after - 1] {
         while end > start && std.bytes.is_space(source[end.to_u64() - 1]) { end -= 1 }
     }
-    if start >= end || end < lines[after - 1] { return anchor }
-    if first + 1 < lines.len() && start >= lines[first + 1] { return anchor }
+    if start >= end || end < lines[after - 1] { return .None }
+    if first + 1 < lines.len() && start >= lines[first + 1] { return .None }
     let last = 0u32
     if after < lines.len() {
-        if end >= lines[after] { return anchor }
+        if end >= lines[after] { return .None }
         last = lines[after]
     }
-    Anchor { site_slot: start + 1, after_last: last, ..anchor }
+    .Some(DeclaredSpan { start, end, after_last: last })
+}
+
+// The anchor keeps its span either way. It gains a site only when the
+// declaration starts and ends on the lines that its symbol claims.
+priv fn locate(source: [u8], lines: [u32], line: u32, span: u32, anchor: Anchor) -> Anchor {
+    let .Some(shown) = declared_span(source, lines, line, span, anchor) else { return anchor }
+    Anchor { site_slot: shown.start + 1, after_last: shown.after_last, ..anchor }
 }

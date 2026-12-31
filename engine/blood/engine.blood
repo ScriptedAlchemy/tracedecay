@@ -8,6 +8,9 @@ priv struct Engine {
     priv retained: u64
     // Whether a job of this engine parsed files, which leaves freed pages.
     priv worked: u64
+    // The declarations of the last outline. They stand in for the active graph
+    // until the next index.
+    priv outlined: u64 = 0
 }
 
 // What an engine indexes. It follows the header, and its texts follow it in the
@@ -34,7 +37,14 @@ pub struct JobGrant {
 }
 
 priv fn valid(state: Engine) -> bool {
-    state.active == 0 || state.active != state.retained
+    (state.active == 0 || state.active != state.retained) &&
+        (state.outlined == 0 || (state.outlined != state.active && state.outlined != state.retained))
+}
+
+// What a question reads and what the next outline extends. A sample hides the
+// outline like it hides the graph.
+priv fn shown_generation(state: Engine) -> u64 {
+    if state.retained == 0 && state.outlined != 0 { state.outlined } else { state.active }
 }
 
 // Only a completely initialized payload may be published or destructed.
@@ -47,6 +57,7 @@ priv linear struct Settlement {
 priv const READ: u32 = 1
 priv const INDEX: u32 = 2
 priv const DISCOVER: u32 = 3
+priv const OUTLINE: u32 = 4
 
 // The exported entry of one method, which contains its traps. It stores a tape
 // in `answer`, its answer when it returns true and its failure otherwise. A
@@ -90,8 +101,11 @@ requires valid(state)
 priv fn close_engine(mut state: Engine, release: (u64) -> ()) {
     let active = state.active
     let retained = state.retained
+    let outlined = state.outlined
     state.active = 0
     state.retained = 0
+    state.outlined = 0
+    if outlined != 0 { release(outlined) }
     if active != 0 { release(active) }
     if retained != 0 && retained != active { release(retained) }
 }
@@ -133,11 +147,12 @@ priv fn execute(mut state: Engine, operation: u32, available: u32,
                 allocate: () -> u64, work: (u64, u64, u32) -> bool, finish: bool -> u32) -> Settlement
 requires valid(state) && available > 0
 {
-    let destination = if operation == INDEX { allocate() } else { 0 }
+    let builds = operation == INDEX || operation == OUTLINE
+    let destination = if builds { allocate() } else { 0 }
     // An index reads one file at a time. A read may use every processor.
-    let workers = if operation == INDEX { 1u32 } else if operation == DISCOVER { std.num.min(available, 4) } else { available }
+    let workers = if operation == INDEX { 1u32 } else if operation == READ { available } else { std.num.min(available, 4) }
     let missing = operation == READ && state.active == 0
-    let refused = operation == INDEX && destination == 0
+    let refused = builds && destination == 0
     let success = !missing && !refused && work(state.active, destination, workers)
     let outcome: Preparation = if destination == 0 { .Absent }
                                else if success { .Ready(destination) }
@@ -149,16 +164,54 @@ requires valid(state) && available > 0
     publish(mut state, outcome, code)
 }
 
+// The slot that a job works on, as the active one. An outline outside a sample
+// leaves the graph alone, and a read takes what a question is to see.
+priv fn lent_slot(state: Engine, operation: u32) -> Engine {
+    if operation == OUTLINE && state.retained == 0 { return Engine { active: state.outlined, retained: 0, worked: 0 } }
+    let active = if operation == READ { shown_generation(state) } else { state.active }
+    Engine { active, retained: state.retained, worked: 0 }
+}
+
+// Takes the slot back. A new graph outside a sample ends the outline, whose
+// address the caller then releases.
+priv fn return_slot(mut state: Engine, operation: u32, slot: Engine, status: u32) -> u64 {
+    if operation == OUTLINE && state.retained == 0 {
+        state.outlined = slot.active
+        return 0
+    }
+    if operation == READ { return 0 }
+    state.active = slot.active
+    if operation != INDEX || status != 1 || state.retained != 0 { return 0 }
+    std.mem.replace(mut state.outlined, 0)
+}
+
+// One job on the slot that its operation names. `ended` is an outline that a new
+// graph replaced, or 0.
+priv fn execute_slot(mut state: Engine, operation: u32, available: u32, mut ended: u64,
+                     allocate: () -> u64, work: (u64, u64, u32) -> bool, finish: bool -> u32) -> Settlement
+requires valid(state) && available > 0
+{
+    let slot = lent_slot(state, operation)
+    let parent = shown_generation(state)
+    let settled = execute(mut slot, operation, available, allocate, { active, destination, workers =>
+        // A first outline shares the files of the graph.
+        work(if operation == OUTLINE { parent } else { active }, destination, workers)
+    }, finish)
+    ended = return_slot(mut state, operation, slot, settled.status)
+    settled
+}
+
 @export("td_execute")
 pub fn dispatch(address: u64, operation: u32, available: u32, entry: u64, request: EngineRequest,
                 cell: u64, telemetry: u64, mut answer: u64) -> u32 {
-    if address == 0 || operation < READ || operation > DISCOVER || available == 0 || cell == 0 { return 0 }
+    if address == 0 || operation < READ || operation > OUTLINE || available == 0 || cell == 0 { return 0 }
     provide { std.Unsafe } {
         provide { JobEntry, TrapCode, IndexMemory, JobCell } {
             let state = std.ffi.Ptr.from_raw<Engine>(address).read()
             if !valid(state) { return 0 }
             let scope = scope_address(address)
-            let Settlement { status, retired } = execute(mut state, operation, available,
+            let ended = 0u64
+            let Settlement { status, retired } = execute_slot(mut state, operation, available, mut ended,
                 { => IndexMemory.zeroed(1, std.mem.size_of<Generation>()) },
                 { source, destination, workers =>
                     let grant = JobGrant { scope, source, destination, control: cell, telemetry, workers }
@@ -173,6 +226,7 @@ pub fn dispatch(address: u64, operation: u32, available: u32, entry: u64, reques
                 .Storage(storage) => dispose(storage, false),
                 .Ready(payload) => dispose(payload, true),
             }
+            if ended != 0 { dispose(ended, true) }
             // A failed build frees as much as a published one.
             if operation == INDEX { trim_memory() }
             status

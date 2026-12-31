@@ -2,7 +2,7 @@
 // value before the next is read, so a refused row costs no more than its path.
 #include "node_api_internal.h"
 
-extern bool td_open_inputs(uint64_t fresh, uint64_t retained, uint64_t context, uint64_t refuse, uint64_t *inputs);
+extern bool td_open_inputs(uint64_t fresh, uint64_t retained, bool program, uint64_t context, uint64_t refuse, uint64_t *inputs);
 extern bool td_input_path(uint64_t inputs, uint64_t length, uint64_t context, uint64_t fill, uint64_t refuse);
 extern bool td_input_source(uint64_t inputs, uint64_t length, uint64_t context, uint64_t fill, uint64_t refuse);
 extern bool td_input_digest(uint64_t inputs, uint64_t length, uint64_t context, uint64_t fill, uint64_t refuse);
@@ -73,9 +73,9 @@ static bool rows(Reader *reader, napi_value list, uint32_t count, const char *na
   return true;
 }
 
-uint64_t td_node_sources(TdCall *call, napi_value files, uint32_t fresh, napi_value retained, uint32_t reused) {
+uint64_t td_node_sources(TdCall *call, napi_value files, uint32_t fresh, napi_value retained, uint32_t reused, bool program) {
   Reader reader = {.call = call};
-  bool opened = td_open_inputs(fresh, reused, (uint64_t)&reader, (uint64_t)refuse, &reader.inputs);
+  bool opened = td_open_inputs(fresh, reused, program, (uint64_t)&reader, (uint64_t)refuse, &reader.inputs);
   if (answered(&reader, opened) && !reader.inputs) {
     td_fail(&call->failure, TD_GENERIC, "cannot allocate a source file");
   }

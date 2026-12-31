@@ -160,14 +160,14 @@ priv fn receiver_site(fact: TypeFact, nodes: FileNodes, symbols: [FileSymbol]) -
     .Some(reference_site(row, RELATION_CALLS, ModuleSpan { start: fact.start.to_u64(), end: fact.end.to_u64() }))
 }
 
-// The calls through a module's export that the calling scope imports.
+// The calls whose local binding supplies a different target than their spelling.
 priv fn scoped_calls(types: [TypeFact], nodes: FileNodes, symbols: [FileSymbol]) -> Set<ReferenceSite>
 fails { FileRefusal } {
     let scoped = Set.new<ReferenceSite>()
     for fact in types {
         let .Some(site) = receiver_site(fact, nodes, symbols) else { continue }
         if site.start > site.end { fail .Graph }
-        if fact.kind == IT_TS_MODULE { scoped.insert(site) }
+        if fact.kind == IT_TS_MODULE || fact.kind == IT_TS_PROPERTY { scoped.insert(site) }
     }
     scoped
 }

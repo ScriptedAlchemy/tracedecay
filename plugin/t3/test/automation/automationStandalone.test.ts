@@ -9,7 +9,7 @@ import { PassThrough } from 'node:stream';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as TestClock from 'effect/testing/TestClock';
-import { standaloneAutomation as projectAutomation } from '../../standalone.mjs';
+import { standaloneAutomation as projectAutomation } from '../../standalone.ts';
 import { decodeBody, hash } from '../../src/lcm/standaloneConversation.ts';
 import {
   AutomationError, GenerationFailure, type FileJob, type SummaryKey,

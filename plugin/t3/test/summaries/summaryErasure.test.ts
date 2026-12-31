@@ -9,7 +9,7 @@ import { rs, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as TestClock from 'effect/testing/TestClock';
-import { standaloneAutomation } from '../../standalone.mjs';
+import { standaloneAutomation } from '../../standalone.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
 import { AutomationError } from '../../src/automation/contracts.ts';
 import { makeSummaryQueue, type SummaryQueueShape } from '../../src/automation/summaryQueue.ts';

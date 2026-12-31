@@ -355,7 +355,7 @@ def main() -> None:
             # An archive and MCPB built from different packages describe
             # different releases, even when each one is internally valid.
             other = fixtures.package_files("1.2.3")
-            other["plugin/t3/engine.mjs"] = (b"export const changed = true;\n", 0o644)
+            other["plugin/t3/engine.ts"] = (b"export const changed = true;\n", 0o644)
             other_archive, _ = release_artifacts(Path(tampered_dir), "1.2.3", other)
             rejects("archive and MCPB members differ", lambda: INVENTORY.release_inventory(
                 source, scope, other_archive, mcpb, "v1.2.3", "a" * 40, 1_700_000_000,

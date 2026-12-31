@@ -109,7 +109,7 @@ priv fn syntax_close_row(mut words: [u32], open_row: u64) {
 
 // Preorder rows of the tree under `cursor`. Any outcome but `.Rows` leaves an
 // unfinished table that must not be published.
-priv fn walk_syntax(cursor: u64, max_rows: u64, watch: SyntaxWatch, mut table: SyntaxTable) -> SyntaxOutcome
+priv fn walk_syntax(cursor: u64, reach: SyntaxReach, watch: SyntaxWatch, mut table: SyntaxTable) -> SyntaxOutcome
 needs { std.Unsafe, SyntaxWalkTree, JobCell } {
     let open = Vec.new<u64>()
     loop {
@@ -119,9 +119,9 @@ needs { std.Unsafe, SyntaxWalkTree, JobCell } {
         let first_kind_byte = std.ffi.Ptr.from_raw<u8>(kind_cstr.as_ptr()).read_at(0)
         let field_id = SyntaxWalkTree.current_field_id(cursor)
 
-        let open_row = if syntax_keep(named, field_id, first_kind_byte) {
+        let open_row = if reach.tokens || syntax_keep(named, field_id, first_kind_byte) {
             let row = table.words.len() / SYNTAX_COLUMNS
-            if row >= max_rows { return .TooLarge }
+            if row >= reach.rows { return .TooLarge }
             if row % 4096 == 0 {
                 let clock = read_syntax_clock(watch)
                 if clock != .Running { return syntax_stop(clock) }

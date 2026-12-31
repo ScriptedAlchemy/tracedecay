@@ -108,6 +108,7 @@ function type({ node, kind, name, imported, flag, startByte, endByte }) {
     case 111: return { node, kind: 'receiver', by: 'named', name, constructor: flag, ...(imported === 'this' && { this: true }), startByte, endByte };
     case 112: return { node, kind: 'receiver', by: 'factory', name, startByte, endByte };
     case 113: return { node, kind: 'receiver', by: 'module', name, imported, startByte, endByte };
+    case 115: return { node, kind: 'receiver', by: 'property', name, property: imported, startByte, endByte };
     default: throw new Error(`unknown TypeScript row ${kind}`);
   }
 }
@@ -339,4 +340,10 @@ const FIXTURES = resolve('tests/fixtures');
 /** Extracts `tests/fixtures/<name>`, as if it were at `path`. */
 const fixture = (name, path = name) => extract(path, readFileSync(join(FIXTURES, name), 'utf8'));
 
-module.exports = { FIXTURES, extract, fileId, fixture, languages, nodeId, padded, parsesOf, read, readsInPlace, syntax };
+/**
+ * The rooms of one file. `offer` says which declarations every call is linked to: `rooms` each with its name,
+ * `rooms-first` only the first of them, and `rooms-guess` that one without static proof.
+ */
+const drawn = (path, source, offer = 'rooms') => ask(offer, path, source);
+
+module.exports = { FIXTURES, drawn, extract, fileId, fixture, languages, nodeId, padded, parsesOf, read, readsInPlace, syntax };

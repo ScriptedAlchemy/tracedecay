@@ -89,8 +89,9 @@ test('every indexing thread reads a chain just below the nesting limit', async t
   const source = 'fn after() {}\n1' + ' + 1'.repeat(990) + '\n';
   const deep = Array.from({ length: 24 }, (_, i) => ({ path: `src/deep${i}.rs`, source }));
   const engine = open(t);
-  await engine.index(deep);
-  for (const { symbols } of [await engine.facts(), await engine.outline(deep)]) {
+  for (const read of ['index', 'outline']) {
+    await engine[read](deep);
+    const { symbols } = await engine.facts();
     assert.equal(symbols.filter(row => row.name === 'after').length, deep.length);
   }
   for (const { names } of await engine.declarationNames(deep)) assert.ok(names.includes('after'), String(names));

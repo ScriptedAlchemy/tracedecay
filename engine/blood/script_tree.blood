@@ -1,0 +1,147 @@
+namespace engine
+
+// The syntax of one JavaScript or TypeScript file in the shape of the
+// compiler's own tree. The addresses of rooms and steps were made from that
+// tree, so its kinds, its spans and the order of its children are kept. A node
+// is named by its row. A row comes before its children, and the file is row
+// zero.
+@derive(Copy)
+priv struct ScriptNode {
+    kind: u16
+    role: ScriptRole
+    // Whether an optional chain can end before this link.
+    chained: bool
+    // The operator of a unary expression, the keyword of a declaration list or
+    // of a clause, and `type` for what only names types.
+    detail: u16
+    start: u32
+    end: u32
+    parent: u32
+    // The row after everything below this one.
+    after: u32
+}
+
+// Which part of its parent a node is.
+@derive(Copy, Eq)
+priv enum ScriptRole {
+    Modifier, Name, PropertyName, Token, TypeParameter, Parameter, Type, TypeArgument, Initializer, Expression, Argument
+    Left, Right, Condition, Then, Else, Step, Statement, Body, Element, Heritage, Clause, Module, Tag
+}
+
+priv struct ScriptTree {
+    source: Vec<u8>
+    nodes: Vec<ScriptNode>
+    lines: Vec<u32>
+    // Where the parser could not read the file.
+    broken: Vec<u32>
+}
+
+// Whether the compiler reads types in the file.
+priv fn script_typed(path: str) -> bool { path.ends_with("ts") || path.ends_with(".tsx") }
+
+// Lines end where the compiler ends them, also at a lone carriage return and
+// at the separators that JavaScript knows besides.
+priv fn script_lines(source: [u8]) -> Vec<u32> {
+    let lines: Vec<u32> = [0]
+    for i in 0..source.len() {
+        let byte = source[i]
+        let ends = byte == '\n' || (byte == '\r' && (i + 1 == source.len() || source[i + 1] != '\n')) ||
+            ((byte == 0xA8 || byte == 0xA9) && i > 1 && source[i - 1] == 0x80 && source[i - 2] == 0xE2)
+        if ends { lines.push(i.to_u32() + 1) }
+    }
+    lines
+}
+
+priv fn script_kind(t: ScriptTree, node: u64) -> u16 { t.nodes[node].kind }
+
+priv fn script_start(t: ScriptTree, node: u64) -> u64 { t.nodes[node].start.to_u64() }
+
+priv fn script_end(t: ScriptTree, node: u64) -> u64 { t.nodes[node].end.to_u64() }
+
+priv fn script_text(t: ScriptTree, node: u64) -> [u8] { t.source[script_start(t, node)..script_end(t, node)] }
+
+priv fn script_after(t: ScriptTree, node: u64) -> u64 { t.nodes[node].after.to_u64() }
+
+priv fn script_parent(t: ScriptTree, node: u64) -> Option<u64> {
+    if node == 0 { .None } else { .Some(t.nodes[node].parent.to_u64()) }
+}
+
+priv fn script_child(t: ScriptTree, node: u64, role: ScriptRole) -> Option<u64> {
+    let row = node + 1
+    while row < script_after(t, node) {
+        if t.nodes[row].role == role { return .Some(row) }
+        row = script_after(t, row)
+    }
+    .None
+}
+
+priv fn script_children(t: ScriptTree, node: u64, role: ScriptRole) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let row = node + 1
+    while row < script_after(t, node) {
+        if t.nodes[row].role == role { found.push(row) }
+        row = script_after(t, row)
+    }
+    found
+}
+
+priv fn script_has(t: ScriptTree, node: u64, role: ScriptRole, kind: u16) -> bool {
+    let row = node + 1
+    while row < script_after(t, node) {
+        if t.nodes[row].role == role && t.nodes[row].kind == kind { return true }
+        row = script_after(t, row)
+    }
+    false
+}
+
+// Modifiers stand in front of everything else, so a large class costs no search.
+priv fn script_modified(t: ScriptTree, node: u64, kind: u16) -> bool {
+    let row = node + 1
+    while row < script_after(t, node) && t.nodes[row].role == .Modifier {
+        if t.nodes[row].kind == kind { return true }
+        row = script_after(t, row)
+    }
+    false
+}
+
+// Parentheses and type annotations, which run nothing.
+priv fn wraps_expression(kind: u16) -> bool {
+    match kind {
+        TS_PARENTHESIZED_EXPRESSION | TS_AS_EXPRESSION | TS_TYPE_ASSERTION_EXPRESSION | TS_NON_NULL_EXPRESSION | TS_SATISFIES_EXPRESSION => true,
+        _ => false,
+    }
+}
+
+// The value behind them.
+priv fn script_unwrap(t: ScriptTree, node: u64) -> u64 {
+    let value = node
+    while wraps_expression(script_kind(t, value)) { value = script_child(t, value, .Expression) ?? return value }
+    value
+}
+
+priv fn script_function(kind: u16) -> bool {
+    match kind {
+        TS_FUNCTION_DECLARATION | TS_FUNCTION_EXPRESSION | TS_ARROW_FUNCTION | TS_METHOD_DECLARATION | TS_CONSTRUCTOR |
+        TS_GET_ACCESSOR | TS_SET_ACCESSOR => true,
+        _ => false,
+    }
+}
+
+// Whether the node is a function with something to run.
+priv fn script_runs(t: ScriptTree, node: u64) -> bool {
+    script_function(script_kind(t, node)) && script_child(t, node, .Body).is_some()
+}
+
+priv fn script_class(kind: u16) -> bool { kind == TS_CLASS_DECLARATION || kind == TS_CLASS_EXPRESSION }
+
+// Whether the node takes part in an optional chain.
+priv fn script_chained(t: ScriptTree, node: u64) -> bool {
+    t.nodes[node].chained && match script_kind(t, node) {
+        TS_PROPERTY_ACCESS_EXPRESSION | TS_ELEMENT_ACCESS_EXPRESSION | TS_CALL_EXPRESSION | TS_NON_NULL_EXPRESSION => true,
+        _ => false,
+    }
+}
+
+priv fn script_assigns(operator: u16) -> bool { operator >= TS_EQUALS_TOKEN && operator <= TS_CARET_EQUALS_TOKEN }
+
+priv fn script_updates(operator: u16) -> bool { operator == TS_PLUS_PLUS_TOKEN || operator == TS_MINUS_MINUS_TOKEN }
