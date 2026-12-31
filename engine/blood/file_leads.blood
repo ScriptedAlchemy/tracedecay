@@ -23,14 +23,15 @@ priv enum LeadKind {
     Alias
     // Takes over what stands so many modules above, which `name` counts.
     Outer
-    // What a manifest calls its package. `other` says when it is private.
+    // What a manifest calls its package. In a review `module` says when it is
+    // private.
     Package
     // A file that a manifest offers to other packages. A star stands for any
     // name.
     Entry
     // Spells the name that was asked for.
     Spelled
-    // Holds a whole module and does more with it than to name a member.
+    // Can take every export of a module without spelling its name.
     Open
 }
 
@@ -79,7 +80,7 @@ priv fn script_file(path: str) -> bool { without_script_ending(path).len() < pat
 priv fn lead_family(path: str) -> LeadFamily {
     if script_file(path) { return .Script }
     match path[after_last(path, "/")..path.len()] {
-        "package.json" | "Cargo.toml" | "go.mod" => .Manifest,
+        "package.json" | "Cargo.toml" => .Manifest,
         _ => if path.ends_with(".rs") { .Rust } else if path.ends_with(".py") { .Python } else { .Other },
     }
 }
@@ -132,18 +133,6 @@ priv fn named_value(line: str) -> Option<str> {
     if grammar_at(line, start) != '"' { return .None }
     let end = std.bytes.find_byte(line, start + 1, line.len(), '"')
     if end == line.len() || end == start + 1 { .None } else { .Some(line[start + 1..end].clone()) }
-}
-
-// The path that a `go.mod` gives its module.
-priv fn go_module(text: [u8]) -> Option<str> {
-    for row in std.text.from_utf8_lossy(text).lines() {
-        let line = row.trim()
-        if line.starts_with("module ") {
-            let path = line[7..std.bytes.find(line, 0, line.len(), "//")].clone()
-            return .Some(path.replace("\"", "").trim().clone())
-        }
-    }
-    .None
 }
 
 // The package that a manifest names. Code calls a crate by its library, which

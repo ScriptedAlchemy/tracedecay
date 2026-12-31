@@ -193,7 +193,7 @@ const special = (name: string) => name === starExport || name.startsWith(wholeMo
 const termsOf = (name: string) => name.startsWith(wholeModule) ? [['* as', 'from', name.slice(wholeModule.length)]] :
   name.startsWith(packageText) ? ['"', "'"].map(quote => [quote + name.slice(packageText.length)]) : [[name]];
 const searchable = (text: string) => text.length <= 256 && /[^\t ]/.test(text) && !/[\0\r\n]/.test(text);
-const longestWord = (text: string) => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
+export const longestWord = (text: string) => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
 const mostTerms = 32;
 
 /**

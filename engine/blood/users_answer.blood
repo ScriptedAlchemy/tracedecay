@@ -32,11 +32,6 @@ priv fn put_paths(mut tape: Tape, paths: [str]) -> u64 {
     list_cell(mut tape, move rows)
 }
 
-priv fn push_asked(mut tape: Tape, asked: Asked, mut row: Vec<u64>) {
-    push_record(mut row, SHAPE_ASKED, [put_paths(mut tape, once_each(asked.paths)), put_paths(mut tape, once_each(asked.words)),
-        put_paths(mut tape, once_each(asked.ahead)), put_paths(mut tape, once_each(asked.files))])
-}
-
 // What the search found, or what it has to know before it can go on.
 priv fn users_tape(found: Option<FoundUsers>, asked: Asked) -> Tape {
     let tape = new_tape()
@@ -46,8 +41,11 @@ priv fn users_tape(found: Option<FoundUsers>, asked: Asked) -> Tape {
         push_record(mut root, SHAPE_USERS, [CELL_ABSENT, put_paths(mut tape, files), put_paths(mut tape, users.direct.items_view()),
             put_paths(mut tape, users.support.items_view())])
     } else {
+        let row = Vec.new<u64>()
+        push_record(mut row, SHAPE_ASKED, [put_paths(mut tape, asked.paths), put_paths(mut tape, asked.words), put_paths(mut tape, asked.ahead),
+            put_paths(mut tape, asked.files)])
         root.push(CELL_RECORD | (SHAPE_USERS << 3))
-        push_asked(mut tape, asked, mut root)
+        root.append_move(move row)
         for _ in 0..3 { root.push(CELL_ABSENT) }
     }
     tape.root = move root

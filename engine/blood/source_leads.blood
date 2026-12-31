@@ -352,20 +352,6 @@ priv fn spells_name(text: [u8], name: [u8]) -> bool {
     false
 }
 
-// The files that a `package.json` names, and whether anyone outside can get them.
-priv fn manifest_entries(path: str, text: [u8], mut leads: Vec<Lead>) {
-    let at = 0u64
-    while at < text.len() {
-        let .Some((value, end)) = quoted_text(text, at) else { at += 1; continue }
-        at = end
-        if value == "private" && std.bytes.starts_with(text[past_space(text, std.num.min(past_space(text, end) + 1, text.len()))..], "true") {
-            for lead in mut leads { if lead.kind == .Package { lead.other = "private" } }
-        } else if value.starts_with("./") && without_script_ending(value).len() < value.len() {
-            leads.push(Lead { kind: .Entry, module: imported_module(path, value) })
-        }
-    }
-}
-
 // With a `name`, the leads also say whether the file spells it.
 priv fn file_leads(path: str, text: [u8], name: [u8]) -> Vec<Lead> {
     let leads = match lead_family(path) {
@@ -373,9 +359,7 @@ priv fn file_leads(path: str, text: [u8], name: [u8]) -> Vec<Lead> {
         .Rust => rust_leads(text),
         .Manifest | .Python | .Other => python_leads(text),
     }
-    let named: Option<str> = if base_name(path) == "go.mod" { go_module(text) } else if lead_family(path) == .Manifest { package_name(std.text.from_utf8_lossy(text)) } else { .None }
-    if named is .Some(own) { leads.push(Lead { kind: .Package, name: own }) }
-    if base_name(path) == "package.json" { manifest_entries(path, text, mut leads) }
+    if lead_family(path) == .Manifest && package_name(std.text.from_utf8_lossy(text)) is .Some(own) { leads.push(Lead { kind: .Package, name: own }) }
     if spells_name(text, name) { leads.push(Lead { kind: .Spelled }) }
     leads
 }

@@ -2,7 +2,6 @@
 // engine knows what a file leads to. Together they choose the files that can use
 // a declaration. The engine still resolves every use before it becomes an edge.
 import { posix } from 'node:path';
-import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import type { SourceFailure } from './sourceReader.ts';
 import type { Declaration, FoundWords } from './workerSources.ts';
@@ -21,8 +20,6 @@ export interface UsesEngine {
   /** Either what was found, or what is `asked`. */
   users(facts: Facts): Promise<Found & { readonly asked?: Asked }>;
   loaders(facts: Facts, searched: boolean): Promise<Found & { readonly asked?: Asked }>;
-  /** The exports that are settled, each as its path, its name, its state and the files that spell it and cannot reach it. */
-  unusedExports(facts: Facts): Promise<{ readonly asked?: Asked; readonly settled: string[][] }>;
   /** The leads of each file as one text, in the order of the files. */
   leads(files: readonly (readonly [path: string, text: string])[], name?: string): Promise<string[]>;
 }
@@ -75,62 +72,32 @@ export function manifestsFor(path: string, listed: ReadonlySet<string>): string[
 const declared = ({ path, name, kind = '', visibility = '', qualifiedName = '' }: Declaration) => ['wanted', path, name, kind, visibility, qualifiedName];
 
 /**
- * Adds everything that a search of the engine asked for: which paths the checkout lists, which files hold a word
+ * Repeats a search of the engine with everything it asked for: which paths the checkout lists, which files hold a word
  * and what a file leads to. `read` returns a file's text, `keep` refuses files the caller will not read, and `leads`
  * holds what the engine said about each file.
  */
-const tell = Effect.fn('TraceDecay.tell')(function* (
-  facts: string[][], asked: Asked, { listed, words, read, prepare, keep, native, leads = new Map<string, string>(), name }: Inquiry,
-) {
-  for (const path of asked.paths) facts.push(listed.has(path) ? ['path', path, 'listed'] : ['path', path]);
-  if (asked.words.length) {
-    // Later lookups of the words ahead ask T3 nothing. Each of its searches takes seconds on a large checkout.
-    const wanted = words.known(asked.words) ? asked.words : [...new Set([...asked.words, ...asked.ahead])];
-    // The word index returns one entry for each requested word, in order.
-    for (const [i, files] of (yield* words.find(wanted)).entries()) facts.push(['word', wanted[i]!, ...files.keys().filter(keep)]);
-  }
-  if (!asked.files.length) return;
-  const fresh = asked.files.filter(path => !leads.has(path));
-  yield* prepare(fresh);
-  const texts: [path: string, text: string][] = [];
-  for (const path of fresh) texts.push([path, (yield* read(path)) ?? '']);
-  // The engine returns one leads entry per input file, in order.
-  for (const [i, text] of (yield* native(engine => engine.leads(texts, name))).entries()) leads.set(fresh[i]!, text);
-  for (const path of asked.files) facts.push(['leads', path, leads.get(path)!]);
-});
-
-/** Repeats a search until it has all that it asked for. */
 const inquire = Effect.fn('TraceDecay.inquire')(function* (
-  facts: string[][], search: (facts: Facts) => (engine: UsesEngine) => Promise<Found & { readonly asked?: Asked }>, inquiry: Inquiry,
+  facts: string[][], search: (facts: Facts) => (engine: UsesEngine) => Promise<Found & { readonly asked?: Asked }>,
+  { listed, words, read, prepare, keep, native, leads = new Map<string, string>(), name }: Inquiry,
 ) {
-  const context = { ...inquiry, leads: inquiry.leads ?? new Map<string, string>() };
   for (;;) {
-    const { asked, ...found } = yield* context.native(search(facts));
+    const { asked, ...found } = yield* native(search(facts));
     if (!asked) return found;
-    yield* tell(facts, asked, context);
+    for (const path of asked.paths) facts.push(listed.has(path) ? ['path', path, 'listed'] : ['path', path]);
+    if (asked.words.length) {
+      // Later lookups of the words ahead ask T3 nothing. Each of its searches takes seconds on a large checkout.
+      const wanted = words.known(asked.words) ? asked.words : [...new Set([...asked.words, ...asked.ahead])];
+      // The word index returns one entry for each requested word, in order.
+      for (const [i, files] of (yield* words.find(wanted)).entries()) facts.push(['word', wanted[i]!, ...files.keys().filter(keep)]);
+    }
+    if (!asked.files.length) continue;
+    yield* prepare(asked.files);
+    const fresh: [path: string, text: string][] = [];
+    for (const path of asked.files) if (!leads.has(path)) fresh.push([path, (yield* read(path)) ?? '']);
+    // The engine returns one leads entry per input file, in order.
+    for (const [i, text] of (yield* native(engine => engine.leads(fresh, name))).entries()) leads.set(fresh[i]![0], text);
+    for (const path of asked.files) facts.push(['leads', path, leads.get(path)!]);
   }
-});
-
-/**
- * Which of these exports nothing can use. One search takes all of them, and what is settled leaves it. `look` reads
- * the leads that a review needs, and `until` ends a search that has no more time, with the exports that are `open`.
- */
-export const unusedExports = Effect.fn('TraceDecay.unusedExports')(function* (
-  wanted: readonly Declaration[], { look, ...context }: Inquiry & { readonly leads: Map<string, string>;
-    readonly look: (paths: readonly string[]) => Effect.Effect<void, SourceFailure> }, until?: number,
-) {
-  const facts: string[][] = [], settled: string[][] = [];
-  let open = wanted;
-  while (open.length) {
-    const found = yield* context.native(engine => engine.unusedExports([...open.map(row => declared({ ...row, visibility: 'public' })), ...facts]));
-    settled.push(...found.settled);
-    const done = new Set(found.settled.map(([path, name]) => path + '\n' + name));
-    open = open.filter(row => !done.has(row.path + '\n' + row.name));
-    if (!found.asked || (until !== undefined && (yield* Clock.currentTimeMillis) >= until)) break;
-    yield* look(found.asked.files);
-    yield* tell(facts, found.asked, context);
-  }
-  return { settled, open };
 });
 
 /** The files that can use one of `wanted`, and the ones that lead to it. */

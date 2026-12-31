@@ -48,7 +48,8 @@ priv fn reviewed_method(name: [u8], signature: [u8]) -> bool {
     holds_word(signature, "private") && std.bytes.find_byte_opt(signature, '@').is_none() && !holds_word(signature, "native")
 }
 
-// A private function by the words of its facts. Without a signature it is empty.
+// A private function by the words of its facts. `signature` is empty when the
+// extractor gave none.
 priv fn reviewed_function(language: [u8], kind: [u8], visibility: [u8], name: [u8], signature: [u8]) -> bool {
     let callable = std.bytes.eq(kind, "function") || std.bytes.eq(kind, "arrow_function") ||
         (std.bytes.eq(kind, "method") && std.bytes.eq(language, "java") && reviewed_method(name, signature))

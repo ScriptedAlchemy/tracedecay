@@ -52,8 +52,7 @@ priv const SHAPE_DEFINITION: u64 = 46
 priv const SHAPE_CALL: u64 = 47
 priv const SHAPE_ASKED: u64 = 48
 priv const SHAPE_USERS: u64 = 49
-priv const SHAPE_EXPORTS: u64 = 50
-priv const SHAPE_COUNT: u64 = 51
+priv const SHAPE_COUNT: u64 = 50
 
 // Property names in the order JavaScript lists them. `cell_value` and the host
 // hold up to 16 of them.
@@ -89,7 +88,6 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         SHAPE_CALL => ["source", "target", "authority", "startByte", "endByte", "listed", "line"],
         SHAPE_ASKED => ["paths", "words", "ahead", "files"],
         SHAPE_USERS => ["asked", "files", "direct", "support"],
-        SHAPE_EXPORTS => ["asked", "settled"],
         SHAPE_ACCOUNT => ["truncated", "places", "morePlaces", "unreadable"],
         SHAPE_PLACE => ["path", "line", "name", "form", "column"],
         SHAPE_SYNTAX => ["state", "names", "nodes", "digest"],

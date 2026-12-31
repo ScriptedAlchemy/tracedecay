@@ -23,7 +23,7 @@ priv fn declaration_dialect(language: ParserLanguage) -> u32 {
 }
 
 // What a file declares, for choosing which files to read in full. The names
-// carry no positions and no relations. Only a review asks for the rest.
+// carry no positions and no relations.
 priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool, review: Option<FileReview> }
 
 // `.None` when no parser takes the path. A file that cannot be parsed has no

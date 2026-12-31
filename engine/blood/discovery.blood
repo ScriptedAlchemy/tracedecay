@@ -2,8 +2,7 @@ namespace engine
 
 // Discovery reads the declaration names of every supplied file on its own task
 // and reports the files in the order of their paths. What one file leaves of
-// the budget carries to later files. A review gets the candidates of each file
-// and its leads as well.
+// the budget carries to later files.
 
 // What each name costs besides its UTF-8 bytes.
 priv const NAME_OVERHEAD: u64 = 24

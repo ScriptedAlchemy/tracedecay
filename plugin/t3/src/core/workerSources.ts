@@ -245,7 +245,7 @@ export const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
   enough: ((window: readonly Hint[], next: string | undefined) => boolean) | undefined, phase: ((path: string) => number) | undefined, own: Own | undefined,
 ) {
   const files = new Map<string, Hint>();
-  let ours: ReadonlySet<string> | undefined, batch: { path: string; source: string | Buffer | undefined }[] = [], window: Hint[] = [], size = 0, failed = 0, bytes = 0, limited = false, stopped = false;
+  let ours: ReadonlySet<string> | undefined, batch: { path: string; source: string | Buffer | undefined }[] = [], window: Hint[] = [], size = 0, failed = 0, missing = 0, bytes = 0, limited = false, stopped = false;
   const flush = Effect.fn(function* (parse: Parse, next?: string) {
     for (const row of batch.length ? yield* parse(batch) : []) {
       const file = Object.assign(files.get(row.path)!, row); // The engine answers for the files of this batch.
@@ -271,7 +271,7 @@ export const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
       const document = editorDocuments?.get(path);
       const file: EditorFile | DiskFile | Hint | null | undefined = document
         ? { path, source: document.text, sha: document.digest, size: document.size, editor: true } : reads.get(path)?.success;
-      if (!file) { failed++; continue; }
+      if (!file) { missingSource(reads.get(path)?.failure) ? missing++ : failed++; continue; }
       if (files.size === sample.declarations.files || bytes + file.size > sample.declarations.bytes) {
         limited = true;
         break;
@@ -299,7 +299,7 @@ export const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
     }
   }
   if (parse && !stopped) yield* flush(parse);
-  return { files, failed, limited, stopped, bytes };
+  return { files, failed, missing, limited, stopped, bytes };
 });
 
 function fingerprint(root: string, head: string | undefined, files: readonly { readonly path: string; readonly sha: string }[]) {
@@ -486,7 +486,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     } : undefined, score ? phase : undefined));
     if (!found.stopped) unread = false;
     limited = found.limited;
-    unread ||= limited || found.failed > 0;
+    unread ||= limited || found.failed + found.missing > 0;
     let remaining = sample.declarations.bytes - found.bytes;
     for (const [path, file] of declarations ?? []) {
       if (found.files.size === sample.declarations.files) break;
@@ -641,7 +641,7 @@ const sorted = new WeakMap<Listing, ReturnType<typeof sortNames>>();
 function sortNames({ cached, others, note, modules, links }: Listing) {
   const plain = (names: readonly string[]) => names.filter(name => logicalPath(name));
   const names = { note, cached: plain(cached), others: plain(others),
-    tracked: new Set(cached).difference(modules).difference(links),
+    tracked: new Set(cached).difference(modules).difference(links), submodules: modules.size,
     // Git lists another repository in this folder as one name.
     nested: others.filter(name => name.endsWith('/')),
     odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
@@ -684,7 +684,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key) as Value;
   });
-  const { head, cached, others, nested, odd, note, tracked } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
+  const { head, cached, others, nested, odd, note, tracked, submodules } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
   const listed = new Set([...cached, ...others]), unread = yield* once('unread', () => Effect.succeed(new Set<string>()));
   const missing = yield* once('missing', () => Effect.succeed(new Set<string>()));
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
@@ -729,7 +729,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
   const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy, { tracked, unread }));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = (budget: number | undefined) => once('every word', () => findWords(api, root, [...listed, ...odd], editorDocuments, budget, { tracked, unread }));
-  return { head, note, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, prepare, tier, roots, missing };
+  return { head, note, once, memo, listed, nested, submodules, sourceWords, everyWord, keep, read, load, prepare, tier, roots, missing };
 });
 
 /** Lends an engine for as long as `use` runs. */

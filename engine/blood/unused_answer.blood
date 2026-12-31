@@ -26,14 +26,12 @@ priv fn mentioned_once(view: SealedView, names: Set<Vec<u8>>, mut review: Unused
     review.ids.retain { id => names.contains(symbol_name(view, id)) }
 }
 
-// The names to count for the whole sample.
 priv fn answer_candidates(view: SealedView, report: GenerationReport, check: () -> bool) -> Option<Tape> {
     let targets = view_targets(view, check)?
     let gaps = review_gaps(view, targets, report, check)?
     .Some(candidates_tape(view, review_candidates(view, targets, gaps, check)?))
 }
 
-// The candidates that stay after the host counted their names.
 priv fn kept_review(view: SealedView, sources: [Shared<SourceFile>], targets: [ImportTarget], gaps: ReviewGaps,
                     names: Set<Vec<u8>>, job: u64) -> Result<Option<UnusedReview>, str>
 needs { std.Unsafe, JobCell, GrammarTable, ParseHost } {
@@ -53,7 +51,7 @@ priv fn hint_key(path: [u8], name: [u8]) -> Vec<u8> {
 }
 
 // The declarations of these hints. A partly read file has none, and neither
-// has a test or what a test reaches.
+// has a test, what a test reaches and what the indexed files use.
 priv fn hinted(view: SealedView, targets: [ImportTarget], hints: Set<Vec<u8>>, check: () -> bool) -> Option<UnusedReview> {
     let used = used_symbols(view, targets, check)?
     let review = UnusedReview { ids: [], limited: false, withheld: false }

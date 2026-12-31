@@ -453,10 +453,11 @@ bitmap then names potential tests, which select no route.
   every small frame with arithmetic.
 - A review of unused code starts without an index. A
   [listing](unused_listing.blood) reads each file alone and keeps what it spells
-  once, along with [what the file says](unused_leads.blood) about others. One
-  [search](unused_exports.blood) then takes all exports at once, asks the host for
-  what they need together, and settles each as unused, kept or in a file that
-  nothing imports. The host indexes only the files with a hint, and the
+  once, along with [its imports](unused_leads.blood) and whether each of them
+  spells what it takes. The [rule](unused_exports.blood) then reads the imports of
+  all files at once and settles each export as unused, kept or in a file that
+  nothing imports. An import that nobody can place keeps whatever it could mean.
+  The host indexes only the files with a hint, and the
   [answer](unused_answer.blood) [parses](unused_syntax.blood) one again only
   where a decorator, an attribute or an escaped spelling could use it.
 - A [map](map_answer.blood) shows up to 200 nodes and edges of a sample. Edges

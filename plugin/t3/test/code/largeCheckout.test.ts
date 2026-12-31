@@ -178,7 +178,7 @@ test('a review of the whole project that cannot read every file says so, and ask
   git('add', '-A');
   await settle();
   const limited = open({}, 240), rows = ({ answer }: { answer: { nodes: { name: string }[] } }) => answer.nodes.map(node => node.name).filter(name => !name.startsWith('pad'));
-  const unread = (notes: string[] | undefined) => notes?.some(note => /not been read yet\. Ask again to include them/.test(note));
+  const unread = (notes: string[] | undefined) => notes?.some(note => /not been read yet, so no export was reviewed\. Ask again to include them/.test(note));
   let review = await limited.ask({ operation: 'dead-code' });
   // An unread file can use the export. Nothing says yet that no file imports one either.
   assert.equal(unread(review.notes), true, JSON.stringify(review.answer));

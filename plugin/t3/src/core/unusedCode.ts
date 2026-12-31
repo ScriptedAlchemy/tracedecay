@@ -9,15 +9,15 @@ import { argumentBatches, listNames } from './checkoutListing.ts';
 import { rankedSources, type SampleFile } from './codeEngines.ts';
 import { git } from './git.ts';
 import { HostFiles } from './hostFiles.ts';
-import { unusedExports, type RunNative, type UsesEngine } from './nameUses.ts';
+import type { RunNative } from './nameUses.ts';
 import { maxSourceBytes } from './path.ts';
 import type { ReaderEngine } from './readerEngine.ts';
 import { sourceHost } from './sourceReader.ts';
 import type { EditorDocuments } from './standaloneQuerySession.ts';
-import { nameParts, openWords, walkNames, type WordAddon } from './wordIndex.ts';
+import { longestWord, nameParts, openWords, type WordAddon } from './wordIndex.ts';
 import { discover, sample, source, testPath, type Hint, type openUses, type Own } from './workerSources.ts';
 
-type ReviewEngine = UsesEngine & Pick<ReaderEngine, 'declarationNames' | 'index' | 'unused'>;
+type ReviewEngine = Pick<ReaderEngine, 'declarationNames' | 'index' | 'unused' | 'unusedExports'>;
 type Rows = NonNullable<Awaited<ReturnType<ReaderEngine['unused']>>['rows']>;
 type Row = { readonly path: string; readonly name: string };
 type Review = {
@@ -33,6 +33,24 @@ const mostSearched = { indexed: 500, large: 4 };
 /** An index takes 512 files and 8 MiB. */
 const mostIndexed = { files: 512, bytes: 8 * maxSourceBytes };
 const noteLength = 2048;
+/** What says which packages a file can import. */
+const manifest = /(?:^|\/)(?:package\.json|Cargo\.toml|go\.mod)$/;
+/** These can import a module in ways that no parser here follows. */
+const unparsed = /\.(?:vue|astro|svelte|mdx|html?|ipynb)$/i;
+/** These can give a module another name. */
+const setting = (path: string) => /\.(?:jsonc?|ya?ml|toml)$|(?:^|[/._-])(?:configs?|alias(?:es)?|rc)[._-][^/]*$|(?:^|\/)\.\w+rc\b[^/]*$/i.test(path) &&
+  !/(?:[-.]lock|shrinkwrap)\.[^/]+$/i.test(path);
+/** What an import calls the module of a file. */
+const moduleName = (path: string) => posix.basename(path.replace(/\.[^./]+$/, '').replace(/\.(?:ios|android|native|web)$/, '').replace(/\/(?:index|__init__|mod)$/, ''));
+/** Whether a page has a path that ends in this module, or a notebook its name. */
+const spellsModule = (name: string, text: string, path: string) => new RegExp(path.endsWith('.ipynb') ? `\\b${RegExp.escape(name)}\\b` :
+  `[/"'\`=]${RegExp.escape(name)}(?:\\.\\w+)*["'\`?#\\s>]`).test(text);
+/** Whether a text has this name as a key, or in quotes alone or in front of a path. A translation can hold it as a word, and a name with a version is a package. */
+const spellsPackage = (name: string, text: string) => {
+  const escaped = RegExp.escape(name);
+  const version = `(?!["']?\\s*[:=]\\s*["']?(?:[\\d^~<>=*]|catalog:|npm:|(?:latest|true|false)\\b))`;
+  return new RegExp(`(?:["'\`]${escaped}(?=["'\`/$*])|(?:^|[{,])\\s*${escaped}(?=\\s*[:=]))${version}`, 'm').test(text);
+};
 
 /** How often each file spells each of these names as a whole word, in all text that Git shows or only in `batches` of files. */
 const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, paths: readonly string[], names: readonly string[], batches?: readonly (readonly string[])[]) {
@@ -88,7 +106,6 @@ function listed(start: string, paths: readonly string[], room = noteLength) {
   return text + '.';
 }
 
-/** The rows of several indexes as one page of at most `limit` declarations. */
 function joined(pages: readonly Rows[], more: boolean): Rows {
   return { nodes: pages.flatMap(page => page.nodes), files: pages.flatMap(page => page.files), sourceDigests: pages.flatMap(page => page.sourceDigests),
     resultLimitReached: more || pages.some(page => page.resultLimitReached) };
@@ -100,27 +117,18 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   const hosted = !!(yield* sourceHost(root)), { tier } = uses;
   // T3 limits the time and the reads of one question. What it read stays for the next one.
   const left = (by: number) => hosted ? Effect.map(Clock.currentTimeMillis, now => Math.max(0, asked + by - now)) : Effect.succeed(undefined);
-  const known = new Map<string, Hint>(), leads = new Map<string, string>();
-  const look = Effect.fnUntraced(function* (paths: readonly string[], by?: number) {
-    const fresh = paths.filter(path => source(path) && !known.has(path)), clock = yield* Clock.Clock;
-    if (!fresh.length) return undefined;
-    const enough = by === undefined ? undefined : () => clock.currentTimeMillisUnsafe() - asked > by;
-    const found = yield* discover(root, fresh, reviewed, editorDocuments, files => native(engine => engine.declarationNames(files, true)),
-      reviewed, enough, undefined, own);
-    for (const [path, file] of found.files) {
-      known.set(path, file);
-      if (file.leads !== undefined) leads.set(path, file.leads);
-    }
-    return found;
-  });
+  const known = new Map<string, Hint>();
   const whole = (path: string) => { const file = known.get(path); return !!file?.functions && !file.partial; };
 
   // A project's own code comes first, because a hosted question can run out of time.
   const order = (path: string) => tier(path) * 2 + Number(testPath(path));
   const all = [...uses.listed].filter(source), sources = all.filter(uses.keep).sort((a, b) => order(a) - order(b));
-  const scan = yield* look(path ? [path] : sources, hosted ? sample.scanMs : undefined);
-  // A file that nothing tried to read says nothing about its declarations. One that failed is a gap.
-  const unread = path ? 0 : scan?.stopped || scan?.limited ? sources.length - known.size - scan.failed : 0;
+  // The imports of every file say who can use an export, so a review of one file reads them all too.
+  const paths = [...new Set([...path ? [path] : [], ...[...uses.listed].filter(name => manifest.test(name) && tier(name) < 2), ...sources])], clock = yield* Clock.Clock;
+  const scan = yield* discover(root, paths, reviewed, editorDocuments, files => native(engine => engine.declarationNames(files, true)), reviewed,
+    hosted ? () => clock.currentTimeMillisUnsafe() - asked > sample.scanMs : undefined, undefined, own);
+  for (const [path, file] of scan.files) known.set(path, file);
+  const unread = scan.stopped || scan.limited ? paths.length - known.size - scan.failed - scan.missing : 0;
   // T3 looks for a few names at once. For those of a whole project the index reads the files, like a search.
   const words = path ? yield* uses.sourceWords() : yield* openWords(api, root, sources, editorDocuments, yield* left(sample.wordMs));
   // Some generated files only say so in their first lines.
@@ -132,39 +140,60 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     for (const name of known.get(path)!.exports ?? []) exports.push({ path, name });
   }
 
-  const waiting = Math.max(unread, words.pending);
-  const holders = yield* words.find(functions.map(row => row.name));
+  const holders = yield* words.find([...functions, ...exports].map(row => row.name));
   const lone = functions.filter((row, at) => holders[at]!.keys().every(path => path === row.path));
-  // A file whose words are not known yet can hold a whole module and use every export without a name.
-  const { settled, open } = words.pending ? { settled: [], open: exports } : yield* unusedExports(exports, { ...uses, words, native, leads, look: paths => Effect.asVoid(look(paths)) },
-    hosted ? asked + sample.wordMs : undefined);
-  const alone = new Set<string>(), apart = new Map<string, ReadonlySet<string>>(), hints = [...lone];
-  for (const [path, name, state, ...others] of settled) {
-    if (state === 'alone') alone.add(path!);
-    if (state !== 'unused') continue;
-    apart.set(path + '\n' + name, new Set(others.filter(whole)));
-    hints.push({ path: path!, name: name! });
-  }
-
   // Git has the last word on every file that can hold one of the names. That includes files that the index left out.
   // Opening each file of a large checkout takes Git longer than one command may. Only a file that is known not to
   // reach a declaration may spell its name.
+  const text = !hosted || lone.length || exports.length ? yield* uses.everyWord(yield* left(sample.wordMs)) : words;
+  const waiting = Math.max(unread, words.pending, text.pending);
+  // A file that is not read yet can import any module and use every export of it.
+  const settle = (settings: readonly string[]) => waiting || !exports.length ? Effect.succeed([]) : native(engine => engine.unusedExports([
+    ['listed', ...uses.listed], ['settings', ...settings],
+    ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]),
+    ...exports.map(({ path, name }, at) => ['wanted', path, name, ...holders[functions.length + at]!.keys()])]));
+  /** Which of these names stand in one of the files that `where` admits, as `spells` reads them. */
+  const mentioned = Effect.fnUntraced(function* (names: readonly string[], where: (path: string) => boolean, spells: (name: string, text: string, path: string) => boolean) {
+    const found = new Set<string>();
+    for (const [at, files] of (names.length ? yield* text.find(names.map(longestWord)) : []).entries()) {
+      const paths = [...files.keys()].filter(path => where(path) && tier(path) < 2);
+      yield* uses.prepare(paths);
+      for (const path of paths) if (spells(names[at]!, (yield* uses.read(path)) ?? '', path)) { found.add(names[at]!); break; }
+    }
+    return found;
+  });
+  let settled = yield* settle([]);
+  // A setting can make an alias of a package that no manifest names.
+  const aliases = yield* mentioned(settled[0]?.slice(1) ?? [], setting, spellsPackage);
+  if (aliases.size) settled = yield* settle([...aliases]);
+  const unplaced = Map.groupBy(settled.slice(1).filter(row => row[0] === ''), row => row[2]!);
+  const alone = new Set<string>(), apart = new Map<string, { harmless: ReadonlySet<string>; ways: readonly string[] }>(), hints = [...lone];
+  for (const [path, name, state, ...files] of settled.filter(row => row[0])) {
+    if (state === 'alone') alone.add(path!);
+    if (state !== 'unused') continue;
+    const end = files.indexOf('');
+    apart.set(path + '\n' + name, { harmless: new Set(files.slice(end + 1).filter(whole)), ways: files.slice(0, end) });
+    hints.push({ path: path!, name: name! });
+  }
+
   const names = [...new Set(hints.map(row => row.name))];
-  const text = !hosted || names.length ? yield* uses.everyWord(yield* left(sample.wordMs)) : words;
   // The index takes a letter beyond ASCII for part of a word and Git does not, so any word with the name in it counts.
   const holding = 'rank' in text ? names.length ? [text.rank(names.map(name => name.toLowerCase()))] : [] : yield* text.find(names);
   const within = [...new Set(holding.flatMap(files => [...files.keys()]))];
   const spelled = yield* spellings(root, path ? [path] : [], names, text.pending ? undefined :
     [...chunks(within, mostSearched.indexed).flatMap(argumentBatches), ...chunks(text.leftOut, mostSearched.large)]);
-  // The same goes for a source that the index left out. One that never spells the module cannot import it.
-  const blind = words.leftOut.filter(source), modules = new Map(hints.filter(row => apart.has(row.path + '\n' + row.name)).map(({ path }) => [path, walkNames({ path }).at(-1)!]));
-  const importable = blind.length ? yield* spellings(root, [], [...new Set(modules.values())].filter(name => /^\w+$/.test(name)), chunks(blind, mostSearched.large)) : undefined;
-  const hidden = (path: string) => !!importable && modules.has(path) && importable.get(modules.get(path)!)?.size !== 0;
+  // Nobody parses the imports of a page, a notebook or a source that the index left out. One that never spells a module
+  // cannot import it, but `.` in a page beside an index file can.
+  const modules = [...new Set([...apart.values()].flatMap(({ ways }) => ways.map(moduleName)))], large = text.leftOut.filter(name => (source(name) || unparsed.test(name)) && tier(name) < 2);
+  const inPages = yield* mentioned(waiting ? [] : modules, name => unparsed.test(name), spellsModule);
+  const inLarge = large.length ? yield* spellings(root, [], [...new Set(modules.map(longestWord))].filter(name => /^\w+$/.test(name)), chunks(large, mostSearched.large)) : undefined;
+  const hidden = (path: string) => inPages.has(moduleName(path)) || (!!inLarge && inLarge.get(longestWord(moduleName(path)))?.size !== 0) ||
+    (/(?:^|\/)index\.[^/]+$/.test(path) && [...uses.listed].some(name => unparsed.test(name) && name.startsWith(path.slice(0, path.lastIndexOf('/') + 1))));
   const doubtful = new Set<string>(), kept = new Map<string, string[]>();
   for (const { path, name } of hints) {
-    const files = spelled.get(name), harmless = apart.get(path + '\n' + name);
-    if (files?.get(path) !== 1) continue;
-    if ((harmless && hidden(path)) || !files.keys().every(other => other === path || harmless?.has(other))) { if (harmless) doubtful.add(name); continue; }
+    const files = spelled.get(name), exported = apart.get(path + '\n' + name);
+    if (files?.get(path) !== 1 || (exported && waiting)) continue;
+    if (exported?.ways.some(hidden) || !files.keys().every(other => other === path || exported?.harmless.has(other))) { if (exported) doubtful.add(name); continue; }
     kept.set(path, [...kept.get(path) ?? [], name]);
   }
 
@@ -199,8 +228,8 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     if (page.rows) { pages.push(page.rows); shown += page.rows.nodes.length; }
   }
 
-  const failed = path ? Number(!known.has(path)) : (scan?.failed ?? 0);
-  const partial = [...new Set([...known.values().filter(file => !file.functions || file.partial).map(file => file.path), ...lost])].sort();
+  const { failed, missing } = scan;
+  const partial = [...new Set([...known.values().filter(file => source(file.path) && (!file.functions || file.partial)).map(file => file.path), ...lost])].sort();
   const notes: string[] = [];
   if (path) {
     if (!whole(path) || lost.has(path)) notes.push('No hints were evaluated because complete extraction of this file could not be verified.');
@@ -211,11 +240,8 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     const tests = known.values().filter(file => file.test && !generated(file.path)).toArray().length;
     const skipped = [tests && count(tests, 'test file'), made && count(made, 'generated file'), vendored && count(vendored, 'vendored file')].filter(Boolean);
     notes.push(`Reviewed ${reviewable.length} of ${count(all.length, 'source file')}.` + (skipped.length ? ` Skipped ${skipped.join(', ')}.` : ''));
-    if (waiting) notes.push(`${count(waiting, 'source file')} ${waiting === 1 ? 'has' : 'have'} not been read yet. ` +
-      (words.stuck || scan?.limited ? 'One question cannot read more.' : 'Ask again to include them.'));
     if (partial.length) notes.push(listed(`${count(partial.length, 'file was', 'files were')} not read completely, so nothing in ${partial.length === 1 ? 'it' : 'them'} ` +
       'was reviewed and a name that stands there is not reported: ', partial, 512));
-    if (failed) notes.push(`${count(failed, 'source file')} could not be read. A name that stands there is not reported.`);
     // While files are still unread, one of them can hold the import.
     if (alone.size && !waiting) {
       const parts = new Map([...alone].map(path => [path, nameParts(stem(path))])), every = [...new Set([...parts.values()].flat())];
@@ -231,7 +257,16 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
         `Nothing imports these ${alone.size} files, so their exports were not reviewed: `, paths));
     }
   }
-  if (open.length) notes.push(`There was no time to follow ${count(open.length, 'export')}. Ask again to include ${open.length === 1 ? 'it' : 'them'}.`);
+  if (waiting) notes.push(`${count(waiting, 'source file')} ${waiting === 1 ? 'has' : 'have'} not been read yet, so no export was reviewed. ` +
+    (words.stuck || scan.limited ? 'One question cannot read more.' : 'Ask again to include them.'));
+  // The imports that keep most stand first.
+  const unknown = [...unplaced].map(([module, rows]) => ({ module, rows: rows.map(row => ({ file: row[1]!, files: Number(row[3]) })).sort((a, b) => b.files - a.files) }))
+    .map(({ module, rows }) => ({ module, ...rows[0]! })).sort((a, b) => b.files - a.files);
+  if (unknown.length) notes.push(listed('These imports could not be placed, so the exports they could mean were kept: ',
+    unknown.map(({ module, file, files }) => `\`${module}\` in ${file} (${count(files, 'file')})`), 1024));
+  if (failed) notes.push(`${count(failed, 'file')} could not be read. A name that stands there is not reported.`);
+  const absent = [missing && count(missing, 'tracked file'), uses.submodules && count(uses.submodules, 'submodule')].filter(Boolean);
+  if (absent.length) notes.push(`This checkout does not hold ${absent.join(' and ')}. Code there can use what is reported.`);
   if (doubtful.size) notes.push(listed(`${count(doubtful.size, 'export')} had no import that leads to a use, but text that was not followed spells the name or the module: `,
     [...doubtful].sort(), 512));
   const read = [...known.values()];
@@ -239,13 +274,12 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     indexed: read.length - partial.length, languages: [...new Set(read.map(file => file.language).filter(language => language !== undefined))].sort() };
 });
 
-/** What each answer has to say about its hints. */
 export const reviewLimitations = [
   'Hints are private functions, private Java methods, and exports of JavaScript, TypeScript, Python, Go and Rust modules. ' +
     'Names use ASCII letters, digits or _ and start with a letter or _ (128 characters max). Skips tests, main, init, test_*, __*__, and functions, methods or exports with a decorator, ' +
     'an attribute or a startup hook through which other code can call them.',
-  'A private function has one whole-word match in all Git-visible text. An export has no other match in its own file or in any file that can reach it, and something that is no test imports its file. ' +
-    'Exports that a file without importers passes on, or whose module is used as one value, are not reported. ' +
+  'A private function has one whole-word match in all Git-visible text. An export has no other match in its own file or in any file that can reach it, something that is no test imports its file, ' +
+    'and each import of that file spells what it takes. ' +
     'Comments, strings, namesakes and self-calls can hide unused code.',
-  'Code outside this checkout can use an export. Dynamic entrypoints and concurrent edits can be missed. Empty results do not prove that everything is used.',
+  'Code outside this checkout can use an export. A path that code computes, dynamic entrypoints and concurrent edits can be missed. Empty results do not prove that everything is used.',
 ];
