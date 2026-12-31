@@ -216,6 +216,17 @@ test('a bare Go, Python or Rust call never names a method', async t => {
   }
 });
 
+test('a root Python initializer keeps sibling imports visible without exposing nested package files', async t => {
+  const graph = await publish(t, {
+    '__init__.py': '# package\n',
+    'main.py': 'from ui import draw\nfrom hidden import paint\ndef main():\n    draw()\n    paint()\n',
+    'ui.py': 'def draw():\n    pass\n',
+    'pkg/__init__.py': '# nested package\n',
+    'pkg/hidden.py': 'def paint():\n    pass\n',
+  });
+  assert.deepEqual(graph.calls(), ['main.py::main -> ui.py::draw']);
+});
+
 test('an import or a parameter inside a Python function hides the function of the module', async t => {
   const graph = await publish(t, {
     'app/__init__.py': '',

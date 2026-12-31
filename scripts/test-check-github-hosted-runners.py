@@ -324,6 +324,13 @@ class RepositoryWorkflowPolicyTests(unittest.TestCase):
             "dashboard": "Dashboard",
             "shipped-result": "Shipped CLI build (x86_64-linux)",
         }
+        # The base revision checks the proposed tree, including the change
+        # that removes the Cargo workspace and its Clippy job together.
+        if any((REPOSITORY_ROOT / name).exists() for name in ("Cargo.toml", "rust-toolchain.toml")):
+            conditional["clippy"] = "Clippy"
+        else:
+            self.assertTrue((REPOSITORY_ROOT / "engine/node/BUILD.bazel").is_file())
+            self.assertNotIn("clippy", jobs)
         manual = {
             "benchmark-harness": "Benchmark harness self-tests",
             "macos-test": "Test macOS",
