@@ -27,6 +27,7 @@ import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.mjs';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
 import { workerReads } from './src/core/readLimits.ts';
+import { graphTruncated } from './src/core/graphCoverage.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession.ts';
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
@@ -2508,7 +2509,8 @@ async function repositoryGraph(query, facts, snapshot, coverage, unused) {
     observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>
       pending.has(node.id) ? { ...node, unresolved: pending.get(node.id) } : node), edges,
     coverage: { filesListed: snapshot.listed, filesIndexed: indexed.size, unresolved: facts.unresolved.length,
-      truncated: (snapshot.unreadVisible ?? snapshot.omitted) > 0 || visible.size < nodes.size || edges.length < candidates.size, limitations } };
+      truncated: graphTruncated({ unread: snapshot.unreadVisible, omitted: snapshot.omitted },
+        { nodes: visible.size, allNodes: nodes.size, edges: edges.length, allEdges: candidates.size }), limitations } };
   while (Buffer.byteLength(JSON.stringify(result)) > resultBytes) {
     result.coverage.truncated = true;
     if (edges.length) edges.pop();
