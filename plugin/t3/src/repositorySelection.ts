@@ -89,7 +89,7 @@ export function createRepositorySelection(client: FeatureClient, scope: FeatureR
         : await client.invoke(identity, projectRepositories, {}, options);
       if (listing !== controller || controller.signal.aborted) return;
       if (result.ok) {
-        const { repositories, partial } = result.value;
+        const { repositories = [], partial } = result.value;
         // A partial host response cannot prove a selection was withdrawn.
         if (partial && state.selected && !repositories.some(row => row.id === state.selected)) return;
         update(listed(state, repositories));

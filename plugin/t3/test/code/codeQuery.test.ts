@@ -90,6 +90,8 @@ test('worktree discovery pages host IDs and a withdrawn selection never reaches 
     assert.ok(Buffer.byteLength(JSON.stringify(page)) < 65536);
     const listed = Schema.decodeUnknownSync(readRepositories.output)(page);
     assert.equal(listed.partial, true);
+    // Registered folders are listed by `{}`. An empty list here would claim the checkout has none.
+    assert.equal('repositories' in listed, false);
     assert.equal(listed.nextOffset, offset === 480 ? null : offset + 32);
     ids.push(...listed.worktrees!.map(row => row.id));
   }
