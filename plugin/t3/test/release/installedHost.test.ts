@@ -261,8 +261,8 @@ test.skipIf(!process.env.T3_ROOT || !(process.env.T3CODE_PACKAGED_PLUGIN_ARTIFAC
       assert.equal(ranked.decisions.length, 1);
       const { scoreMillionths, decay, ...decision } = ranked.decisions[0];
       // The viewer has no checkout access, so its list leaves the source unavailable. The owner's search compares the
-      // cited file with its checkout, which still holds the cited bytes.
-      assert.deepEqual(decision, { ...list.decisions[0], source: 'matching' });
+      // cited file with its checkout, as impact does: the bytes still match until the reopened run edits them.
+      assert.deepEqual(decision, { ...list.decisions[0], source: reopen ? 'changed' : 'matching' });
       assert.ok(Number.isInteger(scoreMillionths) && scoreMillionths > 0);
       assert.ok(decay > 0 && decay <= 1);
       const repeated = yield* invokeTool('code-query', symbols, principal);
