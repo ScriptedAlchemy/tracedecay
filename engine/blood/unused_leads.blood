@@ -23,6 +23,12 @@ priv const PROJECT: str = "^/"
 // The same as a pattern for a path that code computes. It imports nothing for
 // certain.
 priv const COMPUTED: str = "computed"
+// A pattern that only counts for files with a query of GraphQL.
+priv const DOCUMENTS: str = "documents"
+// All texts of a file that computes what it loads, and those of one that also
+// lists folders.
+priv const TEXTS: str = "texts"
+priv const FOLDERS: str = "folders"
 
 // Like `imported_module`, with whatever the import adds to the path of a file.
 priv fn spelled_module(path: str, given: str) -> str {
@@ -41,10 +47,12 @@ priv struct LeadReader {
     spaces: Vec<(str, str)>
     values: Set<str>
     // What calls load by a path that is not one whole text, the names of loaders
-    // that the file makes, and whether Python can load a module that no call names.
+    // that the file makes, whether it can load a module that no call names, and
+    // the texts that could name one then.
     loads: Vec<TSNode>
     loaders: Set<str>
     loose: bool
+    texts: Set<str>
     // The last words and marks of Rust code, the nearest first.
     before: Vec<str>
     // Whether they stand in a `pub use`.
@@ -52,7 +60,7 @@ priv struct LeadReader {
 }
 
 priv fn lead_reader(path: str) -> LeadReader { LeadReader { path: path.clone(), leads: [], known: Set.new(), spaces: [], values: Set.new(),
-    loads: [], loaders: Set.new(), loose: false, before: [], given: false } }
+    loads: [], loaders: Set.new(), loose: false, texts: Set.new(), before: [], given: false } }
 
 priv fn add_lead(mut r: LeadReader, kind: LeadKind, module: str, name: str) { r.leads.push(review_lead(kind, spelled_module(r.path, module), name)) }
 
@@ -136,6 +144,7 @@ priv fn read_call(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWal
     let first = cpp_named(given, 0)
     while recovery_kind(first, "comment") { first = SyntaxWalkTree.node_next_named(first) }
     if first.id == 0 { return }
+    if name is "gql" | "graphql" { r.leads.push(review_lead(.Given, "", DOCUMENTS)) }
     if name == "createRequire" { let _new = r.loaders.insert(cpp_text(text, cpp_field(cpp_parent(node), "name"))) }
     // A mock only replaces what it names.
     if std.text.ascii_lower_str(name).ends_with("mock") { let _new = r.known.insert(cpp_start(first)); return }
@@ -145,7 +154,8 @@ priv fn read_call(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWal
         if quoted_text(text, cpp_start(first)) is .Some((module, end)) && end == cpp_end(first) {
             let _new = r.known.insert(cpp_start(first))
             add_lead(mut r, if direct && takes_members(text, node) { .Module } else { .Open }, module, "")
-        } else { r.loads.push(first) }
+        // Many objects have an `import` for something else.
+        } else if name != "import" || object.id == 0 || cpp_text(text, object) is "System" | "jiti" | "module" { r.loads.push(first) }
         return
     }
     if !(name is "glob" | "globEager" | "context" | "webpackContext" && cpp_text(text, object) is "import.meta" | "require") { return }
@@ -178,6 +188,25 @@ priv fn read_member(mut r: LeadReader, text: [u8], node: TSNode, owner: str, mem
     if recovery_kind(first, "identifier") && cpp_text(text, cpp_field(node, member)) != DEFAULT { let _new = r.known.insert(cpp_start(first)) }
 }
 
+// The key that this text stands behind.
+priv fn key_around(text: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let around = cpp_parent(node)
+    while around.id != 0 && !recovery_kind(around, "pair") { around = cpp_parent(around) }
+    cpp_text(text, cpp_field(around, "key"))
+}
+
+// Folders of built files, which go by the names of their sources.
+priv fn built_folder(name: str) -> bool { name is "dist" | "build" | "lib" | "out" | "esm" | "cjs" }
+
+priv fn add_glob(mut r: LeadReader, glob: str, name: str) {
+    for path in glob_paths(glob) {
+        if path.starts_with("!") { continue }
+        r.leads.push(review_lead(.Open, "$PROJECT$path", name))
+        let first = first_part(path)
+        if built_folder(first) { r.leads.push(review_lead(.Open, "$ANY${without_script_ending(path)[first.len()..]}", name)) }
+    }
+}
+
 priv fn read_script_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) needs { SyntaxWalkTree } {
     match kind {
         "import_statement" | "export_statement" => if !cpp_damaged(node) { read_statement(mut r, text, node) },
@@ -189,12 +218,21 @@ priv fn read_script_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
                 let name = cpp_text(text, node)
                 // `const load = require` makes another loader.
                 if name == "require" && cpp_field(cpp_parent(node), "value").id == node.id { let _new = r.loaders.insert(cpp_text(text, cpp_field(cpp_parent(node), "name"))) }
+                if name == "require" && !(complexity_child_kind(cpp_parent(node)) is "call_expression" | "variable_declarator" | "unary_expression" | "formal_parameters" | "required_parameter") { r.loose = true }
                 let _new = r.values.insert(name)
             },
         // Only in JavaScript is a type in a comment one.
         "comment" => add_mentions(mut r, text, cpp_start(node), cpp_end(node), Vec.filled(if r.path.ends_with("js") || r.path.ends_with(".jsx") { 1 } else { 0 }, "import(")),
         // With the quotes around it, or the ends of the code in a template.
-        "string_fragment" => add_mentions(mut r, text, cpp_start(node) - 1, std.num.min(cpp_end(node) + 1, text.len()), []),
+        "string_fragment" => {
+            // Marks alone are no name, and an import says itself what it means.
+            if !r.known.contains(cpp_start(node) - 1) && std.slice.any(text[cpp_start(node)..cpp_end(node)], { byte => word_byte(byte) }) { let _new = r.texts.insert(cpp_text(text, node)) }
+            if cpp_text(text, node).contains("*") && !runner_file(r.path) {
+                let key = key_around(text, node)
+                if LOADED_KEYS.contains(" $key ") { add_glob(mut r, cpp_text(text, node), if key == DOCUMENTS { DOCUMENTS } else { PATTERN }) }
+            }
+            add_mentions(mut r, text, cpp_start(node) - 1, std.num.min(cpp_end(node) + 1, text.len()), [])
+        },
         _ => {},
     }
 }
@@ -217,6 +255,7 @@ priv fn read_python_text(mut r: LeadReader, text: [u8], node: TSNode, comment: b
         let spelled = if file { begun[0..begun.len() - 3].clone() } else { begun }
         let end = 0u64
         while end < spelled.len() && (word_byte(spelled.byte(end)) || spelled.byte(end) == (if file { '/' } else { '.' })) { end += 1 }
+        if end < spelled.len() && spelled.byte(end) is '{' | '%' && spelled[0..end].contains(".") { let _new = r.texts.insert(spelled[0..end].clone().trim_matches(".").replace(".", "/")) }
         let module = spelled.trim_matches(".").replace(".", "/").trim_matches("/")
         if end < spelled.len() || module.is_empty() || (comment && !module.contains("/")) || !r.values.insert(module.clone()) { continue }
         r.leads.push(review_lead(.Open, module, EXACT))
@@ -229,9 +268,10 @@ priv fn read_python_call(mut r: LeadReader, text: [u8], node: TSNode) needs { Sy
     let member = cpp_field(function, "attribute")
     let given = cpp_field(node, "arguments")
     let name = cpp_text(text, if member.id == 0 { function } else { member })
+    for i in 0..cpp_named_count(given) { if module_loader(cpp_text(text, cpp_named(given, i))) { r.loose = true } }
     if r.loaders.contains(name) { r.loads.push(cpp_named(given, 0)); return }
     match name {
-        "import_module" | "__import__" | "import_string" => r.loads.push(cpp_named(given, 0)),
+        "import_module" | "__import__" | "import_string" | "locate" | "resolve_name" | "find_spec" | "run_module" => r.loads.push(cpp_named(given, 0)),
         "iter_modules" | "walk_packages" => r.loose = true,
         // These load a file by its path.
         "spec_from_file_location" | "SourceFileLoader" | "load_source" | "run_path" => {
@@ -240,8 +280,17 @@ priv fn read_python_call(mut r: LeadReader, text: [u8], node: TSNode) needs { Sy
         },
         "globals" | "vars" | "locals" | "dir" => if cpp_named_count(given) == 0 { keep_itself(mut r) },
         "getmembers" => keep_itself(mut r),
+        "from_object" | "config_from_object" => if cpp_text(text, cpp_named(given, 0)) == "__name__" { keep_itself(mut r) },
         _ => {},
     }
+}
+
+priv fn module_loader(code: str) -> bool { code is "import_module" | "importlib.import_module" | "import_string" | "__import__" }
+
+// The module that a name of this file stands for.
+priv fn python_space(r: LeadReader, name: str) -> Option<str> {
+    for (known, module) in r.spaces { if known == name { return .Some(module.clone()) } }
+    .None
 }
 
 // A module that looks into itself can use whatever it has.
@@ -261,7 +310,10 @@ priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
                 let name = cpp_text(text, if recovery_kind(part, "aliased_import") { cpp_field(part, "name") } else { part })
                 if name is "import_module" | "import_string" { let _new = r.loaders.insert(cpp_text(text, cpp_field(part, "alias"))) }
                 // The name can be a module of that package.
-                if !recovery_kind(part, "comment") { r.leads.push(review_lead(.Open, if module.ends_with("/") { "$module$name" } else { "$module/$name" }, EXACT)) }
+                if recovery_kind(part, "comment") { continue }
+                let inner = if module.ends_with("/") { "$module$name" } else { "$module/$name" }
+                r.leads.push(review_lead(.Open, inner, EXACT))
+                r.spaces.push((cpp_text(text, if recovery_kind(part, "aliased_import") { cpp_field(part, "alias") } else { part }), inner))
             }
         },
         "import_statement" => for i in 0..cpp_named_count(node) {
@@ -269,8 +321,15 @@ priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
             let renamed = recovery_kind(part, "aliased_import")
             let module = dotted_module(r.path, text, if renamed { cpp_field(part, "name") } else { part })
             r.leads.push(review_lead(.Open, module, ""))
-            if !renamed { r.leads.push(review_lead(.Open, "${module[0..std.bytes.find_byte(module, 0, module.len(), '/')]}/", START)) }
+            if renamed { r.spaces.push((cpp_text(text, cpp_field(part, "alias")), module)) }
+            else { r.leads.push(review_lead(.Open, "${module[0..std.bytes.find_byte(module, 0, module.len(), '/')]}/", START)) }
         },
+        "assignment" => if module_loader(cpp_text(text, cpp_field(node, "right"))) { let _new = r.loaders.insert(cpp_text(text, cpp_field(node, "left"))) },
+        // `core.mod` can be a module of the package `core`, and code that gets `core` can take any.
+        "attribute" => if !recovery_kind(cpp_parent(node), "attribute") && python_space(r, cpp_text(text, cpp_field(node, "object"))) is .Some(package) {
+            r.leads.push(review_lead(.Open, "$package/${cpp_text(text, cpp_field(node, "attribute"))}", EXACT))
+        },
+        "identifier" => if recovery_kind(cpp_parent(node), "argument_list") && python_space(r, cpp_text(text, node)) is .Some(package) { r.leads.push(review_lead(.Open, "$package/", START)) },
         "call" => read_python_call(mut r, text, node),
         "subscript" => if cpp_text(text, cpp_field(node, "value")).ends_with("sys.modules") {
             let name = cpp_field(node, "subscript")
@@ -290,6 +349,8 @@ priv fn read_rust_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str) n
     if kind == "string_content" && std.slice.any([["\"", "=", "path", "["], ["\"", "(", "!", "include"]], { words => r.before == words }) {
         r.leads.push(review_lead(.Open, "./${joined_path(module_parent(r.path), cpp_text(text, node).replace(".rs", ""))}", EXACT))
     }
+    // `#[serde(with = "m")]` uses functions of that module.
+    if kind == "string_content" && r.before.len() > 2 && r.before[1] == "=" && r.before[2] == "with" { r.leads.push(review_lead(.Passed, cpp_text(text, node)[after_last(cpp_text(text, node), "::")..].clone(), "")) }
     if cpp_count(node) > 0 || kind is "string_content" | "char_literal" | "line_comment" | "block_comment" | "doc_comment" { return }
     let word = cpp_text(text, node)
     if word is "::" | "{" { return }
@@ -324,7 +385,7 @@ priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree, broken: bool) -> Vec
         }
         if !recovery_step(walk.cursor, true) { break }
     }
-    if family == .Script && !r.loads.is_empty() { add_script_loads(mut r, text, tree)? }
+    if family == .Script && (r.loose || !r.loads.is_empty()) { add_script_loads(mut r, text, tree)? }
     if family == .Python && (r.loose || !r.loads.is_empty()) { add_python_loads(mut r, text, tree)? }
     // The markup of a component can use a name in ways that its script does not.
     let hidden = broken || path.ends_with(".svelte") || path.ends_with(".astro")
@@ -354,7 +415,7 @@ priv fn crate_leads(text: [u8]) -> Vec<Lead> {
 }
 
 priv fn entry_leads(manifest: std.json.DocNode, mut leads: Vec<Lead>) {
-    for key in ["main", "module", "types", "typings", "browser", "react-native", "source", "bin", "exports"] {
+    for key in ["main", "module", "types", "typings", "browser", "react-native", "source", "exports"] {
         let .Some(value) = manifest.get(key) else { continue }
         let rows: Vec<(str, std.json.DocNode)> = if key == "exports" && ts_subpaths(value) { manifest_members(value) } else { [(".", value)] }
         for row in rows {
@@ -364,10 +425,11 @@ priv fn entry_leads(manifest: std.json.DocNode, mut leads: Vec<Lead>) {
             for text in texts { leads.push(if row.0.ends_with("/") && text.ends_with("/") { review_lead(.Entry, "$text*", "${row.0}*") } else { review_lead(.Entry, text, row.0) }) }
         }
     }
-    // Compilers of others read these paths. No import of this checkout does.
-    if manifest.get("typesVersions") is .Some(versions) {
+    // Commands and the compilers of others read these paths. No import of this checkout does.
+    for key in ["bin", "typesVersions"] {
+        let .Some(value) = manifest.get(key) else { continue }
         let texts = Vec.new<str>()
-        manifest_strings(versions, mut texts)
+        manifest_strings(value, mut texts)
         for text in texts { leads.push(review_lead(.Given, text, "")) }
     }
 }
@@ -401,6 +463,7 @@ priv fn package_leads(path: str, source: [u8]) -> Vec<Lead> {
     }
     entry_leads(root, mut leads)
     if root.get("publishConfig") is .Some(published) { entry_leads(published, mut leads) }
+    if root.get("engines") is .Some(engines) && engines.get("vscode").is_some() { leads.push(review_lead(.Module, "vscode", "")) }
     for key in ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] {
         let .Some(packages) = root.get(key) else { continue }
         for row in manifest_members(packages) {

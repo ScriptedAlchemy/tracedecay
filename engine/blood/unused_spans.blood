@@ -70,9 +70,9 @@ priv fn paths_like(o: PathOrder, pattern: str) -> Vec<str> {
 priv struct ReviewSpan { files: Set<str>, plain: u64, kept: Vec<bool>, user: Option<str> }
 
 // Questions by their text, and the answers in the order of the questions.
-priv struct ReviewSpans { asked: Map<str, u64>, spans: Vec<ReviewSpan>, counts: Map<str, u64> }
+priv struct ReviewSpans { asked: Map<str, u64>, spans: Vec<ReviewSpan> }
 
-priv fn new_spans() -> ReviewSpans { ReviewSpans { asked: Map.new(), spans: [], counts: Map.new() } }
+priv fn new_spans() -> ReviewSpans { ReviewSpans { asked: Map.new(), spans: [] } }
 
 // Only files of one language can answer a question.
 priv fn span_question(kind: str, text: str, from: str) -> str { "$kind\n${if script_file(from) { ".ts" } else { file_ending(from) }}\n$text" }
@@ -117,21 +117,12 @@ priv fn pattern_span(mut g: ModuleGraph, pattern: str, from: str, glob: bool) ->
 
 priv fn empty_spans(g: ModuleGraph, spans: [u64]) -> bool { std.slice.all(spans, { at => g.spans.spans[at].files.is_empty() }) }
 
-// How many files these spans mean together, without those with a default export
-// when `plain`.
-priv fn count_spans(mut g: ModuleGraph, spans: [u64], plain: bool) -> u64 {
-    let question = "$plain${std.text.join(["$at" for at in spans], " ")}"
-    if g.spans.counts.lookup(question) is .Some(count) { return count }
-    let most = spans[0]
-    for at in spans { if g.spans.spans[at].files.len() > g.spans.spans[most].files.len() { most = at } }
-    let more = Set.new<str>()
-    for at in spans {
-        if at == most { continue }
-        for file in g.spans.spans[at].files.items_view() { if !g.spans.spans[most].files.contains(file) && !(plain && g.defaults.contains(file)) { let _new = more.insert(file.clone()) } }
-    }
-    let count = more.len() + (if plain { g.spans.spans[most].plain } else { g.spans.spans[most].files.len() })
-    let _ = g.spans.counts.insert(question, count)
-    count
+// How many files the largest of these spans means, without those with a default
+// export when `plain`.
+priv fn count_spans(g: ModuleGraph, spans: [u64], plain: bool) -> u64 {
+    let most = 0u64
+    for at in spans { most = std.num.max(most, if plain { g.spans.spans[at].plain } else { g.spans.spans[at].files.len() }) }
+    most
 }
 
 // Keeps every export of these files, or only of those without a default export

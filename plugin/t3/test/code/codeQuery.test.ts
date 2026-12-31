@@ -558,7 +558,7 @@ test('dead-code reports an export only when no text spells it and none leads to 
   const large = '//'.padEnd(1024 * 1024, 'x');
   await put({ 'src/large.ts': large + "\nimport * as all from './m';\nObject.values(all);\n" });
   assert.deepEqual((await ask()).rows, []);
-  assert.match((await ask()).notes, /names the module: batch \(src\/large\.ts\)\./);
+  assert.match((await ask()).notes, /These files keep them: src\/large\.ts \(1\)\./);
   await put({ 'src/large.ts': large });
   assert.deepEqual((await ask()).rows, ['src/m.ts batch']);
 });

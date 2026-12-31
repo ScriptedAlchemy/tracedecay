@@ -148,14 +148,6 @@ test('a listing for a review holds what each file spells once and what it says a
   assert.ok(!('functions' in (await engine.declarationNames(files({ 'a.ts': 'function a() {}' })))[0]));
 });
 
-test('the texts of a file come without its code, its comments and the paths of its imports', async t => {
-  const engine = open(t);
-  assert.deepEqual(await engine.texts([
-    ['a.ts', "import a from './one';\nconst two = 'three'; // 'four'\nuse(`five ${six} ${'seven'}`);\n"], ['a.rs', '#[serde(with = "one")]\nfn two() {}\n'], ['a.txt', "const one = 'two';\n"],
-  ]), ['three\nfive \n \nseven\n', 'one\n', "const one = 'two';\n"]);
-  await assert.rejects(engine.texts([['a.ts']]), /a source has a path and a text/);
-});
-
 test('a map connects files first, names its edges by the sample and makes room for a review', async t => {
   const engine = open(t);
   const uses = Array.from({ length: 60 }, (_, i) => `export function use${i}() { greet(); use${(i + 1) % 60}(); }`).join('\n');

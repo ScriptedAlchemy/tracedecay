@@ -38,7 +38,7 @@ priv struct ModuleGraph {
     homes: Map<str, Vec<str>>
     // Files that look like tests and that other code imports by their path.
     product: Set<str>
-    // Whole imports that nobody can place, with how many files they keep.
+    // Whole imports that nobody can place, with how many files they keep at least.
     unplaced: Vec<Vec<str>>
     spans: ReviewSpans
 }
@@ -117,15 +117,18 @@ priv const NODE_MODULES: str = " assert assert/strict async_hooks buffer child_p
 priv fn script_files(g: ModuleGraph, from: str, given: str) -> Option<Vec<str>> {
     let text = plain_import(given)
     let found = Vec.new<str>()
+    // A path from the root of a site is a file in its public folder.
+    if text.starts_with("/") && base_name(text).contains(".") && !script_file(text) { return .Some([]) }
     let paths: Vec<str> = if text.starts_with("./") { [text[2..text.len()].clone()] } else { alias_paths(g, from, text) }
     if !paths.is_empty() {
         for path in paths {
             found.append_move(files_of(g.modules, without_script_ending(path), from))
         }
         // A setting has many uses for a name like `path`.
-        let asset = std.slice.any(paths, { path => g.listed.contains(path) }) || NODE_MODULES.contains(" $text ")
+        if NODE_MODULES.contains(" $text ") { return .Some(move found) }
         // A manifest in that folder can name any file.
-        let unknown = if found.is_empty() { !asset } else { std.slice.any(paths, { path => g.listed.contains("$path${if path.is_empty() { "" } else { "/" }}package.json") }) }
+        let unknown = std.slice.any(paths, { path => g.listed.contains("$path${if path.is_empty() { "" } else { "/" }}package.json") }) ||
+            (found.is_empty() && !comes_from_outside(g, package_of_import(text), text) && !std.slice.any(paths, { path => g.listed.contains(path) }))
         return if unknown { .None } else { .Some(move found) }
     }
     let package = package_of_import(text)
@@ -233,7 +236,7 @@ priv fn local_manifests(g: ModuleGraph, from: str, package: str) -> Vec<str> {
 priv fn can_be_alias(g: ModuleGraph, text: str) -> bool {
     let package = package_of_import(text)
     package.is_empty() || package.contains(":") || package.byte(0) is '$' | '#' | '~' | '/' || package.starts_with("@/") || (package.starts_with("@") && !package.contains("/")) ||
-        std.slice.any(import_aliases(g, text), { alias => !alias.key.is_empty() })
+        std.slice.any(import_aliases(g, text), { alias => !alias.key.is_empty() || std.slice.any(alias.paths, { path => known_path(g, alias_target(path, first_part(text))) }) })
 }
 
 // The files that a whole import can mean that nobody can place: those with its
@@ -281,26 +284,65 @@ priv fn renamed_patterns(g: ModuleGraph, pattern: str) -> Vec<str> {
     found
 }
 
+// The files that a pattern means, from each folder where it can start.
+priv fn pattern_spans(mut g: ModuleGraph, from: str, lead: Lead) -> Vec<u64> {
+    let glob = lead.name == PATTERN
+    if !lead.module.starts_with(PROJECT) {
+        let patterns: Vec<str> = [lead.module.clone()]
+        if from.ends_with(".py") { patterns.append_move(renamed_patterns(g, lead.module)) }
+        return [pattern_span(mut g, pattern, from, glob) for pattern in patterns]
+    }
+    // A test that computes what it loads has many texts, and means files near it.
+    if !glob && test_input(g, from) { return [pattern_span(mut g, completed_path(folder_of(from), lead.module[PROJECT.len()..lead.module.len()]), from, glob)] }
+    let homes = [folder.clone() for folder in folders_above(from) if folder.is_empty() || folder == folder_of(from) || g.listed.contains("${folder}package.json")]
+    [pattern_span(mut g, completed_path(home, lead.module[PROJECT.len()..lead.module.len()]), from, glob) for home in homes]
+}
+
+// What a file can load by a path that nobody knows. A text can name a module
+// beside it, or a folder. From a folder the file can load what its other texts
+// name there. It can load everything below when it lists folders, and any file of
+// the folder when no text names one.
+priv fn loaded_texts(mut g: ModuleGraph, from: str, lead: Lead) -> Vec<u64> {
+    let spans = Vec.new<u64>()
+    let folders = Vec.new<str>()
+    let words = [without_script_ending(word) for word in lead.module.split(" ") if !word.is_empty()]
+    for word in words {
+        for folder in folders_above(from) {
+            let path = joined_path(folder, word)
+            if g.folders.contains(path) && !folders.contains(path) { folders.push(path) }
+            // A relative path says where it starts, and a test means what is near it.
+            if relative_text(word) || test_input(g, from) { break }
+        }
+        spans.push(module_span(mut g, joined_path(folder_of(from), word), from))
+        if !relative_text(word) { spans.push(pattern_span(mut g, if word.contains("/") { "$ANY/${joined_path("", word)}" } else { "${folder_of(from)}*/$word" }, from, false)) }
+    }
+    for folder in folders {
+        if lead.name == FOLDERS { spans.push(folder_span(mut g, "./$folder/", from)); continue }
+        let named = [module_span(mut g, joined_path(folder, word), from) for word in words if !relative_text(word)]
+        if empty_spans(g, named) { spans.push(pattern_span(mut g, "$folder/*", from, false)) } else { spans.append_move(named) }
+    }
+    spans
+}
+
 priv fn follow_open(mut g: ModuleGraph, from: str, lead: Lead) {
     let files = Vec.new<str>()
     let spans = Vec.new<u64>()
     let placed = true
-    let computed = lead.name == COMPUTED
-    if computed || lead.name == PATTERN {
-        if lead.module.starts_with(PROJECT) {
-            for folder in folders_above(from) {
-                if folder.is_empty() || folder == folder_of(from) || g.listed.contains("${folder}package.json") { spans.push(pattern_span(mut g, completed_path(folder, lead.module[PROJECT.len()..lead.module.len()]), from, !computed)) }
-            }
-        } else {
-            spans.push(pattern_span(mut g, lead.module, from, !computed))
-            if from.ends_with(".py") { for pattern in renamed_patterns(g, lead.module) { spans.push(pattern_span(mut g, pattern, from, !computed)) } }
+    let computed = lead.name == COMPUTED || lead.name == TEXTS || lead.name == FOLDERS
+    if lead.name == DOCUMENTS {
+        let pattern = Lead { kind: .Open, module: lead.module.clone(), name: PATTERN.clone(), other: "" }
+        for at in pattern_spans(mut g, from, pattern) {
+            for file in g.spans.spans[at].files.items_view().to_vec() { if std.slice.any(g.leads.get_cloned(file) ?? [], { lead => lead.kind == .Given }) { files.push(file.clone()) } }
         }
+    } else if lead.name == COMPUTED || lead.name == PATTERN {
+        spans = pattern_spans(mut g, from, lead)
     } else if lead.name == START {
-        let paths = if script_file(from) { alias_paths(g, from, lead.module) } else { [] }
+        let paths = if script_file(from) { alias_paths(g, from, "${lead.module}*") } else { [] }
         if lead.module.starts_with("./") || from.ends_with(".py") { spans.push(folder_span(mut g, lead.module, from)) }
-        else if !paths.is_empty() { for path in paths { spans.push(folder_span(mut g, "./$path", from)) } }
+        else if !paths.is_empty() { for path in paths { spans.push(pattern_span(mut g, path.replace("*", ANY), from, false)) } }
         // What a package of this checkout gives for such a path is not known.
         else if !comes_from_outside(g, package_of_import(lead.module), lead.module) { spans = possible_files(mut g, from, lead.module, true); placed = false }
+    } else if lead.name == TEXTS || lead.name == FOLDERS { spans = loaded_texts(mut g, from, lead)
     // Most texts name no module, and nobody asks why.
     } else if lead.name == EXACT && from.ends_with(".py") && !lead.module.starts_with("./") { files = named_modules(g, from, lead.module) }
     else if imported_files(g, from, lead.module) is .Some(found) { files = found }
@@ -317,7 +359,7 @@ priv fn follow_open(mut g: ModuleGraph, from: str, lead: Lead) {
     }
     for at in spans { keep_span(mut g, at, plain, cause, user) }
     if placed { return }
-    let kept = count_spans(mut g, spans, plain)
+    let kept = count_spans(g, spans, plain)
     if kept > 0 { g.unplaced.push([UNPLACED.clone(), from.clone(), lead.module.clone(), "$kept"]) }
 }
 
@@ -455,13 +497,13 @@ priv fn read_graph(rows: [Vec<str>], check: () -> bool) -> Option<ModuleGraph> {
     // The paths of the second round can start at the base folders of the first one.
     for bases in [true, false] {
         for row in rows {
-            if row[0] != "setting" || row.len() != 3 { continue }
+            if !(row[0] == "setting" || (row[0] == "code" && !bases)) || row.len() != 3 { continue }
             if !check() { return .None }
-            read_setting(mut g, row[1], row[2], bases)
+            read_setting(mut g, row[1], row[2], bases, row[0] == "code")
         }
     }
     // SvelteKit has this alias without a setting.
-    for path in files { if base_name(path) == "package.json" && g.folders.contains("${folder_of(path)}src/lib") { g.aliases.push_entry("$$lib", ModuleAlias { folder: folder_of(path), key: "$$lib", paths: ["${folder_of(path)}src/lib"] }) } }
+    for path in files { if base_name(path) == "package.json" && g.folders.contains("${folder_of(path)}src/lib") { g.aliases.push_entry("$$lib", ModuleAlias { folder: folder_of(path), key: "$$lib", paths: ["${folder_of(path)}src/lib"], script: false }) } }
     for path in files {
         if reads_like_test(path) || !script_file(path) { continue }
         for lead in g.leads.get_cloned(path) ?? [] {
@@ -470,6 +512,11 @@ priv fn read_graph(rows: [Vec<str>], check: () -> bool) -> Option<ModuleGraph> {
             let module = lead.module[2..lead.module.len()].clone()
             for file in files_of(g.modules, without_script_ending(module), path) { if reads_like_test(file) { let _new = g.product.insert(file.clone()) } }
         }
+    }
+    for row in rows {
+        if row[0] != "text" || row.len() != 3 { continue }
+        if !check() { return .None }
+        read_text(mut g, row[1], row[2])
     }
     for path in files {
         if base_name(path) == "package.json" { offer_package(mut g, path) }
@@ -513,17 +560,19 @@ priv fn ways_to(g: ModuleGraph, path: str) -> ExportWays {
 // What a framework reads from a file by its name. That counts below a manifest
 // with one of its packages, where `@a/` is a whole scope, and below its
 // settings. The name of a request method counts everywhere.
-priv const FRAMEWORKS: [(str, str); 10] = [
+priv const FRAMEWORKS: [(str, str); 12] = [
     ("", " GET HEAD POST PUT PATCH DELETE OPTIONS ALL "),
-    (" next next.config ", " metadata generateMetadata viewport generateViewport generateStaticParams generateImageMetadata generateSitemaps dynamic dynamicParams revalidate fetchCache runtime preferredRegion maxDuration experimental_ppr alt size contentType config proxy middleware register onRequestError onRouterTransitionStart reportWebVitals getServerSideProps getStaticProps getStaticPaths "),
+    (" next next.config ", " metadata generateMetadata viewport generateViewport generateStaticParams generateImageMetadata generateSitemaps dynamic dynamicParams revalidate fetchCache runtime preferredRegion maxDuration experimental_ppr alt size contentType config proxy middleware register onRequestError onRouterTransitionStart reportWebVitals getServerSideProps getStaticProps getStaticPaths useMDXComponents "),
     (" @remix-run/ @react-router/ remix.config react-router.config ", " loader clientLoader action clientAction middleware clientMiddleware unstable_middleware unstable_clientMiddleware ErrorBoundary CatchBoundary HydrateFallback Component Layout headers handle links meta shouldRevalidate handleError handleDataRequest streamTimeout getLoadContext "),
     (" @sveltejs/kit svelte.config ", " load actions prerender ssr csr trailingSlash config entries init handle handleFetch handleError handleValidationError reroute transport match fallback "),
-    (" astro astro.config ", " getStaticPaths prerender partial onRequest collections "),
+    (" astro astro.config ", " getStaticPaths prerender partial onRequest collections server "),
     (" storybook @storybook/ .storybook ", " decorators parameters globalTypes initialGlobals argTypes args loaders tags render play beforeEach beforeAll "),
     (" expo-router ", " unstable_settings ErrorBoundary generateStaticParams "),
     (" gatsby gatsby-config ", " Head query config getServerData createPages createSchemaCustomization sourceNodes onCreateNode onCreatePage onCreateWebpackConfig onPreInit onPreBuild onPostBuild wrapPageElement wrapRootElement onRenderBody onPreRenderHTML onClientEntry onRouteUpdate shouldUpdateScroll "),
+    (" vscode ", " activate deactivate "),
+    (" @netlify/ netlify.toml @vercel/ vercel.json ", " config "),
     (" wrangler @cloudflare/ ", " onRequest onRequestGet onRequestHead onRequestPost onRequestPut onRequestPatch onRequestDelete onRequestOptions "),
-    (" @tanstack/react-router @tanstack/react-start @tanstack/solid-router @tanstack/solid-start @solidjs/start ", " Route ServerRoute route "),
+    (" @tanstack/react-router @tanstack/react-start @tanstack/solid-router @tanstack/solid-start @solidjs/start ", " Route ServerRoute route getRouter "),
 ]
 
 // Whether the manifest or a setting in this folder has one of these signs.
@@ -532,7 +581,7 @@ priv fn brings_in(g: ModuleGraph, folder: str, signs: str) -> bool {
     std.slice.any(packages, { lead =>
         let slash = std.bytes.find_byte(lead.module, 0, lead.module.len(), '/')
         lead.kind == .Module && (signs.contains(" ${lead.module} ") || (slash < lead.module.len() && signs.contains(" ${lead.module[0..slash + 1]} ")))
-    }) || std.slice.any(signs.split(" "), { sign => sign.contains(".") && (g.modules.contains("$folder$sign") || g.folders.contains("$folder$sign")) })
+    }) || std.slice.any(signs.split(" "), { sign => sign.contains(".") && (g.modules.contains("$folder$sign") || g.listed.contains("$folder$sign") || g.folders.contains("$folder$sign")) })
 }
 
 priv fn framework_reads(g: ModuleGraph, path: str, name: str) -> bool {

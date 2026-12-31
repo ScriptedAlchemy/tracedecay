@@ -43,44 +43,33 @@ const noteLength = 2048;
 const patternBytes = 48 * 1024;
 /** What says which packages a file can import. */
 const manifest = /(?:^|\/)(?:package\.json|Cargo\.toml|go\.mod)$/;
-/** These can import a module in ways that no parser here follows. */
+/** Pages and notebooks, which can import a module in ways that no parser here follows. */
 const unparsed = /\.(?:vue|astro|svelte|mdx|html?|ipynb)$/i;
-const locked = /(?:[-.]lock|shrinkwrap)\.[^/]+$/i;
+/** Code whose imports the engine follows. */
+const parsedCode = /\.(?:[cm]?[jt]sx?|py|rs|go)$/i, scriptCode = /\.[cm]?[jt]s$/;
+/** Text that no tool takes for code: lock files, styles, pictures and tables. */
+const inert = /(?:[-.]lock|shrinkwrap)\.[^/]+$|\.(?:map|css|s[ac]ss|less|svg|csv|tsv|snap|po|sum)$/i;
 /** These can give a module another name, or name modules for a tool to load. */
 const setting = (path: string) => /\.(?:jsonc?|ya?ml|toml)$|(?:conf(?:ig)?s?|(?:^|[/._-])(?:alias(?:es)?|rc|knexfile|data-?source|webpack|rspack|rsbuild|vite|vitest|rollup|esbuild|babel|metro|jest))[._-][^/]*$|(?:^|\/)\.\w+rc\b[^/]*$|(?:^|\/)(?:configs?\/[^/]+|(?:build|gulpfile|gruntfile)\b[^/]*)\.[cm]?[jt]s$/i.test(path) &&
-  !locked.test(path) && !/\.(?:rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php)$/i.test(path);
+  !inert.test(path) && !/\.(?:rs|go|java|kt|swift|c|cc|cpp|h|hpp|cs|rb|php)$/i.test(path);
 /** These can give the folder of a Python package another name. */
 const pythonSetup = /(?:^|\/)(?:setup\.(?:py|cfg)|pyproject\.toml)$/;
 /** What a setting spells that gives names to modules. A name such as `@/` has no word to look for. */
 const aliasWords = ['paths', 'baseUrl', 'alias', 'imports', 'moduleNameMapper', 'modules', 'modulePaths', 'moduleDirectories', 'root'];
 /** Keys whose folders and patterns a tool loads by itself, see `unused_settings.blood`. */
-const loadedWords = ['schema', 'schemas', 'entities', 'migrations', 'subscribers', 'models', 'dirs', 'loaders', 'resolvers', 'commands', 'jobs', 'tasks', 'functions', 'plugins', 'routes'];
-/** These can name a module by its path, or a Python one with dots. */
-const commanding = /\.(?:jsonc?|ya?ml|toml|ini|cfg|conf|env|sh|bash|zsh)$|(?:^|\/)(?:\.env[^/]*|[^/]*Dockerfile[^/]*|Procfile|Makefile|justfile)$/i;
+const loadedWords = ['schema', 'schemas', 'documents', 'entities', 'migrations', 'subscribers', 'models', 'dirs', 'loaders', 'resolvers', 'commands', 'jobs', 'tasks', 'functions', 'plugins', 'routes'];
 /** What an import calls the module of a file. */
 const moduleName = (path: string) => posix.basename(path.replace(/\/mod\.rs$/, '').replace(/\.[^./]+$/, '').replace(/\.(?:ios|android|native|web)$/, '').replace(/\/(?:index|__init__)$/, ''));
-/** Whether a page has a path that ends in this module, or a notebook its name. */
-const spellsModule = (name: string, text: string, path: string) => new RegExp(path.endsWith('.ipynb') ? `\\b${RegExp.escape(name)}\\b` :
-  `[/"'\`=]${RegExp.escape(name)}(?:\\.\\w+)*["'\`?#\\s>]`).test(text);
 /** What the engine follows in a manifest or the setting of a compiler, or what only lists files there. */
-const followed = ['main', 'module', 'types', 'typings', 'browser', 'react-native', 'source', 'bin', 'exports', 'typesVersions', 'publishConfig', 'files', 'sideEffects', 'include', 'exclude'];
+const followed = ['main', 'module', 'types', 'typings', 'browser', 'react-native', 'source', 'bin', 'exports', 'typesVersions', 'publishConfig', 'files', 'sideEffects', 'include', 'exclude',
+  'dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'workspaces', 'imports'];
 /** The text of a setting without what the engine follows. One with comments stays whole. */
 function unfollowed(path: string, text: string) {
   if (!/(?:^|\/)(?:package|[jt]sconfig[^/]*)\.json$/.test(path)) return text;
   try {
-    const { compilerOptions, ...rest }: { compilerOptions?: object } & Record<string, unknown> = JSON.parse(text);
-    return JSON.stringify([{ ...rest, ...Object.fromEntries(followed.map(key => [key, undefined])) }, { ...compilerOptions, paths: undefined }]);
+    const { compilerOptions, ...rest }: { compilerOptions?: { plugins?: unknown } } & Record<string, unknown> = JSON.parse(text);
+    return JSON.stringify([{ ...rest, ...Object.fromEntries(followed.map(key => [key, undefined])) }, compilerOptions?.plugins]);
   } catch { return text; }
-}
-/** Whether a setting or a command names this file, by the end of its path or as a Python module. A built file goes by the name of its source. */
-function commands(text: string, path: string) {
-  const module = moduleName(path), folder = posix.basename(posix.dirname(path.replace(/\/index\.[^/]+$/, ''))), name = RegExp.escape(module);
-  if (path.endsWith('.py')) return new RegExp(folder === '.' ? `(?<![\\w./-])${name}(?:\\.py\\b|:\\w)|-m\\s+${name}(?!\\w)` : `(?<!\\w)${RegExp.escape(folder)}[./]${name}(?!\\w)`).test(text);
-  return text.matchAll(new RegExp(`(?<![\\w-])${name}(?:/index)?(?:\\.(?:ios|android|native|web))?(\\.[cm]?[jt]sx?)?(?![\\w./-])`, 'g')).some(({ index, 1: ending }) => {
-    // Names of folders are short, and a minified text is not.
-    const before = /([^/\s"'`]*)\/$/.exec(text.slice(Math.max(0, index - 128), index))?.[1];
-    return before === undefined ? !!ending : before === folder || /^\.{0,2}$|^(?:dist|build|lib|out|esm|cjs)$|[${}]/.test(before);
-  });
 }
 /** A pattern for any of these names. Those that begin alike share that part, because Git compares each word with every branch. */
 function anyName(names: readonly string[]): string {
@@ -141,10 +130,10 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
 /**
  * Which of these names and modules stand in code that the checkout does not hold: tracked files that a sparse checkout
  * leaves out, whose text Git still has, submodules, and repositories in `folders` of this one. Each module comes with the file.
- * `unsearched` are the places that Git could not search.
+ * `absent` are submodules that are not checked out, and `failed` are places that Git could not search.
  */
 const beyond = Effect.fn('TraceDecay.beyondCheckout')(function* (root: string, folders: readonly string[], names: readonly string[], modules: readonly string[], budget: number | undefined) {
-  const spelled = new Set<string>(), imported = new Map<string, string>(), unsearched: string[] = [];
+  const spelled = new Set<string>(), imported = new Map<string, string>(), absent: string[] = [], failed: string[] = [];
   // Only scripts quote what they import.
   const inQuotes = modules.filter(path => /\.[cm]?[jt]sx?$/.test(path)).map(moduleName), asWords = modules.filter(path => !/\.[cm]?[jt]sx?$/.test(path)).map(moduleName);
   const look = Effect.fnUntraced(function* (folder: string, batches: readonly Batch[], options?: readonly string[]) {
@@ -158,12 +147,13 @@ const beyond = Effect.fn('TraceDecay.beyondCheckout')(function* (root: string, f
   const home = (path: string) => git(join(root, path), ['rev-parse', '--path-format=absolute', '--git-common-dir']), own = yield* home('');
   const others = yield* Effect.filter(folders, path => Effect.map(Effect.orElseSucceed(home(path), () => ''), other => other !== own || !lstatSync(join(root, path, '.git'), { throwIfNoEntry: false })));
   const places = [...left.length ? [{ name: count(left.length, 'file') + ' of a sparse checkout', look: look('', inBatches(left), ['--cached']) }] : [],
-    ...others.map(path => ({ name: path, look: Effect.andThen(Effect.tryPromise(() => lstat(join(root, path, '.git'))), look(path, [everyFile])) }))];
+    ...others.map(path => ({ name: path, look: look(path, [everyFile]) }))];
   for (const { name, look } of places) {
+    if (folders.includes(name) && !lstatSync(join(root, name, '.git'), { throwIfNoEntry: false })) { absent.push(name); continue; }
     const searched = budget === undefined ? look : Effect.timeout(look, budget);
-    if ((yield* Effect.result(searched))._tag === 'Failure') unsearched.push(name);
+    if ((yield* Effect.result(searched))._tag === 'Failure') failed.push(name);
   }
-  return { spelled, imported, unsearched };
+  return { spelled, imported, absent, failed };
 });
 
 const first = (files: ReadonlyMap<string, unknown>) => files.keys().next().value!;
@@ -275,13 +265,44 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   const following = !waiting && exports.length > 0, top = following ? yield* Effect.promise(() => realpath(root)) : root;
   const links = yield* Effect.forEach(following ? text.links.filter(path => !uses.submodules.includes(path)) : [], path => Effect.promise(() =>
     realpath(join(root, path)).then(target => relative(top, target).split(sep).join('/'), () => '')).pipe(Effect.map(target => ['link', path, target.startsWith('../') || posix.isAbsolute(target) ? '' : target])), { concurrency: 16 });
-  const telling = following ? new Set((yield* text.find([...loadedWords, ...aliasWords])).flatMap(files => [...files.keys()])) : undefined;
-  const settings = telling ? [...uses.listed].filter(path => (setting(path) && (/\.[cm]?[jt]s$/.test(path) || telling.has(path)) || pythonSetup.test(path)) && tier(path) < 2) : [];
-  yield* uses.prepare(settings);
-  const settingRows = yield* Effect.forEach(settings, path => Effect.map(uses.read(path), text => ['setting', path, text ?? '']));
+  const holding = Effect.fnUntraced(function* (words: readonly string[]) { return new Set((yield* text.find(words)).flatMap(files => [...files.keys()])); });
+  const near = [...uses.listed].filter(path => tier(path) < 2);
+  const telling = following ? yield* holding([...loadedWords, ...aliasWords]) : undefined, aliasing = following ? yield* holding(['alias', 'aliases']) : undefined;
+  const settings = new Set(telling && near.filter(path => scriptCode.test(path) ? setting(path) : (setting(path) && telling.has(path)) || pythonSetup.test(path)));
+  const code = new Set(near.filter(path => scriptCode.test(path) && !testPath(path) && aliasing?.has(path) && !settings.has(path)));
+  // Either can take its aliases from a file beside it.
+  for (const from of [settings, code]) for (const path of [...from]) for (const [, module] of (known.get(path)?.leads ?? '').matchAll(/^\.\/(\S+)$/gm)) {
+    const file = ['', '.js', '.ts', '.mjs', '.cjs', '/index.js', '/index.ts'].map(ending => module + ending).find(name => uses.listed.has(name) && scriptCode.test(name));
+    if (file && !settings.has(file)) from.add(file);
+  }
+  const rowsOf = Effect.fnUntraced(function* (kind: string, paths: readonly string[]) {
+    yield* uses.prepare(paths);
+    return yield* Effect.forEach(paths, path => Effect.map(uses.read(path), text => [kind, path, kind === 'text' ? unfollowed(path, text ?? '') : text ?? '']));
+  });
   // A file that is not read yet can import any module and use every export of it.
-  const settled = !following ? [] : yield* native(engine => engine.unusedExports([['listed', ...uses.listed], ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]), ...links,
-    ...settingRows, ['reviewed', ...new Set(exports.map(row => row.path))], ...wanted.map(({ path, name }) => ['wanted', path, name])]));
+  const facts = following ? [['listed', ...uses.listed], ...known.values().filter(file => file.leads !== undefined).map(file => ['leads', file.path, file.leads!]), ...links, ...yield* rowsOf('setting', [...settings])] : [];
+  const settle = (rows: readonly (readonly string[])[]) => native(engine => engine.unusedExports([...facts, ...rows]));
+  const asWanted = (rows: readonly Row[]) => rows.map(({ path, name }) => ['wanted', path, name]);
+  let settled = following ? yield* settle([['reviewed', ...new Set(exports.map(row => row.path))], ...asWanted(wanted)]) : [];
+  /** The nearest manifest that says something about the package of a file. */
+  const packageOf = Effect.fnUntraced(function* (path: string) {
+    for (let folder = posix.dirname(path); ; folder = posix.dirname(folder)) {
+      const file = posix.join(folder, 'package.json'), manifest = parsed(uses.listed.has(file) ? (yield* uses.read(file)) ?? '' : '');
+      if (manifest?.name || manifest?.private || folder === '.') return manifest;
+    }
+  });
+  const free = settled.filter(row => row[2] === 'unused');
+  if (free.length) {
+    // Other code and texts only matter now. Only a text that spells a part of the name of a module or of its package can lead there.
+    const ways = [...new Set(free.flatMap(row => row.slice(3)))], packages = yield* Effect.forEach(ways, packageOf);
+    const spelling = yield* holding([...new Set([...ways.map(moduleName), ...packages.map(manifest => manifest?.name ?? '')].map(longestWord).filter(Boolean))]);
+    // A page beside an index file can import it as `.`.
+    const folders = ways.filter(path => /(?:^|\/)index\.[^/]+$/.test(path)).map(path => path.slice(0, path.lastIndexOf('/') + 1));
+    const texts = near.filter(path => !parsedCode.test(path) && !inert.test(path) && (spelling.has(path) || (unparsed.test(path) && folders.some(folder => path.startsWith(folder)))));
+    // One that nobody could read can name them all.
+    const every = ways.map(path => `"/${path}"`).join(' '), told = (yield* rowsOf('text', texts)).map(row => row[2] || uses.missing.has(row[1]!) ? row : ['text', row[1]!, every]);
+    settled = [...settled.filter(row => row[0] && row[2] !== 'unused'), ...yield* settle([...yield* rowsOf('code', [...code]), ...told, ...asWanted(free.map(([path, name]) => ({ path: path!, name: name! })))])];
+  }
   const unplaced = Map.groupBy(settled.filter(row => row[0] === ''), row => row[2]!);
   /** The files through which others can reach each export that nothing takes. */
   const reachable = new Map<string, readonly string[]>(), alone = new Set<string>(), causes = new Map<string, number>();
@@ -303,38 +324,24 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     ...inBatches([...spelling.keys()]).map(({ paths }) => ({ paths, names: [...new Set(paths.flatMap(path => [...spelling.get(path)!]))] })),
     ...(yield* bySize(root, unindexed.filter(source))).map(batch => ({ ...batch, whole: true })),
     ...yield* bySize(root, unindexed.filter(path => !source(path)))]);
-  // Nobody parses the imports of a page, a notebook or a source that the index left out. One that never spells a module
-  // cannot import it, but `.` in a page beside an index file can.
   const ways = [...new Set([...reachable.values()].flat())], modules = [...new Set(ways.map(moduleName))];
   const away = names.length ? yield* beyond(root, [...uses.submodules, ...uses.nested], names, ways, yield* left(sample.wordMs)) : undefined;
-  // A broken script still says what it quotes. Python, Rust and Go do not quote what they import.
+  // Nobody parses the imports of a source or a page that the index left out. A broken script still says what it quotes.
+  // Python, Rust and Go do not quote what they import.
   const large = [...known.values().filter(file => file.partial && /\.(?:py|rs|go)$/.test(file.path)).map(file => file.path),
-    ...unindexed.filter(name => /\.(?:[cm]?[jt]sx?|py|rs|go)$/.test(name) || unparsed.test(name))].filter(name => tier(name) < 2);
-  const inPages = new Map<string, string>(), commanded = new Map<string, string>();
-  for (const [at, files] of (modules.length ? yield* text.find(modules.map(longestWord)) : []).entries()) {
-    const paths = [...files.keys()].filter(path => unparsed.test(path) && tier(path) < 2);
-    yield* uses.prepare(paths);
-    for (const path of paths) if (spellsModule(modules[at]!, (yield* uses.read(path)) ?? '', path)) { inPages.set(modules[at]!, path); break; }
-    const named = ways.filter(path => moduleName(path) === modules[at]), orders = [...files.keys()].filter(path => commanding.test(path) && !locked.test(path) && tier(path) < 2);
-    yield* uses.prepare(orders);
-    for (const path of orders) {
-      const text = unfollowed(path, (yield* uses.read(path)) ?? '');
-      for (const way of named) if (!commanded.has(way) && commands(text, way)) commanded.set(way, path);
-    }
-  }
+    ...text.leftOut.filter(name => parsedCode.test(name) || unparsed.test(name))].filter(name => tier(name) < 2);
   const inLarge = large.length ? yield* spellings(root, [], [...new Set(modules.map(longestWord))].filter(name => /^\w+$/.test(name)), yield* bySize(root, large)) : undefined;
   /** The file whose text can lead to this one in a way that nobody follows. */
   const hidden = (path: string) => {
     const module = moduleName(path), word = longestWord(module), holders = inLarge && (inLarge.get(word) ?? new Map([[large[0]!, 1]]));
-    return inPages.get(module) ?? commanded.get(path) ?? away?.imported.get(module) ?? (holders?.size ? first(holders) : undefined) ??
-      (/(?:^|\/)index\.[^/]+$/.test(path) ? [...uses.listed].find(name => unparsed.test(name) && name.startsWith(path.slice(0, path.lastIndexOf('/') + 1))) : undefined);
+    return away?.imported.get(module) ?? (holders?.size ? first(holders) : undefined);
   };
-  const kept = new Map<string, string[]>(), doubtful = new Map<string, string>();
+  const kept = new Map<string, string[]>();
   for (const { path, name } of hints) {
     const files = spelled.get(name)!;
-    if (files.size > 1 || files.get(path) !== 1 || away?.spelled.has(name)) continue;
+    if (files.size > 1 || files.get(path) !== 1 || away?.spelled.has(name) || away?.failed.length) continue;
     const text = reachable.get(path + '\n' + name)?.map(hidden).find(Boolean);
-    if (text) doubtful.set(name, text);
+    if (text) causes.set(text, (causes.get(text) ?? 0) + 1);
     else kept.set(path, [...kept.get(path) ?? [], name]);
   }
 
@@ -413,9 +420,8 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   if (unknown.length) notes.push(listed('These imports could not be placed, so the exports they could mean were kept: ',
     unknown.map(({ module, file, files }) => `\`${module}\` in ${file} (${count(files, 'file')})`), 1024));
   if (failed) notes.push(`${count(failed, 'file')} could not be read. A name that stands there is not reported.`);
-  if (away?.unsearched.length) notes.push(listed('Code in these places could not be searched and can use what is reported: ', away.unsearched, 512));
-  if (doubtful.size) notes.push(listed(`${count(doubtful.size, 'export')} had no use, but text that was not followed names the module: `,
-    [...doubtful].sort(([a], [b]) => a < b ? -1 : 1).map(([name, file]) => `${name} (${file})`), 1024));
+  if (away?.failed.length) notes.push(listed('Nothing is reported, because Git could not search these places and the names can stand there: ', away.failed, 512));
+  if (away?.absent.length) notes.push(listed('Code in these places could not be searched and can use what is reported: ', away.absent, 512));
   if (causes.size) {
     const all = sum(causes), offered = causes.get('.');
     causes.delete('.');
@@ -427,11 +433,8 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   const published = new Map<string, string>();
   for (const { path, isExported } of pages.flatMap(page => page.nodes)) {
     if (!isExported || published.has(path) || !/\.[cm]?[jt]sx?$/.test(path)) continue;
-    for (let folder = posix.dirname(path); ; folder = posix.dirname(folder)) {
-      const manifest = parsed(uses.listed.has(posix.join(folder, 'package.json')) ? (yield* uses.read(posix.join(folder, 'package.json'))) ?? '' : '');
-      if (manifest?.name && !manifest.private && !manifest.exports && !manifest.publishConfig?.exports) published.set(path, manifest.name);
-      if (manifest?.name || manifest?.private || folder === '.') break;
-    }
+    const manifest = yield* packageOf(path);
+    if (manifest?.name && !manifest.private && !manifest.exports && !manifest.publishConfig?.exports) published.set(path, manifest.name);
   }
   return { rows: joined(pages, at < ranked.length || over.size > 0), over, uncounted: at < ranked.length, published, files, notes, failed: failed + partial.length, partial: partial.length,
     indexed: read.length - partial.length, languages: [...new Set(read.map(file => file.language).filter(language => language !== undefined))].sort() };

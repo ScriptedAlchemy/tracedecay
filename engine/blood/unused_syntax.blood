@@ -186,12 +186,36 @@ needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
 // Marks that change how a type is made or stored and register nothing.
 priv const TYPE_MARKS: [str; 3] = ["#[derive]", "#[repr]", "#[non_exhaustive]"]
 
+// Whether what stands around or in front of a declaration makes something else of
+// it: a macro, a derived builder, or a Go block that counts with `iota`.
+priv fn other_form(text: [u8], from: u64, language: [u8]) -> bool {
+    let rust = std.bytes.eq(language, "rust")
+    if !rust && !std.bytes.eq(language, "go") { return false }
+    let start = std.num.max(after_last(text[0..from], ";"), after_last(text[0..from], "}"))
+    // A declaration starts at its attributes.
+    let body = std.bytes.find_byte(text, from, text.len(), '{')
+    if rust && std.bytes.find(text, start, body, "Builder") < body { return true }
+    let depth = 0u64
+    let at = from
+    while at > 0 {
+        at -= 1
+        if text[at] is ')' | ']' | '}' { depth += 1; continue }
+        if !(text[at] is '(' | '[' | '{') { continue }
+        if depth > 0 { depth -= 1; continue }
+        let before = text[0..token_trim_end(text, 0, at)]
+        if rust && std.bytes.ends_with(before, "!") { return true }
+        if !rust && std.bytes.ends_with(before, "const") { return holds_word(text[at..std.bytes.find_byte(text, from, text.len(), ')')], "iota") }
+    }
+    false
+}
+
 // Drops the exports of a file with a mark through which other code can use
 // them. `drop_implicit` judges private functions.
 priv fn drop_marked(view: SealedView, source: SourceFile, place: u64, mut ids: Vec<u64>) {
     if !std.slice.any(ids, { id => view.anchors[id].file.to_u64() == place }) { return }
     let text = std.text.from_utf8_lossy(source.text)
     drop_candidates(view, .Some(place), mut ids, { file, row =>
+        if other_form(source.text, row.start, stored_language(file)) { return true }
         if std.bytes.eq(fact_bytes(file.text, row.visibility), "private") { return false }
         let marks = declaration_marks(text, std.text.from_utf8_lossy(fact_bytes(file.text, row.name)), row.start_line.to_u64() + 1)
         std.slice.any(marks, { mark => !std.slice.any(TYPE_MARKS, { known => known == mark }) })

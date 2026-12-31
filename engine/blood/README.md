@@ -455,13 +455,14 @@ bitmap then names potential tests, which select no route.
   [listing](unused_listing.blood) keeps what each file spells once, and reads from
   its syntax tree [what it imports](unused_leads.blood), whether that spells
   what it takes, and [what a computed path can mean](unused_loads.blood) as a
-  [pattern](unused_paths.blood). The [rule](unused_exports.blood) settles each
-  export of all files as unused, kept, kept by the first file that takes its whole
-  module, or in a file that nothing but a test or a story imports. [Settings](unused_settings.blood) place an alias and name code that
-  a tool loads. An import that nobody can place keeps whatever it could mean, and
-  no other name in its file is a mere namesake. That can be the whole checkout for
-  each of thousands of imports, so [sorted paths](unused_spans.blood) answer each
-  such question once. The host indexes only the files with
+  [pattern](unused_paths.blood). The host only asks about names that stand once in
+  all text, so the [rule](unused_exports.blood) looks for code that takes a module
+  whole. It settles each export as unused, kept, kept by the first file that takes its
+  module, or in a file that nothing but a test or a story imports. An import without a
+  certain place keeps its project. [Settings](unused_settings.blood) place an alias and
+  name code that a tool loads, and other [texts](unused_texts.blood) can name a module.
+  One question can mean the whole checkout for each of thousands of imports, so
+  [sorted paths](unused_spans.blood) answer it once. The host indexes only the files with
   a hint, and the [answer](unused_answer.blood) [parses](unused_syntax.blood) one
   again only where a Python decorator or an escaped spelling could use the
   declaration. It reads attributes from the text.
