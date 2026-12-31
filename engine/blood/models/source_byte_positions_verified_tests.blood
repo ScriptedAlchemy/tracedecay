@@ -162,10 +162,11 @@ test "text masks preserve every outside byte and both line endings" {
     verify_text(.Masks, 1555, "lose the replacement literal")
 }
 
-test "a malformed column past the line end can match a token on the next line" {
+test "a malformed column past the line end cannot match a token on the next line" {
     // Requires a malformed parser fact. The Node selector exposes no column.
     let source = "\nx"
-    let spans = file_spans(source, line_starts(source), 0, [text_reference(0, 1)])
-    let .Some(span) = spans[0].exact else { assert false; return }
+    let spans = file_spans(source, line_starts(source), 0, [text_reference(0, 1), text_reference(1, 0)])
+    assert spans[0].exact.is_none()
+    let .Some(span) = spans[1].exact else { assert false; return }
     assert span.start == 1 && span.end == 2 && text_point(source, span.start).row == 1
 }
