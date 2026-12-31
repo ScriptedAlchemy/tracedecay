@@ -1,0 +1,238 @@
+namespace engine
+
+priv fn csharp_kind(tag: str, nested: bool) -> u32 {
+    match tag {
+        "class_declaration" => if nested { IT_INNER_CLASS } else { IT_CLASS },
+        "struct_declaration" => IT_STRUCT,
+        "interface_declaration" => IT_INTERFACE,
+        "enum_declaration" => IT_ENUM,
+        "method_declaration" => if nested { IT_METHOD } else { IT_FUNCTION },
+        "constructor_declaration" => IT_CONSTRUCTOR,
+        "property_declaration" => IT_CSHARP_PROPERTY,
+        "field_declaration" => IT_FIELD,
+        "record_declaration" => IT_RECORD,
+        "delegate_declaration" => IT_DELEGATE,
+        "event_declaration" | "event_field_declaration" => IT_EVENT,
+        _ => 0,
+    }
+}
+
+priv fn csharp_flags(source: [u8], children: Vec<TSNode>, kind: u32) -> u32 needs { SyntaxWalkTree } {
+    let flags = IT_SIGNATURE | IT_ANNOTATED
+    let visibility: Option<u32> = .None
+    for child in children {
+        if !recovery_kind(child, "modifier") { continue }
+        let text = cpp_text(source, child)
+        if text == "async" && (kind == IT_METHOD || kind == IT_FUNCTION) { flags |= IT_ASYNC }
+        if visibility.is_none() {
+            visibility = match text {
+                "public" => .Some(0),
+                "private" => .Some(IT_PRIVATE),
+                "internal" => .Some(IT_PUB_CRATE),
+                "protected" => .Some(IT_PUB_SUPER),
+                _ => .None,
+            }
+        }
+    }
+    flags | (visibility ?? IT_PRIVATE)
+}
+
+priv fn csharp_variables(s: ItemSink, source: [u8], node: TSNode, children: Vec<TSNode>,
+                         kind: u32, flags: u32) -> bool needs { SyntaxWalkTree } {
+    let signature = item_text(source, node)
+    if kind == IT_EVENT {
+        let name = cpp_field(node, "name")
+        if name.id != 0 { return item_emit(s, node, kind, flags, cpp_text(source, name), signature, "") }
+    }
+    let start = item_after_annotations(s, node)
+    for child in children {
+        if !recovery_kind(child, "variable_declaration") { continue }
+        for variable in item_children(s, child) {
+            if !recovery_kind(variable, "variable_declarator") { continue }
+            let ident = item_name_node(s, variable, ["identifier"])
+            let name = cpp_text(source, if ident.id == 0 { variable } else { ident })
+            if !item_spanned(s, node, start, kind, flags, name, signature, "") { return false }
+            if kind == IT_EVENT { return true }
+        }
+    }
+    true
+}
+
+@derive(Copy)
+priv enum CSharpTarget { Latest, Loose(TSNode, u32) }
+
+priv fn csharp_next_target(node: TSNode, nested: bool) -> CSharpTarget needs { SyntaxWalkTree } {
+    let sibling = SyntaxWalkTree.node_next_named(node)
+    while recovery_kind(sibling, "attribute_list") { sibling = SyntaxWalkTree.node_next_named(sibling) }
+    let kind = if sibling.id == 0 { 0u32 } else { csharp_kind(complexity_child_kind(sibling), nested) }
+    if kind != 0 && kind != IT_FIELD { return .Loose(sibling, kind) }
+    sibling.id = 0
+    .Loose(sibling, 0)
+}
+
+priv fn csharp_attribute_list(s: ItemSink, source: [u8], list: TSNode, target: CSharpTarget) -> bool
+needs { SyntaxWalkTree } {
+    for child in item_children(s, list) {
+        if !recovery_kind(child, "attribute") { continue }
+        let signature = item_text(source, child)
+        let name = cpp_text(source, cpp_field(child, "name"))
+        let emitted = match target {
+            .Latest => item_emit(s, child, IT_ATTRIBUTE, 0, name, signature, ""),
+            .Loose(site, kind) => item_loose_attribute(s, child, name, "[$signature]", site, kind,
+                                                       item_name(source, cpp_field(site, "name"))),
+        }
+        if !emitted { return false }
+    }
+    true
+}
+
+priv fn csharp_attributes(s: ItemSink, source: [u8], children: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree } {
+    for child in children {
+        let ok = match complexity_child_kind(child) {
+            "attribute_list" => csharp_attribute_list(s, source, child, .Latest),
+            "preproc_if_in_attribute_list" | "preproc_elif" | "preproc_else" =>
+                csharp_attributes(s, source, item_children(s, child)),
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn csharp_bases(s: ItemSink, source: [u8], children: Vec<TSNode>, is_class: bool) -> bool
+needs { SyntaxWalkTree } {
+    for child in children {
+        if !recovery_kind(child, "base_list") { continue }
+        let edge = if is_class { IT_EXTENDS } else { IT_IMPLEMENTS }
+        for base in item_children(s, child) {
+            match complexity_child_kind(base) {
+                "identifier" | "generic_name" | "qualified_name" => (),
+                _ => continue,
+            }
+            if !item_emit(s, base, edge, 0, cpp_text(source, base), "", "") { return false }
+            edge = IT_IMPLEMENTS
+        }
+    }
+    true
+}
+
+priv fn csharp_calls(s: ItemSink, source: [u8], body: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let boundaries = ["method_declaration", "constructor_declaration", "class_declaration"]
+    item_walk(s, body, boundaries, { site, tag =>
+        match tag {
+            "invocation_expression" => item_call_node(s, source, site, cpp_field(site, "function")),
+            "object_creation_expression" => item_creation(s, source, site, cpp_field(site, "type")),
+            _ => true,
+        }
+    })
+}
+
+priv fn csharp_variants(s: ItemSink, source: [u8], body: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    for member in item_children(s, body) {
+        if !recovery_kind(member, "enum_member_declaration") { continue }
+        let name = item_name(source, cpp_field(member, "name"))
+        let signature = item_text(source, member)
+        if !item_emit(s, member, IT_VARIANT, IT_SIGNATURE | IT_ANNOTATED, name, signature, "") {
+            return false
+        }
+    }
+    true
+}
+
+@derive(Copy)
+priv enum CSharpStep { Visit(TSNode, bool), Close(TSNode) }
+
+priv fn csharp_children(s: ItemSink, node: TSNode, nested: bool, mut pending: Vec<CSharpStep>)
+needs { SyntaxWalkTree } {
+    for child in item_stacked(s, node) { pending.push(.Visit(child, nested)) }
+}
+
+priv fn csharp_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32,
+                           mut pending: Vec<CSharpStep>) -> bool needs { SyntaxWalkTree } {
+    let children = item_children(s, node)
+    let flags = csharp_flags(source, children, kind)
+    if kind == IT_FIELD || kind == IT_EVENT {
+        return csharp_variables(s, source, node, children, kind, flags)
+    }
+    let name = item_name(source, cpp_field(node, "name"))
+    if kind == IT_DELEGATE {
+        let signature = item_statement(source, node)
+        return item_emit(s, node, kind, flags, name, signature, "")
+    }
+    if kind == IT_CSHARP_PROPERTY {
+        let type_name = cpp_text(source, cpp_field(node, "type"))
+        return item_emit(s, node, kind, flags, name, "$type_name $name", "")
+    }
+    let signature = item_header(source[cpp_start(node)..cpp_end(node)])
+    let body = cpp_field(node, "body")
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+    if kind == IT_METHOD || kind == IT_FUNCTION || kind == IT_CONSTRUCTOR {
+        return csharp_attributes(s, source, children) && csharp_calls(s, source, body)
+    }
+    let is_class = kind == IT_CLASS || kind == IT_INNER_CLASS
+    if is_class && !csharp_attributes(s, source, children) { return false }
+    if is_class || kind == IT_STRUCT || kind == IT_INTERFACE {
+        if !csharp_bases(s, source, children, is_class) { return false }
+    }
+    if body.id == 0 { return true }
+    if !item_open(s, node) { return false }
+    if kind == IT_ENUM { return csharp_variants(s, source, body) && item_close(s, node) }
+    pending.push(.Close(node))
+    csharp_children(s, body, true, mut pending)
+    true
+}
+
+priv fn csharp_visit(s: ItemSink, source: [u8], node: TSNode, nested: bool,
+                     mut pending: Vec<CSharpStep>, mut file_scopes: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree } {
+    let tag = complexity_child_kind(node)
+    match tag {
+        "namespace_declaration" | "file_scoped_namespace_declaration" => {
+            let name = item_name(source, cpp_field(node, "name"))
+            if !item_emit(s, node, IT_NAMESPACE, IT_SIGNATURE | IT_SCOPE, name, "namespace $name", "") {
+                return false
+            }
+            // A file-scoped namespace holds the rest of the file, which follows it as its siblings.
+            if tag == "file_scoped_namespace_declaration" {
+                file_scopes.push(node)
+                return true
+            }
+            pending.push(.Close(node))
+            let body = cpp_field(node, "body")
+            csharp_children(s, if body.id == 0 { node } else { body }, nested, mut pending)
+            true
+        },
+        "using_directive" => {
+            let signature = item_text(source, node)
+            let path = item_after_keyword(item_after_keyword(signature, "using "), "static ")
+            item_import(s, node, item_strip_semicolons(path), signature)
+        },
+        "attribute_list" => csharp_attribute_list(s, source, node, csharp_next_target(node, nested)),
+        _ => {
+            let kind = csharp_kind(tag, nested)
+            if kind != 0 { return csharp_declaration(s, source, node, kind, mut pending) }
+            csharp_children(s, node, nested, mut pending)
+            true
+        },
+    }
+}
+
+priv fn item_csharp(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
+    let pending = Vec.new<CSharpStep>()
+    let file_scopes = Vec.new<TSNode>()
+    pending.push(.Visit(node, false))
+    while pending.try_pop() is .Some(step) {
+        let ok = match step {
+            .Visit(site, nested) => csharp_visit(s, source, site, nested, mut pending, mut file_scopes),
+            .Close(site) => item_close(s, site),
+        }
+        if !ok { return false }
+    }
+    while file_scopes.try_pop() is .Some(site) {
+        if !item_close(s, site) { return false }
+    }
+    true
+}

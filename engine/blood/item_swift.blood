@@ -1,0 +1,262 @@
+namespace engine
+
+priv fn swift_visibility(s: ItemSink, source: [u8], node: TSNode) -> u32
+needs { SyntaxWalkTree } {
+    let modifiers = item_find_child(s, node, ["modifiers"])
+    match cpp_text(source, item_find_child(s, modifiers, ["visibility_modifier"])) {
+        "private" | "fileprivate" => IT_PRIVATE,
+        "internal" => IT_PUB_CRATE,
+        _ => 0,
+    }
+}
+
+priv fn swift_type_name(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let ident = item_find_child(s, node, ["type_identifier"])
+    if ident.id == 0 { node } else { ident }
+}
+
+// A qualified type such as Outer.Inner, without its type arguments.
+priv fn swift_qualified_name(s: ItemSink, source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let name = ""
+    for part in item_children(s, node) {
+        if !recovery_kind(part, "type_identifier") { continue }
+        let text = cpp_text(source, part)
+        name = if name.is_empty() { text } else { "$name.$text" }
+    }
+    if name.is_empty() { cpp_text(source, node) } else { name }
+}
+
+priv fn swift_annotation(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let ty = item_find_child(s, node, ["user_type"])
+    if ty.id == 0 { return item_annotation_use(s, source, node, ty) }
+    let name = swift_qualified_name(s, source, ty)
+    item_emit(s, node, IT_ANNOTATION, IT_SIGNATURE, name, item_text(source, node), "")
+}
+
+// Every name that a pattern binds. A tuple pattern binds several.
+priv fn swift_pattern_names(s: ItemSink, source: [u8], pattern: TSNode) -> Vec<str>
+needs { SyntaxWalkTree } {
+    let names = Vec.new<str>()
+    let _ = item_walk(s, pattern, [], { site, kind =>
+        if kind == "simple_identifier" { names.push(cpp_text(source, site)) }
+        true
+    })
+    names
+}
+
+priv fn swift_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let prev = item_prev_named(node)
+    while prev.id != 0 {
+        if recovery_kind(prev, "attribute") {
+            if !swift_annotation(s, source, prev) { return false }
+        } else if !recovery_kind(prev, "comment") && !recovery_kind(prev, "multiline_comment") {
+            break
+        }
+        prev = item_prev_named(prev)
+    }
+    for attr in item_children(s, item_find_child(s, node, ["modifiers"])) {
+        if recovery_kind(attr, "attribute") && !swift_annotation(s, source, attr) { return false }
+    }
+    true
+}
+
+priv fn swift_members(s: ItemSink, source: [u8], children: Vec<TSNode>) -> Set<str>
+needs { SyntaxWalkTree } {
+    let names = Set.new<str>()
+    let patterns = Vec.new<TSNode>()
+    for property in children {
+        if !recovery_kind(property, "property_declaration") { continue }
+        // A declaration such as var first, second: Int repeats the name field.
+        SyntaxWalkTree.reset(s.cursor, property)
+        let _ = item_scan(s.cursor) { child =>
+            if item_on_field(s.cursor, "name") { patterns.push(child) }
+            true
+        }
+    }
+    for pattern in patterns {
+        for name in swift_pattern_names(s, source, pattern) { names.insert(name.clone()) }
+    }
+    names
+}
+
+priv fn swift_bindings(s: ItemSink, source: [u8], owner: TSNode, mut bindings: ItemBindings) -> bool
+needs { SyntaxWalkTree } {
+    item_walk_owner(s, owner, false, { _kind => false }, { _site, kind =>
+        if kind == "class_declaration" || kind == "protocol_declaration" { .Leaf } else { .Plain }
+    }, { site, kind, _nested =>
+        if item_on_field(s.cursor, "bound_identifier") { bindings.values.insert(cpp_text(source, site)) }
+        match kind {
+            "class_declaration" | "protocol_declaration" | "function_declaration" | "parameter" |
+            "lambda_parameter" | "capture_list_item" => {
+                let name = cpp_field(site, "name")
+                if recovery_kind(name, "simple_identifier") || recovery_kind(name, "type_identifier") {
+                    if kind.ends_with("_declaration") { bindings.definitions.insert(cpp_text(source, name)) }
+                    else { bindings.values.insert(cpp_text(source, name)) }
+                }
+            },
+            "pattern" => {
+                let name = item_child(site, "simple_identifier")
+                if name.id != 0 { bindings.values.insert(cpp_text(source, name)) }
+            },
+            _ => (),
+        }
+        true
+    })
+}
+
+priv fn swift_call(s: ItemSink, source: [u8], call: TSNode, bindings: ItemBindings,
+                   members: Vec<Set<str>>, nested: bool) -> bool needs { SyntaxWalkTree } {
+    let callee = cpp_named(call, 0)
+    if callee.id == 0 { return true }
+    if recovery_kind(callee, "navigation_expression") {
+        let suffix = cpp_field(callee, "suffix")
+        let ident = cpp_field(suffix, "suffix")
+        if !recovery_kind(ident, "simple_identifier") { return true }
+        let name = cpp_text(source, ident)
+        if nested && (!recovery_kind(cpp_field(callee, "target"), "self_expression") ||
+                      item_hides_member(bindings, members, name)) { return true }
+        return item_call(s, suffix, name)
+    }
+    if !recovery_kind(callee, "simple_identifier") {
+        return nested || item_call(s, callee, cpp_text(source, callee))
+    }
+    let name = cpp_text(source, callee)
+    item_hides(bindings, members, name, nested) || item_call(s, callee, name)
+}
+
+priv fn swift_calls(s: ItemSink, source: [u8], owner: TSNode, members: Vec<Set<str>>) -> bool
+needs { SyntaxWalkTree } {
+    let bindings = item_bindings()
+    if !swift_bindings(s, source, owner, mut bindings) { return false }
+    let local_end: u64 = 0
+    item_walk(s, owner, ["init_declaration", "class_declaration", "protocol_declaration"], { site, kind =>
+        if kind == "function_declaration" {
+            local_end = std.num.max(local_end, cpp_end(site))
+            true
+        } else if kind == "call_expression" {
+            swift_call(s, source, site, bindings, members, cpp_start(site) < local_end)
+        } else { true }
+    })
+}
+
+priv fn swift_property_name(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let pattern = cpp_field(node, "name")
+    let ident = item_find_child(s, pattern, ["simple_identifier"])
+    if ident.id == 0 { pattern } else { ident }
+}
+
+priv fn swift_name(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> str needs { SyntaxWalkTree } {
+    let name = match kind {
+        IT_CONSTRUCTOR => return "init",
+        IT_USE => item_find_child(s, node, ["identifier"]),
+        IT_VARIANT | IT_FUNCTION | IT_METHOD => item_name_node(s, node, ["simple_identifier"]),
+        IT_PROPERTY | IT_CONST => swift_property_name(s, node),
+        IT_ALIAS | IT_INTERFACE => cpp_field(node, "name"),
+        _ => {
+            let ident = cpp_field(node, "name")
+            if kind == IT_EXTENSION { return swift_qualified_name(s, source, ident) }
+            if recovery_kind(ident, "user_type") { swift_type_name(s, ident) } else { ident }
+        },
+    }
+    item_name(source, name)
+}
+
+priv fn swift_kind(source: [u8], node: TSNode, parent: u32) -> u32 needs { SyntaxWalkTree } {
+    let tag = complexity_child_kind(node)
+    if tag == "property_declaration" { return if parent == 0 { IT_CONST } else { IT_PROPERTY } }
+    if parent == IT_INTERFACE {
+        return if tag == "protocol_function_declaration" { IT_METHOD } else { 0 }
+    }
+    if tag == "function_declaration" { return if parent == 0 { IT_FUNCTION } else { IT_METHOD } }
+    if tag == "init_declaration" { return IT_CONSTRUCTOR }
+    if parent == IT_ENUM { return if tag == "enum_entry" { IT_VARIANT } else { 0 } }
+    match tag {
+        "import_declaration" => IT_USE,
+        "typealias_declaration" => IT_ALIAS,
+        "protocol_declaration" => IT_INTERFACE,
+        "class_declaration" => {
+            match cpp_text(source, cpp_field(node, "declaration_kind")) {
+                "struct" => IT_STRUCT,
+                "enum" => IT_ENUM,
+                "extension" => IT_EXTENSION,
+                _ => IT_CLASS,
+            }
+        },
+        _ => 0,
+    }
+}
+
+priv fn swift_declare(s: ItemSink, source: [u8], node: TSNode, kind: u32, parent: u32,
+                      members: Vec<Set<str>>) -> bool needs { SyntaxWalkTree } {
+    let name = swift_name(s, source, node, kind)
+    if kind == IT_USE || kind == IT_VARIANT || kind == IT_ALIAS {
+        return item_emit(s, node, kind, IT_SIGNATURE, name, item_text(source, node), "")
+    }
+    if kind == IT_PROPERTY || kind == IT_CONST {
+        let flags = IT_SIGNATURE | swift_visibility(s, source, node)
+        let signature = item_first_line(source, node)
+        let names = swift_pattern_names(s, source, cpp_field(node, "name"))
+        if names.is_empty() { names.push(move name) }
+        for bound in names {
+            if !item_emit(s, node, kind, flags, bound, signature, "") { return false }
+        }
+        return swift_annotations(s, source, node)
+    }
+    if parent == IT_INTERFACE { return item_emit_line(s, source, node, kind, 0, name) }
+    if kind == IT_METHOD || kind == IT_FUNCTION || kind == IT_CONSTRUCTOR {
+        let flags = swift_visibility(s, source, node)
+        if kind != IT_CONSTRUCTOR && item_find_child(s, node, ["async"]).id != 0 { flags |= IT_ASYNC }
+        return item_emit_line(s, source, node, kind, flags, name) &&
+            swift_calls(s, source, node, members) && swift_annotations(s, source, node)
+    }
+    if !item_emit_line(s, source, node, kind, 0, name) { return false }
+    if kind == IT_CLASS {
+        for child in item_children(s, node) {
+            if !recovery_kind(child, "inheritance_specifier") { continue }
+            let base = cpp_field(child, "inherits_from")
+            if base.id != 0 &&
+               !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, swift_type_name(s, base)), "", "") { return false }
+        }
+    }
+    swift_annotations(s, source, node)
+}
+
+priv struct SwiftBody {
+    node: TSNode
+    children: Vec<TSNode>
+    kind: u32
+    next: u64
+}
+
+priv fn item_swift(s: ItemSink, source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
+    let scopes = Vec.new<SwiftBody>()
+    let members = Vec.new<Set<str>>()
+    let current = node
+    let parent: u32 = 0
+    loop {
+        let kind = swift_kind(source, current, parent)
+        if kind != 0 && !swift_declare(s, source, current, kind, parent, members) { return false }
+        if kind == IT_CLASS || kind == IT_STRUCT || kind == IT_ENUM || kind == IT_EXTENSION || kind == IT_INTERFACE {
+            if !item_open(s, current) { return false }
+            let children = item_children(s, cpp_field(current, "body"))
+            members.push(swift_members(s, source, children))
+            scopes.push(SwiftBody { node: current, children: move children, kind, next: 0 })
+        }
+        loop {
+            if scopes.is_empty() { return true }
+            let last = scopes.len() - 1
+            let next = scopes[last].next
+            if next < scopes[last].children.len() {
+                current = scopes[last].children[next]
+                scopes[last].next += 1
+                parent = scopes[last].kind
+                break
+            }
+            if !item_close(s, scopes[last].node) { return false }
+            scopes.truncate(last)
+            members.truncate(last)
+        }
+    }
+}

@@ -1,0 +1,70 @@
+namespace engine
+
+test "units come back in input order and never exceed the exact width" {
+    let widths: Vec<u64> = [1u64, 3, 8, 64, 100]
+    for workers in widths {
+        let active = Atomic.new(0u64)
+        let exceeded = Atomic.new(0u64)
+        provide { std.tasks.PoolTasks } {
+            let rows = index_units<u64>(workers, 500, { unit =>
+                if active.fetch_add(1, .SeqCst) >= workers { let _ = exceeded.fetch_add(1, .SeqCst) }
+                let _ = active.fetch_sub(1, .SeqCst)
+                unit
+            })
+            assert rows.len() == 500
+            for i in 0..rows.len() { assert rows[i] == i }
+        }
+        assert exceeded.load(.SeqCst) == 0
+    }
+}
+
+test "a failed unit stops no other and the lowest failure comes first" {
+    let ran = Atomic.new(0u64)
+    provide { std.tasks.PoolTasks } {
+        let rows = index_units<Result<u64, u64>>(4, 256, { unit =>
+            let _ = ran.fetch_add(1, .Relaxed)
+            if unit == 2 || unit == 200 { .Err(unit) } else { .Ok(unit) }
+        })
+        let first: Option<u64> = .None
+        for row in rows {
+            if row is .Err(unit) && first.is_none() { first = .Some(unit) }
+        }
+        assert first == .Some(2)
+    }
+    assert ran.load(.Relaxed) == 256
+}
+
+test "no units and no spare worker still return" {
+    provide { std.tasks.PoolTasks } {
+        assert index_units<u64>(4, 0, { unit => unit }).is_empty()
+        let rows = index_units<u64>(2, 8, { outer =>
+            index_units<u64>(2, 8, { inner => outer * inner }).len()
+        })
+        assert rows.len() == 8
+        for row in rows { assert row == 8 }
+    }
+}
+
+test "the indexing thread returns the result of what it was given" {
+    provide { std.sys.Threads.Live } {
+        let given: Vec<u64> = [3u64, 4]
+        let total = on_index_thread<Vec<u64>, u64>(move given, { move rows => rows[0] * rows[1] })
+        assert total.ok() == .Some(12)
+    }
+}
+
+test "a thread that cannot start gives its input back" {
+    provide { std.sys.Threads.Denied } {
+        let given: Vec<u64> = [3u64, 4]
+        let refused = on_index_thread<Vec<u64>, u64>(move given, { move rows => rows.len() })
+        assert refused.err().unwrap_or([]).len() == 2
+    }
+}
+
+test "a boxed answer is taken once" {
+    let handle = 0u64
+    let value: Vec<u64> = [7u64]
+    assert answer_unit<Vec<u64>>(move value, mut handle)
+    assert std.hot.try_box_into_inner<Vec<u64>>(handle).unwrap_or([]).len() == 1
+    assert std.hot.try_box_into_inner<Vec<u64>>(handle).is_none()
+}

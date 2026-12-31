@@ -1,0 +1,95 @@
+namespace engine
+
+priv fn fixture_manifest(path: str, pairs: [str]) -> StoredFile {
+    let file = fixture_file(path, "json")
+    for pair in pairs {
+        let quote = std.bytes.find(pair, 1, pair.len(), "\"")
+        let row = fixture_symbol(mut file, pair[1..quote].clone(), "const").to_u64()
+        file.symbols[row].signature = .Some(fact_text(mut file.text, pair))
+    }
+    file
+}
+
+test "the TypeScript import charge covers retained target capacity" {
+    let app = fixture_file("app.ts", "typescript")
+    let modules = ts_modules()
+    for count in 0..34 {
+        let scope = ts_module_targets(modules, app, true)
+        assert scope.targets.len() == count
+        assert scope.targets.cap() * std.mem.size_of<Option<u64>>() <= ts_target_bytes(app)
+        module_fixture_import(mut app, "x", "x", "./lib")
+    }
+}
+
+test "module rows name project files by ordinal and miss absent files and dependencies" {
+    let app = fixture_file("app.ts", "typescript")
+    for specifier in ["./lib.js?raw", "../missing#x", "react", "./lib.js"] { module_fixture_import(mut app, "x", "x", specifier) }
+    let nested = fixture_file("lib/b.ts", "typescript")
+    module_fixture_import(mut nested, "x", "x", "./lib.js")
+    let files = share_files([move app, move nested, fixture_file("lib.rs", "rust"), fixture_file("lib.ts", "typescript")])
+    let scopes = ts_module_scopes(files.view_linear(), true, 0, { _ => true })
+    release_files(move files)
+    let .Some(found) = scopes else { assert false; return }
+    let targets: [Option<u64>; 4] = [.Some(3), .None, .None, .Some(3)]
+    assert std.slice.eq(found[0].targets, targets)
+    // The same specifier resolves again from another directory.
+    assert found[1].targets.len() == 1 && found[1].targets[0].is_none()
+    assert found[2].targets.is_empty() && found[3].targets.is_empty()
+}
+
+test "only named manifests configure modules and each pair comes from the first const" {
+    let app = fixture_file("web/app.ts", "typescript")
+    for specifier in ["@lib/tool", "kit", "other"] { module_fixture_import(mut app, "x", "x", specifier) }
+    let options = r#""compilerOptions": { "baseUrl": ".", "paths": { "@lib/*": ["./src/*"] } }"#
+    let config = fixture_manifest("web/tsconfig.app.json", [options, r#""compilerOptions": {}"#])
+    let package = fixture_manifest("kit/package.json", [r#""main": "./src/kit.js""#, r#""name": "kit""#])
+    let ignored = fixture_manifest("other/packages.json", [r#""name": "other""#])
+    let files = share_files([move app, move config, move package, move ignored, fixture_file("web/src/tool.ts", "typescript"),
+                               fixture_file("kit/src/kit.ts", "typescript"), fixture_file("other/index.ts", "typescript")])
+    let scopes = ts_module_scopes(files.view_linear(), true, 0, { _ => true })
+    release_files(move files)
+    let .Some(found) = scopes else { assert false; return }
+    let targets: [Option<u64>; 3] = [.Some(4), .Some(5), .None]
+    assert std.slice.eq(found[0].targets, targets)
+    assert ts_manifest_kind("package.json") == .Some(true) && ts_manifest_kind("a/jsconfig.json") == .Some(false)
+    assert ts_manifest_kind("a/package.json/b.json") == .None && ts_manifest_kind("tsconfig") == .None
+}
+
+test "module scopes honor configured precedence and workspace export boundaries" {
+    let app = fixture_file("app/main.ts", "typescript")
+    for specifier in ["kit", "kit/view", "kit/private"] { module_fixture_import(mut app, "x", "x", specifier) }
+    let config = fixture_manifest("app/tsconfig.json", [
+        r#""compilerOptions": { "baseUrl": "src" }"#,
+    ])
+    let package = fixture_manifest("pkg/package.json", [
+        r#""name": "kit""#,
+        r#""exports": { ".": "./lib/index.js",
+                        "./view": { "browser": "./lib/web.js", "import": "./lib/view.js", "default": "./lib/index.js" } }"#,
+    ])
+    let build = fixture_manifest("pkg/tsconfig.json", [
+        r#""compilerOptions": { "rootDir": "src", "outDir": "lib" }"#,
+    ])
+    let files = share_files([move app, move config, move package, move build, fixture_file("app/src/kit.ts", "typescript"),
+                            fixture_file("pkg/src/index.ts", "typescript"), fixture_file("pkg/src/view.ts", "typescript"),
+                            fixture_file("pkg/src/web.ts", "typescript"), fixture_file("pkg/private.ts", "typescript")])
+    let scopes = ts_module_scopes(files.view_linear(), true, 0, { _ => true })
+    release_files(move files)
+    let .Some(found) = scopes else { assert false; return }
+    let targets: [Option<u64>; 3] = [.Some(4), .Some(6), .None]
+    assert std.slice.eq(found[0].targets, targets)
+}
+
+test "workspace refusal and cancellation after admission leave no answers" {
+    let app = fixture_file("a", "typescript")
+    module_fixture_import(mut app, "x", "x", "b")
+    let files = share_files([move app])
+    let refused = typescript_bindings(files.view_linear(), true, { bytes => bytes == 0 })
+    let admitted = 0u64
+    let cancelled = typescript_bindings(files.view_linear(), true, { bytes =>
+        if bytes == 0 && admitted > 1 { return false }
+        if bytes > 0 { admitted += 1 }
+        true
+    })
+    release_files(move files)
+    assert refused.is_none() && cancelled.is_none() && admitted > 1
+}

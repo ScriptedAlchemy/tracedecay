@@ -14,7 +14,7 @@ import { EnvironmentId, ProjectId, ThreadId, PluginOperationJson } from '@t3tool
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { createWorker } from '../../engine.mjs';
-import { codeQuery, codeRepositories, readCode, readRepositories } from '../../src/codeQuery.ts';
+import { codeQuery, codeSource, codeRepositories, readCode, readRepositories } from '../../src/codeQuery.ts';
 import { expandDelegation, readDelegation } from '../../src/delegation/expand.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
@@ -89,6 +89,8 @@ test('worktree discovery pages host IDs and a withdrawn selection never reaches 
     assert.ok(Buffer.byteLength(JSON.stringify(page)) < 65536);
     const listed = Schema.decodeUnknownSync(readRepositories.output)(page);
     assert.equal(listed.partial, true);
+    // Registered folders are listed by `{}`. An empty list here would claim the checkout has none.
+    assert.equal('repositories' in listed, false);
     assert.equal(listed.nextOffset, offset === 480 ? null : offset + 32);
     ids.push(...listed.worktrees!.map(row => row.id));
   }
@@ -243,6 +245,32 @@ test('a thread must still own the same live checkout when the worker returns', a
     Effect.succeed({ ...workspace, projectArchived: true })), { _tag: 'FeatureEvidenceError', reason: 'invalid-scope' });
 });
 
+test('a source read survives new records of the calling thread and refuses only a changed checkout', async () => {
+  const repository: Repository = { id: 'folder-1', name: 'Secondary', root: '/project/secondary' };
+  const workspace = double<Workspace>({ scope, workspaceRoot: '/project', cwd: '/project', worktreePath: null, repositories: [repository],
+    threadArchived: false, threadDeleted: false, projectArchived: false, projectDeleted: false, revision: 'core:1' });
+  const range = { path: 'file.ts', startLine: 1, endLine: 1 };
+  const answer = { ...range, state: 'range', checkoutPath: repository.root, totalLines: 1, nextLine: null, text: 'a\n',
+    truncated: false, digest: 'a'.repeat(64) };
+  const read = (change: Partial<Workspace>) => {
+    let latest = workspace;
+    return Effect.runPromise(codeSource.handle({ ...range, repository: repository.id }).pipe(
+      Effect.provideService(FeatureInvocation, double<Invocation>({ scope, checkout: { workspaceRoot: '/project', worktreePath: null },
+        queryProjectWorker: () => Effect.sync(() => {
+          latest = { ...workspace, ...change };
+          return answer as Json;
+        }) })),
+      Effect.provideService(FeatureEvidence, double<Evidence>({ readWorkspaceWithRepositories: Effect.sync(() => latest) })),
+    ) as Effect.Effect<unknown, unknown>);
+  };
+  // An agent that calls two tools at once writes to its thread while each of them reads.
+  assert.deepEqual(await read({ revision: 'core:2' }), answer);
+  for (const change of [{ projectArchived: true }, { threadDeleted: true }, { worktreePath: '/other', cwd: '/other' },
+    { repositories: [] }, { repositories: [{ ...repository, root: '/project/moved' }] }]) {
+    await assert.rejects(read(change), { _tag: 'FeatureEvidenceError', reason: 'stale' }, JSON.stringify(change));
+  }
+});
+
 test('direct and delegated reads list every authorized repository within the host response limit', async () => {
   const child = { ...scope, threadId: ThreadId.make('child') };
   const folders = Array.from({ length: 129 }, (_, i) => ({
@@ -257,6 +285,7 @@ test('direct and delegated reads list every authorized repository within the hos
   ) as Effect.Effect<unknown, unknown>);
   const listed = Schema.decodeUnknownSync(readRepositories.output)(direct, { onExcessProperty: 'error' });
   assert.equal(listed.partial, false);
+  assert.ok(listed.repositories, "a registered-folder listing includes repositories");
   assert.deepEqual(listed.repositories.map(row => row.id), folders.map(row => row.id));
   assert.doesNotMatch(JSON.stringify(listed), /private/);
   const reply = Schema.decodeUnknownSync(PluginOperationJson)(listed);

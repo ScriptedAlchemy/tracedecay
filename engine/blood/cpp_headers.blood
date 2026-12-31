@@ -1,0 +1,50 @@
+namespace engine
+
+priv fn cpp_header_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
+
+priv fn cpp_header_callee(source: [u8], start: u64, open: u64) -> bool {
+    let name = open
+    while name > start && cpp_header_word(source[name - 1]) { name -= 1 }
+    if name == open || std.text.is_ascii_digit(source[name]) { return false }
+
+    let builtin = "__has_include"
+    let wrapper = "HAS_INCLUDE"
+    if open - name == builtin.len() && token_starts(source, name, open, builtin) { return true }
+    if open - name < wrapper.len() { return false }
+    let suffix = open - wrapper.len()
+    (suffix == name || source[suffix - 1] == '_') && token_starts(source, suffix, open, wrapper)
+}
+
+// A conditional expression needs an identifier in place of the header.
+// Collect edits only after the entire argument, including ')', matches.
+priv fn cpp_header_arguments(source: [u8], start: u64, mut edits: Vec<CppEdit>) {
+    let end = grammar_line_end(source, start)
+    while end > start && std.text.is_ascii_space(source[end - 1]) { end -= 1 }
+    if end <= start || source[end - 1] == '\\' { return }
+
+    for open in start..end {
+        if source[open] != '(' || !cpp_header_callee(source, start, open) { continue }
+        let less = c_skip_horizontal(source, open + 1)
+        if less >= end || source[less] != '<' { continue }
+        let first = less + 1
+        let greater = first
+        while greater < end {
+            let byte = source[greater]
+            if !cpp_header_word(byte) && byte != '.' && byte != '/' &&
+               byte != '-' && byte != '+' { break }
+            greater += 1
+        }
+        if greater == first || greater == end || source[greater] != '>' { continue }
+        let close = c_skip_horizontal(source, greater + 1)
+        if close >= end || source[close] != ')' { continue }
+
+        edits.push(CppEdit { at: less, byte: ' ' })
+        for at in first..greater {
+            let byte = source[at]
+            if !cpp_header_word(byte) || (at == first && std.text.is_ascii_digit(byte)) {
+                edits.push(CppEdit { at, byte: '_' })
+            }
+        }
+        edits.push(CppEdit { at: greater, byte: ' ' })
+    }
+}

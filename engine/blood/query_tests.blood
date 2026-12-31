@@ -1,0 +1,80 @@
+namespace engine
+
+// Symbols 0 and 1 are named like the source of a route, and 2 and 3 like its
+// target. Symbol 0 calls symbol 2.
+priv fn valid_route(source: u64, target: u64, fits: bool) -> bool {
+    let file = sample_file("a.rs", "rust")
+    for name in ["start", "start", "end", "end"] { add_symbol(mut file, name, "function", 0, 1) }
+    let sample = sample_generation([move file], [call(0, 2)])
+    let index = empty_index()
+    index.files = [FileEntry { rank: 0, record: 1 }]
+    index.places = [0u32]
+    index.tests = [0u64]
+    let counts = [source, target]
+    for id in 0..4u64 {
+        let count = counts[id / 2]
+        // Three is a single candidate that cannot be shown.
+        index.anchors.push(Anchor { site_slot: if count == 3 { 0 } else { 1 }, ..sited(0) })
+        if id % 2 < (if count == 3 { 1 } else { count }) {
+            index.declarations.push(Declaration { id: id.to_u32(), file: 0, start: 0, span: 1 })
+        }
+    }
+    let query = code_query(.Path, "", "start")
+    query.target = .Some(CodeSelector { path: .None, name: .Some(b"end"), line: .None })
+    query.limit = if fits { 2 } else { 1 }
+    query.depth = 2
+    let out = nothing_picked(query.limit.to_u64())
+    let settled = try run_selection(query, sealed_view(sample.generation, index), mut out, { => true })
+    release_sample(move sample)
+    let .Ok(answer) = settled else { return false }
+    if source == 1 && target == 1 {
+        if !fits { return answer == .Unavailable && out.path is .None }
+        let .Some(path) = out.path else { return false }
+        return answer == .Matched && path.found && path.visited == 2 && path.open is .None
+    }
+    let count = if source == 1 { target } else { source }
+    if count == 3 { return answer == .Unavailable && out.path is .None }
+    let .Some(path) = out.path else { return false }
+    let end = if source == 1 { OpenEnd.To } else { OpenEnd.From }
+    path.open == .Some(end) && !path.found && path.visited == 0 && out.truncated == (count == 2 && !fits) &&
+        answer == (if count == 0 { Answer.Missing } else { Answer.Ambiguous })
+}
+
+// Two bits per endpoint encode missing, unique, ambiguous or withheld.
+// Independently vary whether the route can fit in the output budget.
+test "only unique endpoints enter a route and partial routes stay unavailable" {
+    for state in 0..32u64 { assert valid_route(state & 3, (state >> 2) & 3, state & 16 != 0) }
+}
+
+test "potential tests answer no test query and an interrupted walk stops the selection" {
+    let sample = sample_generation([covering_file("a.rs", 1)], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    index.limited = true
+    let view = sealed_view(sample.generation, index)
+    assert selected_nodes(view, code_query(.Tests, "", "s0"))? == "unavailable"
+    assert selected_nodes(view, code_query(.Callers, "", "s0"))? == "matched symbol:a.rs:s0"
+    let checks = 0u64
+    let whole = try answer_selection(code_query(.Callers, "", "s0"), view, { =>
+        checks += 1
+        true
+    })
+    assert whole.is_ok() && checks > 3
+    for stop in 1..=checks {
+        let calls = 0u64
+        let stopped = try answer_selection(code_query(.Callers, "", "s0"), view, { =>
+            calls += 1
+            calls < stop
+        })
+        assert stopped.is_err()
+    }
+}
+
+test "a listed file stays visible without a matching declaration" {
+    let sample = sample_generation([sample_file("a.rs", "rust"), covering_file("b.rs", 1)], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1], { => true })?
+    let out = nothing_picked(2)
+    assert run_selection(code_query(.Symbols, "a.rs", ""), sealed_view(sample.generation, index), mut out, { => true })? == .Census
+    assert out.files.items_view() == [0u64] && out.nodes.len() == 0 && !out.truncated
+}

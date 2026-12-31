@@ -1,0 +1,59 @@
+namespace engine
+
+// Perl copies a heredoc name and each line's first word into 1,000 bytes.
+priv const PERL_MAX_WORD: u64 = 900
+
+priv fn perl_word_cut(source: [u8], start: u64, at: u64) -> u64 {
+    // Prefer the interior of an alphanumeric run, away from punctuation.
+    let cut = at
+    while cut > start + PERL_MAX_WORD / 2 {
+        cut -= 1
+        if std.text.is_ascii_alnum(source[cut - 1]) && std.text.is_ascii_alnum(source[cut]) &&
+           std.text.is_ascii_alnum(source[cut + 1]) { return cut }
+    }
+    cut = at - 1
+    while cut > start && utf8_tail(source[cut]) { cut -= 1 }
+    cut
+}
+
+priv fn fit_perl(source: [u8], mut output: [u8]) -> bool {
+    if source.len() <= PERL_MAX_WORD { return false }
+    if std.bytes.find(source, 0, source.len(), "<<") == source.len() { return false }
+
+    let changed = false
+    let start: u64 = 0
+    for at in 0..source.len() {
+        if std.text.is_ascii_space(source[at]) {
+            start = at + 1
+        } else if at == start + PERL_MAX_WORD {
+            if output.len() == 0 { return true }
+            let cut = perl_word_cut(source, start, at)
+            let end = scalar_end(source, cut)
+            grammar_blank(mut output, cut, end)
+            changed = true
+            start = end
+        }
+    }
+    changed
+}
+
+test "Perl splits long words only with a heredoc marker and preserves punctuation" {
+    let run = std.text.repeat("A", 896)
+    let probe = Vec.new<u8>()
+    assert !fit_perl(std.bytes.of_str("${run}BC\";!"), mut probe)
+    assert !fit_perl(std.bytes.of_str("${run}BC\";\r\n<<EOT"), mut probe)
+    let text = "${run}BC\";!\r\n<<EOT"
+    let source = std.bytes.of_str(text)
+    assert fit_perl(source, mut probe)
+    let output = std.bytes.of_str(text)
+    assert fit_perl(source, mut output)
+    assert output == std.bytes.of_str("$run C\";!\r\n<<EOT")
+}
+
+test "Perl blanks a whole character spanning the byte limit and resumes after it" {
+    let run = std.text.repeat(".", 899)
+    let text = "<<EOT\n${run}🌍${run}é\nEOT"
+    let output = std.bytes.of_str(text)
+    assert fit_perl(std.bytes.of_str(text), mut output)
+    assert output == std.bytes.of_str("<<EOT\n$run    $run  \nEOT")
+}

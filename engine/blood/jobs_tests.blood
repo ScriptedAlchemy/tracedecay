@@ -1,0 +1,200 @@
+namespace engine
+
+// Event masks model one job, an incumbent generation and a single CAS.
+// Cancellation may lose to completion. Expiry can happen between the CAS
+// and the final clock read. A staged candidate is private until settlement.
+@derive(Copy)
+priv struct Publication { fair: bool = true }
+
+priv const WAIT: u64 = 0
+
+// A worker may stall between any two events. Weak fairness rules out
+// indefinitely ignoring a continuously enabled build, claim or settlement.
+impl verify.Temporal<u64, u64, u64, u64> for Publication {
+    fn holds(_m: Self, predicate: u64, s: u64) -> bool { s & predicate != 0 }
+    fn law(_m: Self, event: u64) -> Option<u64> {
+        if event == BUILT || event == FAILED || event == CLAIMED || event == SETTLED {
+            return .Some(1)
+        }
+        .None
+    }
+    fn properties(m: Self, mut props: Vec<verify.Property<u64>>, mut laws: Vec<verify.Fairness<u64>>) {
+        props.push(.Eventually { pred: SETTLED })
+        if m.fair { laws.push(.Weak { law: 1 }) }
+    }
+}
+
+priv const BUILT: u64 = 1
+priv const FAILED: u64 = 2
+priv const CANCELLED: u64 = 4
+priv const CLAIMED: u64 = 8
+priv const EXPIRED: u64 = 16
+priv const SETTLED: u64 = 32
+priv const PUBLISHED: u64 = 64
+
+impl verify.Model<u64, u64> for Publication {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+
+    fn actions(_m: Self, s: u64, mut out: Vec<u64>) {
+        out.push(WAIT)
+        if s & SETTLED != 0 { return }
+        if s & (BUILT | FAILED) == 0 {
+            out.push(BUILT)
+            out.push(FAILED)
+        }
+        if s & (CANCELLED | CLAIMED) == 0 {
+            out.push(CANCELLED)
+            if s & (BUILT | FAILED) != 0 { out.push(CLAIMED) }
+        } else if s & (BUILT | FAILED) != 0 { out.push(SETTLED) }
+        if s & EXPIRED == 0 { out.push(EXPIRED) }
+    }
+
+    fn step(_m: Self, s: u64, event: u64) -> Option<u64> {
+        if event != SETTLED { return .Some(s | event) }
+        publication_step(s)
+    }
+
+    fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if s & SETTLED == 0 { return }
+        let expected = if s & CANCELLED != 0 { 2u64 }
+                       else if s & EXPIRED != 0 { 3 }
+                       else if s & FAILED != 0 { 4 }
+                       else { 1 }
+        let retired = if expected == 1 { 9u64 } else if s & BUILT != 0 { 11 } else { 3 }
+        if (s >> 8) & 255 != expected || (s & PUBLISHED != 0) != (expected == 1) || s >> 16 != retired {
+            broken.push(verify.FailureId.invariant("commit", .Custom("incorrect publication or refusal")))
+        }
+    }
+}
+
+priv fn publication_step(s: u64) -> Option<u64> {
+    let state = Engine { active: 1, retained: 2, worked: 0 }
+    let claim = if s & CLAIMED != 0 { 1u32 } else { 2 }
+    let elapsed = if s & EXPIRED != 0 { 30000u64 } else { 29999 }
+    let Settlement { status, retired } = execute(mut state, INDEX, 1, { => 3 },
+        { _, _, _ => s & BUILT != 0 }, { ok => complete(claim, elapsed, ok) })
+    let disposal = match move retired {
+        .Absent => 0u64,
+        .Storage(address) => address,
+        .Ready(address) => address + 8,
+    }
+    let committed = if state.active == 3 { PUBLISHED } else { 0 }
+    .Some(s | SETTLED | (status.to_u64() << 8) | committed | (disposal << 16))
+}
+
+test "all settlement interleavings preserve the incumbent on refusal" {
+    let spec = verify.spec<Publication, u64, u64>(Publication {})
+    let space = spec.explore(.{})
+    assert space.is_exhausted() && space.states_len() > 1
+    spec.liveness(space, .{})
+}
+
+test "an unscheduled worker can leave a job unsettled" {
+    let spec = verify.spec<Publication, u64, u64>(Publication { fair: false })
+    let space = spec.explore(.{})
+    let .Violated { id, .. } = spec.try_liveness(space, .{}) else {
+        assert false
+        return
+    }
+    assert id.kind is .Liveness
+}
+
+test "sample replacement and close release every initialized allocation exactly once" {
+    let state = Engine { active: 11, retained: 0, worked: 0 }
+    let freed = Vec.new<u64>()
+    assert transition(mut state, true, { address => freed.push(address) })
+    assert !transition(mut state, true, { address => freed.push(address) })
+    let Settlement { status, retired } = execute(mut state, READ, 1, { => 0 }, { _, _, _ => true }, { ok => complete(1, 0, ok) })
+    assert status == 5 && retired is .Absent
+    for next in 12..15 {
+        let Settlement { status, retired } = execute(mut state, INDEX, 1,
+            { => next }, { _, _, _ => true }, { ok => complete(1, 0, ok) })
+        assert status == 1
+        match move retired {
+            .Absent => assert next == 12,
+            .Ready(address) => freed.push(address),
+            .Storage(_) => assert false,
+        }
+        assert state.active == next && state.retained == 11
+    }
+    assert transition(mut state, false, { address => freed.push(address) })
+    assert state.active == 11 && state.retained == 0
+    assert !transition(mut state, false, { address => freed.push(address) })
+    close_engine(mut state, { address => freed.push(address) })
+    close_engine(mut state, { address => freed.push(address) })
+    assert freed.len() == 4 && freed[0] == 12 && freed[1] == 13 && freed[2] == 14 && freed[3] == 11
+}
+
+test "allocation refusal cannot invoke a provider or disturb either generation" {
+    let state = Engine { active: 7, retained: 5, worked: 0 }
+    let called = false
+    let Settlement { status, retired } = execute(mut state, INDEX, 1, { => 0 },
+        { _, _, _ =>
+            called = true
+            true
+        }, { ok => complete(1, 0, ok) })
+    assert retired is .Absent
+    assert status == 6 && !called && state.active == 7 && state.retained == 5
+    let freed = Vec.new<u64>()
+    close_engine(mut state, { address => freed.push(address) })
+    assert freed.len() == 2 && freed[0] == 7 && freed[1] == 5
+}
+
+test "publication never releases protected generations on refusal" {
+    for held in 0..4 {
+        for live in 0..4 {
+            if held == live && held != 0 { continue }
+            for flags in 0..4 {
+                for result in 0..2 {
+                    let state = Engine { active: live, retained: held, worked: 0 }
+                    let Settlement { status, retired } = execute(mut state, INDEX, 8,
+                        { => 9 }, { source, destination, width =>
+                            assert source == live && destination == 9 && width == 1
+                            result == 1
+                        }, { ok => complete(if flags & 1 != 0 { 1 } else { 2 }, if flags & 2 != 0 { 30000 } else { 0 }, ok) })
+                    if flags == 1 && result == 1 {
+                        assert status == 1 && state.active == 9
+                        if live == 0 { assert retired is .Absent }
+                        else { assert retired is .Ready(previous) && previous == live }
+                    } else {
+                        assert status != 1 && state.active == live
+                        if result == 0 { assert retired is .Storage(9) }
+                        else { assert retired is .Ready(9) }
+                    }
+                    assert valid(state) && state.retained == held
+                }
+            }
+        }
+    }
+}
+
+test "publication samples the deadline after claim and refuses faulty probes" {
+    assert complete(1, 29999, true) == 1
+    assert complete(1, 30000, true) == 3
+    assert complete(1, 30000, false) == 3
+    assert complete(2, 30000, false) == 2
+    assert complete(0, 0, true) == 0
+}
+
+test "elapsed time counts whole milliseconds and never runs backwards" {
+    assert elapsed_ms(5, 5) == 0 && elapsed_ms(5, 1000004) == 0
+    assert elapsed_ms(5, 1000005) == 1 && elapsed_ms(9, 5) == 0
+    assert !expired(elapsed_ms(7, 7 + 29999999999))
+    assert expired(elapsed_ms(7, 7 + 30000000000))
+}
+
+test "a new job control is running and carries its own start" {
+    provide { std.Unsafe, IndexMemory } {
+        let before = std.perf.now_ns()
+        let address = new_job_control()
+        assert address != 0
+        let control = std.ffi.Ptr.from_raw<JobControl>(address).read()
+        assert control.state == CONTROL_RUNNING.to_u64()
+        assert control.started >= before && control.started <= std.perf.now_ns()
+        assert !expired(job_elapsed(address))
+        let late = std.u64.saturating_sub(control.started, 30000000000)
+        std.ffi.MutPtr.from_raw<JobControl>(address).write(JobControl { state: control.state, started: late })
+        assert job_elapsed(address) >= elapsed_ms(late, control.started)
+        IndexMemory.release(address)
+    }
+}

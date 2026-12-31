@@ -1,0 +1,219 @@
+namespace engine
+
+@derive(Copy)
+priv enum TsCandidate {
+    Call(TSNode, TSNode),
+    Dynamic(TSNode),
+    Value(TSNode),
+}
+
+@derive(Copy)
+priv struct TsCallFrame {
+    node: TSNode
+    collect: bool
+}
+
+@derive(Copy)
+priv struct TsCallSite {
+    owner: u32
+    site: TSNode
+    callee: TSNode
+}
+
+priv struct TsScan {
+    calls: Vec<TsCallSite>
+    bound: Vec<TsCallSite>
+    values: Vec<TsCallSite>
+    // Framework callbacks are scanned by statement but resolve shadows across the callback.
+    limits: Map<u32, TSNode>
+}
+
+priv fn ts_value_position(parent: TSNode, node: TSNode) -> bool needs { SyntaxWalkTree } {
+    match complexity_child_kind(parent) {
+        "arguments" | "jsx_expression" => true,
+        "pair" => cpp_field(parent, "value").id == node.id,
+        "binary_expression" => {
+            let op = cpp_field(parent, "operator")
+            op.id != 0 && match complexity_child_kind(op) {
+                "??" | "||" | "&&" => true,
+                _ => false,
+            }
+        },
+        _ => false,
+    }
+}
+
+priv fn ts_candidate(source: [u8], parent: TSNode, node: TSNode, kind: str, mut sites: Vec<TsCandidate>)
+needs { SyntaxWalkTree } {
+    match kind {
+        "shorthand_property_identifier" => sites.push(.Value(node)),
+        "identifier" => if ts_value_position(parent, node) { sites.push(.Value(node)) },
+        "call_expression" => {
+            let callee = cpp_field(node, "function")
+            if recovery_kind(callee, "import") { sites.push(.Dynamic(node)) }
+            else { sites.push(.Call(callee, node)) }
+        },
+        "new_expression" => {
+            let callee = cpp_field(node, "constructor")
+            sites.push(.Call(callee, callee))
+        },
+        "jsx_opening_element" | "jsx_self_closing_element" => {
+            let name = cpp_field(node, "name")
+            if name.id == 0 { return }
+            if recovery_kind(name, "identifier") {
+                let start = cpp_start(name)
+                if start >= cpp_end(name) || !std.text.is_ascii_upper(source[start]) { return }
+            } else if !recovery_kind(name, "member_expression") { return }
+            sites.push(.Call(name, name))
+        },
+        _ => (),
+    }
+}
+
+priv fn ts_collect(s: ItemSink, source: [u8], root: TSNode, body: u64) -> Option<Vec<TsCandidate>>
+needs { SyntaxWalkTree } {
+    let sites = Vec.new<TsCandidate>()
+    SyntaxWalkTree.reset(s.cursor, root)
+    let parents = Vec.new<TsCallFrame>()
+    let parent = TsCallFrame { node: root, collect: false }
+    loop {
+        let node = SyntaxWalkTree.current_node(s.cursor)
+        if parent.collect { ts_candidate(source, parent.node, node, complexity_child_kind(node), mut sites) }
+        if SyntaxWalkTree.first_child(s.cursor) {
+            parents.push(parent)
+            parent = TsCallFrame { node, collect: parent.collect || node.id == body }
+            continue
+        }
+        while !SyntaxWalkTree.next_sibling(s.cursor) {
+            let .Some(outer) = parents.try_pop() else { return .Some(move sites) }
+            if !SyntaxWalkTree.parent(s.cursor) { return .None }
+            parent = outer
+        }
+    }
+}
+
+// A longer callee is emitted with a spelling that cannot resolve to a binding.
+priv fn ts_shadowable(callee: TSNode) -> bool needs { SyntaxWalkTree } {
+    recovery_kind(callee, "identifier") && cpp_end(callee) - cpp_start(callee) <= 1024
+}
+
+priv fn ts_record_sites(s: ItemSink, source: [u8], sites: Vec<TsCandidate>, owner: u32,
+                        boundary: Option<TSNode>, mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
+    for candidate in sites {
+        match candidate {
+            .Dynamic(node) => if !ts_dynamic(s, source, node) { return false },
+            .Value(node) => {
+                if boundary is .Some(scope) {
+                    ts_index(s, source, mut ctx.receivers)
+                    if ts_local_shadow(source, node, scope, ctx.receivers) { continue }
+                }
+                ctx.scan.values.push(TsCallSite { owner, site: node, callee: node })
+            },
+            .Call(callee, site) => {
+                let entry = TsCallSite { owner, site, callee }
+                if boundary is .Some(scope) && ts_shadowable(callee) {
+                    ts_index(s, source, mut ctx.receivers)
+                    if ts_local_shadow(source, callee, scope, ctx.receivers) {
+                        // A local name is a call into the project only if it was taken from a module.
+                        let .Some(bound) = ts_module_receiver(s, source, callee, owner, ctx.receivers) else { return false }
+                        if bound { ctx.scan.bound.push(entry) }
+                        continue
+                    }
+                }
+                let .Some(bound) = ts_receiver(s, source, callee, owner, mut ctx.receivers) else { return false }
+                if bound { ctx.scan.bound.push(entry) } else { ctx.scan.calls.push(entry) }
+            },
+        }
+    }
+    true
+}
+
+priv fn ts_calls(s: ItemSink, source: [u8], node: TSNode, owner: u32, scope: Option<TSNode>,
+                 mut ctx: TsState) -> bool needs { SyntaxWalkTree } {
+    if !ctx.calls { return true }
+    let .Some(sites) = ts_collect(s, source, scope ?? node, node.id) else { return false }
+    ts_record_sites(s, source, sites, owner, scope, mut ctx)
+}
+
+priv fn ts_module_calls(s: ItemSink, source: [u8], node: TSNode, mut ctx: TsState) -> bool
+needs { SyntaxWalkTree } {
+    let .Some(sites) = ts_collect(s, source, node, node.id) else { return false }
+    for candidate in sites {
+        let reference = match candidate {
+            .Call(callee, _) => callee,
+            .Value(value) => {
+                let name = cpp_text(source, value)
+                if !ctx.values.contains(name) {
+                    // A later callable declaration can still make this value reference emit a row.
+                    ts_index(s, source, mut ctx.receivers)
+                    let .Declared(scope, declaration) = ts_resolve(value, name, false, ctx.receivers) else { continue }
+                    if scope != ctx.receivers.root.id ||
+                       (!recovery_kind(declaration, "function_declaration") &&
+                        !recovery_kind(declaration, "generator_function_declaration") &&
+                        !recovery_kind(cpp_field(declaration, "value"), "arrow_function")) { continue }
+                }
+                value
+            },
+            .Dynamic(_) => continue,
+        }
+        if candidate is .Value(_) || ts_shadowable(reference) {
+            ts_index(s, source, mut ctx.receivers)
+            if ts_local_shadow(source, reference, node, ctx.receivers) { continue }
+        }
+        let flags = IT_PRIVATE | item_spelled(node)
+        let owner = ts_decl(s, IT_INIT_BLOCK, flags, [node], "<module>", item_first_line(source, node), mut ctx)
+        return owner != 0 && ts_record_sites(s, source, sites, owner, .Some(node), mut ctx)
+    }
+    for candidate in sites {
+        if candidate is .Dynamic(site) && !ts_dynamic(s, source, site) { return false }
+    }
+    true
+}
+
+priv fn ts_call_ref(s: ItemSink, entry: TsCallSite) -> bool needs { SyntaxWalkTree } {
+    item_send(s, IT_CALL, 0, entry.owner, [entry.site, entry.callee], "", "", "", "", [])
+}
+
+priv fn ts_finish(s: ItemSink, source: [u8], ctx: TsState) -> bool needs { SyntaxWalkTree } {
+    for entry in ctx.scan.calls {
+        if ctx.scan.limits.lookup(entry.owner) is .Some(callback) && ts_shadowable(entry.callee) &&
+           ctx.imported.contains(cpp_text(source, entry.callee)) &&
+           ts_local_shadow(source, entry.callee, callback, ctx.receivers) { continue }
+        if !ts_call_ref(s, entry) { return false }
+    }
+    for entry in ctx.scan.bound {
+        if !ts_call_ref(s, entry) { return false }
+    }
+    for entry in ctx.scan.values {
+        let name = cpp_text(source, entry.site)
+        if !ctx.values.contains(name) { continue }
+        if ctx.scan.limits.lookup(entry.owner) is .Some(callback) &&
+           ts_local_shadow(source, entry.site, callback, ctx.receivers) { continue }
+        if !ts_ref(s, entry.site, entry.owner, IT_USES, name, "") { return false }
+    }
+    true
+}
+
+priv fn ts_type_names(s: ItemSink, source: [u8], node: TSNode, owner: u32, kind: u32) -> bool
+needs { SyntaxWalkTree } {
+    item_walk(s, node, [], { child, tag =>
+        if tag != "type_identifier" { return true }
+        let name = cpp_text(source, child)
+        if name == "bigint" && !recovery_kind(cpp_parent(child), "nested_type_identifier") { return true }
+        ts_ref(s, child, owner, kind, name, "")
+    })
+}
+
+priv fn ts_type_refs(s: ItemSink, source: [u8], node: TSNode, owner: u32) -> bool
+needs { SyntaxWalkTree } {
+    for child in item_children(s, node) {
+        let ok = match complexity_child_kind(child) {
+            "required_parameter" | "optional_parameter" | "type_annotation" =>
+                ts_type_names(s, source, child, owner, IT_USES),
+            "formal_parameters" => ts_type_refs(s, source, child, owner),
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    true
+}

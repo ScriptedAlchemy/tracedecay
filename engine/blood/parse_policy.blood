@@ -1,0 +1,51 @@
+namespace engine
+
+@derive(Copy, Eq)
+priv struct ParsePlan {
+    fuel: u64
+    range: Option<TSRange>
+}
+
+// Elixir looks through the rest of a blank run at every newline. Skip only
+// complete leading blank lines, preserving the first token's indentation.
+priv fn leading_blank_lines(source: [u8]) -> u64 {
+    let at = 0u64
+    while at < source.len() && (source[at] is ' ' | '\t' | '\r' | '\n') { at += 1 }
+    recovery_line_start(source, at)
+}
+
+priv fn text_point(source: [u8], at: u64) -> TSPoint {
+    TSPoint {
+        row: std.bytes.count_byte(source[0..at], '\n').to_u32(),
+        column: (at - recovery_line_start(source, at)).to_u32(),
+    }
+}
+
+// The work a document may spend, and the range to parse when not all of it.
+// There is no plan for a source its grammar cannot parse within the limit.
+priv fn plan_parse(kind: GrammarKind, source: [u8], max_depth: u64) -> Option<ParsePlan> {
+    if source.len() > std.u32.MAX.to_u64() { return .None }
+    if kind == .ObjectiveC && !objc_fits(source, max_depth) { return .None }
+    // Scanner refills spend fuel too: one token can scan the file repeatedly
+    // without returning to the parser's progress callback.
+    let plan = ParsePlan { fuel: 4096 + source.len() / 2, range: .None }
+    if kind != .Elixir { return .Some(plan) }
+    let skip = leading_blank_lines(source)
+    if skip == 0 { return .Some(plan) }
+    plan.range = .Some(TSRange {
+        start_point: text_point(source, skip), end_point: text_point(source, source.len()),
+        start_byte: skip.to_u32(), end_byte: source.len().to_u32(),
+    })
+    .Some(plan)
+}
+
+// Source that an extractor cannot find although the tree has no error for it:
+// past the nesting limit, or behind a Fortran repair.
+@derive(Copy, Eq)
+priv enum ParseCut { None, Nested, Hidden }
+
+priv fn parse_cut(kind: GrammarKind, repaired: bool, fitted: bool, limited: bool) -> ParseCut {
+    // Perl and Ruby respell what their scanners cannot hold. The others lose it.
+    if limited || (fitted && kind != .Perl && kind != .Ruby) { return .Nested }
+    if repaired && kind == .Fortran { .Hidden } else { .None }
+}

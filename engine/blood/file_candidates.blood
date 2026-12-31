@@ -1,0 +1,64 @@
+namespace engine
+
+// The symbols that each spelling can name, in source order.
+priv struct FileCandidates {
+    names: Map<str, Vec<u32>>
+    none: Vec<u32>
+    // The Rust modules declared at the file's root.
+    roots: Set<str>
+}
+
+priv fn file_bucket(index: FileCandidates, name: str) -> [u32] from { index } {
+    if index.names.get_view_str(name) is .Some(rows) { rows.view_of() } else { index.none.view_of() }
+}
+
+priv fn file_add_name(mut index: FileCandidates, name: view str, row: u32) {
+    let at = index.names.ensure_str(name, [])
+    index.names.push_at(at, row)
+}
+
+// A method of a trait impl is known by the path of its type, unless an inherent
+// declaration has that path. `aliases` has an empty text for other symbols.
+priv fn file_add_alias(mut index: FileCandidates, symbols: [FileSymbol], aliases: [str], row: u32, alias: view str) {
+    for existing in file_bucket(index, alias) {
+        if aliases[existing.to_u64()].is_empty() ||
+           symbols[existing.to_u64()].node == symbols[row.to_u64()].node { return }
+    }
+    file_add_name(mut index, alias, row)
+}
+
+priv fn file_candidates(rust: bool, symbols: [FileSymbol]) -> FileCandidates {
+    let index = FileCandidates { names: Map.new(), none: [], roots: Set.new() }
+    let aliases = Vec.with_capacity<str>(symbols.len())
+    for i in 0..symbols.len() {
+        let row = i.to_u32()
+        let symbol = symbols[i]
+        // Only a spelling containing :: can select a file-relative path.
+        if !symbol.name.contains("::") { file_add_name(mut index, symbol.name, row) }
+        let start = rust_relative_start(symbol.qualified)
+        let relative: view str = symbol.qualified[start..]
+        if relative.contains("::") {
+            file_add_name(mut index, relative, row)
+        } else if rust && symbol.kind == IT_MODULE && start != 0 {
+            index.roots.insert_str_view(relative)
+        }
+        let alias = rust_method_alias(relative)
+        if rust && symbol.kind == IT_METHOD {
+            let nominal = rust_nominal_method(relative, alias)
+            if !nominal.is_empty() { file_add_name(mut index, nominal, row) }
+        }
+        aliases.push(alias ?? "")
+    }
+    // An inherent declaration wins even when it follows the trait impl.
+    for i in 0..aliases.len() {
+        if aliases[i].is_empty() { continue }
+        let alias: view str = aliases[i]
+        file_add_alias(mut index, symbols, aliases, i.to_u32(), alias)
+        // A path of three or more parts is also known by its last two.
+        let method = std.text.rfind(alias, "::") catch { std.NotFound { .. } => continue, }
+        let owner: view str = alias[0..method]
+        let split = std.text.rfind(owner, "::") catch { std.NotFound { .. } => continue, }
+        file_add_alias(mut index, symbols, aliases, i.to_u32(), alias[split + 2..])
+    }
+    index
+}

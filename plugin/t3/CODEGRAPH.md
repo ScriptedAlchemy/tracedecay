@@ -15,12 +15,12 @@ or the native job settles. Otherwise a retry could race a previous index build.
 The [Git service](src/core/git.mjs) retries a failed spawn once on `EAGAIN`.
 
 The reader chooses the source sample and verifies it before publishing.
-The [native engine](../../crates/tracedecay-engine-node/README.md#shared-checkout-reads)
+The [native engine](../../engine/node/README.md#shared-checkout-reads)
 keeps parsed files and joins calls in memory. In the
 [64-file selector test](test/code/nativeSelector.test.ts), five more caller
 queries interleaved with five outlines required no rebuild. Each caller query
 brought back two symbols and one relation from a graph of 498 nodes.
-[Memory ranking](../../crates/tracedecay-engine-node/README.md#project-memory)
+[Memory ranking](../../engine/node/README.md#project-memory)
 runs on the Node worker pool so a batch can score while the event loop
 continues serving requests.
 
@@ -125,8 +125,8 @@ which nearby files matter. It asks the word index, and goes on step by step:
 
 1. Read the file of the declaration.
 2. Ask the engine which declarations the walk has reached so far.
-3. Look up the files that hold their names. Follow JavaScript re-exports and
-   Python import aliases through successive names, including JavaScript default
+3. Look up the files that hold their names. Follow JavaScript and Rust re-exports
+   and Python import aliases through successive names, including JavaScript default
    exports, until no new name or forwarding module is found. A JavaScript file
    also has to hold the name of a module that leads
    there, or it is not even read. Keep a file only if one of its imports, a barrel, a package name, its
@@ -447,7 +447,8 @@ another bundled worker, to compare two versions on one machine.
 
 Set `TRACEDECAY_ENGINE_ADDON` to the built addon. `TD_LOAD_ROUNDS` defaults to
 ten. `TD_LOAD_SAMPLE` names a directory that receives the files the reader
-indexed. Pass that directory to the `index_build` benchmark as
+indexed. Pass that directory to the
+[index benchmark](../../benchmark_data/index-bench/README.md) as
 `INDEX_BUILD_BENCH_CORPUS` to time a build and one-file update on the same bytes.
 
 The run fails if an unchanged read indexes, if one save starts more than one
@@ -463,7 +464,7 @@ and another leaves out for a weaker one. The last reader is the one to compare w
 
 ```sh
 node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \
-  new=plugin/t3=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node \
+  new=plugin/t3=bazel-bin/engine/node/tracedecay_engine_node.node \
   master=/path/to/master/plugin/t3=/path/to/master/addon.node
 ```
 
@@ -577,6 +578,9 @@ explains each difference using the numbered rules below.
    the file's own top level depends on the declaration. When a function in that
    file uses it, only what reaches that function depends on it. CodeGraph follows
    every file import.
+7. **Joined files.** `dependencies` returns the queried file as a node and an edge
+   for each way that it and a related file are joined. CodeGraph lists the
+   related files and leaves how they relate to the reader.
 
 ## Preserved evidence
 
@@ -590,8 +594,16 @@ explains each difference using the numbered rules below.
 - `impact` follows incoming dependencies, including named bindings and resolved
   file imports (6), to a default depth of three. Both survive call removal.
   Containment and annotations do not propagate impact.
-- `dependencies` includes the related file node, its declarations, and one node
-  per top-level import statement. The statement span covers all its bindings.
+- `dependencies` includes the queried and related file nodes, the related
+  declarations, and one node per top-level import statement of an importer. The
+  statement span covers all its bindings. Its edges join file nodes: one per
+  import statement, and one for the calls and one for the other uses between two
+  files, at their first site. Files and edges come before declarations, so a
+  `limit` cuts the declarations first.
+- In JavaScript and TypeScript, a call through a name taken from
+  `await import("./module")` binds in the scope of that `const`, as it would
+  through a static import. A `let`, a name taken twice, a default value and a call
+  that stands before the statement stay unresolved.
 - Ambiguous selections cite the candidates and abstain from choosing one.
   File nodes cannot become symbol candidates.
 - A freshness query identifies the edited path as stale before the next
@@ -620,8 +632,8 @@ again on the next generation (`after`). That makes 29 compared pairs. The
 | before:callers | declarations, edges, unresolved | legacy defect | declarations, edges: defect, file `use.ts` returned as a caller through its import (1). unresolved: new contract (4) |
 | before:ambiguous | none | preservation | |
 | before:callees | none | preservation | |
-| before:imports | none | preservation | |
-| before:imported-by | none | preservation | |
+| before:imports | declarations, edges | intentional new contract | declarations, edges: new contract, the queried file and the edges between the files (7) |
+| before:imported-by | declarations, edges | intentional new contract | declarations, edges: new contract, the queried file and the edges between the files (7) |
 | before:impact | edges, unresolved | intentional new contract | edges: new contract, no import of the whole `use.ts` (6). unresolved: new contract (4) |
 | before:tests | unresolved | intentional new contract | unresolved: new contract (4) |
 | before:affected | edges, groups | legacy defect | groups: defect, file `use.ts` grouped as a caller (1). edges: new contract, chain edge `reaches` to `invoke` supporting the reported test (3) |
@@ -635,8 +647,8 @@ again on the next generation (`after`). That makes 29 compared pairs. The
 | after:callers | declarations, files, edges, digests | legacy defect | all: defect, file `use.ts` still returned as a caller after the call is gone. Its file and digest follow from that claim (1) |
 | after:ambiguous | none | preservation | |
 | after:callees | none | preservation | |
-| after:imports | none | preservation | |
-| after:imported-by | none | preservation | |
+| after:imports | declarations, edges | intentional new contract | declarations, edges: new contract, the queried file and the edges between the files (7) |
+| after:imported-by | declarations, edges | intentional new contract | declarations, edges: new contract, the queried file and the edges between the files (7) |
 | after:impact | none | preservation | |
 | after:tests | declarations, files, edges, digests, groups | legacy defect | all: defect, `reach.test.ts` reported as a reaching test through the file import chain `reach.test.ts` to `use.ts` to `greet` (2) |
 | after:affected | declarations, files, digests, groups | legacy defect | groups: defect, file `use.ts` as caller (1) and `reach.test.ts` as reaching test (2). declarations, files, digests: the `reach.test.ts` node and citation that support the defective test claim (2). Both sides return the import edge (3) |

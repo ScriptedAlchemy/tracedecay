@@ -1,0 +1,38 @@
+namespace engine
+
+test "a symbol is shown with all of its pieces and the blank text after it" {
+    let source = std.bytes.of_str("x_ x\n\ny")
+    let symbols: Vec<FileSymbol> = [sample_symbol_row("x", "x", IT_CLASS, 0, 4), sample_symbol_row("y", "y", IT_CLASS, 6, 7)]
+    assert show_symbols(source, [0, 5, 6], mut symbols, true, { => true })
+    assert symbols[0].shown.start == 0 && symbols[0].shown.end == 6
+    assert symbols[1].shown.start == 6 && symbols[1].shown.end == 7
+    assert symbols[0].end == 4
+}
+
+test "a file without symbols shows nothing" {
+    let none = Vec.new<FileSymbol>()
+    assert show_symbols(std.bytes.of_str("text"), [0], mut none, false, { => true })
+}
+
+// Refuse each checkpoint reached by a complete file in turn.
+test "cancellation at every span checkpoint is reported" {
+    let source = Vec.filled(6000, 32u8)
+    let rows = Vec.with_capacity<FileSymbol>(3000)
+    for i in 0..3000 {
+        source[i * 2] = 97u8
+        rows.push(sample_symbol_row("a", "a", IT_CLASS, i * 2, i * 2 + 1))
+    }
+    let checks = 0u64
+    let symbols = rows.clone()
+    assert show_symbols(source, [0], mut symbols, false, { => checks += 1; true })
+    for i in 0..3000 { assert symbols[i].shown.start == i * 2 && symbols[i].shown.end == i * 2 + 2 }
+    // Planning asks every 64 of 3,000 symbols twice, and folding every 64 of 9,000 pieces.
+    assert checks > 200
+    for step in 0..32 {
+        let stop = 1 + step * (checks - 1) / 31
+        let asked = 0u64
+        let interrupted = rows.clone()
+        assert !show_symbols(source, [0], mut interrupted, false, { => asked += 1; asked != stop })
+        assert asked == stop
+    }
+}

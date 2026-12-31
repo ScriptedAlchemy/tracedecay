@@ -1,0 +1,67 @@
+namespace engine
+
+// Subjects: attributed, mark, word_count, test_route
+
+// None for an ordinal outside the generation.
+priv fn marked_words(symbols: u64, ids: [u64]) -> Option<Vec<u64>> {
+    let bits = Vec.filled(word_count(symbols), 0u64)
+    for id in ids {
+        if id >= symbols { return .None }
+        bits[id / 64] = mark(bits[id / 64], id)
+    }
+    .Some(move bits)
+}
+
+// Seven representative ordinals span every word boundary and an out-of-range
+// value. Six lengths cover empty, single-word, exact-boundary, multi-word and
+// one-past-boundary generations: 128 subsets * 6 lengths = 768 states.
+priv fn correct_ordinals(state: u64) -> bool {
+    let subset = state & 127
+    let lengths = [0u64, 1, 64, 65, 128, 129]
+    let symbols = lengths[state / 128]
+    let candidates = [0u64, 1, 63, 64, 65, 127, 128]
+    let ids = Vec.new<u64>()
+    let valid = true
+    for i in 0..7 {
+        if subset & (1u64 << i) != 0 {
+            ids.push(candidates[i])
+            if candidates[i] >= symbols { valid = false }
+        }
+    }
+    let .Some(bits) = marked_words(symbols, ids) else { return !valid }
+    if !valid || bits.len() != word_count(symbols) { return false }
+    let ok = true
+    for word in 0..bits.len() {
+        let actual = bits[word]
+        let expected = 0u64
+        for i in 0..7 {
+            if subset & (1u64 << i) != 0 && candidates[i] / 64 == word {
+                expected |= 1u64 << (candidates[i] % 64)
+            }
+        }
+        if actual != expected { ok = false }
+    }
+    for id in 0..130 {
+        let selected = false
+        for i in 0..7 {
+            if subset & (1u64 << i) != 0 && candidates[i] == id { selected = true }
+        }
+        let member = id < symbols && selected
+        let symbol = id * 2
+        let file = symbol + 1
+        if attributed(bits, symbol) != member { ok = false }
+        if attributed(bits, file) { ok = false }
+        if test_route(bits, symbol, 0) { ok = false }
+        if test_route(bits, file, 0) { ok = false }
+        for hops in 1..4 {
+            if test_route(bits, symbol, hops.to_u32()) != member { ok = false }
+            if test_route(bits, file, hops.to_u32()) { ok = false }
+        }
+    }
+    ok
+}
+
+// Subjects: attributed, mark, word_count, test_route
+test "all ordinal subsets across word boundaries preserve attribution" {
+    assert first_broken(768, { state => correct_ordinals(state) }) == 768
+}

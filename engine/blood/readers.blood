@@ -1,0 +1,28 @@
+namespace engine
+
+priv fn width(files: u64, available: u64, chunk: u64) -> u64
+requires available > 0 && chunk > 0
+ensures { n => n >= 1 && n <= 8 && n <= available }
+{
+    let batches = if files == 0 { 1u64 } else { 1 + (files - 1) / chunk }
+    std.num.min(std.num.min(available, batches), 8)
+}
+
+@derive(Copy, Eq)
+priv enum ReaderExit { Complete, Stopped, Failed }
+
+// Claim only after admission. A successful join therefore covers a contiguous
+// prefix even if another lane observes the deadline during a read.
+priv fn consume(next: Atomic<u64>, files: u64, chunk: u64, admit: () -> u32,
+                read: (u64, u64) -> u32) -> ReaderExit {
+    loop {
+        if next.load(.Relaxed) >= files { return .Complete }
+        let decision = admit()
+        if decision == 2 { return .Stopped }
+        if decision != 1 { return .Failed }
+        let start = next.fetch_add(chunk, .Relaxed)
+        if start >= files { return .Complete }
+        let end = std.num.min(start + chunk, files)
+        if read(start, end) != 1 { return .Failed }
+    }
+}

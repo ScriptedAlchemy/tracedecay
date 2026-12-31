@@ -1,0 +1,75 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+_COPTS = select({
+    "@platforms//os:windows": ["/std:c11", "/experimental:c11atomics"],
+    "//conditions:default": [
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+    ],
+})
+
+# The C host of the engine, the word index and rankBatch.
+cc_library(
+    name = "host",
+    srcs = [
+        "engine.c",
+        "node_api.c",
+        "node_api_internal.h",
+        "node_input.c",
+        "ranking.c",
+        "requests.h",
+        "sources.c",
+        "words.c",
+        "words.h",
+        "words_input.c",
+        "words_io.c",
+    ],
+    copts = _COPTS,
+    # dlsym lives outside libc before glibc 2.34. A terminated worker can
+    # drop the last reference to the addon while a pool thread still runs
+    # its job, and glibc runs thread-key destructors from unmapped code
+    # (sourceware 21031 and 21032), so the addon is never unloaded.
+    linkopts = select({
+        "@platforms//os:linux": ["-ldl", "-Wl,-z,nodelete"],
+        "//conditions:default": [],
+    }),
+    # Packaging reads the Node-API level from this define.
+    defines = ["NAPI_VERSION=8"],
+    deps = [
+        "//engine/blood:engine",
+        "@node_api_headers//:headers",
+    ],
+)
+
+# The Node addon. The engine library brings Blood, every grammar and the parser
+# runtime. Node finds the module through its one exported symbol.
+cc_binary(
+    name = "tracedecay_engine_node",
+    srcs = ["module.c"],
+    additional_linker_inputs = ["exports.lds", "exports.txt"],
+    copts = _COPTS,
+    # Bazel's Apple toolchain links Foundation and libobjc, which no symbol here uses.
+    linkopts = select({
+        "@platforms//os:linux": ["-Wl,--version-script=$(location exports.lds)"],
+        "@platforms//os:macos": [
+            "-Wl,-exported_symbols_list,$(location exports.txt)",
+            "-Wl,-dead_strip_dylibs",
+        ],
+        "//conditions:default": [],
+    }),
+    linkshared = True,
+    # Bazel passes an empty /DEF of its own unless it knows this one.
+    win_def_file = "exports.def",
+    deps = [":host"],
+)
+
+# Node resolves addons by the `.node` extension on every platform.
+genrule(
+    name = "addon",
+    srcs = [":tracedecay_engine_node"],
+    outs = ["tracedecay_engine_node.node"],
+    cmd = "cp $< $@",
+    cmd_bat = 'copy /Y /B "$<" "$@"',
+)

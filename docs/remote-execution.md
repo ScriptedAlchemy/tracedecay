@@ -130,21 +130,13 @@ Verify the real workload with local fallback and cached results disabled:
 
 ```sh
 bazel test //scripts:rust_test_environment_probe --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
-bazel test //crates/tracedecay-code-extraction:unit_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
-# Linux workers read peak memory from /proc.
-bazel test //crates/tracedecay-code-index:index_build --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
+bazel test //engine/blood:extraction_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
+bazel test //engine/blood:containment_test --noremote_local_fallback --noremote_accept_cached --nocache_test_results --test_output=errors
 ```
 
 The first target exercises isolated homes, declared Node, a real Rust Analyzer
 LSP request, and offline compiler tests and doctests. The second compiles and
-runs the native grammars. The third checks that the engine can encode and
-reopen the committed benchmark corpus on Linux.
+runs the native grammars. The third links Blood with the C
+host and checks that a trap in one file leaves the others.
 Use Bazel's execution log or the scheduler's worker metrics to confirm which
 machine executed actions; a remote cache hit alone does not prove execution.
-
-The `code_index_chunks --run` benchmark defaults to
-`TEST_UNDECLARED_OUTPUTS_DIR/result-provisional.json` under `bazel test`, so
-Bazel retrieves the result with the test's undeclared outputs. Under
-`bazel run` it writes to
-`benchmark_data/query-code-index/result-provisional.json` in the source
-workspace. An explicit `--output PATH` always selects the destination.

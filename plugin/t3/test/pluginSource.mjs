@@ -8,7 +8,7 @@ export async function copyPluginSource(checkout) {
   const plugin = join(checkout, 'plugin/t3');
   await mkdir(plugin, { recursive: true });
   for (const file of [
-    'LICENSE', 'NOTICE', 'crates/tracedecay-engine-node/Cargo.toml',
+    'LICENSE', 'NOTICE', 'engine/node/BUILD.bazel',
     'dashboard/src', 'dashboard/scripts/bramblewick-index', 'plugin/t3',
     'scripts/publish-npm-packages.mjs',
   ])

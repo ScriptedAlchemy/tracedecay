@@ -1,0 +1,247 @@
+namespace engine
+
+// Subjects: build_generation_files, finish_index, publish_failure, job_result, drop_generation, release_answer
+
+// Change any subset of three files at widths one and two. Every interruption
+// must leave the parent intact and every published row must match its version.
+// File extraction and the allocator refusal are supplied at their boundaries.
+priv fn jobs_record(i: u64, revision: u64) -> StoredFile {
+    let file = empty_file()
+    file.path = fact_text(mut file.text, "p$i")
+    file.occurrence = fact_text(mut file.text, "f$i-$revision")
+    file.language = fact_text(mut file.text, "rust")
+    file.digest = fact_text(mut file.text, "d$i")
+    file
+}
+
+priv fn jobs_revision(mask: u64, i: u64) -> u64 { (mask >> i) & 1 }
+
+priv fn jobs_roster(mask: u64) -> SourceRoster {
+    let roster = empty_roster()
+    for i in 0u64..3 {
+        roster.files.push_linear(jobs_source(i, jobs_revision(mask, i)))
+        roster.ranks.push(i.to_u32())
+    }
+    roster
+}
+
+priv fn jobs_version(files: [Shared<StoredFile>], mask: u64) -> bool {
+    if files.len() != 3 { return false }
+    for i in 0u64..3 {
+        let rev = jobs_revision(mask, i)
+        if !Shared.with(files[i], { row =>
+            std.bytes.eq(fact_bytes(row.text, row.path), "p$i") &&
+            std.bytes.eq(fact_bytes(row.text, row.occurrence), "f$i-$rev")
+        }) { return false }
+    }
+    true
+}
+
+// Count admission and cancellation checks together. A zero cut lets the
+// build finish and gives the number of distinct interruptions to check.
+priv fn jobs_build(ledger: u64, parent: [Shared<StoredFile>], edits: u64, width: u64,
+                   cut: u64, mut steps: u64, mut reads: u64, mix: bool) -> Option<SourceAnswer> {
+    let roster = jobs_roster(edits)
+    let id = "child$edits"
+    let probes = Atomic.new(0u64)
+    let built = try build_generation_files(id, roster.files.view_linear(), parent, width, { fresh =>
+        let answers = Vec.new<Result<StoredFile, FileStop>>()
+        for job in fresh {
+            let i = job.source
+            reads += 1u64 << (i * 4)
+            let rev = if mix { 0u64 } else { jobs_revision(edits, i) }
+            answers.push(.Ok(jobs_record(i, rev)))
+        }
+        answers
+    }, { _ => probes.fetch_add(1, .SeqCst) + 1 != cut }, { => probes.fetch_add(1, .SeqCst) + 1 != cut })
+    steps = probes.load(.SeqCst)
+    let .Ok(generation) = move built else { release_roster(move roster); return .None }
+    let sealed = provide { std.sys.Stdio.Null } {
+        try seal_index(generation, roster.files.view_linear(), roster.ranks, 0, { => steps += 1; steps != cut })
+    }
+    let .Ok(index) = move sealed else {
+        release_generation(move generation)
+        release_roster(move roster)
+        return .None
+    }
+    let size = generation_bytes(generation) + index_bytes(index)
+    let .Ok(lease) = try retain_memory(ledger, size) else {
+        release_generation(move generation)
+        release_roster(move roster)
+        return .None
+    }
+    let payload = SealedGeneration {
+        rows: Shared.new(SealedRows { generation: move generation, index: move index }), lease: move lease,
+    }
+    let report = sealed_report(payload, roster)
+    let kept = keep_boxed<SealedGeneration>(move payload, { move refused => release_sealed(move refused) })
+    if kept == 0 { release_roster(move roster); return .None }
+    (try finish_index(move roster, kept, move report, [])).ok()
+}
+
+priv fn jobs_observe(made: SourceAnswer, edits: u64) -> bool {
+    let id = "child$edits"
+    let row = made.next
+    let readable = with_sealed<bool>(row.sealed, { view =>
+        if !jobs_version(view.records, edits) || view.files.len() != 3 { return false }
+        for i in 0u64..3 {
+            if shown_file(view, "p$i") != .Some(i.to_u32()) || file_record(view, i) != i { return false }
+        }
+        true
+    }) ?? false
+    let report = std.hot.try_with_box<GenerationReport, bool>(row.report, { r =>
+        r.listed == 3 && r.indexed == 3 && std.bytes.eq(r.id, id)
+    }) ?? false
+    let previous = previous_build(row)
+    let same = std.bytes.eq(previous.id, id) && jobs_version(previous.records.view_linear(), edits) &&
+        previous.sources.len_linear() == 3
+    release_previous(move previous)
+    readable && report && same
+}
+
+// Retirement must not invalidate the answer. Releasing the answer must.
+priv fn jobs_drop(made: SourceAnswer, edits: u64) -> bool {
+    drop_generation(made.next)
+    let gone = with_sealed<bool>(made.next.sealed, { _ => true }).is_none()
+    let answer = std.hot.try_with_box<Tape, bool>(made.answer, { tape =>
+        tape.root.len() > 1 && settles(1, tape) && std.bytes.eq(cell_text(tape.text, tape.root[1]), "child$edits")
+    }) ?? false
+    let _ = std.hot.try_box_drop<Tape>(made.answer)
+    gone && answer && std.hot.try_with_box<Tape, bool>(made.answer, { _ => true }).is_none()
+}
+
+priv fn jobs_child(ledger: u64, old: SourceAnswer, edits: u64, width: u64, mix: bool) -> bool {
+    let before = read_ledger(ledger, { book => book.used })
+    let parent = previous_build(old.next)
+    let records = parent.records.view_linear()
+    let steps = 0u64
+    let reads = 0u64
+    let child = jobs_build(ledger, records, edits, width, 0, mut steps, mut reads, mix)
+    let .Some(made) = child else { release_previous(move parent); return false }
+    let expected = 0u64
+    for i in 0u64..3 { expected += jobs_revision(edits, i) << (4 * i) }
+    let ok = reads == expected && steps > 3 && jobs_observe(made, edits) && jobs_observe(old, 0)
+    if !jobs_drop(made, edits) { ok = false }
+    // Use the actual successful trace length. Every abort point must leave
+    // only the incumbent and the explicit previous_build reference alive.
+    for cut in 1u64..(steps + 1) {
+        let probes = 0u64
+        let retried = 0u64
+        if jobs_build(ledger, records, edits, width, cut, mut probes, mut retried, false) is .Some(unexpected) {
+            let _ = jobs_drop(unexpected, edits)
+            ok = false
+        }
+        if probes < cut || !jobs_version(records, 0) || read_ledger(ledger, { book => book.used }) != before { ok = false }
+        for file in records { if file.strong_count() != 2 { ok = false } }
+    }
+    release_previous(move parent)
+    ok && jobs_observe(old, 0)
+}
+
+priv fn jobs_generations(case_id: u64, mix: bool) -> bool {
+    let handle = open_ledger(resident_cell(ResidentHost { configured: 1048576, hard: 0, reclaim: 0, physical: 0 }))
+    let empty = Vec.new_linear<Shared<StoredFile>>()
+    let steps = 0u64
+    let reads = 0u64
+    let parent = jobs_build(handle, empty.view_linear(), 0, 1, 0, mut steps, mut reads, false)
+    release_files(move empty)
+    let .Some(old) = parent else { let _ = close_ledger(handle); return false }
+    let ok = jobs_child(handle, old, case_id % 8, 1 + case_id / 8, mix)
+    let gone = jobs_drop(old, 0)
+    let left = read_ledger(handle, { book => book.used })
+    // Each file has a four-bit counter. The first build must read all three once.
+    close_ledger(handle) && gone && ok && left == 0 && reads == 0x111
+}
+
+@derive(Copy)
+priv struct JobsGenerations { priv mix: bool = false }
+impl verify.Model<u64, u64> for JobsGenerations {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(16) }
+    fn actions(_m: Self, s: u64, mut out: Vec<u64>) { if s == 16 { for pick in 0..16 { out.push(pick) } } }
+    fn step(_m: Self, _s: u64, pick: u64) -> Option<u64> { .Some(pick) }
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if s < 16 && !jobs_generations(s, m.mix) {
+            broken.push(verify.FailureId.invariant("generation", .Custom("incomplete version or orphan")))
+        }
+    }
+}
+
+// Subjects: build_generation_files, finish_index, publish_failure, drop_generation, release_answer
+test "jobs isolate every changed file subset and every interrupted construction prefix" {
+    let space = verify.spec<JobsGenerations, u64, u64>(JobsGenerations {}).explore(.{})
+    assert space.is_exhausted() && space.states_len() == 17
+    // The exported release can only be invoked at a test root.
+    let handle = publish_failure("Cancelled", "stopped")
+    assert handle != 0
+    release_answer(handle)
+    assert std.hot.try_with_box<Tape, bool>(handle, { _ => true }).is_none()
+    let stale = verify.spec<JobsGenerations, u64, u64>(JobsGenerations { mix: true }).try_explore(.{})
+    verify.breaks("reader returned a parent row", stale.verdict, op: .Some("generation")).assert_caught()
+}
+
+priv fn jobs_finished(ledger: u64) -> Option<SourceAnswer> {
+    let empty = Vec.new_linear<Shared<StoredFile>>()
+    let steps = 0u64
+    let reads = 0u64
+    let made = jobs_build(ledger, empty.view_linear(), 0, 1, 0, mut steps, mut reads, false)
+    release_files(move empty)
+    made
+}
+
+// The thread hands off a result of flat addresses. On refusal it must
+// release each box before the join reports missing storage.
+priv fn jobs_released(made: SourceAnswer, ledger: u64) -> bool {
+    let row = made.next
+    std.hot.try_with_box<SourceRoster, bool>(row.roster, { _ => true }).is_none() &&
+        std.hot.try_with_box<GenerationReport, bool>(row.report, { _ => true }).is_none() &&
+        with_sealed<bool>(row.sealed, { _ => true }).is_none() &&
+        std.hot.try_with_box<Tape, bool>(made.answer, { _ => true }).is_none() &&
+        read_ledger(ledger, { book => book.used }) == 0
+}
+
+// Subjects: build_generation_files, finish_index, job_result, release_answer
+test "refusing the thread answer releases every box and reports missing storage" {
+    let ledger = open_ledger(resident_cell(ResidentHost { configured: 1048576, hard: 0, reclaim: 0, physical: 0 }))
+    let .Some(made) = jobs_finished(ledger) else { let _ = close_ledger(ledger); assert false; return }
+    assert jobs_observe(made, 0) && read_ledger(ledger, { book => book.used }) > 0
+    assert std.hot.try_with_box<Tape, bool>(made.answer, { _ => true }) == .Some(true)
+    release_sources(made)
+    assert jobs_released(made, ledger)
+    assert close_ledger(ledger)
+
+    // Code zero is the containment result when the export has no answer.
+    for code in [0i32, 9] {
+        let result = job_result<SourceAnswer>(.Some(.Err(code)))
+        let .Err(stop) = move result else { assert false; return }
+        let answer = stop_tape(stop)
+        let expected = if code == 0 { "cannot allocate generation storage" } else { "Blood engine trapped (9)" }
+        let correct = std.hot.try_with_box<Tape, bool>(answer, { tape =>
+            failed(tape) && std.bytes.eq(cell_text(tape.text, tape.root[1]), "GenericFailure") &&
+                std.bytes.eq(cell_text(tape.text, tape.root[2]), expected)
+        }) ?? false
+        release_answer(answer)
+        assert correct
+    }
+}
+
+// Subjects: build_generation_files, finish_index, job_result, drop_generation
+test "jobs transfer a finished generation through the thread answer box" {
+    let ledger = open_ledger(resident_cell(ResidentHost { configured: 1048576, hard: 0, reclaim: 0, physical: 0 }))
+    let .Some(made) = jobs_finished(ledger) else { let _ = close_ledger(ledger); assert false; return }
+    let handle = keep_boxed<Result<SourceAnswer, JobStop>>(.Ok(made), { move refused =>
+        if move refused is .Ok(value) { release_sources(value) }
+    })
+    if handle == 0 {
+        assert jobs_released(made, ledger)
+        assert close_ledger(ledger)
+        assert false
+        return
+    }
+    let delivered = std.hot.try_box_into_inner<Result<SourceAnswer, JobStop>>(handle)
+    let .Some(row) = move delivered else { assert false; return }
+    let .Ok(kept) = job_result<SourceAnswer>(.Some(.Ok(move row))) else { assert false; return }
+    assert jobs_observe(kept, 0)
+    assert jobs_drop(kept, 0)
+    assert jobs_released(made, ledger)
+    assert close_ledger(ledger)
+}

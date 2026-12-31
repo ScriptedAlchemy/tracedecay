@@ -5,12 +5,7 @@ export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 export SDKROOT="$DEVELOPER_DIR/SDKs/MacOSX.sdk"
 export TEST_JOBS=3
 export T3_ROOT="$GITHUB_WORKSPACE/t3code"
-# The engine without Rust keeps its Node addon in engine/node.
-engine_dir=engine/node engine_test=//engine/blood:containment_test
-if [[ -d $GITHUB_WORKSPACE/crates/tracedecay-engine-node ]]; then
-  engine_dir=crates/tracedecay-engine-node engine_test=//crates/tracedecay-process-resources:unit_test
-fi
-export TRACEDECAY_ENGINE_ADDON="$GITHUB_WORKSPACE/bazel-bin/$engine_dir/tracedecay_engine_node.node"
+export TRACEDECAY_ENGINE_ADDON="$GITHUB_WORKSPACE/bazel-bin/engine/node/tracedecay_engine_node.node"
 
 step() {
   local name=$1 started=$SECONDS code
@@ -94,17 +89,17 @@ engine() {
   local options=(--config=ci --jobs="$cpus" --local_resources=cpu="$cpus" --local_resources=memory=10240
     --disk_cache="$XYOPS_CACHE/bazel-disk" --experimental_disk_cache_gc_max_size=24G
     --repository_cache="$XYOPS_CACHE/bazel-repo")
-  "${bazel[@]}" build "${options[@]}" --symlink_prefix=/ "//$engine_dir:addon"
+  "${bazel[@]}" build "${options[@]}" --symlink_prefix=/ //engine/node:addon
   "${bazel[@]}" test "${options[@]}" --symlink_prefix=/ --test_output=errors \
-    "$engine_test"
+    //engine/blood:containment_test
   local bin
   bin=$("${bazel[@]}" info --config=ci bazel-bin)
   mkdir -p "$(dirname "$TRACEDECAY_ENGINE_ADDON")"
-  cp -L "$bin/$engine_dir/tracedecay_engine_node.node" "$TRACEDECAY_ENGINE_ADDON"
+  cp -L "$bin/engine/node/tracedecay_engine_node.node" "$TRACEDECAY_ENGINE_ADDON"
 }
 prepare_tracedecay() {
   step build-engine engine
-  bash .github/tools/remote-canary/node-test.sh "$engine_dir"/tests/*.cjs
+  bash .github/tools/remote-canary/node-test.sh engine/node/tests/*.cjs
   step install-tracedecay pnpm install --frozen-lockfile
 }
 

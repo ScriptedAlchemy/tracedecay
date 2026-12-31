@@ -1,0 +1,103 @@
+namespace engine
+
+priv fn go_version(segment: str) -> bool {
+    if segment.len() < 2 || segment.byte(0) != 'v' { return false }
+    for i in 1..segment.len() {
+        if segment.byte(i) < '0' || segment.byte(i) > '9' { return false }
+    }
+    true
+}
+
+priv fn go_default_package_name(path: str) -> str {
+    let end = path.len()
+    let start = after_last(path, "/")
+    if start > 0 && go_version(path[start..end]) {
+        end = start - 1
+        start = after_last(path[0..end], "/")
+    }
+    let name = path[start..end]
+    if std.bytes.rfind_byte(name, '.') is .Some(dot) && go_version(name[dot + 1..name.len()]) { end = start + dot }
+    path[start..end].clone()
+}
+
+// A declaration holds its specs directly or in one parenthesized list.
+priv fn go_specs(s: ItemSink, declaration: TSNode, kind: str) -> Vec<TSNode>
+needs { SyntaxWalkTree } {
+    let list = "${kind}_list"
+    let specs = Vec.new<TSNode>()
+    for child in item_children(s, declaration) {
+        if recovery_kind(child, kind) {
+            specs.push(child)
+        } else if recovery_kind(child, list) {
+            for spec in item_children(s, child) {
+                if recovery_kind(spec, kind) { specs.push(spec) }
+            }
+        }
+    }
+    specs
+}
+
+priv fn go_import_path(source: [u8], spec: TSNode) -> str needs { SyntaxWalkTree } {
+    cpp_text(source, cpp_field(spec, "path")).trim_matches("\"`")
+}
+
+priv fn go_packages(s: ItemSink, source: [u8], document: u64) -> Set<str>
+needs { SyntaxWalkTree } {
+    let packages = Set.new<str>()
+    let _ = item_roots(s, document, { declaration =>
+        if recovery_kind(declaration, "import_declaration") {
+            for spec in go_specs(s, declaration, "import_spec") {
+                let alias = cpp_field(spec, "name")
+                let _ = packages.insert(if alias.id != 0 { cpp_text(source, alias) }
+                                        else { go_default_package_name(go_import_path(source, spec)) })
+            }
+        }
+        true
+    })
+    packages
+}
+
+priv fn go_imports(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    for spec in go_specs(s, node, "import_spec") {
+        let signature = item_text(source, spec)
+        let name = std.text.trim_matches(signature, "\"")
+        if !item_import(s, spec, name, signature) { return false }
+
+        let path = go_import_path(source, spec)
+        if path.is_empty() { continue }
+        let alias = cpp_field(spec, "name")
+        let local = if alias.id == 0 { go_default_package_name(path) } else { cpp_text(source, alias) }
+        if alias.id != 0 && (local == "." || local == "_") {
+            let kind = if local == "." { IT_IMPORT_GLOB } else { IT_IMPORT_SIDE_EFFECT }
+            if !item_emit(s, spec, kind, IT_VALUE, path, "", "") { return false }
+        } else if !item_emit(s, spec, IT_IMPORT_NAMESPACE, IT_VALUE, path, "", local) { return false }
+    }
+    true
+}
+
+priv fn go_manifest(s: ItemSink, source: [u8], root: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let keyword = "module"
+    let start: u64 = 0
+    let line: u64 = 0
+    while start < source.len() {
+        let newline = grammar_line_end(source, start)
+        let end = newline
+        if newline < source.len() && end > start && source[end - 1] == '\r' { end -= 1 }
+        let stop = std.bytes.find(source, start, end, "//")
+        let directive = token_trim_start(source, start, stop)
+        let after = directive + keyword.len()
+        if token_starts(source, directive, stop, keyword) && token_space_width(source, after, stop) > 0 {
+            let path = std.text.trim_matches(item_trim(source[after..stop]), "\"")
+            if !path.is_empty() {
+                let signature = item_trim(source[start..end])
+                return item_send(s, IT_GO_MANIFEST, line.to_u32(), (end - start).to_u32(),
+                                       [root], path, signature, "", "", [])
+            }
+        }
+        line += 1
+        start = newline + 1
+    }
+    true
+}

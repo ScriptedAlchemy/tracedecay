@@ -1,0 +1,277 @@
+namespace engine
+
+// The two entries that read supplied files. Both run on a thread with the
+// stack that extraction needs.
+
+// What crosses to that thread. The host keeps every address until the entry
+// returns, and the entry waits for the thread.
+@repr(C) @derive(Copy)
+pub struct SourceJob {
+    scope: EngineScope
+    // The published generation, or zero.
+    source: u64
+    files: u64
+    commit: ReportText
+    run: BuildRun
+    // Only the declarations are wanted.
+    outline: bool
+}
+
+// The answer of a job, and the generation that is ready for its storage. An
+// outline publishes none.
+@derive(Copy)
+priv struct SourceAnswer { next: Generation, answer: u64 }
+
+priv const NO_GENERATION: Generation = Generation { roster: 0, sealed: 0, report: 0 }
+
+// Settlement finds out why a stopped job ended, so it leaves no tape.
+priv fn stop_tape(stop: JobStop) -> u64 {
+    match stop {
+        .Stopped => 0,
+        .Invalid(reason) => publish_failure(INVALID_ARGUMENT, reason),
+        .Failed(reason) => publish_failure(GENERIC_FAILURE, reason),
+    }
+}
+
+// Release what a header names. No job may still borrow it.
+priv fn drop_generation(row: Generation) {
+    drop_report(row.report)
+    if row.sealed != 0 { release_sealed(std.hot.box_into_inner<SealedGeneration>(row.sealed)) }
+    if row.roster != 0 { release_roster(std.hot.box_into_inner<SourceRoster>(row.roster)) }
+}
+
+// Microseconds since 1970, which every generation identity covers.
+priv fn capture_time() -> u64 needs { std.sys.Clock } fails { JobStop } {
+    let now = std.sys.Clock.wall().ns
+    if now < 0 { fail .Failed("second time provided was later than self") }
+    now.to_u64() / 1000
+}
+
+priv fn capture_job(job: SourceJob, repository: [u8], catalog: LanguageCatalog, previous: [Shared<SourceFile>]) -> SourceRoster
+needs { std.Unsafe, HostTree } fails { JobStop } {
+    let .Some(inputs) = std.hot.try_box_into_inner<SourceInputs>(job.files) else {
+        fail .Failed("missing supplied sources")
+    }
+    capture_with(move inputs, previous, repository, catalog,
+        { language, path, text => read_import_statements(language, path, text, job.run.telemetry) },
+        { => job_running(job.run.job) }) catch {
+        CaptureRefusal.Stopped => fail .Stopped,
+        refusal => fail .Invalid(capture_refusal_text(refusal)),
+    }
+}
+
+// What a build can share with the published generation. It holds references of
+// its own, so no box stays claimed while files are read. A first build has
+// nothing, and a generation in which no file could be read has only sources.
+priv struct PreviousBuild {
+    sources: Vec<Shared<SourceFile>>
+    records: Vec<Shared<StoredFile>>
+    id: Vec<u8>
+}
+
+priv fn previous_build(held: Generation) -> PreviousBuild {
+    let previous = PreviousBuild {
+        sources: Vec.new_linear<Shared<SourceFile>>(), records: Vec.new_linear<Shared<StoredFile>>(), id: [],
+    }
+    if held.roster == 0 { return previous }
+    std.hot.with_box<SourceRoster, ()>(held.roster, { roster =>
+        for file in roster.files.view_linear() { previous.sources.push_linear(file.share()) }
+    })
+    if held.sealed == 0 { return previous }
+    let rows = std.hot.with_box<SealedGeneration, Shared<SealedRows>>(held.sealed, { sealed => sealed.rows.share() })
+    Shared.with(rows, { sealed =>
+        for file in sealed.generation.files.view_linear() { previous.records.push_linear(file.share()) }
+        previous.id = sealed.generation.id.clone()
+    })
+    release_rows(move rows)
+    previous
+}
+
+priv fn release_previous(move previous: PreviousBuild) {
+    let PreviousBuild { sources, records, id: _ } = move previous
+    std.Vec.drain_with(move sources, { move file => Shared.release(move file) })
+    release_files(move records)
+}
+
+priv const NO_STORAGE: str = "cannot allocate generation storage"
+
+priv fn release_sources(made: SourceAnswer) {
+    drop_generation(made.next)
+    if made.answer != 0 { let _ = std.hot.try_box_drop<Tape>(made.answer) }
+}
+
+// Box a finished generation with its answer. Nothing of it is visible yet.
+priv fn finish_index(move roster: SourceRoster, sealed: u64, move report: GenerationReport, commit: [u8]) -> SourceAnswer
+fails { JobStop } {
+    let answer = publish_tape(indexed_tape(report, commit))
+    let made = SourceAnswer { answer, next: Generation {
+        roster: keep_boxed<SourceRoster>(move roster, { move held => release_roster(move held) }), sealed,
+        report: keep_boxed<GenerationReport>(move report, { move _ => () }),
+    } }
+    if answer != 0 && made.next.roster != 0 && made.next.report != 0 { return made }
+    release_sources(made)
+    fail .Failed(NO_STORAGE)
+}
+
+priv fn index_roster(scope: BuildScope, run: BuildRun, move roster: SourceRoster, catalog: LanguageCatalog,
+                     previous: PreviousBuild) -> SourceAnswer
+needs { std.Unsafe, FileUnits, TrapCode, JobCell, MemoryHost, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio } fails { JobStop } {
+    if !readable_roster(roster.files.view_linear()) {
+        let report = unread_report(roster.identity, roster.files.view_linear(), roster.unread)
+        return finish_index(move roster, 0, move report, scope.commit)?
+    }
+    let sealed = make_generation(scope, run, roster, catalog, previous.records.view_linear(), previous.id) catch {
+        stop => {
+            release_roster(move roster)
+            fail move stop
+        },
+    }
+    let report = sealed_report(sealed, roster)
+    let kept = keep_boxed<SealedGeneration>(move sealed, { move refused => release_sealed(move refused) })
+    if kept == 0 {
+        release_roster(move roster)
+        fail .Failed(NO_STORAGE)
+    }
+    finish_index(move roster, kept, move report, scope.commit)?
+}
+
+priv fn sealed_report(sealed: SealedGeneration, roster: SourceRoster) -> GenerationReport {
+    let files = roster.files.view_linear()
+    Shared.with(sealed.rows, { held =>
+        let rows = held.generation
+        collect_report(rows.id, test_provider(rows, files), rows.abstentions, held.index.limited, files, roster.unread,
+                       rows.files.view_linear())
+    })
+}
+
+priv fn run_index(job: SourceJob, catalog: LanguageCatalog) -> SourceAnswer
+needs { std.Unsafe, HostTree, FileUnits, TrapCode, MemoryHost, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+fails { JobStop } {
+    let captured_at = capture_time()?
+    let project = copy_report_span(job.scope.project)
+    let repository = copy_report_span(job.scope.repository)
+    let worktree = copy_report_span(job.scope.worktree)
+    let commit = copy_report_span(job.commit)
+    let scope = BuildScope { project, repository, worktree, commit, captured_at }
+    let previous = previous_build(if job.source == 0 { NO_GENERATION } else { read_header(job.source) })
+    defer release_previous(move previous)
+    let roster = capture_job(job, repository, catalog, previous.sources.view_linear())?
+    index_roster(scope, job.run, move roster, catalog, previous)?
+}
+
+// The declarations of every readable file, with the identities that an index
+// gives them. No file is resolved against another, and nothing is published.
+priv fn outline_records(job: SourceJob, repository: [u8], roster: SourceRoster, catalog: LanguageCatalog) -> Vec<Shared<StoredFile>>
+needs { FileUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } fails { JobStop } {
+    let parsers = roster_parsers(roster, catalog)
+    let fresh = Vec.new<FreshFile>()
+    for i in 0..parsers.len() {
+        if parsers[i] != 0 { fresh.push(FreshFile { source: i, place: fresh.len() }) }
+    }
+    let memory = begin_operation(job.run.ledger) catch { refusal => fail .Failed(memory_stop(refusal)) }
+    defer end_operation(move memory)
+    let sources = roster.files.view_linear()
+    let rows = window_records(sources, fresh, read_window(sources, parsers, repository, fresh, job.run, memory.operation))?
+    let records = Vec.with_capacity<Shared<StoredFile>>(rows.len())
+    for row in move rows { records.push_linear(Shared.new(move row)) }
+    records
+}
+
+priv fn run_outline(job: SourceJob, catalog: LanguageCatalog) -> SourceAnswer
+needs { std.Unsafe, HostTree, FileUnits, TrapCode, std.tasks.Tasks, std.sys.Stdio } fails { JobStop } {
+    let repository = copy_report_span(job.scope.repository)
+    let none = empty_roster()
+    defer release_roster(move none)
+    let roster = capture_job(job, repository, catalog, none.files.view_linear())?
+    defer release_roster(move roster)
+    let records = outline_records(job, repository, roster, catalog)?
+    defer release_files(move records)
+    let report = collect_report([], "unavailable", 0, false, roster.files.view_linear(), roster.unread, records.view_linear())
+    SourceAnswer { next: NO_GENERATION, answer: publish_tape(outline_tape(report, records.view_linear())) }
+}
+
+// A thread may not read raw addresses itself, so its work is one export, which
+// also contains a trap.
+shareable extern service JobWork {
+    priv fn run(job: SourceJob, mut answer: u64) -> bool = "td_run_sources";
+}
+
+priv fn read_sources(job: SourceJob) -> SourceAnswer
+needs { std.Unsafe, HostTree, FileUnits, TrapCode, MemoryHost, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+fails { JobStop } {
+    let .Some(catalog) = shipped_catalog() else { fail .Failed("Blood refused the compiled language registry") }
+    if job.outline { run_outline(job, catalog)? } else { run_index(job, catalog)? }
+}
+
+@export("td_run_sources")
+pub fn td_run_sources(job: SourceJob, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide {
+            HostTree, FileUnits, TrapCode, MemoryHost, std.tasks.PoolTasks, std.sys.Clock.Live, std.sys.SystemFs
+        } {
+            answer = keep_boxed<Result<SourceAnswer, JobStop>>(try read_sources(job), { move refused =>
+                if move refused is .Ok(made) { release_sources(made) }
+            })
+        }
+    }
+    answer != 0
+}
+
+priv const NO_INDEX_THREAD: str = "code-index worker pool is unavailable: the indexing thread could not start"
+
+priv fn trap_text(code: i32) -> str { "Blood engine trapped ($code)" }
+
+// The outer error means that the thread did not start, the inner one that its
+// work trapped or, with code zero, found no memory for its answer.
+priv fn job_result<T: ?Discard>(move finished: Option<Result<Result<T, JobStop>, i32>>) -> Result<T, JobStop> {
+    let .Some(ended) = move finished else { return .Err(.Failed(NO_INDEX_THREAD)) }
+    match move ended {
+        .Ok(result) => result,
+        .Err(code) => .Err(.Failed(if code == 0 { NO_STORAGE.clone() } else { trap_text(code) })),
+    }
+}
+
+priv fn start_sources(grant: JobGrant, request: EngineRequest, outline: bool) -> SourceAnswer
+needs { std.Unsafe, JobWork, TrapCode, MemoryHost, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { JobStop } {
+    let ledger = process_ledger()
+    if ledger == 0 { fail .Failed(memory_refusal_text(.Closed)) }
+    let workers = index_width(grant.workers.to_u64(), ledger_limit(ledger))?
+    let job = SourceJob {
+        scope: std.ffi.Ptr.from_raw<EngineScope>(grant.scope).read(), source: grant.source, files: request.files,
+        commit: request.commit, run: BuildRun { job: grant.control, telemetry: grant.telemetry, ledger, workers }, outline,
+    }
+    let finished = timed(grant.telemetry, "code_index.workers.install", { =>
+        on_index_thread<SourceJob, Result<Result<SourceAnswer, JobStop>, i32>>(job, { move given =>
+            contain<Result<SourceAnswer, JobStop>>({ mut made => JobWork.run(given, mut made) })
+        }).ok()
+    })
+    job_result<SourceAnswer>(move finished)?
+}
+
+priv fn answer_sources(grant: JobGrant, request: EngineRequest, outline: bool, mut answer: u64) -> bool
+needs { std.Unsafe, JobWork, TrapCode, MemoryHost, std.sys.Threads, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let made = start_sources(grant, request, outline) catch {
+        stop => {
+            answer = stop_tape(stop)
+            return false
+        },
+    }
+    answer = made.answer
+    // Filled last, because nothing after this may refuse the job.
+    if !outline { std.ffi.MutPtr.from_raw<Generation>(grant.destination).write(made.next) }
+    answer != 0
+}
+
+@export("td_job_index")
+pub fn job_index(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, std.sys.Host, JobWork, TrapCode, MemoryHost, std.sys.Threads.Live } {
+        answer_sources(grant, request, false, mut answer)
+    }
+}
+
+@export("td_job_outline")
+pub fn job_outline(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, std.sys.Host, JobWork, TrapCode, MemoryHost, std.sys.Threads.Live } {
+        answer_sources(grant, request, true, mut answer)
+    }
+}

@@ -1,0 +1,59 @@
+namespace engine
+
+// Three symbols in a chain and a file at the same ordinal as the first symbol.
+priv fn found_chain() -> Map<u64, Discovery> {
+    let seen = Map.new<u64, Discovery>()
+    seen.insert(0, Discovery { parent: 0, edge: std.u64.MAX, hops: 0 })
+    seen.insert(1, Discovery { parent: 0, edge: 17, hops: 1 })
+    seen.insert(2, Discovery { parent: 0, edge: 23, hops: 1 })
+    seen.insert(4, Discovery { parent: 2, edge: 29, hops: 2 })
+    seen
+}
+
+test "every attributed test gets its complete route and a seed gets none" {
+    for bits in 0..8u64 {
+        let out = nothing_picked(9)
+        admit_group(0, [], found_chain(), [bits], { id => call_edge(if id == 29 { 4 } else { 2 }, if id == 29 { 2 } else { 0 }, id) },
+            one_file(3, 9), mut out)?
+        let tests = Vec.new<u64>()
+        for id in 1..3u64 { if bits & (1u64 << id) != 0 { tests.push(id * 2) } }
+        assert out.groups[0].tests == tests
+        assert out.relations.len() == (if bits & 4 != 0 { 2u64 } else if bits & 2 != 0 { 1u64 } else { 0u64 })
+    }
+    assert route_to(found_chain(), 0)?.len() == 0 && route_to(found_chain(), 1)? == [17u64]
+    assert route_to(found_chain(), 4)? == [23u64, 29]
+}
+
+test "a broken predecessor chain or an unknown node has no route" {
+    let seen = Map.new<u64, Discovery>()
+    seen.insert(2, Discovery { parent: 0, edge: 13, hops: 1 })
+    assert (try route_to(seen, 2)).is_err() && (try route_to(seen, 4)).is_err()
+}
+
+// Symbol 1 calls symbol 0, and symbol 2 calls symbol 1.
+test "public reach keeps the boundary and names that explain uses do not" {
+    let sample = sample_generation([covering_file("a.rs", 3)], [call(1, 0), call(2, 1)])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let query = code_query(.Callers, "", "s0")
+    query.depth = 2
+    for boundary in [false, true] {
+        let reached = reach(boundary, query, view, { => true })?
+        assert !reached.cut && reached.symbols.len() == (if boundary { 3u64 } else { 2u64 })
+        for i in 0..reached.symbols.len() {
+            assert reached.symbols[i].id == i && reached.symbols[i].hops.to_u64() == i
+        }
+    }
+    assert (try reach(true, query, view, { => false })).is_err()
+}
+
+test "a walk that starts from too many declarations says that it was cut" {
+    let sample = sample_generation([named_symbols(VISIT_LIMIT + 1)], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let query = code_query(.Callers, "a.rs", "")
+    let reached = reach(true, query, view, { => true })?
+    assert reached.symbols.len() == VISIT_LIMIT && reached.cut && follow_names(query, view, { => true })?.cut
+}

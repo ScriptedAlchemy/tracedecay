@@ -1,0 +1,45 @@
+namespace engine
+
+// Whether this line opens or closes the script of a component. Astro fences
+// its script with `---`. Svelte puts each `<script>` tag on a line of its own.
+priv fn component_mark(source: [u8], start: u64, end: u64, open: bool, svelte: bool) -> bool {
+    let from = token_trim_start(source, start, end)
+    if !svelte {
+        let to = token_trim_end(source, from, end)
+        return to - from == 3 && token_starts(source, from, to, "---")
+    }
+    let tag = if open { "</script" } else { "<script" }
+    if !token_starts(source, from, end, tag) { return false }
+    let after = from + tag.len()
+    let next = token_trim_start(source, after, end)
+    if next == end { return false }
+    if source[next] == '>' { return true }
+    !open && next > after && std.bytes.find_byte(source, next, end, '>') < end
+}
+
+// Files whose script is masked before it is parsed.
+priv fn component_language(language: str) -> bool { language == "Svelte" || language == "Astro" }
+
+// The text to parse for a component: only its script, in the positions of its
+// source. An Astro fence opens on the first line or not at all, and an unclosed
+// script runs to the end of the file. `.None` means that the source is parsed
+// as it is. `language` is the parser's name.
+priv fn component_text(language: str, source: [u8]) -> Option<Vec<u8>> {
+    if !component_language(language) { return .None }
+    let svelte = language == "Svelte"
+    let output = source.to_vec()
+    let start: u64 = 0
+    let open = false
+    let changed = false
+    while start < source.len() {
+        let end = grammar_line_end(source, start)
+        let mark = (svelte || open || start == 0) && component_mark(source, start, end, open, svelte)
+        if (mark || !open) && end > start {
+            grammar_blank(mut output, start, end)
+            changed = true
+        }
+        if mark { open = !open }
+        start = end + 1
+    }
+    if changed { .Some(move output) } else { .None }
+}

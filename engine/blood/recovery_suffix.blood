@@ -1,0 +1,37 @@
+namespace engine
+
+// The repaired tree has not passed the depth check. Use only cursor
+// navigation, never recursive parent lookups, even in the final scan.
+priv fn unchanged_damaged_suffix(original: u64, repaired: u64, last_edit: u64) -> bool
+needs { SyntaxWalkTree } {
+    let has_old = SyntaxWalkTree.first_child(original)
+    let had_children = SyntaxWalkTree.first_child(repaired)
+    let has_new = had_children
+    loop {
+        // Only the original may have damaged items in the edited prefix.
+        while has_old {
+            let node = SyntaxWalkTree.current_node(original)
+            if cpp_damaged(node) && cpp_start(node) > last_edit { break }
+            has_old = SyntaxWalkTree.next_sibling(original)
+        }
+        while has_new && !cpp_damaged(SyntaxWalkTree.current_node(repaired)) {
+            has_new = SyntaxWalkTree.next_sibling(repaired)
+        }
+        if has_old != has_new { return false }
+        if !has_old {
+            // A suffix with only inserted semicolons can become fully
+            // accounted for. Retain the prefix only for definite damage.
+            if had_children { let _ = SyntaxWalkTree.parent(repaired) }
+            return recovery_sites(repaired).first.is_some()
+        }
+
+        let before = SyntaxWalkTree.current_node(original)
+        let after = SyntaxWalkTree.current_node(repaired)
+        if cpp_start(before) != cpp_start(after) || cpp_end(before) != cpp_end(after) ||
+           SyntaxWalkTree.node_symbol(before) != SyntaxWalkTree.node_symbol(after) {
+            return false
+        }
+        has_old = SyntaxWalkTree.next_sibling(original)
+        has_new = SyntaxWalkTree.next_sibling(repaired)
+    }
+}

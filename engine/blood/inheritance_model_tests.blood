@@ -1,0 +1,93 @@
+namespace engine
+
+// Subjects: select_inherited, account_targets
+
+// Six non-self directed base links across three types plus three owner bits.
+priv fn edge_index(owner: u64, target: u64) -> u64 {
+    owner * 2 + (if target < owner { target } else { target - 1 })
+}
+
+priv fn link_on(state: u64, owner: u64, target: u64) -> bool {
+    if owner == target { return false }
+    present(state, edge_index(owner, target))
+}
+
+priv fn seeded(state: u64, owner: u64) -> bool { present(state, 6 + owner) }
+
+// An independent oracle. A reachable type is a seed owner, a direct base of a
+// seed, or a base through one intermediate. Cycles stay finite this way.
+priv fn oracle_reachable(state: u64, owner: u64) -> bool {
+    if seeded(state, owner) { return true }
+    for seed in 0..3 {
+        if !seeded(state, seed) { continue }
+        if link_on(state, seed, owner) { return true }
+    }
+    for seed in 0..3 {
+        if !seeded(state, seed) { continue }
+        for mid in 0..3 {
+            if mid == seed || mid == owner { continue }
+            if link_on(state, seed, mid) && link_on(state, mid, owner) { return true }
+        }
+    }
+    false
+}
+
+priv fn correct_inheritance(state: u64) -> bool {
+    let edges = Vec.new<StoredEdge>()
+    for owner in 0..3 {
+        for target in 0..3 {
+            if link_on(state, owner, target) {
+                edges.push(judged_edge(owner, target, RELATION_EXTENDS, 2))
+            }
+        }
+        if seeded(state, owner) {
+            // Accounting includes structural evidence even when the public
+            // walk excludes its authority. Duplicate owners are harmless.
+            for authority in 3..5 {
+                edges.push(judged_edge(owner, owner + 3, RELATION_CONTAINS, authority.to_u32()))
+            }
+        }
+    }
+    edges.push(judged_edge(0, 6, RELATION_USES, 1))
+    // Unsorted, repeated candidate owners with distinct target ids.
+    let candidates = [
+        TypeLink { owner: 2, target: 10 },
+        TypeLink { owner: 0, target: 11 },
+        TypeLink { owner: 2, target: 12 },
+        TypeLink { owner: 1, target: 13 },
+        TypeLink { owner: 0, target: 14 },
+        TypeLink { owner: 1, target: 15 }
+    ]
+    for link in candidates {
+        edges.push(judged_edge(link.owner, link.target, RELATION_CONTAINS, 1))
+    }
+    let .Some(ids) = select_inherited(edges,
+        { member => if member < 6 { 1 } else if member >= 10 { 2 } else { 3 } },
+        { => true }) else { return false }
+    let groups = Map.new<u64, u64>()
+    for owner in 0..3 {
+        if seeded(state, owner) { groups.insert(owner + 3, 1) }
+    }
+    let .Some(inherited) = account_targets(edges,
+        { id => if id < 6 || id >= 10 { 1 } else { 0 } },
+        { => true }, groups) else { return false }
+    for id in 0..16 {
+        let expected = id >= 3 && id < 6 && seeded(state, id - 3)
+        if groups.contains(id) != expected { return false }
+    }
+    let at = 0u64
+    for candidate in candidates {
+        let reachable = oracle_reachable(state, candidate.owner)
+        if inherited.contains(candidate.target) != reachable { return false }
+        if reachable {
+            if at >= ids.len() || ids[at] != candidate.target { return false }
+            at += 1
+        }
+    }
+    at == ids.len() && at == inherited.len()
+}
+
+// Subjects: select_inherited, account_targets
+test "all six non-self base links and owner bits preserve inherited target order and count" {
+    assert first_broken(512, { state => correct_inheritance(state) }) == 512
+}

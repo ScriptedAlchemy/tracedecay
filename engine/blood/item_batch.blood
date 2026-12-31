@@ -1,0 +1,60 @@
+namespace engine
+
+priv fn batch_label_name(text: str) -> Option<str> {
+    let start = text.skip_bytes(0) { byte => byte == ':' }
+    let name = item_trim(text[start..text.len()])
+    if name.is_empty() || std.text.eq_ignore_ascii_case(name, "eof") { return .None }
+    .Some(name)
+}
+
+priv fn batch_call(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let text = item_text(source, node)
+    // The grammar has already recognized the command, including any @ prefix.
+    let command = item_next_word(text, if text.starts_with("@") { 1 } else { 0 })
+    let .Some(target) = item_word(text[command.end..text.len()], 0) else { return true }
+    if !target.starts_with(":") { return true }
+    let .Some(name) = batch_label_name(target) else { return true }
+    item_call(s, node, name)
+}
+
+priv fn batch_assignment(s: ItemSink, node: TSNode, text: str) -> bool
+needs { SyntaxWalkTree } {
+    let command = item_next_word(text, if text.starts_with("@") { 1 } else { 0 })
+    let argument = item_next_word(text, command.end)
+    let option = text[argument.start..argument.end]
+    let start = if std.text.eq_ignore_ascii_case(option, "/a") || std.text.eq_ignore_ascii_case(option, "/p") {
+        token_trim_start(text, argument.end, text.len())
+    } else { argument.start }
+    if start == text.len() { return true }
+    let name_start = if text.byte(start) == '"' { start + 1 } else { start }
+    let end = std.bytes.find_byte(text, name_start, text.len(), '=')
+    if name_start == end || end == text.len() { return true }
+    item_emit(s, node, IT_CONST, IT_SIGNATURE, item_trim(text[name_start..end]), item_trim(text), "")
+}
+
+priv fn item_batch(s: ItemSink, source: [u8], children: [TSNode], index: u64) -> bool
+needs { SyntaxWalkTree } {
+    let node = children[index]
+    let kind = complexity_child_kind(node)
+    if kind != "variable_assignment" && kind != "label" { return true }
+    let text = cpp_text(source, node)
+    if kind == "variable_assignment" { return batch_assignment(s, node, text) }
+    let .Some(name) = batch_label_name(text) else { return true }
+
+    let flags = IT_SIGNATURE | IT_END_BODY
+    let next = index + 1
+    while next < children.len() && !recovery_kind(children[next], "label") { next += 1 }
+    if !item_spanned(s, node, children[next - 1], IT_FUNCTION, flags, name, item_trim(text), "") {
+        return false
+    }
+    for i in (index + 1)..next {
+        let sibling = children[i]
+        if recovery_kind(sibling, "call_stmt") && !batch_call(s, source, sibling) { return false }
+        let ok = item_walk(s, sibling, [], { site, tag =>
+            tag != "call_stmt" || batch_call(s, source, site)
+        })
+        if !ok { return false }
+    }
+    true
+}

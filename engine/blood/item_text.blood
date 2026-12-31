@@ -1,0 +1,45 @@
+namespace engine
+
+priv fn item_trim(bytes: [u8]) -> str {
+    let start = token_trim_start(bytes, 0, bytes.len())
+    let end = token_trim_end(bytes, start, bytes.len())
+    std.text.from_utf8_slice(bytes[start..end]) ?? "<invalid utf8>"
+}
+
+priv fn item_member_name(source: [u8], receiver: TSNode, name: str) -> str needs { SyntaxWalkTree } {
+    let prefix = if cpp_end(receiver) - cpp_start(receiver) > 128 { "…" } else { cpp_text(source, receiver) }
+    "${prefix}.$name"
+}
+
+priv fn item_first_line(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    item_before(source, node, '\n')
+}
+
+// The first word from `at` on, between Unicode white space. Empty when none is left.
+priv fn item_next_word(text: [u8], at: u64) -> TokenSpan {
+    let start = token_trim_start(text, at, text.len())
+    let end = start
+    while end < text.len() && token_space_width(text, end, text.len()) == 0 { end += 1 }
+    TokenSpan { start, end }
+}
+
+priv fn item_word(text: [u8], index: u64) -> Option<str> {
+    let word = item_next_word(text, 0)
+    for _ in 0..index { word = item_next_word(text, word.end) }
+    if word.start == word.end { .None } else { (try std.text.from_utf8_slice(text[word.start..word.end])).ok() }
+}
+
+priv fn item_prev_named(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.node_prev_named(node)
+}
+
+test "import words and declaration whitespace follow Unicode boundaries" {
+    assert item_trim("\t\u{2003}a b\r\n") == "a b"
+    assert (item_word(" \topen\u{2003}Δ.Tools  ", 1) ?? "") == "Δ.Tools"
+    assert item_word("using  ", 1) is .None
+}
+
+priv fn item_uppercase(text: str) -> bool {
+    !text.is_empty() && scalar_uppercase(std.text.decode_char(text, 0).c)
+}

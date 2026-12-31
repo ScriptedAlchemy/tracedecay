@@ -1,0 +1,125 @@
+namespace engine
+
+priv const IDENTITY_BYTES: u64 = 96
+priv const LAST_SEQUENCE: u64 = 99999999
+
+priv fn lowercase_digest(text: [u8]) -> bool {
+    for c in text {
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+// What one generation identity commits to beside its languages. A first build
+// has no parent. The identity of a parent already covers its snapshot and
+// revisions.
+@derive(Copy)
+priv struct PlanScope {
+    project: [u8]
+    repository: [u8]
+    parent: [u8]
+    snapshot: [u8]
+    chunker: [u8]
+}
+
+priv fn repository_digest(mut c: Canonical, repository: [u8]) -> [u8; 71] {
+    canonical_array(mut c)
+    canonical_text(mut c, b"tracedecay.code-generation-id.v1")
+    canonical_text(mut c, repository)
+    canonical_array_end(mut c)
+    canonical_digest(mut c)
+}
+
+priv fn canonical_revisions(mut c: Canonical, languages: [CompiledLanguage], grammar: bool) {
+    canonical_array(mut c)
+    for row in languages {
+        canonical_array(mut c)
+        canonical_text(mut c, row.language)
+        canonical_text(mut c, if grammar { row.grammar_revision } else { row.extractor_revision })
+        canonical_array_end(mut c)
+    }
+    canonical_array_end(mut c)
+}
+
+// Two fields are always empty. They stay because every identity hashes them.
+priv fn invalidation_digest(mut c: Canonical, scope: PlanScope, registry: LanguageCatalog) -> [u8; 71] {
+    canonical_object(mut c)
+    canonical_key(mut c, "chunker_revision")
+    canonical_text(mut c, scope.chunker)
+    canonical_key(mut c, "domain")
+    canonical_text(mut c, b"tracedecay.code-generation-invalidation.v1")
+    canonical_key(mut c, "extractor_revisions")
+    canonical_revisions(mut c, registry.languages, false)
+    canonical_key(mut c, "grammar_revisions")
+    canonical_revisions(mut c, registry.languages, true)
+    canonical_key(mut c, "parent_generation")
+    canonical_optional(mut c, scope.parent)
+    canonical_key(mut c, "parent_publication_fence")
+    canonical_null(mut c)
+    canonical_key(mut c, "planner")
+    canonical_text(mut c, b"code-index-generation-planner.v1")
+    canonical_key(mut c, "project_id")
+    canonical_text(mut c, scope.project)
+    canonical_key(mut c, "rebuild_triggers")
+    canonical_array(mut c)
+    canonical_array_end(mut c)
+    canonical_key(mut c, "registry_revision")
+    canonical_text(mut c, registry.revision)
+    canonical_key(mut c, "repository")
+    canonical_text(mut c, scope.repository)
+    canonical_key(mut c, "snapshot_digest")
+    canonical_text(mut c, scope.snapshot)
+    canonical_object_end(mut c)
+    canonical_digest(mut c)
+}
+
+// The sequence number of a parent. None is a malformed identity or one of
+// another repository.
+priv fn parent_sequence(parent: [u8], repository: [u8]) -> Option<u64> {
+    if parent.len() != IDENTITY_BYTES ||
+       !std.bytes.starts_with(parent, std.bytes.of_str("generation.v1.")) ||
+       !std.bytes.starts_with(parent[14..22], repository[7..15]) || parent[22] != '.' || parent[31] != '.' ||
+       !lowercase_digest(parent[32..96]) { return .None }
+    let value = 0u64
+    for digit in parent[23..31] {
+        if digit < '0' || digit > '9' { return .None }
+        value = value * 10 + digit.to_u64() - 48
+    }
+    .Some(value)
+}
+
+priv fn next_sequence(parent: [u8], repository: [u8]) -> u64 fails { JobStop } {
+    if parent.len() == 0 { return 1 }
+    let .Some(last) = parent_sequence(parent, repository) else {
+        fail .Failed("generation planning failed: the parent generation identity is foreign to this repository planner")
+    }
+    if last == LAST_SEQUENCE { fail .Failed("generation planning failed: contract violation: generation sequence overflow") }
+    last + 1
+}
+
+// An identity is "generation.v1.", eight digits of the repository digest, an
+// eight-digit sequence and the invalidation digest, joined by dots. Zero
+// padding keeps byte order equal to sequence order.
+priv fn mint_identity(repository: [u8], sequence: u64, invalidation: [u8]) -> [u8; 96]
+requires sequence > 0 && sequence <= LAST_SEQUENCE
+{
+    let identity = [0u8; 96]
+    std.slice.copy_bytes(mut identity[0..14], std.bytes.of_str("generation.v1."))
+    std.slice.copy_bytes(mut identity[14..22], repository[7..15])
+    identity[22] = '.'
+    let value = sequence
+    for i in 0..8 {
+        identity[30 - i] = 48u8 + (value % 10).to_u8()
+        value /= 10
+    }
+    identity[31] = '.'
+    std.slice.copy_bytes(mut identity[32..96], invalidation[7..71])
+    identity
+}
+
+priv fn plan_generation(scope: PlanScope, registry: LanguageCatalog) -> [u8; 96] fails { JobStop } {
+    let c = canonical()
+    let repository = repository_digest(mut c, scope.repository)
+    let sequence = next_sequence(scope.parent, repository)?
+    mint_identity(repository, sequence, invalidation_digest(mut c, scope, registry))
+}

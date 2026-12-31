@@ -295,7 +295,7 @@ const renamed = Effect.fn('TraceDecay.renamedUses')(function* (wanted, { words, 
         if (other === '_' || seen.has(key)) continue;
         seen.add(key);
         found.push({ ...row, name: other });
-        if (family.name === '.py') pending.push(other);
+        pending.push(other);
       }
     }
   }

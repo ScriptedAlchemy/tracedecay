@@ -1,0 +1,215 @@
+namespace engine
+
+// Reservations of one operation are weighed together under pressure. libuv
+// runs at most 1024 jobs at once and a job has one operation.
+priv const MEMORY_OPERATIONS: u64 = 1024
+
+// Identity zero marks a free slot.
+@derive(Copy)
+priv struct OperationCharge { id: u64, bytes: u64 }
+
+// One lock guards the only ledger of the process, and a trap under it would
+// poison every later job. The functions that take a ledger therefore never
+// allocate, saturate their arithmetic, and index only below a checked length.
+priv struct ProcessLedger {
+    used: u64
+    pressure: ResidentPressure
+    next: u64
+    operations: Vec<OperationCharge>
+}
+
+// The flat name of an operation. It may cross an export and serve any lane.
+@repr(C) @derive(Copy)
+pub struct MemoryOperation { ledger: u64, id: u64 }
+
+priv linear struct MemoryScope {
+    state: Shared<Mutex<ProcessLedger>>
+    operation: MemoryOperation
+}
+
+// Identity zero is the charge of a published generation, which belongs to no
+// operation.
+priv linear struct Reservation {
+    state: Shared<Mutex<ProcessLedger>>
+    id: u64
+    held: u64
+}
+
+@derive(Copy, Eq)
+priv enum MemoryRefusal {
+    Ceiling { used: u64, requested: u64, limit: u64 }
+    Pressure { observed: u64, limit: u64, high: u64, requested: u64 }
+    // The ledger is gone, busy past its wait, or out of operation slots.
+    Closed
+}
+
+// `requested` is the whole operation under pressure and the additional bytes
+// at the ceiling.
+priv fn memory_refusal_text(refusal: MemoryRefusal) -> str {
+    match refusal {
+        .Ceiling { used, requested, limit } =>
+            "resident-memory admission denied: used=$used requested=$requested limit=$limit",
+        .Pressure { observed, limit, high, requested } =>
+            "resident-memory admission over budget: observed_admission=$observed configured_limit=$limit high_watermark=$high requested=$requested floor=$RESIDENT_FLOOR_BYTES",
+        .Closed => "resident-memory ledger failed: status=0 trap=0",
+    }
+}
+
+priv fn operation_slot(ledger: ProcessLedger, id: u64) -> Option<u64> {
+    for i in 0..ledger.operations.len() {
+        if ledger.operations[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn open_operation(mut ledger: ProcessLedger) -> u64 {
+    if ledger.next == std.u64.MAX { return 0 }
+    let .Some(slot) = operation_slot(ledger, 0) else { return 0 }
+    ledger.next = ledger.next.saturating_add(1)
+    ledger.operations[slot] = OperationCharge { id: ledger.next, bytes: 0 }
+    ledger.next
+}
+
+// A trapped unit never releases its reservations, so the operation returns
+// what is left of them.
+priv fn close_operation(mut ledger: ProcessLedger, id: u64) {
+    let .Some(slot) = operation_slot(ledger, id) else { return }
+    ledger.used = ledger.used.saturating_sub(ledger.operations[slot].bytes)
+    ledger.operations[slot] = OperationCharge { id: 0, bytes: 0 }
+}
+
+// A refusal changes no charge.
+priv fn admit_bytes(mut ledger: ProcessLedger, id: u64, bytes: u64,
+                    reading: Option<MemoryReading>) -> Result<(), MemoryRefusal> {
+    if reading is .Some(sample) { resident_publish(mut ledger.pressure, sample) }
+    let pressure = ledger.pressure
+    let live = 0u64
+    let slot: Option<u64> = .None
+    if id != 0 {
+        slot = operation_slot(ledger, id)
+        let .Some(at) = slot else { return .Err(.Closed) }
+        live = ledger.operations[at].bytes
+    }
+    let total = live.saturating_add(bytes)
+    // A total past 64 bits also exceeds the ceiling below.
+    if bytes <= std.u64.MAX - live && resident_pressure_refuses(pressure, total, bytes) {
+        return .Err(.Pressure {
+            observed: pressure.observed, limit: pressure.limit, high: pressure.high, requested: total,
+        })
+    }
+    if bytes > pressure.limit.saturating_sub(ledger.used) {
+        return .Err(.Ceiling { used: ledger.used, requested: bytes, limit: pressure.limit })
+    }
+    ledger.used = ledger.used.saturating_add(bytes)
+    if slot is .Some(at) { ledger.operations[at].bytes = total }
+    .Ok(())
+}
+
+// A closed operation has already returned its charge.
+priv fn return_bytes(mut ledger: ProcessLedger, id: u64, bytes: u64) {
+    if id != 0 {
+        let .Some(slot) = operation_slot(ledger, id) else { return }
+        let live = ledger.operations[slot].bytes
+        ledger.operations[slot].bytes = live.saturating_sub(bytes)
+    }
+    ledger.used = ledger.used.saturating_sub(bytes)
+}
+
+priv fn open_ledger(pressure: ResidentPressure) -> u64 {
+    let state = Shared.new_mutex<ProcessLedger>(ProcessLedger {
+        used: 0, pressure, next: 0,
+        operations: Vec.filled<OperationCharge>(MEMORY_OPERATIONS, OperationCharge { id: 0, bytes: 0 }),
+    })
+    keep_boxed<Shared<Mutex<ProcessLedger>>>(move state, { move refused => Shared.release_mutex<ProcessLedger>(move refused) })
+}
+
+// Open reservations keep the ledger's storage until they are released.
+priv fn close_ledger(handle: u64) -> bool {
+    let .Some(state) = std.hot.try_box_into_inner<Shared<Mutex<ProcessLedger>>>(handle) else { return false }
+    Shared.release_mutex<ProcessLedger>(move state)
+    true
+}
+
+// The one ledger of the process. It opens with the first job and never closes.
+priv fn process_ledger() -> u64 needs { MemoryHost, std.sys.Fs, std.sys.Env } {
+    let installed = MemoryHost.install(0)
+    if installed != 0 { return installed }
+    let opened = open_ledger(process_pressure(MemoryHost.physical()))
+    if opened == 0 { return 0 }
+    let kept = MemoryHost.install(opened)
+    if kept != opened { let _ = close_ledger(opened) }
+    kept
+}
+
+priv fn read_ledger(handle: u64, read: ProcessLedger -> u64 from { read }) -> u64 {
+    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { return 0 }
+    defer Shared.release_mutex<ProcessLedger>(move state)
+    state.with_mutex<ProcessLedger, u64> { mut ledger => read(ledger) }
+}
+
+priv fn ledger_limit(handle: u64) -> u64 { read_ledger(handle, { ledger => ledger.pressure.limit }) }
+
+priv fn begin_operation(handle: u64) -> MemoryScope fails { MemoryRefusal } {
+    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(handle) else { fail .Closed }
+    let id = state.with_mutex<ProcessLedger, u64> { mut ledger => open_operation(mut ledger) }
+    if id == 0 {
+        Shared.release_mutex<ProcessLedger>(move state)
+        fail .Closed
+    }
+    MemoryScope { state: move state, operation: MemoryOperation { ledger: handle, id } }
+}
+
+priv fn end_operation(move scope: MemoryScope) {
+    let MemoryScope { state, operation } = move scope
+    state.with_mutex<ProcessLedger, ()> { mut ledger => close_operation(mut ledger, operation.id) }
+    Shared.release_mutex<ProcessLedger>(move state)
+}
+
+// Holds nothing until it is resized.
+priv fn open_reservation(operation: MemoryOperation) -> Reservation fails { MemoryRefusal } {
+    let .Ok(state) = share_handle<Mutex<ProcessLedger>>(operation.ledger) else { fail .Closed }
+    Reservation { state: move state, id: operation.id, held: 0 }
+}
+
+priv fn charge_reservation(mut reservation: Reservation, bytes: u64,
+                           reading: Option<MemoryReading>) -> Result<(), MemoryRefusal> {
+    let held = reservation.held
+    if bytes <= held {
+        reservation.state.with_mutex<ProcessLedger, ()> { mut ledger =>
+            return_bytes(mut ledger, reservation.id, held - bytes)
+        }
+    } else {
+        let admitted = reservation.state.with_mutex<ProcessLedger, Result<(), MemoryRefusal>> { mut ledger =>
+            admit_bytes(mut ledger, reservation.id, bytes - held, reading)
+        }
+        if admitted.is_err() { return admitted }
+    }
+    reservation.held = bytes
+    .Ok(())
+}
+
+// `bytes` is the complete size. Growth measures the process first. Shrinking
+// always succeeds, and a refusal changes nothing.
+priv fn resize_reservation(mut reservation: Reservation, bytes: u64) -> Result<(), MemoryRefusal>
+needs { MemoryHost, std.sys.Fs }
+{
+    let reading: Option<MemoryReading> = if bytes > reservation.held { process_reading() } else { .None }
+    charge_reservation(mut reservation, bytes, reading)
+}
+
+priv fn release_reservation(move reservation: Reservation) {
+    let Reservation { state, id, held } = move reservation
+    state.with_mutex<ProcessLedger, ()> { mut ledger => return_bytes(mut ledger, id, held) }
+    Shared.release_mutex<ProcessLedger>(move state)
+}
+
+// The charge of one published generation. It is weighed against the last
+// reading, because the build that made it has just measured the process.
+priv fn retain_memory(handle: u64, bytes: u64) -> Reservation fails { MemoryRefusal } {
+    let reservation = open_reservation(MemoryOperation { ledger: handle, id: 0 })?
+    if charge_reservation(mut reservation, bytes, .None) is .Err(refusal) {
+        release_reservation(move reservation)
+        fail refusal
+    }
+    reservation
+}

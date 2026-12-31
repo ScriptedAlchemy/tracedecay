@@ -1,0 +1,115 @@
+namespace engine
+
+// A symbol keeps the source that readers see beside it. Regions above the
+// piece limit become windows with a fixed overlap, and blank text between
+// symbols later joins the piece it touches.
+priv const MAX_PIECE_BYTES: u64 = 65536
+priv const WINDOW_BYTES: u64 = 16384
+priv const WINDOW_OVERLAP_BYTES: u64 = 1024
+
+// `symbol` is an ordinal, or `u64.MAX` for text outside every symbol. A gap
+// lies between or after symbols. The text before the first symbol is no gap.
+@derive(Copy)
+priv struct SpanPiece {
+    symbol: u64
+    start: u64
+    end: u64
+    gap: bool
+}
+
+@derive(Copy)
+priv struct PlanMember {
+    parent: u64
+    start: u64
+}
+
+// `source` is valid UTF-8. A continuation byte is not a char boundary.
+priv fn char_boundary(source: [u8], offset: u64) -> bool {
+    offset == source.len() || (offset < source.len() && !utf8_tail(source[offset]))
+}
+
+priv fn snap_down(source: [u8], offset: u64) -> u64 {
+    let at = std.num.min(offset, source.len())
+    while !char_boundary(source, at) { at -= 1 }
+    at
+}
+
+// The final window always reaches the region end. False means cancelled.
+priv fn emit_windows(source: [u8], start: u64, end: u64, symbol: u64, gap: bool,
+                     check: () -> bool, mut pieces: Vec<SpanPiece>) -> bool {
+    if end - start <= MAX_PIECE_BYTES {
+        pieces.push(SpanPiece { symbol, start, end, gap })
+        return true
+    }
+    let cursor = start
+    loop {
+        if !check() { return false }
+        let raw_end = std.num.min(end, cursor + WINDOW_BYTES)
+        let window_end = snap_down(source, raw_end)
+        if window_end <= cursor { window_end = raw_end }
+        pieces.push(SpanPiece { symbol, start: cursor, end: window_end, gap })
+        if window_end >= end { return true }
+        let next = snap_down(source, cursor + WINDOW_BYTES - WINDOW_OVERLAP_BYTES)
+        cursor = if next > cursor { next } else { window_end }
+    }
+}
+
+// The line table stores the byte after each newline. A symbol may start on a
+// preceding attribute line or in the middle of a long line.
+priv fn signature_end(source: [u8], lines: [u32], start: u64, end: u64) -> u64 {
+    let after = std.slice.partition_point(lines, { line => line <= start })
+    let cap = start + std.num.min(end - start, MAX_PIECE_BYTES)
+    let stop = if after < lines.len() { std.num.min(cap, lines[after].to_u64() - 1) } else { cap }
+    snap_down(source, stop)
+}
+
+// Add each symbol's body then its first line, the text before the first
+// symbol, and the gaps in source order. Folding depends on this order. The
+// symbols are in source order and there is at least one. An oversized symbol
+// with stable members splits where they start. False means cancelled.
+priv fn plan_pieces(source: [u8], lines: [u32], symbols: [FileSymbol], stable_members: bool,
+                    check: () -> bool, mut pieces: Vec<SpanPiece>) -> bool {
+    let none = std.u64.MAX
+    let count = symbols.len()
+    // The cursor consumes each parent's members once, in symbol order.
+    let members = Vec.new<PlanMember>()
+    if stable_members {
+        for i in 0..count {
+            if i % 1024 == 0 && !check() { return false }
+            let .Some(parent) = symbols[i].parent else { continue }
+            let around = symbols[parent.to_u64()]
+            if around.end - around.start > MAX_PIECE_BYTES {
+                members.push(PlanMember { parent: parent.to_u64(), start: symbols[i].start })
+            }
+        }
+        members.sort_by { a, b => a.parent.cmp(b.parent) }
+    }
+    let member = 0u64
+    for symbol in 0..count {
+        if symbol % 64 == 0 && !check() { return false }
+        let start = symbols[symbol].start
+        let end = symbols[symbol].end
+        let cursor = start
+        while member < members.len() && members[member].parent <= symbol {
+            if member % 64 == 0 && !check() { return false }
+            let point = members[member].start
+            if members[member].parent == symbol && point > cursor && point < end {
+                if !emit_windows(source, cursor, point, symbol, false, check, mut pieces) { return false }
+                cursor = point
+            }
+            member += 1
+        }
+        if !emit_windows(source, cursor, end, symbol, false, check, mut pieces) { return false }
+        let stop = signature_end(source, lines, start, end)
+        if stop > start { pieces.push(SpanPiece { symbol, start, end: stop, gap: false }) }
+    }
+    let cursor = symbols[0].start
+    if cursor > 0 && !emit_windows(source, 0, cursor, none, false, check, mut pieces) { return false }
+    for i in 0..count {
+        if i % 64 == 0 && !check() { return false }
+        if symbols[i].start > cursor &&
+           !emit_windows(source, cursor, symbols[i].start, none, true, check, mut pieces) { return false }
+        cursor = std.num.max(cursor, symbols[i].end)
+    }
+    cursor == source.len() || emit_windows(source, cursor, source.len(), none, true, check, mut pieces)
+}

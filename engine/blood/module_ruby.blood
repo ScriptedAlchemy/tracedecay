@@ -1,0 +1,101 @@
+namespace engine
+
+priv struct RubyIndex {
+    sources: Map<str, u64>
+    load_path: Map<str, Option<u64>>
+}
+
+priv fn ruby_load_start(path: str) -> Option<u64> {
+    if path.starts_with("lib/") { return .Some(4) }
+    let slash = std.text.rfind(path, "/lib/") catch { std.NotFound { .. } => return .None, }
+    .Some(slash + 5)
+}
+
+priv fn ruby_index(world: ModuleWorld, admit: u64 -> bool) -> Option<RubyIndex> {
+    let index = RubyIndex { sources: Map.new(), load_path: Map.new() }
+    for file in 0..world.files.len() {
+        if file % 64 == 0 && !admit(0) { return .None }
+        if world.scopes[file].language != MODULE_RUBY { continue }
+        let path = world.scopes[file].path
+        if path.ends_with(".rb") { index.sources.insert(path.clone(), file) }
+        if ruby_load_start(path) is .Some(start) {
+            insert_unique(mut index.load_path, path[start..path.len()].clone(), file)
+        }
+    }
+    .Some(move index)
+}
+
+priv fn ruby_require_target(index: RubyIndex, dir: str, move name: str, relative: bool) -> Option<u64> {
+    if !name.ends_with(".rb") { name.push(".rb") }
+    if relative { return index.sources.lookup_str(module_join(dir, name)) }
+    index.load_path.lookup_str(name) ?? .None
+}
+
+// `file` and every project file that it requires, directly or not.
+priv fn ruby_require_closure(index: RubyIndex, world: ModuleWorld, file: u64,
+                             admit: u64 -> bool) -> Set<u64> fails { BindingStop } {
+    // The order of the set doubles as the queue.
+    let loaded = Set.new<u64>()
+    loaded.insert(file)
+    let cursor = 0u64
+    let steps = 0u64
+    while cursor < loaded.len() {
+        let current = loaded.items_view()[cursor]
+        cursor += 1
+        let count = Shared.with(world.files[current], { source => source.imports.len() })
+        for i in 0..count {
+            binding_step(mut steps, admit)?
+            let row = module_import(world, current, i)
+            let name = module_text(world, current, row.specifier)
+            let required = ruby_require_target(index, world.scopes[current].dir, move name, row.relative)
+            if required is .Some(target) { loaded.insert(target) }
+        }
+    }
+    loaded
+}
+
+// The lexical scopes around the symbol that makes the call.
+priv fn ruby_nesting(world: ModuleWorld, file: u64, caller: u32, absolute: bool) -> Option<Vec<str>> {
+    if absolute { return .Some(Vec.new()) }
+    let qualified = module_qualified(world, FileRow { file: file.to_u32(), row: caller })
+    let prefix = "${world.scopes[file].path}::"
+    if !qualified.starts_with(prefix) { return .None }
+    let scopes = qualified[prefix.len()..qualified.len()].clone().split("::")
+    let count = scopes.len()
+    if count > 0 { scopes.truncate(count - 1) }
+    .Some(move scopes)
+}
+
+// The innermost scope that declares the constant decides.
+priv fn ruby_loaded_member(world: ModuleWorld, loaded: Set<u64>, move scopes: Vec<str>, constant: str, method: str,
+                           admit: u64 -> bool) -> Option<ModuleTarget> fails { BindingStop } {
+    let steps = 0u64
+    loop {
+        let prefix = std.text.join(scopes, "::")
+        if !prefix.is_empty() { prefix.push("::") }
+        let found: Option<ModuleTarget> = .None
+        for file in loaded.items_view() {
+            binding_step(mut steps, admit)?
+            let container = "${world.scopes[file].path}::${prefix}$constant"
+            let candidate = module_member(world, file, container, method, .None)
+            if candidate.is_none() { continue }
+            if found.is_some() { return .None }
+            found = move candidate
+        }
+        let depth = scopes.len()
+        if found.is_some() || depth == 0 { return found }
+        scopes.truncate(depth - 1)
+    }
+}
+
+priv fn ruby_module_call(index: RubyIndex, world: ModuleWorld, file: u64, caller: u32, absolute: bool, segments: Vec<str>,
+                         mut loaded: Option<Set<u64>>, admit: u64 -> bool) -> Option<ModuleTarget> fails { BindingStop } {
+    if segments.len() < 2 { return .None }
+    let last = segments.len() - 1
+    for i in 0..last { if !std.text.is_ascii_upper(segments[i].byte(0)) { return .None } }
+    let .Some(scopes) = ruby_nesting(world, file, caller, absolute) else { return .None }
+    if loaded.is_none() { loaded = .Some(ruby_require_closure(index, world, file, admit)?) }
+    let .Some(files) = loaded else { return .None }
+    let constant = std.text.join(segments.slice(0, last), "::")
+    ruby_loaded_member(world, files, move scopes, constant, segments[last], admit)?
+}

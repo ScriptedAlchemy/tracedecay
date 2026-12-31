@@ -1,0 +1,343 @@
+namespace engine
+
+priv const IT_CONTAINS: u32 = 115
+priv const IT_ANNOTATES: u32 = 116
+priv const IT_FILE_ROOT: u32 = 117
+
+// An absent ordinal, or the ID column of a construct that begins its line.
+priv const ITEM_ABSENT: u32 = 4294967295
+
+// A document that breaks one of these rules has no rows, only the rule's name
+// as its last error. An empty fault is none.
+priv const FAULT_SITE: str = "foreign or missing site"
+priv const FAULT_GO_TYPE_LIMIT: str = "Go type expansion exceeds the traversal budget"
+priv const FAULT_GO_TYPE_OWNER: str = "missing Go type owner"
+priv const FAULT_GO_METHOD_OWNER: str = "Go method owner"
+priv const FAULT_OWNER_INDEX: str = "TypeScript owner index"
+priv const FAULT_REFERENCE_OFFSET: str = "reference line outside declaration"
+priv const FAULT_MODULE: str = "missing module declaration"
+priv const FAULT_MODULE_SCOPE: str = "module outside its enclosing scope"
+priv const FAULT_SCOPE_OWNER: str = "scope without a declaration"
+priv const FAULT_ANNOTATION_OWNER: str = "annotation without a declaration"
+priv const FAULT_ATTRIBUTE_OWNER: str = "attribute without a declaration"
+priv const FAULT_FILE_SCOPE: str = "cannot close the file scope"
+priv const FAULT_REFERENCE_OWNER: str = "reference without an owner"
+priv const FAULT_KIND: str = "declaration kind"
+priv const FAULT_DECLARATION_FLAGS: str = "declaration flags"
+priv const FAULT_PARAMETER_OWNER: str = "parameter without a declaration"
+priv const FAULT_UNCLOSED_SCOPE: str = "unclosed scope"
+priv const FAULT_TEXT: str = "non-UTF-8 text"
+priv const FAULT_CALLEE: str = "callee span"
+
+// `outer` is how much of the graph's prefix belongs to the scopes around this
+// one. The rest, after the separator, is this scope's name.
+priv struct ItemScope {
+    owner: u32
+    outer: u64
+}
+
+priv struct ItemModule {
+    owner: u32
+    column: u32
+    path: Vec<u8>
+}
+
+priv struct ItemGraph {
+    facts: FileFacts
+    dialect: u32
+    // The document's tree, then the Rust macro bodies parsed from it. The graph
+    // owns the bodies until they are discarded or the walk ends.
+    tree: u64
+    embedded: Set<u64>
+    path: str
+    // The file scope is never closed.
+    scopes: Vec<ItemScope>
+    // The open scopes' names, joined. A path per scope would make deeply
+    // nested scopes cost quadratic memory.
+    prefix: Vec<u8>
+    // The declaration that later events describe. Zero means none yet.
+    latest: u32
+    module: Option<ItemModule>
+    fault: str
+}
+
+@derive(Copy)
+priv struct ItemEvent {
+    kind: u32
+    flags: u32
+    detail: u32
+    count: u64
+    site: TSNode
+    span: TSNode
+}
+
+@derive(Copy)
+priv struct ItemNode {
+    kind: u32
+    id_line: u32 = 0
+    id_column: u32 = ITEM_ABSENT
+    line: u32 = 0
+    attrs: u32 = 0
+    end: u32 = 0
+    column: u32 = 0
+    end_column: u32 = 0
+    visibility: u32 = 0
+    async_fn: bool = false
+    signed: bool = false
+    parent: u32 = ITEM_ABSENT
+}
+
+// A relation reaches an emitted node by ordinal. One that this walk may never
+// emit is named by the fields of its canonical identity.
+@derive(Copy)
+priv struct ItemEndpoint {
+    ordinal: u32 = ITEM_ABSENT
+    kind: u32 = 0
+    line: u32 = 0
+    column: u32 = ITEM_ABSENT
+}
+
+priv fn item_graph(path: str, dialect: u32, tree: u64) -> ItemGraph {
+    ItemGraph {
+        facts: file_facts(), dialect, tree, embedded: Set.new<u64>(), path: path.clone(),
+        scopes: [ItemScope { owner: 0, outer: 0 }], prefix: std.bytes.of_str(path), latest: 0, module: .None, fault: "",
+    }
+}
+
+// Tree-sitter dereferences both pointers of a node, so its tree must be alive.
+priv fn item_owns(g: ItemGraph, node: TSNode) -> bool {
+    node.id != 0 && node.tree != 0 && (node.tree == g.tree || g.embedded.contains(node.tree))
+}
+
+priv fn item_declares(kind: u32) -> bool {
+    match kind {
+        IT_INCLUDE | IT_CALL | IT_EXTENDS | IT_CLOSE | IT_USES | IT_IMPLEMENTS | IT_ANNOTATION |
+        IT_OPEN | IT_RECEIVES | IT_GO_MANIFEST => false,
+        _ => (kind >= IT_FUNCTION && kind <= IT_ANNOTATION_TYPE) || kind == IT_TEMPLATE || kind == IT_SCRIPT ||
+             (kind >= IT_PROTO_MESSAGE && kind <= IT_PROTO_RPC) ||
+             (kind >= IT_GO_PACKAGE && kind <= IT_INTERFACE_TYPE) ||
+             kind == IT_MACRO_INVOCATION || kind == IT_ARROW_FUNCTION || kind == IT_EXPORT,
+    }
+}
+
+priv fn item_parent(g: ItemGraph) -> u32 { g.scopes[g.scopes.len() - 1].owner }
+
+priv fn item_join(prefix: [u8], name: str) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(prefix.len() + 2 + name.len())
+    out.push_bytes(prefix)
+    out.push_bytes("::")
+    out.push_bytes(name)
+    out
+}
+
+priv fn item_qualify(g: ItemGraph, name: str) -> Vec<u8> {
+    item_join(g.prefix, name)
+}
+
+// The name as seen from outside the innermost scope.
+priv fn item_outer_name(g: ItemGraph, name: str) -> Vec<u8> {
+    item_join(g.prefix[0..g.scopes[g.scopes.len() - 1].outer], name)
+}
+
+priv fn item_scope_name(g: ItemGraph) -> str fails { std.Malformed } {
+    let from = if g.scopes.len() == 1 { 0u64 } else { g.scopes[g.scopes.len() - 1].outer + 2 }
+    std.text.from_utf8_slice(g.prefix[from..g.prefix.len()])?
+}
+
+priv fn item_enter(mut g: ItemGraph, owner: u32, name: [u8]) {
+    let outer = g.prefix.len()
+    g.scopes.push(ItemScope { owner, outer })
+    g.prefix.push_bytes("::")
+    g.prefix.push_bytes(name)
+}
+
+// False at the file scope, which stays open.
+priv fn item_leave(mut g: ItemGraph) -> bool {
+    let last = g.scopes.len() - 1
+    if last == 0 { return false }
+    let outer = g.scopes[last].outer
+    g.scopes.truncate(last)
+    g.prefix.truncate(outer)
+    true
+}
+
+priv fn item_start(node: TSNode) -> TSPoint needs { SyntaxWalkTree } {
+    SyntaxWalkTree.node_start_point(node)
+}
+
+priv fn item_end(node: TSNode) -> TSPoint needs { SyntaxWalkTree } {
+    SyntaxWalkTree.node_end_point(node)
+}
+
+// Whether only blanks precede this offset on its line.
+priv fn item_begins_line(source: [u8], offset: u64) -> bool {
+    let at = std.num.min(offset, source.len())
+    while at > 0 && (source[at - 1] == ' ' || source[at - 1] == '\t' || source[at - 1] == '\r') { at -= 1 }
+    at == 0 || source[at - 1] == '\n'
+}
+
+// Two constructs that share a line need their column to stay distinct.
+// Indentation alone must never change an ID.
+priv fn item_id_column(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    if item_begins_line(source, cpp_start(node)) { ITEM_ABSENT } else { item_start(node).column }
+}
+
+priv fn item_known(ordinal: u32) -> ItemEndpoint { ItemEndpoint { ordinal } }
+
+priv fn item_identity(source: [u8], kind: u32, node: TSNode) -> ItemEndpoint needs { SyntaxWalkTree } {
+    ItemEndpoint { kind, line: item_start(node).row, column: item_id_column(source, node) }
+}
+
+// A public node that spans `node`, with no text or parent.
+priv fn item_node(source: [u8], node: TSNode, kind: u32) -> ItemNode needs { SyntaxWalkTree } {
+    let start = item_start(node)
+    let end = item_end(node)
+    ItemNode {
+        kind, id_line: start.row, id_column: item_id_column(source, node),
+        line: start.row, attrs: start.row, end: end.row, column: start.column, end_column: end.column,
+    }
+}
+
+priv fn item_flag(value: bool) -> u32 { if value { 1 } else { 0 } }
+
+// Tree-sitter already counted the newlines through the end of the root. Only
+// scan trivia that it leaves out, and exclude a final line terminator like
+// str::lines. `.None` for a tree of another, longer source.
+priv fn last_line(source: [u8], covered: u64, row: u32) -> Option<u32> {
+    if covered > source.len() { return .None }
+    let last = row
+    for byte in source[covered..source.len()] {
+        if byte == '\n' { last += 1 }
+    }
+    .Some(if last > 0 && std.bytes.ends_with(source, "\n") { last - 1 } else { last })
+}
+
+priv fn item_file(mut g: ItemGraph, root: TSNode, source: [u8], path: str) -> bool needs { SyntaxWalkTree } {
+    if root.id == 0 || root.tree == 0 { return false }
+    let .Some(end) = last_line(source, cpp_end(root), item_end(root).row) else { return false }
+    item_record_node(mut g.facts, path, ItemNode { kind: IT_FILE_ROOT, end }, path, path, "")
+    true
+}
+
+// A source has under 2^32 bytes, so its declarations always fit an ordinal.
+priv fn item_add(mut g: ItemGraph, node: ItemNode, name: str, qualified: Vec<u8>, signature: str) -> u32 {
+    let ordinal = g.facts.declarations.len().to_u32()
+    item_record_node(mut g.facts, g.path, node, name, qualified, signature)
+    if node.kind == IT_MODULE {
+        g.module = .Some(ItemModule { owner: ordinal, column: node.column, path: qualified.clone() })
+    }
+    ordinal
+}
+
+// A recovered brace can open a module after its parent has closed. The
+// declaration's own path stays right even across intervening items.
+priv fn item_open_module(mut g: ItemGraph, e: ItemEvent, name: str) -> str needs { SyntaxWalkTree } {
+    let start = item_start(e.site)
+    let .Some(module) = g.module else { return FAULT_MODULE }
+    let decl = g.facts.declarations[module.owner.to_u64()]
+    if std.bytes.cmp(fact_bytes(g.facts.text, decl.name), name) != .Equal || decl.line != start.row || module.column != start.column { return FAULT_MODULE }
+    let owner = module.owner
+    let path = module.path.clone()
+    let outer = g.prefix.len()
+    if path.len() < outer + 2 || !std.bytes.starts_with(path, g.prefix) ||
+       path[outer] != ':' || path[outer + 1] != ':' { return FAULT_MODULE_SCOPE }
+    g.scopes.push(ItemScope { owner, outer })
+    g.prefix = path
+    ""
+}
+
+test "the last line counts trivia after the root and never a final terminator" {
+    // As str::lines counts them, whatever part of the source the root covers.
+    for (text, last) in [("", 0u32), ("\n", 0), ("\n\n", 1), ("\r", 0), ("\r\n", 0), (" \n\t\n", 1), ("x", 0), ("x\n", 0),
+                         ("x\n\n", 1), ("x\n\n\n", 2), ("x\ny", 1), ("x\ny\n", 1), ("x\r\ny", 1), ("x\r\ny\r\n", 1),
+                         ("x\r\ny\r\n\r\n", 2), ("x\ry\n", 0), ("é\n界", 1), ("é\n界\n", 1), ("é\r\n界\r\n", 1),
+                         ("fn f() {}\r\n\n", 1), ("fn f() {}\n  \n ", 2)] {
+        let source = std.bytes.of_str(text)
+        let row = 0u32
+        for covered in 0..=source.len() {
+            if covered > 0 && source[covered - 1] == '\n' { row += 1 }
+            assert last_line(source, covered, row) == .Some(last)
+        }
+        assert last_line(source, source.len() + 1, 0).is_none()
+    }
+}
+
+test "an ID carries its column only after other source on the line" {
+    let source = std.bytes.of_str("a {}\n \t\r b; c")
+    assert item_begins_line(source, 0)
+    assert item_begins_line(source, 5)
+    assert item_begins_line(source, 9)
+    assert !item_begins_line(source, 2)
+    assert !item_begins_line(source, 12)
+    assert !item_begins_line(source, 99)
+}
+
+test "nested scopes qualify names and an outer name skips the innermost scope" {
+    let g = item_graph("src/a.kt", 20, 1)
+    assert (item_scope_name(g) ?? "") == "src/a.kt"
+    assert (std.text.from_utf8_slice(item_qualify(g, "A")) ?? "") == "src/a.kt::A"
+    assert (std.text.from_utf8_slice(item_outer_name(g, "A")) ?? "") == "::A"
+    item_enter(mut g, 3, "A")
+    item_enter(mut g, 7, "é::B")
+    assert item_parent(g) == 7
+    assert (item_scope_name(g) ?? "") == "é::B"
+    assert (std.text.from_utf8_slice(item_qualify(g, "f")) ?? "") == "src/a.kt::A::é::B::f"
+    assert (std.text.from_utf8_slice(item_outer_name(g, "C")) ?? "") == "src/a.kt::A::C"
+    assert item_leave(mut g)
+    assert item_parent(g) == 3
+    assert (item_scope_name(g) ?? "") == "A"
+    assert (std.text.from_utf8_slice(item_qualify(g, "f")) ?? "") == "src/a.kt::A::f"
+    assert item_leave(mut g)
+    assert !item_leave(mut g)
+    assert (std.text.from_utf8_slice(item_qualify(g, "f")) ?? "") == "src/a.kt::f"
+}
+
+test "nested scopes store each name once and restore the prefix on the way out" {
+    let g = item_graph("a.clj", 9, 1)
+    let depth: u64 = 1000
+    for i in 0..depth {
+        item_enter(mut g, 1, "abc")
+        assert g.prefix.len() == 5 + (i + 1) * 5
+    }
+    assert g.scopes.len() == depth + 1
+    for i in 0..depth {
+        assert item_leave(mut g)
+        assert g.prefix.len() == 5 + (depth - 1 - i) * 5
+    }
+    assert !item_leave(mut g)
+    assert (item_scope_name(g) ?? "") == "a.clj"
+}
+
+test "a node is accepted only while its document or macro tree is live" {
+    let g = item_graph("a.rs", 46, 11)
+    let node = TSNode { context0: 0, context1: 0, context2: 0, context3: 0, id: 5, tree: 11 }
+    assert item_owns(g, node)
+    node.tree = 12
+    assert !item_owns(g, node)
+    let _ = g.embedded.insert(12)
+    assert item_owns(g, node)
+    let _ = g.embedded.remove(12)
+    assert !item_owns(g, node)
+    node.tree = 0
+    assert !item_owns(g, node)
+    node.tree = 11
+    node.id = 0
+    assert !item_owns(g, node)
+}
+
+test "only declaration events yield an owner ordinal" {
+    for kind in [IT_FUNCTION, IT_USE, IT_VAR_FIELD, IT_UNION, IT_ANNOTATION_TYPE, IT_TEMPLATE, IT_SCRIPT,
+                 IT_PROTO_RPC, IT_GO_PACKAGE, IT_INTERFACE_TYPE, IT_MACRO_INVOCATION, IT_ARROW_FUNCTION, IT_EXPORT] {
+        assert item_declares(kind)
+    }
+    for kind in [0u32, IT_INCLUDE, IT_CALL, IT_EXTENDS, IT_CLOSE, IT_USES, IT_IMPLEMENTS, IT_ANNOTATION, IT_OPEN,
+                 IT_RECEIVES, IT_ATTRIBUTE, IT_COUNTED_CALL, IT_IMPORT_NAMESPACE, IT_OPEN_MODULE,
+                 IT_GO_MANIFEST, IT_GO_FIELD, IT_RS_ANNOTATION, IT_RS_INCOMPLETE, IT_TS_INSTANCE, IT_CONTAINS] {
+        assert !item_declares(kind)
+    }
+}
+
+priv fn complexity_child_kind(node: TSNode) -> str needs { SyntaxWalkTree } {
+    let .Some(kind) = SyntaxWalkTree.node_type(node) else { return "" }
+    kind.to_str() ?? ""
+}

@@ -1,0 +1,90 @@
+namespace engine
+
+@derive(Copy)
+priv enum GoReached { Named(u64), Interface(u64), Error, Nothing, Unknown }
+
+priv fn go_reach(world: GoWorld, expansions: [GoExpansion], embed: GoEmbed) -> GoReached {
+    let target = match embed {
+        .Owner(id) => id,
+        .Error => return .Error,
+        .Predeclared => return .Nothing,
+        .Unknown => return .Unknown,
+    }
+    if world.owners[target].sites.len() == 1 && world.owners[target].interfaces.is_empty() { return .Named(target) }
+    if world.owners[target].sites.is_empty() && world.owners[target].interfaces.len() == 1 {
+        let index = world.owners[target].interfaces[0]
+        if expansions[index].known {
+            return if expansions[index].methods.is_empty() { .Nothing } else { .Interface(index) }
+        }
+    }
+    .Unknown
+}
+
+@derive(Copy)
+priv enum GoSelection { Method(u64), Blocked }
+
+priv fn go_offer(world: GoWorld, mut found: Map<u64, GoSelection>, method: u64, blocked: bool) {
+    let selector = world.selectors[method]
+    let selection: GoSelection = if blocked || found.contains(selector) { .Blocked }
+        else { .Method(method) }
+    found.insert(selector, selection)
+}
+
+priv fn go_effective(world: GoWorld, expansions: [GoExpansion], owner: u64) -> Set<u64> {
+    let methods = Set.new<u64>()
+    let unknown = false
+    let decided = Set.new<u64>()
+    let walked = Set.new<u64>()
+    // The types at one depth, and whether several paths lead to each.
+    let level = Map.new<u64, bool>()
+    level.insert(owner, false)
+    let found = Map.new<u64, GoSelection>()
+    while !level.is_empty() || found.len() != 0 {
+        // Unknown embeddings can compete only at the next depth and below.
+        let unknown_above = unknown
+        let next = Map.new<u64, bool>()
+        let interfaces = Map.new<u64, bool>()
+        let promoted = Map.new<u64, GoSelection>()
+        // Mark a whole level together so peer paths to the next owner still tie.
+        for named in level.keys_view() { walked.insert(named) }
+        for i in 0..level.len() {
+            let named = level.keys_view()[i]
+            let shared = level.values_view()[i]
+            for embed in world.owners[named].promotes {
+                match go_reach(world, expansions, embed) {
+                    .Named(inner) => {
+                        if !walked.contains(inner) {
+                            let multiple = shared || next.contains(inner)
+                            next.insert(inner, multiple)
+                        }
+                    },
+                    .Interface(index) => {
+                        let multiple = shared || interfaces.contains(index)
+                        interfaces.insert(index, multiple)
+                    },
+                    .Error => go_offer(world, mut promoted, world.error_method, shared),
+                    .Nothing => {},
+                    .Unknown => { unknown = true },
+                }
+            }
+            for field in world.owners[named].fields { found.insert(field, .Blocked) }
+            world.owners[named].own.for_each { method, generic =>
+                go_offer(world, mut found, method, generic || shared)
+            }
+        }
+        // Walk a shared interface once per depth, preserving ambiguity across paths.
+        interfaces.for_each { index, multiple =>
+            for method in expansions[index].methods {
+                go_offer(world, mut promoted, method, multiple)
+            }
+        }
+        found.for_each { selector, selection =>
+            if decided.insert(selector) && !unknown_above {
+                if selection is .Method(method) { let _ = methods.insert(method) }
+            }
+        }
+        found = move promoted
+        level = move next
+    }
+    methods
+}

@@ -1,0 +1,135 @@
+namespace engine
+
+// The state bits encode a live worker and a closed handle independently.
+// Explore start, close and retirement in every reachable state.
+@derive(Copy)
+priv struct AdmissionModel {}
+
+impl verify.Model<u64, u64> for AdmissionModel {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, _s: u64, mut out: Vec<u64>) {
+        out.push(1)
+        out.push(2)
+        out.push(3)
+    }
+    fn step(_m: Self, s: u64, action: u64) -> Option<u64> {
+        if action == 1 && s == 0 { return .Some(1) }
+        if action == 2 { return .Some(s | 2) }
+        if action == 3 { return .Some(s & 2) }
+        .Some(s)
+    }
+    fn check(_m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if !valid_admission(s) {
+            broken.push(verify.FailureId.invariant("lifecycle", .Custom("invalid worker ownership")))
+        }
+    }
+}
+
+priv fn valid_admission(s: u64) -> bool {
+    let active = s & 1 != 0
+    let closed = s & 2 != 0
+    let address = if active { 42u64 } else { 0u64 }
+    let slot = Lifecycle { current: address, closed: s / 2, engine: if closed && !active { 0 } else { 93 } }
+    let attempts = 0u64
+    let sample = admit_job(mut slot, true, { =>
+        attempts += 1
+        9
+    })
+    if sample != (if active { 2 } else if closed { 3 } else { 1 }) { return false }
+    if slot.current != address || attempts != 0 { return false }
+    let denied = admit_job(mut slot, false, { =>
+        attempts += 1
+        0
+    })
+    if denied != (if closed { 3 } else if active { 2 } else { 4 }) { return false }
+    if attempts != (if s == 0 { 1 } else { 0 }) || slot.current != address { return false }
+    let accepted = admit_job(mut slot, false, { => 42 })
+    if accepted != (if closed { 3 } else if active { 2 } else { 1 }) { return false }
+    let live = active || s == 0
+    let signalled = 0u64
+    let reply = signal_job(mut slot, SIGNAL_CLOSE, { cell =>
+        signalled = cell
+        1
+    })
+    if reply != (if live { 1 } else { 2 }) || signalled != slot.current { return false }
+    let immediate = detach_closed(mut slot)
+    if immediate != (if live || closed { 0u64 } else { 93 }) { return false }
+    let released = 0u64
+    retire_job(mut slot, { cell => released += cell })
+    retire_job(mut slot, { cell => released += cell })
+    let deferred = detach_closed(mut slot)
+    if deferred != (if live { 93u64 } else { 0 }) { return false }
+    if detach_closed(mut slot) != 0 || slot.engine != 0 { return false }
+    let finalized = Lifecycle { current: address, closed: 2, engine: 93 }
+    if active {
+        if detach_closed(mut finalized) != 0 || finalized.current != address || finalized.engine != 93 { return false }
+        let retired = 0u64
+        retire_job(mut finalized, { cell => retired = cell })
+        if retired != address { return false }
+    }
+    if detach_closed(mut finalized) != 93 || !release_lifecycle(finalized) { return false }
+    released == signalled && slot.current == 0 && admit_job(mut slot, false, { => 42 }) == 3
+}
+
+test "closing prevents readmission and leaves cell retirement to the worker" {
+    let spec = verify.spec<AdmissionModel, u64, u64>(AdmissionModel {})
+    let space = spec.explore(.{})
+    assert space.is_exhausted() && space.states_len() == 4
+}
+
+test "an idle close detaches once and a finished job leaves an open engine reusable" {
+    let slot = Lifecycle { current: 17, closed: 0, engine: 93 }
+    let retired = 0u64
+    retire_job(mut slot, { cell => retired = cell })
+    assert retired == 17 && detach_closed(mut slot) == 0 && slot.engine == 93
+    assert admit_job(mut slot, true, { => 0 }) == 1
+    assert signal_job(mut slot, SIGNAL_CLOSE, { _ => 0 }) == 2
+    assert detach_closed(mut slot) == 93 && detach_closed(mut slot) == 0
+    assert admit_job(mut slot, false, { => 18 }) == 3
+}
+
+test "js finalization waits for an active job before releasing the lifecycle" {
+    let slot = Lifecycle { current: 17, closed: 0, engine: 93 }
+    assert signal_job(mut slot, SIGNAL_FINALIZE, { _ => 0 }) == 2
+
+    assert slot.current == 17 && slot.engine == 93
+    assert detach_closed(mut slot) == 0
+
+    let retired = 0u64
+    retire_job(mut slot, { cell => retired = cell })
+    assert retired == 17 && slot.current == 0
+    assert detach_closed(mut slot) == 93
+    assert slot.engine == 0 && release_lifecycle(slot)
+}
+
+test "js finalization after retirement releases an idle lifecycle" {
+    let slot = Lifecycle { current: 0, closed: 0, engine: 93 }
+    assert signal_job(mut slot, SIGNAL_FINALIZE, { _ => 0 }) == 2
+
+    assert detach_closed(mut slot) == 93
+    assert slot.engine == 0 && slot.current == 0 && release_lifecycle(slot)
+}
+
+test "repeated explicit close signals and never finalizes the lifecycle" {
+    let slot = Lifecycle { current: 17, closed: 0, engine: 93 }
+    let signals = 0u64
+
+    assert signal_job(mut slot, SIGNAL_CLOSE, { _ =>
+        signals += 1
+        1
+    }) == 1
+    assert slot.closed == 1 && slot.current == 17 && slot.engine == 93
+
+    assert signal_job(mut slot, SIGNAL_CLOSE, { _ =>
+        signals += 1
+        1
+    }) == 1
+    assert slot.closed == 1 && slot.current == 17 && slot.engine == 93
+    assert signals == 2
+
+    let retired = 0u64
+    retire_job(mut slot, { cell => retired = cell })
+    assert retired == 17 && slot.current == 0
+    assert detach_closed(mut slot) == 93
+    assert slot.engine == 0 && !release_lifecycle(slot)
+}

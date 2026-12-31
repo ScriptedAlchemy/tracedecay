@@ -1,0 +1,120 @@
+namespace engine
+
+test "lane merge respects shared spelling order" {
+    provide { std.Unsafe, IndexMemory } {
+        let shared = empty_lexicon()
+        assert intern_word(mut shared, [98u8]) == 0
+        let lane = empty_lexicon()
+        for word in ["aa", "b", "", "a"] { let _ = intern_word(mut lane, std.bytes.of_str(word)) }
+        let merged = merge_words(mut shared, lane)
+        assert merged is .Some(_)
+        let .Some(numbers) = merged else { return }
+        assert numbers.len() == 4 && shared.count == 4
+        assert numbers[0] == 1 && numbers[1] == 0 && numbers[2] == 2 && numbers[3] == 3
+        assert lookup_word(shared, [97u8, 97], word_hash([97u8, 97])) == .Some(1u32)
+        let none = merge_words(mut shared, empty_lexicon())
+        assert none is .Some(_) && shared.count == 4
+        release_lexicon(mut lane)
+        release_lexicon(mut shared)
+    }
+}
+
+test "a filter looks at the first eight parts only" {
+    let ends = [1u64, 2, 3, 4, 5, 6, 7, 8, 9]
+    let eight = std.bytes.of_str("abcdefgh")
+    let phrase = std.bytes.of_str("abcdefghz")
+    assert name_mark(eight, phrase, ends, true).parts == 255
+    assert name_mark(eight, eight, ends[0..8], true).parts == 255
+    assert name_mark(std.bytes.of_str("bcdefghz"), phrase, ends, true).parts == 254
+}
+
+test "vocabulary growth never publishes a prefix of a refused name" {
+    provide { std.Unsafe, IndexMemory } {
+        let lex = empty_lexicon()
+        for i in 0..33 {
+            let word = [97u8, i.to_u8()]
+            assert intern_word(mut lex, word) == i.to_u32()
+            assert intern_word(mut lex, word) == i.to_u32()
+            for j in 0..(i + 1) {
+                let probe = [97u8, j.to_u8()]
+                assert lookup_word(lex, probe, word_hash(probe)) == .Some(j.to_u32())
+            }
+            assert lex.count == i + 1 && lex.bytes == 2 * (i + 1)
+        }
+        assert next_capacity(TEXT_LIMIT - 2, TEXT_LIMIT - 1, TEXT_LIMIT) == TEXT_LIMIT
+        release_lexicon(mut lex)
+        assert lex.index == 0 && lex.slots == 0 && lex.bytes == 0 && lex.count == 0 && lex.text == 0 && lex.ends == 0
+    }
+}
+
+test "retained views query only spellings known when their rows were published" {
+    let handle = vocabulary_open()
+    assert handle != 0
+    provide { std.Unsafe, IndexMemory } {
+        for word in ["Entry", "entry", "Later"] {
+            let lane = empty_lexicon()
+            assert intern_word(mut lane, std.bytes.of_str(word)) == 0
+            let merged = with_vocabulary(handle, { mut lex => (merge_words(mut lex, lane) ?? []).len() == 1 })
+            release_lexicon(mut lane)
+            assert merged
+        }
+    }
+    provide { std.Unsafe } {
+        let names = std.bytes.of_str("entryLaterEntryentry")
+        let ends = [5u64, 10, 15, 20]
+        assert word_ids(handle, 2, names, ends) == .Some([1u32, ID_LIMIT.to_u32(), 0, 1])
+        assert word_ids(handle, 3, names, ends) == .Some([1u32, 2, 0, 1])
+        assert word_ids(handle, 4, names, ends).is_none()
+        let marks = mark_vocabulary(handle, 2, "entry", [5u64], false) ?? []
+        assert marks.len() == 2 && marks[0].score == 4 && marks[1].score == 4
+        assert mark_vocabulary(handle, 2, "entry", [6u64], false).is_none()
+        assert mark_vocabulary(handle, 2, "entry", [5u64, 0], false).is_none()
+        vocabulary_drop(handle)
+        assert word_ids(handle, 2, names, ends).is_none()
+    }
+}
+
+// Bijective base four covers every spelling of up to three of these bytes.
+test "compact prefix and equality match a materialized spelling" {
+    let phrase = b"ab"
+    for state in 0..85 {
+        let word = Vec.new<u8>()
+        let stripped = Vec.new<u8>()
+        let rest = state
+        while rest != 0 {
+            let symbol = (rest - 1) % 4
+            rest = (rest - 1) / 4
+            word.push(b"ab-_"[symbol])
+            if symbol < 2 { stripped.push(b"ab-_"[symbol]) }
+        }
+        let expected = if std.bytes.eq(stripped, phrase) { 2u8 }
+                       else if std.bytes.starts_with(stripped, phrase) { 1 } else { 0 }
+        assert compact_match(word, phrase) == expected
+    }
+}
+
+test "colliding spellings survive a failed resize and retain their original ids" {
+    let lex = empty_lexicon()
+    provide { std.Unsafe, IndexMemory } {
+        // Hash 7 wraps the first probe chain around the end of the table.
+        for i in 0..24 {
+            let word = [97u8, i.to_u8()]
+            if i == 6 || i == 12 {
+                let refused = intern_exact(mut lex, word, 7, { _ => 0 }) catch {
+                    InternError.Allocation => std.u32.MAX,
+                    InternError.Full => ID_LIMIT.to_u32(),
+                }
+                assert refused == std.u32.MAX && lex.count == i && lex.bytes == i * 2
+                assert lookup_word(lex, word, 7) is .None
+                for j in 0..i {
+                    assert lookup_word(lex, [97u8, j.to_u8()], 7) == .Some(j.to_u32())
+                }
+            }
+            let id = intern_exact(mut lex, word, 7, { slots => IndexMemory.zeroed(slots, 8) }) catch { _ => { assert false; return } }
+            assert id == i.to_u32()
+            let again = intern_exact(mut lex, word, 7, { _ => 0 }) catch { _ => { assert false; return } }
+            assert again == id && lex.count == i + 1
+        }
+        release_lexicon(mut lex)
+    }
+}

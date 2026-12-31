@@ -1,0 +1,74 @@
+namespace engine
+
+// The files of a roster with the occurrences that these identities were first
+// recorded with. The content identity covers paths and sources without a
+// separator.
+priv fn planned_roster(paths: [str], languages: [str], sources: [str]) -> SourceRoster {
+    let roster = empty_roster()
+    let content = Vec.new<u8>()
+    for i in 0..paths.len() {
+        content.push_bytes(paths[i])
+        content.push_bytes(sources[i])
+        let named: Vec<u8> = std.bytes.of_str(paths[i])
+        named.push(0)
+        named.push_bytes(sources[i])
+        let digest = content_digest(named)
+        let occurrence = std.bytes.of_str("file.sparse.")
+        occurrence.push_bytes(digest[7..31])
+        roster.ranks.push(i.to_u32())
+        roster.files.push_linear(Shared.new(SourceFile {
+            path: std.bytes.of_str(paths[i]), text: std.bytes.of_str(sources[i]),
+            digest: std.slice.to_vec(content_digest(sources[i])), occurrence: move occurrence,
+            language: std.bytes.of_str(languages[i]), statements: [],
+        }))
+    }
+    roster.identity = std.slice.to_vec(content_digest(content))
+    roster
+}
+
+priv const RUST_AND_PYTHON: [u32; 3] = [1, 2, 6]
+
+priv fn planned_id(roster: SourceRoster, repository: [u8], parent: [u8]) -> str {
+    let scope = BuildScope { project: b"project.worker", repository, worktree: b"", commit: b"", captured_at: 1000000 }
+    let .Some(catalog) = language_catalog(RUST_AND_PYTHON) else { return "" }
+    let id = plan_identity(scope, b"chunker.v2", roster_digest(scope, roster), roster_parsers(roster, catalog), parent) catch {
+        JobStop.Failed(reason) => return reason.clone(),
+        JobStop.Invalid(_) | JobStop.Stopped => return "stopped",
+    }
+    std.text.from_utf8_lossy(id)
+}
+
+// The snapshot and the extractor revisions of its languages determine the first generation.
+test "a first build keeps its exact generation ID" {
+    let mixed = planned_roster(["app/main.py", "app/util.py", "src/lib.rs"], ["python", "python", "rust"],
+        ["from app.util import go\n\ngo()\n", "def go():\n    return 1\n", "pub struct Holder;\n"])
+    let single = planned_roster(["src/lib.rs"], ["rust"], ["pub struct Holder;\n"])
+    let repository = b"repository.worker"
+    let first = "generation.v1.68e73d87.00000001.916f60bbb5b1eaa5c9d36d2c097ef5b682bba01e36b43d1dd3d1b7a805f9f5a4"
+    assert planned_id(mixed, repository, []) == first
+    assert planned_id(single, repository, []) ==
+        "generation.v1.68e73d87.00000001.e9e84f4713a35324883d6f9857d5ec1cac3e16239d2eecec8271f8cb91319e5e"
+
+    // The parent advances the sequence and is part of the fingerprint.
+    let child = planned_id(mixed, repository, first)
+    assert child.starts_with("generation.v1.68e73d87.00000002.") && child[32..] != first[32..]
+    assert planned_id(mixed, b"repository.other", first) ==
+        "generation planning failed: the parent generation identity is foreign to this repository planner"
+    let last = first.replace(".00000001.", ".99999999.")
+    assert planned_id(mixed, repository, last) ==
+        "generation planning failed: contract violation: generation sequence overflow"
+    release_roster(move mixed)
+    release_roster(move single)
+}
+
+test "a registry holds the languages of readable files once" {
+    let .Some(registry) = roster_registry([6, 0, 1, 6]) else { assert false; return }
+    assert registry.languages.len() == 2
+    assert registry.languages[0].language == "python" && registry.languages[1].language == "rust"
+    assert roster_registry([99]).is_none()
+}
+
+test "a refused charge states what the build held and asked for" {
+    assert refused_charge(100, 160, .Ceiling { used: 900, requested: 60, limit: 950 }) ==
+        "prior_charged_bytes=100 attempted_bytes=160 additional_bytes=60 error=resident-memory admission denied: used=900 requested=60 limit=950"
+}

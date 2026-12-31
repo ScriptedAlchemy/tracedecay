@@ -21,7 +21,7 @@ For a clean checkout prepare dependencies once. Rebuild the addon after native c
 pnpm install --frozen-lockfile
 (cd "$T3_ROOT" && pnpm install --frozen-lockfile --filter @t3tools/monorepo --filter t3... --filter @t3tools/web... --filter @t3tools/scripts... --filter @t3tools/plugin-thread-context...)
 "$T3_ROOT/apps/web/node_modules/.bin/playwright" install chromium
-bazel build //crates/tracedecay-engine-node:addon
+bazel build //engine/node:addon
 node plugin/t3/build.mjs "$T3_ROOT" --prepare
 ```
 

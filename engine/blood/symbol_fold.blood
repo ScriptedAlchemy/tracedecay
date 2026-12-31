@@ -1,0 +1,105 @@
+namespace engine
+
+priv const FOLD_NONE: u64 = std.u64.MAX
+
+// Fold blank gaps into their nearest piece with text, preserving the original
+// endpoint tie order: the newest preceding equal start and the oldest
+// following equal end. A folded gap keeps its piece. It belongs to no symbol,
+// so it widens none. `examined` counts the pieces read. False means
+// cancelled, which leaves the pieces unusable.
+priv fn fold_gaps(mut pieces: Vec<SpanPiece>, blank: [bool], mut examined: u64, check: () -> bool) -> bool {
+    let gaps = Vec.new<ModuleSpan>()
+    let ending_head = Map.new<u64, u64>()
+    let starting_head = Map.new<u64, u64>()
+    let ending_next = Vec.filled(pieces.len(), FOLD_NONE)
+    let starting_next = Vec.filled(pieces.len(), FOLD_NONE)
+    for index in 0..pieces.len() {
+        examined += 1
+        if examined % 1024 == 0 && !check() { return false }
+        let piece = pieces[index]
+        if !blank[index] {
+            ending_next[index] = ending_head.lookup(piece.end) ?? FOLD_NONE
+            ending_head.insert(piece.end, index)
+            starting_next[index] = starting_head.lookup(piece.start) ?? FOLD_NONE
+            starting_head.insert(piece.start, index)
+        } else if piece.gap {
+            gaps.push(ModuleSpan { start: piece.start, end: piece.end })
+        }
+    }
+
+    // Planning lists gaps in source order, so touching ones form one run. A
+    // disjoint run cannot abut a newly widened endpoint. Index the original
+    // endpoints once, then compare current spans to resolve ties.
+    let after = 0u64
+    let runs = 0u64
+    while after < gaps.len() {
+        if runs % 64 == 0 && !check() { return false }
+        runs += 1
+        let first = after
+        let start = gaps[first].start
+        let end = gaps[first].end
+        after += 1
+        while after < gaps.len() && gaps[after].start <= end {
+            end = std.num.max(end, gaps[after].end)
+            after += 1
+            if (after - first) % 1024 == 0 && !check() { return false }
+        }
+
+        let preceding = FOLD_NONE
+        let cursor = ending_head.lookup(start) ?? FOLD_NONE
+        while cursor != FOLD_NONE {
+            examined += 1
+            if examined % 1024 == 0 && !check() { return false }
+            if pieces[cursor].end == start &&
+               (preceding == FOLD_NONE || pieces[cursor].start > pieces[preceding].start) {
+                preceding = cursor
+            }
+            cursor = ending_next[cursor]
+        }
+        let following = FOLD_NONE
+        cursor = starting_head.lookup(end) ?? FOLD_NONE
+        while cursor != FOLD_NONE {
+            examined += 1
+            if examined % 1024 == 0 && !check() { return false }
+            if pieces[cursor].start == end &&
+               (following == FOLD_NONE || pieces[cursor].end <= pieces[following].end) {
+                following = cursor
+            }
+            cursor = starting_next[cursor]
+        }
+
+        let target = if preceding != FOLD_NONE { preceding } else { following }
+        if target == FOLD_NONE { continue }
+        let wide_start = std.num.min(pieces[target].start, start)
+        let wide_end = std.num.max(pieces[target].end, end)
+        if wide_end - wide_start <= MAX_PIECE_BYTES {
+            pieces[target].start = wide_start
+            pieces[target].end = wide_end
+        }
+    }
+    true
+}
+
+// Classifying a piece reads up to its whole text, so those passes ask more
+// often. False means cancelled, which leaves the pieces unusable.
+priv fn fold_pieces(source: [u8], mut pieces: Vec<SpanPiece>, check: () -> bool) -> bool {
+    // Most files have no blank gap and need no classification of the rest.
+    for i in 0..pieces.len() {
+        if i % 64 == 0 && !check() { return false }
+        if pieces[i].gap && blank_span(source, pieces[i]) { break }
+    } else {
+        return true
+    }
+
+    let blank = Vec.with_capacity<bool>(pieces.len())
+    for i in 0..pieces.len() {
+        if i % 64 == 0 && !check() { return false }
+        blank.push(blank_span(source, pieces[i]))
+    }
+    let examined = 0u64
+    fold_gaps(mut pieces, blank, mut examined, check)
+}
+
+priv fn blank_span(source: [u8], piece: SpanPiece) -> bool {
+    token_trim_start(source, piece.start, piece.end) == piece.end
+}

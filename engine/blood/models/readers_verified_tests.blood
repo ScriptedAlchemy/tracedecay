@@ -1,0 +1,180 @@
+namespace engine
+
+// Subjects: consume, admission, read_files
+
+// Two readers claim five files in three chunks with cancellation, expiry and
+// every first refused read, using the real admission, consume and read_files.
+// Exhaustive over 2,346 states with liveness under weak reader fairness.
+// Not covered: real threads, atomics ordering, C host reads or more lanes.
+
+// Two readers and three chunks (two full and a short tail) suffice for
+// simultaneous stale loads, overtaking, repeat claims and overshoot.
+// Reads touch only private lane buffers until join. Delay their outcome
+// as a whole and choose every possible first refused file in the range.
+@derive(Copy, Eq, Ord, Hash)
+priv enum WordsPC { Load, Cancel, Clock, Claim, Read, Done }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct WordsReader {
+    pc: WordsPC = .Load
+    loaded: u64 = 0
+    start: u64 = 0
+    end: u64 = 0
+}
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct WordsRace {
+    left: WordsReader
+    right: WordsReader
+    next: u64 = 0
+    reads: u64 = 0
+    completed: u64 = 0
+    cancelled: bool = false
+    expired: bool = false
+    failed: bool = false
+    bad: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum WordsReaderBug { None, Stale, Skip, Swallow, Stall }
+
+@derive(Copy)
+priv struct WordsReaders { bug: WordsReaderBug }
+
+priv fn words_exited(s: WordsRace) -> bool { s.left.pc == .Done && s.right.pc == .Done }
+
+priv fn words_advance(m: WordsReaders, s: WordsRace, a: u64) -> Option<WordsRace> {
+    let n = s
+    // Both signals are monotone. An unchanging environment is allowed,
+    // so neither is needed for progress.
+    if a == 6 { n.cancelled = true; return .Some(n) }
+    if a == 7 { n.expired = true; return .Some(n) }
+    if a == 8 { return .Some(s) }
+    let r = if a < 3 { s.left } else { s.right }
+    let outcome = a % 3
+    if outcome != 0 && (r.pc != .Read || outcome > r.end - r.start) { return .None }
+    match r.pc {
+        .Load => {
+            r.loaded = s.next
+            r.pc = if s.next >= 5 { .Done } else { .Cancel }
+        },
+        .Cancel => {
+            let decision = admission({ => if s.cancelled { 2 } else { 1 } }, { => 1 })
+            if (decision == 2) != s.cancelled { n.bad = true }
+            r.pc = if decision == 2 { .Done } else { .Clock }
+        },
+        .Clock => {
+            let decision = admission({ => 1 }, { => if s.expired { 2 } else { 1 } })
+            if (decision == 2) != s.expired { n.bad = true }
+            r.pc = if decision == 2 { .Done } else { .Claim }
+        },
+        .Claim => {
+            // Replay the successful load and admission with the other
+            // reader's intervening advances inside the admit callback.
+            // Force the next round to stop, to expose one fetch_add.
+            let loaded = r.loaded
+            let next = Atomic.new(loaded)
+            let once = false
+            let took = false
+            let exit = consume(next, 5, 2, { =>
+                if once { return 2 }
+                once = true
+                if m.bug != .Stale { let _ = next.fetch_add(s.next - loaded, .Relaxed) }
+                1
+            }, { start, end =>
+                took = true
+                r.start = start
+                r.end = end
+                1
+            })
+            n.next = next.load(.Relaxed)
+            if exit == .Failed || took != (s.next < 5) || n.next != s.next + 2 { n.bad = true }
+            if took && (r.start != s.next || r.end != std.num.min(5u64, s.next + 2)) { n.bad = true }
+            r.pc = if took { .Read } else { .Done }
+        },
+        .Read => {
+            if m.bug == .Stall { return .Some(n) }
+            let count = 0u64
+            let status = read_files(r.start, r.end, { i =>
+                let bit = 1u64 << i
+                if i >= 5 || n.reads & bit != 0 || i != r.start + count { n.bad = true }
+                n.reads |= bit
+                count += 1
+                if count == outcome { return 0 }
+                if m.bug != .Skip || i != 0 { n.completed |= bit }
+                1
+            })
+            if count != (if outcome == 0 { r.end - r.start } else { outcome }) { n.bad = true }
+            if status != 1 && m.bug != .Swallow { n.failed = true }
+            // Failure makes gather reject the whole batch. The other lane
+            // can finish outstanding work before the join.
+            r = WordsReader { pc: if status == 1 { .Load } else { .Done } }
+        },
+        .Done => return .None,
+    }
+    if a < 3 { n.left = r } else { n.right = r }
+    .Some(n)
+}
+
+impl verify.Model<WordsRace, u64> for WordsReaders {
+    fn init(_m: Self, mut out: Vec<WordsRace>) {
+        out.push(WordsRace { left: WordsReader {}, right: WordsReader {} })
+    }
+    fn actions(_m: Self, s: WordsRace, mut out: Vec<u64>) {
+        out.push(8)
+        if words_exited(s) { return }
+        if !s.cancelled { out.push(6) }
+        if !s.expired { out.push(7) }
+        for lane in 0..2 {
+            let r = if lane == 0 { s.left } else { s.right }
+            if r.pc == .Done { continue }
+            out.push(lane * 3)
+            if r.pc == .Read {
+                for j in 1..=(r.end - r.start) { out.push(lane * 3 + j) }
+            }
+        }
+    }
+    fn step(m: Self, s: WordsRace, a: u64) -> Option<WordsRace> { words_advance(m, s, a) }
+    fn check(_m: Self, s: WordsRace, mut broken: Vec<verify.FailureId>) {
+        let prefix = (1u64 << std.num.min(s.next, 5u64)) - 1
+        if s.bad || s.failed != (s.reads != s.completed) ||
+            (words_exited(s) && !s.failed && (s.completed != prefix ||
+                (!s.cancelled && !s.expired && prefix != 31))) {
+            broken.push(verify.FailureId.invariant("readers", .Custom("claim or join")))
+        }
+    }
+}
+
+impl verify.Temporal<WordsRace, u64, bool, bool> for WordsReaders {
+    fn holds(_m: Self, _p: bool, s: WordsRace) -> bool { words_exited(s) }
+    fn law(_m: Self, a: u64) -> Option<bool> { if a < 6 { .Some(true) } else { .None } }
+    fn properties(_m: Self, mut props: Vec<verify.Property<bool>>, mut fair: Vec<verify.Fairness<bool>>) {
+        // Finite work, so weak fairness of the union of reader actions
+        // suffices. Each read is assumed to return or refuse eventually.
+        props.push(.Eventually { pred: true })
+        fair.push(.Weak { law: true })
+    }
+}
+
+// Subjects: consume, admission, read_files
+test "words readers claim once and finish with a prefix or reject" {
+    let spec = verify.spec<WordsReaders, WordsRace, u64>(WordsReaders { bug: .None })
+    let space = spec.explore(.{})
+    spec.liveness(space, .{})
+    let outcomes = 0u64
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { assert false; return }
+        if words_exited(s) {
+            if s.failed { outcomes |= 64 } else { outcomes |= 1u64 << std.num.min(s.next, 5u64) }
+        }
+    }
+    assert outcomes == 117
+    for bug in [WordsReaderBug.Stale, .Skip, .Swallow, .Stall] {
+        let bad = verify.spec<WordsReaders, WordsRace, u64>(WordsReaders { bug })
+        let run = bad.try_explore(.{})
+        if bug == .Stall {
+            verify.breaks("stuck", bad.try_liveness(run.space, .{}), kind: .Some(.Liveness)).assert_caught()
+        } else { verify.breaks("reader", run.verdict, op: .Some("readers")).assert_caught() }
+    }
+    assert space.states_len() == 2346
+}

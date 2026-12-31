@@ -1,0 +1,149 @@
+namespace engine
+
+// The jobs that read an indexed generation. Each entry leaves its answer as
+// one tape. An entry whose job was stopped leaves nothing, because settlement
+// finds out why.
+
+priv fn read_header(address: u64) -> Generation needs { std.Unsafe } { std.ffi.Ptr.from_raw<Generation>(address).read() }
+
+priv fn lent_argument(text: ReportText) -> Option<Vec<u8>> needs { std.Unsafe } {
+    if text.address == 0 { .None } else { .Some(copy_report_span(text)) }
+}
+
+priv fn lent_selector(row: RequestSelector) -> CodeSelector needs { std.Unsafe } {
+    CodeSelector { path: lent_argument(row.path), name: lent_argument(row.name), line: if row.has_line { .Some(row.line) } else { .None } }
+}
+
+priv fn lent_rows<T: Copy>(address: u64, count: u64) -> Vec<T> needs { std.Unsafe } {
+    let rows = Vec.with_capacity<T>(count)
+    let lent = std.ffi.Ptr.from_raw<T>(address)
+    for i in 0..count { rows.push(lent.read_at(i)) }
+    rows
+}
+
+// An unknown operation is no query.
+priv fn lent_query(request: EngineRequest) -> Option<CodeQuery> needs { std.Unsafe } {
+    let member: Option<MemberPattern> = .None
+    if request.exact.address != 0 {
+        member = .Some(MemberPattern { exact: copy_report_span(request.exact), suffix: copy_report_span(request.suffix) })
+    }
+    let target: Option<CodeSelector> = .None
+    if request.has_target { target = .Some(lent_selector(request.target)) }
+    .Some(CodeQuery { operation: operation(request.operation)?, source: lent_selector(request.source), target: move target,
+        restricted: request.ranges != 0, ranges: lent_rows<Lines>(request.ranges, request.range_count), member: move member,
+        limit: request.limit, depth: request.depth })
+}
+
+// Without a tape the job was stopped, or `fault` says what went wrong.
+priv fn leave_answer(move tape: Option<Tape>, fault: str, job: u64, mut answer: u64) -> bool needs { std.Unsafe, JobCell } {
+    let .Some(done) = move tape else {
+        if job_running(job) { answer = publish_failure(GENERIC_FAILURE, fault) }
+        return false
+    }
+    answer = publish_tape(move done)
+    if answer != 0 { return true }
+    answer = publish_failure(GENERIC_FAILURE, "cannot store code engine answer")
+    false
+}
+
+priv const QUERY_FAULT: str = "Blood graph query failed"
+
+// What one read asks for. Only the last two come with a query.
+priv enum ReadAsk { Facts { resolve: bool }, Selection(CodeQuery), Reached(CodeQuery) }
+
+priv fn read_view(ask: ReadAsk, view: SealedView, check: () -> bool) -> Option<Tape> {
+    match ask {
+        .Facts { resolve } => {
+            let targets = if resolve { view_targets(view, check)? } else { [] }
+            answer_facts(view, targets, FACT_BUDGET, check)
+        },
+        .Selection(query) => (try answer_selection(query, view, check)).ok(),
+        .Reached(query) => (try answer_reached(query, view, check)).ok(),
+    }
+}
+
+priv fn read_job(ask: ReadAsk, grant: JobGrant, mut answer: u64) -> bool needs { std.Unsafe, JobCell } {
+    let source = read_header(grant.source)
+    let job = grant.control
+    if source.sealed == 0 { return leave_answer(.Some(vacant_tape(ask)), QUERY_FAULT, job, mut answer) }
+    let tape = with_sealed<Option<Tape>>(source.sealed, { view => read_view(ask, view, { => job_running(job) }) }) ?? .None
+    leave_answer(move tape, QUERY_FAULT, job, mut answer)
+}
+
+@export("td_job_facts")
+pub fn job_facts(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { JobCell } { read_job(.Facts { resolve: request.resolve }, grant, mut answer) }
+    }
+}
+
+@export("td_job_select")
+pub fn job_select(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { JobCell } {
+            let .Some(query) = lent_query(request) else { return leave_answer(.None, QUERY_FAULT, grant.control, mut answer) }
+            read_job(.Selection(move query), grant, mut answer)
+        }
+    }
+}
+
+@export("td_job_reached")
+pub fn job_reached(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { JobCell } {
+            let .Some(query) = lent_query(request) else { return leave_answer(.None, QUERY_FAULT, grant.control, mut answer) }
+            read_job(.Reached(move query), grant, mut answer)
+        }
+    }
+}
+
+// The report answers for a generation without an index. This works on a copy,
+// so that no walk runs while the box of the report is claimed.
+priv fn impact_job(source: Generation, wanted: CodeSelector, job: u64) -> Option<Tape> needs { std.Unsafe, JobCell } {
+    let report = std.hot.try_with_box<GenerationReport, GenerationReport>(source.report, { held => held.clone() })?
+    if source.sealed == 0 { return (try impact_tape(report, .None, wanted, { => true })).ok() }
+    with_sealed<Option<Tape>>(source.sealed, { view =>
+        (try impact_tape(report, .Some(view), wanted, { => job_running(job) })).ok()
+    }) ?? .None
+}
+
+@export("td_job_impact")
+pub fn job_impact(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { JobCell } {
+            let tape = impact_job(read_header(grant.source), lent_selector(request.source), grant.control)
+            leave_answer(move tape, QUERY_FAULT, grant.control, mut answer)
+        }
+    }
+}
+
+// The supplied files leave their box here. The host then has nothing left to
+// release.
+priv fn account_job(source: Generation, query: CodeQuery, grant: JobGrant, request: EngineRequest) -> AccountResult
+needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapCode } {
+    let .Some(inputs) = std.hot.try_box_into_inner<SourceInputs>(request.files) else { return no_account(QUERY_FAULT) }
+    let others = lent_rows<ReportText>(request.others, request.other_count)
+    let hosted = lent_rows<HostedSource>(request.hosted, request.hosted_count)
+    let .Some(files) = std.hot.try_with_box<SourceRoster, Vec<AccountFile>>(source.roster, { roster =>
+        account_files(inputs.files, roster.files.view_linear(), others, hosted, request.hosted != 0)
+    }) else { return no_account(QUERY_FAULT) }
+    let root = copy_report_span(request.root)
+    let given = AccountInputs { files, sources: inputs.files, root, available: std.num.max(grant.workers.to_u64(), 1),
+                                telemetry: grant.telemetry }
+    with_sealed<AccountResult>(source.sealed, { view => answer_account(query, view, given, grant.control) }) ?? no_account(QUERY_FAULT)
+}
+
+// Without an index nothing about any place is known.
+@export("td_job_account")
+pub fn job_account(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, std.sys.Host, std.tasks.PoolTasks } {
+        provide { AccountUnits, JobCell, TrapCode } {
+            let source = read_header(grant.source)
+            let job = grant.control
+            if source.sealed == 0 { return leave_answer(.Some(withheld_account()), QUERY_FAULT, job, mut answer) }
+            let .Some(query) = lent_query(request) else { return leave_answer(.None, QUERY_FAULT, job, mut answer) }
+            let result = account_job(source, query, grant, request)
+            leave_answer(move result.tape, result.fault, job, mut answer)
+        }
+    }
+}

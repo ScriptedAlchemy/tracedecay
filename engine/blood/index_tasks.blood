@@ -1,0 +1,65 @@
+namespace engine
+
+shareable extern service TrapCode {
+    priv fn last() -> i32 = "blood_last_trap_code";
+}
+
+// Extractors recurse once per nesting level, up to the parser's depth limit.
+priv const INDEX_STACK_BYTES: u64 = 16 * 1024 * 1024
+
+// Lanes also run on the thread that joins them, and an embedding host's thread
+// may be too small for an extractor. A whole job therefore gets a thread of
+// its own. The handle is linear, so every path that starts it also joins it.
+// A thread that cannot start gives the input back.
+priv fn on_index_thread<A: ?Discard + std.Portable, T: ?Discard + std.Portable>(
+    move input: A, run: (move A) -> T) -> Result<T, A> needs { std.sys.Threads }
+{
+    let options = std.sys.Thread.Options {
+        name: .Some("tracedecay-index"),
+        stack_bytes: .Some(INDEX_STACK_BYTES),
+    }
+    match move std.sys.Thread.spawn(move input, options, run) {
+        .Ok(thread) => .Ok(std.sys.Thread.join(move thread)),
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error: _ } = move refused
+            .Err(move arg)
+        },
+    }
+}
+
+// Runs every unit on at most `workers` lanes of the shared pool and joins them.
+// Rows are in input order and a failed unit stops no other, so the first
+// failed row is the lowest one. A single lane runs in place, because one file
+// at a time must not start the pool.
+priv fn index_units<T: std.Portable>(workers: u64, count: u64, unit: u64 -> T from {}) -> Vec<T>
+needs { std.tasks.Tasks }
+{
+    if std.num.min(workers, count) > 1 { return std.tasks.for_n_bounded<T>(count, workers, unit) }
+    let rows = Vec.with_capacity<T>(count)
+    for i in 0..count { rows.push(unit(i)) }
+    rows
+}
+
+// Only an exported call can contain a trap. One in a plain closure would end
+// the job that started the units. `call` runs one export that answers with
+// `answer_unit`. A trap is logged and returned as its code. Zero means that
+// the export refused to answer.
+priv fn contain<T: std.Portable + std.Storable>(call: (mut u64) -> bool) -> Result<T, i32>
+needs { TrapCode, std.sys.Stdio }
+{
+    let handle = 0u64
+    if !call(mut handle) {
+        let trap = TrapCode.last()
+        if trap != 0 { std.sys.Stdio.eprintln(event_text(true, "code_index.unit", "trapped ($trap)")) }
+        return .Err(trap)
+    }
+    match move std.hot.try_box_into_inner<T>(handle) {
+        .Some(value) => .Ok(move value),
+        .None => .Err(0),
+    }
+}
+
+priv fn answer_unit<T: std.Portable + std.Storable>(move value: T, mut answer: u64) -> bool {
+    answer = keep_boxed<T>(move value, { move _ => () })
+    answer != 0
+}

@@ -1,0 +1,147 @@
+namespace engine
+
+// Readings held in memory at a time.
+priv const ACCOUNT_WINDOW: u64 = 64
+
+// The rows of one answer. `more` counts the places left out of crowded files.
+priv struct AccountRows {
+    tape: Tape
+    places: TapeList
+    unreadable: TapeList
+    more: u32
+}
+
+priv fn account_rows() -> AccountRows {
+    AccountRows { tape: new_tape(), places: new_list(), unreadable: new_list(), more: 0 }
+}
+
+priv fn account_tape(move rows: AccountRows, truncated: bool) -> Tape {
+    let AccountRows { tape, places, unreadable, more } = move rows
+    let cells = [flag_cell(truncated), list_cell(mut tape, move places), number_cell(more), list_cell(mut tape, move unreadable)]
+    push_record(mut tape.root, SHAPE_ACCOUNT, cells)
+    tape
+}
+
+// A walk that was cut, or no index to walk. Nothing about any place is known.
+priv fn withheld_account() -> Tape { account_tape(account_rows(), true) }
+
+priv fn put_places(mut rows: AccountRows, path: str, places: [OpenSite], words: [u8], ends: [u64]) -> bool {
+    if places.is_empty() { return true }
+    let file = text_cell(mut rows.tape, path)
+    for place in places {
+        let .Some(form) = place_form(place.form) else { return false }
+        let name = text_cell(mut rows.tape, group_word(words, ends, place.name))
+        let cells = [file, number_cell(place.line), name, text_cell(mut rows.tape, form)]
+        put_record(mut rows.places, SHAPE_PLACE, cells)
+    }
+    true
+}
+
+priv fn observe_account(file: AccountFile, move seen: Mentions, calls: bool, table: AccountNames,
+                        evidence: AccountEvidence, job: u64, mut rows: AccountRows) -> bool
+needs { JobCell, std.Unsafe } {
+    let Mentions { text, syntax } = move seen
+    let broken = syntax is .Broken
+    let parsed = syntax is .Found(_)
+    let found = match move syntax {
+        .Found(output) => output,
+        _ => site_output(),
+    }
+    let mode = SourceMode { calls, data: text.data, broken, indexed: file.slot != 0,
+        open_import: found.open_import, parsed }
+    let known = account_file(evidence.rows, file.slot)
+    let .Some(open) = scan_source(text.text, file.path, table.words, table.ends, table.names, found.sites,
+        found.modules, mode, known.edges, known.imports,
+        { => job_running(job) },
+        { binding, group, slot, damaged =>
+            same_local(binding, group, slot, damaged, evidence.locals, table.words, table.ends, text.text, found.sites)
+        }) else { return false }
+    rows.more += std.num.min(open.omitted, std.u32.MAX - rows.more)
+    put_places(mut rows, file.path, open.places, table.words, table.ends)
+}
+
+// Files are read in parallel and explained in order, one window at a time.
+priv fn explain_files(inputs: AccountInputs, calls: bool, mut table: AccountNames, evidence: AccountEvidence,
+                      job: u64, mut rows: AccountRows) -> AccountEnd
+needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapCode } {
+    let files = inputs.files
+    let lanes = width(files.len(), inputs.available, 1)
+    let start = 0u64
+    while start < files.len() {
+        let end = std.num.min(files.len(), start + ACCOUNT_WINDOW)
+        let window = files[start..end]
+        let words = table.words.view_of()
+        let ends = table.ends.view_of()
+        let readings = index_units<Result<FileReading, i32>>(lanes, window.len(), { at =>
+            let file = window[at]
+            let source: [u8] = if file.origin.kind == ORIGIN_SOURCE { inputs.sources[file.origin.source].text } else { [] }
+            contain<FileReading>({ mut answer =>
+                AccountUnits.read(file.origin, source, inputs.root, file.path, words, ends, job, inputs.telemetry, mut answer)
+            })
+        })
+        let at = 0u64
+        for result in move readings {
+            let file = window[at]
+            at += 1
+            let reading = match move result {
+                .Ok(value) => value,
+                .Err(code) => return if code == 0 { .Stopped } else { .Trapped(code) },
+            }
+            match move reading {
+                .Silent => {},
+                .Unreadable => {
+                    let path = text_cell(mut rows.tape, file.path)
+                    put_cell(mut rows.unreadable, path)
+                },
+                .Mentioned(seen) => {
+                    set_account_homes(mut table.names, table.homes, file.slot, true)
+                    if !observe_account(file, move seen, calls, table, evidence, job, mut rows) { return .Stopped }
+                    set_account_homes(mut table.names, table.homes, file.slot, false)
+                },
+            }
+        }
+        start = end
+    }
+    .Complete
+}
+
+priv fn account_evidence(table: AccountNames, view: SealedView, job: u64) -> Option<AccountEvidence>
+needs { std.Unsafe, JobCell } {
+    let inherited = account_targets(view.edges, { id => account_group(table.words, table.ends, symbol_name(view, id)) },
+        { => job_running(job) }, table.groups)?
+    let targets = view_targets(view, { => job_running(job) })?
+    index_accounts(view, targets, table.groups, inherited, { => job_running(job) })
+}
+
+// What one account reads beside the generation.
+@derive(Copy)
+priv struct AccountInputs {
+    files: [AccountFile]
+    sources: [SourceInput]
+    root: [u8]
+    // The processors that readers may use.
+    available: u64
+    telemetry: u64
+}
+
+// Without a tape the job was stopped, or `fault` says what went wrong.
+priv struct AccountResult { tape: Option<Tape>, fault: str }
+
+priv fn no_account(fault: str) -> AccountResult { AccountResult { tape: .None, fault: fault.clone() } }
+
+// Where else the names of a walk about uses stand.
+priv fn answer_account(query: CodeQuery, view: SealedView, inputs: AccountInputs, job: u64) -> AccountResult
+needs { std.Unsafe, std.sys.Stdio, std.tasks.Tasks, JobCell, AccountUnits, TrapCode } {
+    let followed = follow_names(query, view, { => job_running(job) }) catch { Stop.Refused => return no_account(QUERY_FAULT) }
+    let calls = query.operation != .References && query.operation != .Impact
+    let rows = account_rows()
+    let ended = run_account(followed, view, { => job_running(job) }, { mut table =>
+        let .Some(evidence) = account_evidence(table, view, job) else { return .Stopped }
+        explain_files(inputs, calls, mut table, evidence, job, mut rows)
+    })
+    match ended {
+        .Complete | .Withheld => AccountResult { tape: .Some(account_tape(move rows, ended == .Withheld)), fault: "" },
+        .Stopped => no_account("invalid accounting directory"),
+        .Trapped(code) => no_account("Blood engine trapped ($code)"),
+    }
+}

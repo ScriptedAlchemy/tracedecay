@@ -1,0 +1,161 @@
+namespace engine
+
+// Nine edge bits (including self-loops) and three seed bits.
+priv fn present(state: u64, bit: u64) -> bool { (state & (1u64 << bit)) != 0 }
+
+// An independent oracle. A shortest simple path on three nodes has at
+// most two edges. Enumerate paths by length, then seed and neighbor order.
+priv fn predecessor(state: u64, target: u64, depth: u64) -> u32 {
+    if present(state, 9 + target) { return 1 }
+    if depth == 0 { return 0 }
+    for seed in 0..3 {
+        let edge = seed * 3 + target
+        if present(state, 9 + seed) && present(state, edge) { return edge.to_u32() + 2 }
+    }
+    if depth == 1 { return 0 }
+    for seed in 0..3 {
+        if !present(state, 9 + seed) { continue }
+        for mid in 0..3 {
+            let edge = mid * 3 + target
+            if present(state, seed * 3 + mid) && present(state, edge) { return edge.to_u32() + 2 }
+        }
+    }
+    0
+}
+
+priv fn correct(state: u64) -> bool {
+    let seeds = Vec.new<u64>()
+    for i in 0..3 {
+        if present(state, 9 + i) { seeds.push(i * 2) }
+    }
+    let keys = Vec.new<u64>()
+    let targets = Vec.new<u64>()
+    let evidence = Vec.new<u64>()
+    for id in 0..9 {
+        if present(state, id) {
+            keys.push((id / 3) * 2)
+            targets.push((id % 3) * 2)
+            evidence.push(id)
+        }
+    }
+    let .Some(rows) = index_rows(keys, { => true }) else { return false }
+    for depth in 0..4 {
+        let Walked { seen, cut } = traverse(seeds, depth.to_u32(), 3, std.u64.MAX, mut rows, { mut _row, _ => true },
+            { id => .Some(targets[id]) }, { => true }) catch { Stop.Refused => return false }
+        if cut { return false }
+        for i in 0..3 {
+            let actual = match seen.lookup(i * 2) {
+                .None => 0u32,
+                .Some(step) => if step.hops == 0 { 1u32 } else { evidence[step.edge].to_u32() + 2 },
+            }
+            if actual != predecessor(state, i, depth) { return false }
+        }
+        let expected = 0u64
+        for i in 0..3 {
+            if predecessor(state, i, depth) > 0 { expected += 1 }
+        }
+        if seen.len() != expected { return false }
+        for node in seen.keys_view() {
+            let steps = route_to(seen, node) catch { Stop.Refused => return false }
+            let cursor = node / 2
+            // Only a seed is reached by an empty route.
+            if (steps.len() == 0) != present(state, 9 + cursor) { return false }
+            let left = steps.len()
+            while left > 0 {
+                left -= 1
+                if steps[left] >= evidence.len() { return false }
+                let link = evidence[steps[left]]
+                if link % 3 != cursor || predecessor(state, cursor, depth) != link.to_u32() + 2 { return false }
+                cursor = link / 3
+            }
+            if !present(state, 9 + cursor) { return false }
+        }
+    }
+    true
+}
+
+test "all three-node graphs and seed subsets preserve shortest first predecessors" {
+    assert first_broken(4096, { state => correct(state) }) == 4096
+}
+
+test "construction preserves evidence order within interleaved rows" {
+    let offsets = [0u64; 5]
+    let ids = [0u64; 4]
+    assert construct([42, 40, 42, 42], 40, mut offsets, mut ids, { => true })
+    assert offsets[0] == 0 && offsets[1] == 1 && offsets[2] == 1
+    assert offsets[3] == 4 && offsets[4] == 4
+    assert ids[0] == 1 && ids[1] == 0 && ids[2] == 2 && ids[3] == 3
+}
+
+test "discovery skips excluded evidence, stops at a target, and enforces the budget" {
+    for limit in 1..4 {
+        // The evidence past the target would discover a third node.
+        let rows = Adjacency { base: 0, offsets: [0, 3], ids: [0, 9, 2] }
+        let Walked { seen, cut } = traverse([0, 0], 2, limit, 1, mut rows, { mut _row, _ => true },
+            { id => if id == 0 { .None } else if id == 9 { .Some(1) } else { .Some(5) } }, { => true })?
+        if limit == 1 {
+            assert cut && seen.len() == 1
+        } else {
+            let .Some(step) = seen.lookup(1) else {
+                assert false
+                return
+            }
+            assert !cut && seen.len() == 2 && step.edge == 9
+        }
+    }
+}
+
+test "an interrupted row cannot report a completed traversal" {
+    let rows = Adjacency { base: 0, offsets: [0, 1], ids: [0] }
+    assert (try traverse([0], 1, 3, 2, mut rows, { mut _row, _ => false }, { _ => .Some(1) }, { => true })).is_err()
+}
+
+test "construction refuses invalid rows, mismatched storage and cancellation during scatter" {
+    let offsets = [0u64; 3]
+    let ids = [0u64; 2]
+    assert !construct([4, 5], 5, mut offsets, mut ids, { => true })
+    assert !construct([5, 7], 5, mut offsets, mut ids, { => true })
+    assert !construct([5], 5, mut offsets, mut ids, { => true })
+    offsets = [0u64; 3]
+    let checks: u32 = 0
+    assert !construct([5, 6], 5, mut offsets, mut ids, { =>
+        checks += 1
+        checks != 2
+    })
+    assert checks == 2
+}
+
+test "owned adjacency handles empty, shifted and interrupted inputs" {
+    let .Some(empty) = index_rows([], { => true }) else {
+        assert false
+        return
+    }
+    assert empty.ids.len() == 0 && empty.offsets.len() == 1 && empty.offsets[0] == 0
+    let .Some(rows) = index_rows([105u64, 103, 105], { => true }) else {
+        assert false
+        return
+    }
+    assert rows.base == 103 && rows.offsets.len() == 4
+    assert rows.offsets[0] == 0 && rows.offsets[1] == 1 && rows.offsets[2] == 1 && rows.offsets[3] == 3
+    assert rows.ids[0] == 1 && rows.ids[1] == 0 && rows.ids[2] == 2
+    assert index_rows([1u64], { => false }) is .None
+}
+
+test "a high fan-in row observes cancellation before visiting all callers" {
+    let interrupted = false
+    for allowed in 0..6 {
+        let rows = Adjacency { base: 0, offsets: [0, 4096], ids: Vec.filled(4096, 0u64) }
+        let visited = 0u64
+        let checks = 0u64
+        let walk = try traverse([0], 1, std.u64.MAX, std.u64.MAX, mut rows, { mut _row, _ => true },
+            { _ =>
+                visited += 1
+                .Some(visited)
+            }, { =>
+                checks += 1
+                checks <= allowed
+            })
+        if walk.is_err() && visited > 0 && visited < 4096 { interrupted = true }
+    }
+    assert interrupted
+}

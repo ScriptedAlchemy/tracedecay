@@ -1,0 +1,44 @@
+namespace engine
+
+priv fn wgsl_struct(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let name = item_name(source, item_child(node, "ident"))
+    if !item_emit(s, node, IT_STRUCT, IT_SCOPE, name, "", "") { return false }
+
+    let body = item_child(node, "struct_body_decl")
+    for member in item_children(s, body) {
+        if !recovery_kind(member, "struct_member") { continue }
+        let ident = item_child(item_child(member, "variable_ident_decl"), "ident")
+        if ident.id == 0 { continue }
+        let signature = item_strip(source[cpp_start(member)..cpp_end(member)], ',')
+        if !item_emit(s, member, IT_FIELD, IT_SIGNATURE, cpp_text(source, ident), signature, "") { return false }
+    }
+    item_close(s, node)
+}
+
+priv fn shader_wgsl(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let kind = match complexity_child_kind(node) {
+        "function_decl" => {
+            let header = item_child(node, "function_header")
+            if header.id == 0 { return true }
+            let name = item_name(source, item_child(header, "ident"))
+            return shader_function(s, source, node, name, item_before(source, node, '{'),
+                                   item_child(node, "compound_statement"), "func_call_statement")
+        },
+        "struct_decl" => return wgsl_struct(s, source, node),
+        "global_variable_decl" => IT_STATIC,
+        "global_constant_decl" => IT_CONST,
+        "type_alias_decl" => IT_ALIAS,
+        _ => return true,
+    }
+    let ident = if kind == IT_ALIAS {
+        item_child(node, "ident")
+    } else {
+        let variable = item_descendant(s.cursor, node, "variable_ident_decl")
+        let nested = item_child(variable, "ident")
+        if kind == IT_CONST && nested.id == 0 { item_child(node, "ident") } else { nested }
+    }
+    let name = item_name(source, ident)
+    item_emit(s, node, kind, IT_SIGNATURE, name, item_statement(source, node), "")
+}

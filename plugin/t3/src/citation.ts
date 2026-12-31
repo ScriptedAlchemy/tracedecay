@@ -1,30 +1,34 @@
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import type { PluginOperationJson } from '@t3tools/contracts';
 import type { FeatureDomainValidationInput } from '@t3tools/plugin-api/feature-domain';
 import type { FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
-import { CitedFiles, maxCitedFiles, type Decision, type RememberInput } from './core/impact.ts';
-import { citedState, type HeldFile } from './core/repositoryRouting.ts';
+import { citedRepository } from './core/citedCheckout.ts';
+import { CitedFiles, citationSource, maxCitedFiles, type CitationSource, type Decision, type RememberInput } from './core/impact.ts';
 import { isQueryFailure } from './core/queryFailure.ts';
 import { Analysis, CodeAnalysis } from './impact.ts';
-import { selectRepository } from './workspaceScope.ts';
 
 type Json = typeof PluginOperationJson.Type;
 type ProjectWorker = (workerId: string, resourceId: string, input: Json, repository?: string) => Effect.Effect<Json, unknown>;
+/** A folder from T3's list. Its root is a physical path. */
+interface Repository { readonly id: string; readonly root: string }
 
 const decodeAnalysis = Schema.decodeUnknownEffect(Analysis);
 const unavailable = { state: 'unavailable' } as const;
-const maxCheckouts = 8;
-// Omit an absent repository, so a host that predates repository routing receives the same call.
-const ask = (worker: ProjectWorker, input: Json, repository: string | undefined) =>
+/** The engine names a checkout by its physical root. */
+const worktreeOf = (root: string) => createHash('sha256').update(resolve(root)).digest('hex');
+const ask = (worker: ProjectWorker, input: Json, repository?: string) =>
   repository === undefined ? worker('project', 'engine', input) : worker('project', 'engine', input, repository);
 
-export const codeAnalysis = (worker: ProjectWorker | undefined, repository?: string) => CodeAnalysis.of({
+export const codeAnalysis = (worker: ProjectWorker | undefined, repository?: Repository) => CodeAnalysis.of({
   read: request => worker
-    ? ask(worker, { ...request }, repository).pipe(
+    ? ask(worker, { ...request }, repository?.id).pipe(
       Effect.flatMap(decodeAnalysis),
-      Effect.map(value => value.state === 'ready' && value.path !== request.path ? unavailable : value),
+      Effect.map(value => value.state === 'ready' &&
+        (value.path !== request.path || (repository && value.worktree !== worktreeOf(repository.root))) ? unavailable : value),
       Effect.catch(() => Effect.succeed(unavailable)),
     )
     : Effect.succeed(unavailable),
@@ -46,6 +50,37 @@ export const citedFiles = Effect.fn('TraceDecay.citedFiles')(function* (
     onSome: ({ worktree, files }) => new Map(files.map(({ path, ...file }): [string, Held] => [path, { worktree, ...file }])) });
 }, Effect.orElseSucceed(() => new Map<string, Held>()));
 
+export const citedSource = (citation: Cited, held: Held | undefined) => citationSource(citation,
+  held ? { worktree: held.worktree, digest: citation.digest === held.manifest ? held.manifest : held.digest } : null);
+
+/**
+ * The state of each citation, checked in the checkout that it names. One left out was not checked. `repositories` is read
+ * only for a citation of another checkout than the thread's own, because T3 looks at every folder to list them.
+ */
+export const citedStates = Effect.fn('TraceDecay.citedStates')(function* <Citation extends Cited & Pick<Decision, 'path'>, E, R>(
+  worker: ProjectWorker | undefined, citations: readonly Citation[],
+  { cwd, repositories }: { readonly cwd: string; readonly repositories: Effect.Effect<readonly Repository[], E, R> },
+  states = new Map<Citation, typeof CitationSource.Type>(),
+) {
+  const own = worktreeOf(cwd);
+  const others = citations.every(({ worktree }) => worktree === own) ? []
+    : (yield* repositories).map(({ id, root }) => ({ repository: id, worktree: worktreeOf(root) }));
+  const files = new Map<string | undefined, Map<string, Citation[]>>();
+  let paths = 0;
+  for (const citation of citations) {
+    const repository = citedRepository(citation.worktree, own, others);
+    const cited = files.get(repository) ?? new Map<string, Citation[]>();
+    const held = cited.get(citation.path);
+    if (held) held.push(citation);
+    else if (paths++ < maxCitedFiles) files.set(repository, cited.set(citation.path, [citation]));
+  }
+  for (const [repository, cited] of files) {
+    const held = yield* citedFiles(worker, [...cited.keys()], repository);
+    if (held) for (const [path, rows] of cited) for (const row of rows) states.set(row, citedSource(row, held.get(path)));
+  }
+  return states;
+});
+
 export const validateCitation = Effect.fn('TraceDecay.validateCitation')(function* (
   { command, queryProjectWorker }: FeatureDomainValidationInput<typeof RememberInput.Type>,
 ) {
@@ -56,50 +91,15 @@ export const validateCitation = Effect.fn('TraceDecay.validateCitation')(functio
     return yield* Effect.fail('conflict' as const);
 });
 
-/** The thread's checkouts a citation may name, its own first. Undefined is the thread checkout without an ID. */
-const checkouts = Effect.fn('TraceDecay.citationCheckouts')(function* (workspace: FeatureEvidenceWorkspace) {
-  const selection = yield* selectRepository(workspace);
-  const own = selection.state === 'selected' ? [selection.repository] : [];
-  return [...new Set([...own, ...(workspace.repositories ?? []).map(row => row.id)])].slice(0, maxCheckouts);
-});
-
 /**
- * The analysis of the checkout a saved citation names. A decision records its checkout by worktree, not by
- * repository, so in a folder of several repositories each checkout is asked until one holds that worktree.
+ * The analysis of the checkout a saved citation names. A decision records its checkout by worktree, not by repository,
+ * so the registered folder whose root has that worktree answers. The thread's own checkout answers any other citation.
  */
 export const citedAnalysis = Effect.fn('TraceDecay.citedAnalysis')(function* (
   worker: ProjectWorker | undefined, workspace: FeatureEvidenceWorkspace, query: { readonly path: string }, worktree: string,
 ) {
-  let first: typeof Analysis.Type | undefined;
-  for (const repository of yield* checkouts(workspace)) {
-    const analysis = yield* codeAnalysis(worker, repository).read(query);
-    if (analysis.state === 'ready' && analysis.worktree === worktree) return analysis;
-    first ??= analysis;
-  }
-  return first ?? unavailable;
-});
-
-type Citation = Cited & { readonly path: string };
-
-/**
- * Compares each citation with the current file of the checkout it names, across the thread's registered
- * checkouts. A file held only by another checkout is `other-worktree`. Null means that nobody looked.
- */
-export const checkCitedFiles = Effect.fn('TraceDecay.checkCitedFiles')(function* (
-  worker: ProjectWorker | undefined, workspace: FeatureEvidenceWorkspace, citations: readonly Citation[],
-) {
-  if (!worker || !citations.length) return null;
-  const paths = [...new Set(citations.map(citation => citation.path))];
-  const held: HeldFile[] = [];
-  let looked = false;
-  for (const repository of yield* checkouts(workspace)) {
-    for (let start = 0; start < paths.length; start += maxCitedFiles) {
-      const files = yield* citedFiles(worker, paths.slice(start, start + maxCitedFiles), repository);
-      if (!files) continue;
-      looked = true;
-      for (const [path, file] of files) held.push({ path, ...file });
-    }
-  }
-  if (!looked) return null;
-  return (citation: Citation) => citedState(citation, held);
+  const repositories = (workspace.repositories ?? []).map(({ id, root }) => ({ repository: id, worktree: worktreeOf(root), root }));
+  const repository = citedRepository(worktree, worktreeOf(workspace.cwd), repositories);
+  const named = repositories.find(row => row.repository === repository);
+  return yield* codeAnalysis(worker, named && { id: named.repository, root: named.root }).read(query);
 });

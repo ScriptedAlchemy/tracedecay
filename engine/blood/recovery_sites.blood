@@ -1,0 +1,47 @@
+namespace engine
+
+// One place where a tree departs from its grammar: source that the parser could
+// not attach, or a token of zero width that it inserted in order to continue.
+// Go names the end of a file with a NUL, which reads as an empty token.
+priv struct RecoverySite {
+    start: u64
+    point: TSPoint
+    token: Option<str>
+}
+
+// An inserted statement terminator is the only recovery that can leave symbol
+// coverage complete: no byte leaves the grammar structure, and the token opens
+// or closes no scope. Statement-like macros (`FOREACH(x) { .. }`) produce it.
+// Every other inserted token can close a scope early or stand in for a name,
+// and an error region can swallow whole declarations.
+priv struct RecoverySites {
+    first: Option<RecoverySite>
+    // In source order.
+    terminators: Vec<RecoveryTerminator>
+}
+
+priv fn recovery_site(node: TSNode, move token: Option<str>) -> RecoverySite needs { SyntaxWalkTree } {
+    RecoverySite { start: cpp_start(node), point: item_start(node), token: move token }
+}
+
+priv fn recovery_sites(cursor: u64) -> RecoverySites needs { SyntaxWalkTree } {
+    let sites = RecoverySites { first: .None, terminators: [] }
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        // An outer ERROR already accounts for every recovery inside it.
+        let inside = false
+        if cpp_error(node) {
+            if sites.first.is_none() { sites.first = .Some(recovery_site(node, .None)) }
+        } else if !cpp_missing(node) {
+            inside = cpp_damaged(node)
+        } else {
+            let token = complexity_child_kind(node)
+            let terminator = token == ";"
+            let site = recovery_site(node, .Some(move token))
+            if terminator {
+                sites.terminators.push(RecoveryTerminator { offset: site.start, point: site.point })
+            } else if sites.first.is_none() { sites.first = .Some(move site) }
+        }
+        if !recovery_step(cursor, inside) { return sites }
+    }
+}

@@ -149,10 +149,6 @@ hermetic_evals() {
 
 upstream_compat() {
   prepare_bazel
-  # The engine replaces the crates.
-  local targets=()
-  [[ ! -d crates ]] || targets+=(//crates/...)
-  [[ ! -d engine ]] || targets+=(//engine/...)
   bazel build --config=ci --jobs=32 \
     --experimental_fetch_all_coverage_outputs \
     --experimental_split_coverage_postprocessing \
@@ -160,7 +156,7 @@ upstream_compat() {
     --incompatible_exclude_starlark_flags_from_exec_config \
     --incompatible_no_implicit_file_export \
     --rewind_lost_inputs \
-    "${targets[@]}"
+    //engine/... //scripts/...
 }
 
 install_dashboard() {
@@ -221,11 +217,8 @@ terrain() {
 sdk_conformance() {
   install_dashboard
   prepare_bazel
-  # The engine without Rust keeps its Node addon in engine/node.
-  local engine=engine/node
-  [[ ! -d crates/tracedecay-engine-node ]] || engine=crates/tracedecay-engine-node
-  bazel build --config=dist --config=ci --jobs=32 "//$engine:addon"
-  local addon=$PWD/bazel-bin/$engine/tracedecay_engine_node.node
+  bazel build --config=dist --config=ci --jobs=32 //engine/node:addon
+  local addon=$PWD/bazel-bin/engine/node/tracedecay_engine_node.node
   local standalone_dir=$RUNNER_TEMP/standalone
   mkdir -p "$standalone_dir"
   # Master's copy of this script tests every revision, so the plugin's scripts can end in `.mjs` or `.ts`.

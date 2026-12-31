@@ -1,0 +1,131 @@
+namespace engine
+
+// Group zero is a target outside the followed names. Import slots are
+// one-based sealed ordinals, so a missing binding still has a stable order.
+@derive(Copy)
+priv struct AccountEdge {
+    file: u64
+    start: u64
+    end: u64
+    group: u64
+    binding: u64
+    call: bool
+    inherited: bool
+    resolved: bool
+}
+
+// The relations and imports of the whole generation, in the order of files.
+priv struct AccountEvidence {
+    rows: Vec<AccountEdge>
+    // The local name that each import binds.
+    locals: Vec<Option<Vec<u8>>>
+}
+
+// Relations for an end offset are contiguous. Imports follow all relations
+// in their original order because the first enclosing statement wins. Every
+// import keeps its local name, so a binding is its one-based position there.
+priv fn index_accounts(view: SealedView, targets: [ImportTarget], groups: Map<u64, u64>, inherited: Set<u64>,
+                       check: () -> bool) -> Option<AccountEvidence> {
+    let rows = Vec.new<AccountEdge>()
+    let locals = Vec.new<Option<Vec<u8>>>()
+    for i in 0..view.edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let edge = view.edges[i]
+        let role = relation_role(edge.kind)
+        // Containment and annotations are structure, not uses.
+        if role == 2 || role == 3 { continue }
+        rows.push(AccountEdge { file: view.anchors[edge.from.to_u64()].file.to_u64() + 1, start: edge.start, end: edge.end,
+            group: groups.lookup(edge.to.to_u64()) ?? 0, binding: 0, call: role == 1,
+            inherited: inherited.contains(edge.to.to_u64()), resolved: true })
+    }
+    for i in 0..targets.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let record = view.imports[i].file.to_u64()
+        let import = import_row(view, i)
+        locals.push(Shared.with(view.records[record], { file =>
+            import.local.map({ move span => std.slice.to_vec(fact_bytes(file.text, span)) })
+        }))
+        let found = targets[i].symbol
+        let target = if found is .Some(id) { id.to_u64() } else { std.u64.MAX }
+        rows.push(AccountEdge { file: view.places[record].to_u64() + 1, start: import.start, end: import.end,
+            group: groups.lookup(target) ?? 0, binding: locals.len(), call: false,
+            inherited: inherited.contains(target), resolved: found.is_some() })
+    }
+    rows.sort_by { a, b =>
+        if a.file != b.file { a.file.cmp(b.file) }
+        else if a.binding != b.binding { a.binding.cmp(b.binding) }
+        else { a.end.cmp(b.end) }
+    }
+    .Some(AccountEvidence { rows, locals })
+}
+
+// Whether an import binds the spelling in use. A site outside the groups is an
+// alias, so its spelling is only in the text. A broken file has no trustworthy
+// sites.
+priv fn same_local(binding: u64, name: u64, slot: u64, broken: bool, locals: [Option<Vec<u8>>],
+                   words: [u8], ends: [u64], text: [u8], sites: [SourceSite]) -> bool {
+    let .Some(local) = locals[binding - 1] else { return false }
+    if broken { return std.bytes.eq(local, group_word(words, ends, name)) }
+    let site = sites[slot - 1]
+    std.bytes.eq(local, if site.group == 0 { text[site.spelling_start..site.spelling_end] }
+                        else { group_word(words, ends, site.group - 1) })
+}
+
+// The relations of one file, then its imports.
+@derive(Copy)
+priv struct FileEdges {
+    edges: [AccountEdge]
+    imports: [AccountEdge]
+}
+
+priv fn account_file(rows: [AccountEdge], file: u64) -> FileEdges {
+    let start = std.slice.partition_point(rows, { row => row.file < file })
+    let end = std.slice.partition_point(rows, { row => row.file <= file })
+    let split = start + std.slice.partition_point(rows[start..end], { row => row.binding == 0 })
+    FileEdges { edges: rows[start..split], imports: rows[split..end] }
+}
+
+priv fn account_targets(edges: [StoredEdge], group: u64 -> u64, check: () -> bool,
+                        groups: Map<u64, u64>) -> Option<Set<u64>> {
+    let ids = select_inherited(edges, { id =>
+        if groups.contains(id) { 1 } else if group(id) == 0 { 3 } else { 2 }
+    }, check)?
+    let inherited = Set.new<u64>()
+    for id in ids { inherited.insert(id) }
+    .Some(inherited)
+}
+
+priv fn join_account(mut m: Mention, edges: [AccountEdge], imports: [AccountEdge],
+                     slot: u64, same: (u64, u64, u64, bool) -> bool) {
+    if m.role == 0 { return }
+    let broken = m.role == 9
+    let group = m.name + 1
+    let first = std.slice.partition_point(edges, { row => row.end < m.end })
+    for i in first..edges.len() {
+        let row = edges[i]
+        if row.end != m.end { break }
+        if row.start > m.start { continue }
+        if row.group == group || (broken && row.group != 0) {
+            m.related_call = m.related_call || row.call
+            m.related_use = true
+        } else if !broken && !row.inherited { m.unrelated = true }
+    }
+    if m.role == 7 {
+        for row in imports {
+            if row.start <= m.start && m.start < row.end {
+                m.resolved = row.resolved
+                m.other = row.resolved && row.group != group
+                break
+            }
+        }
+    } else if broken || m.role == 4 || m.role == 6 {
+        m.other = !broken
+        for row in imports {
+            if broken && (row.start > m.start || row.end != m.end || row.group != group) { continue }
+            if !same(row.binding, m.name, slot, broken) { continue }
+            m.resolved = row.resolved
+            if broken || !m.resolved { break }
+            m.other = m.other && row.group != group
+        }
+    }
+}

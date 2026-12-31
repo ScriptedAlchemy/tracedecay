@@ -1,0 +1,91 @@
+namespace engine
+
+// There is one entry per distinct pending refresh ticket. The host serializes
+// directory operations separately from checkout work. A replacement takes
+// over the entry without taking ownership of the displaced worker's cell.
+@repr(C) @derive(Copy)
+priv struct RefreshEntry {
+    next: u64
+    ticket: u64
+    cell: u64
+}
+
+// The entry of a ticket, or zero.
+priv fn ticket_entry(head: u64, ticket: u64) -> u64
+needs { std.Unsafe } {
+    let at = head
+    while at != 0 {
+        let row = std.ffi.Ptr.from_raw<RefreshEntry>(at).read()
+        if row.ticket == ticket { break }
+        at = row.next
+    }
+    at
+}
+
+priv fn ticket_cell(head: u64, ticket: u64) -> u64
+needs { std.Unsafe } {
+    let entry = ticket_entry(head, ticket)
+    if entry == 0 { 0 } else { std.ffi.Ptr.from_raw<RefreshEntry>(entry).read().cell }
+}
+
+@export("td_register_refresh")
+pub fn register_refresh(mut head: u64, ticket: u64, cell: u64) -> bool {
+    provide { std.Unsafe, IndexMemory } {
+        let known = ticket_entry(head, ticket)
+        if known != 0 {
+            let row = std.ffi.MutPtr.from_raw<RefreshEntry>(known)
+            row.write(RefreshEntry { cell, ..row.read() })
+            return true
+        }
+        let entry = IndexMemory.zeroed(1, std.mem.size_of<RefreshEntry>())
+        if entry == 0 { return false }
+        std.ffi.MutPtr.from_raw<RefreshEntry>(entry).write(RefreshEntry { next: head, ticket, cell })
+        head = entry
+        true
+    }
+}
+
+@export("td_retire_refresh")
+pub fn retire_refresh(mut head: u64, cell: u64) {
+    provide { std.Unsafe, IndexMemory } {
+        let previous = 0u64
+        let at = head
+        while at != 0 {
+            let row = std.ffi.Ptr.from_raw<RefreshEntry>(at).read()
+            if row.cell == cell {
+                if previous == 0 { head = row.next }
+                else { std.ffi.MutPtr.from_raw<u64>(previous).write(row.next) }
+                IndexMemory.release(at)
+                return
+            }
+            previous = at
+            at = row.next
+        }
+    }
+}
+
+@export("td_cancel_refresh")
+pub fn cancel_refresh(head: u64, ticket: u64) -> u32 {
+    let cell = provide { std.Unsafe } { ticket_cell(head, ticket) }
+    if cell == 0 { return 2 }
+    cancel_at(cell)
+}
+
+test "a displaced refresh cannot unregister its successor" {
+    let head = 0u64
+    assert register_refresh(mut head, 0, 10)
+    assert register_refresh(mut head, 1, 20)
+    assert register_refresh(mut head, 0, 30)
+    retire_refresh(mut head, 10)
+    provide { std.Unsafe } {
+        assert ticket_cell(head, 0) == 30
+        assert ticket_cell(head, 1) == 20
+    }
+    retire_refresh(mut head, 30)
+    provide { std.Unsafe } {
+        assert ticket_cell(head, 0) == 0
+        assert ticket_cell(head, 1) == 20
+    }
+    retire_refresh(mut head, 20)
+    assert head == 0
+}

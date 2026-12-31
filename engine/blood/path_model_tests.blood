@@ -1,0 +1,99 @@
+namespace engine
+
+// Subjects: route_to, traverse
+
+// Six non-self directed edges, one stop node, one depth and one budget.
+// Increment fields rather than toggling bits so the reachable space is the
+// exact product of the valid choices.
+@derive(Copy)
+priv struct PathBudgets {}
+
+impl verify.Model<u64, u64> for PathBudgets {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        for bit in 0..6 {
+            let action = 1u64 << bit
+            if state & action == 0 { out.push(action) }
+        }
+        if ((state >> 6) & 3) < 2 { out.push(1u64 << 6) }
+        if ((state >> 8) & 3) < 2 { out.push(1u64 << 7) }
+        if ((state >> 10) & 3) < 2 { out.push(1u64 << 8) }
+    }
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> {
+        if action < 64 { return .Some(state | action) }
+        if action == 64 { return .Some(state + 64) }
+        if action == 128 { return .Some(state + 256) }
+        if action == 256 { return .Some(state + 1024) }
+        .None
+    }
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !path_correct(state) {
+            broken.push(verify.FailureId.invariant("path", .Custom("wrong path budget traversal or route")))
+        }
+    }
+}
+
+@derive(Copy)
+priv struct PathOracle {
+    cut: bool
+    count: u64
+    has_path: bool
+    hops: u64
+    steps: [u64; 2]
+}
+
+// From seed 0 the first discovery is 1 if edge 0 exists, otherwise
+// 2 if edge 1 exists. Only one other vertex can possibly follow it.
+priv fn path_oracle(mask: u64, stop: u64, depth: u64, budget: u64) -> PathOracle {
+    let first = if present(mask, 0) { 1u64 } else { 2 }
+    let direct = present(mask, 0) && present(mask, 1)
+    let via = if first == 1 { 3u64 } else { 5 }
+    let count = 1u64
+    if stop != 0 && depth > 0 && mask & 3 != 0 {
+        count = 2
+        if stop != first && (direct || (depth == 2 && present(mask, via))) { count = 3 }
+    }
+    let cut = count > budget
+    let found = !cut && (stop == 0 || (count >= 2 && first == stop) || count == 3)
+    let hops = if stop == 0 || !found { 0u64 } else if first == stop || direct { 1 } else { 2 }
+    let steps = [0u64; 2]
+    if hops == 1 { steps[0] = stop - 1 }
+    if hops == 2 { steps[0] = first - 1; steps[1] = via }
+    PathOracle { cut, count: std.num.min(count, budget), has_path: found, hops, steps }
+}
+
+priv fn path_correct(state: u64) -> bool {
+    let mask = state & 63
+    let stop = (state >> 6) & 3
+    let depth = (state >> 8) & 3
+    let budget = ((state >> 10) & 3) + 1
+    let oracle = path_oracle(mask, stop, depth, budget)
+    let keys = Vec.new<u64>()
+    let evidence = Vec.new<u64>()
+    for id in 0..6 {
+        if present(mask, id) { keys.push(id / 2); evidence.push(id) }
+    }
+    let .Some(rows) = index_rows(keys, { => true }) else { return false }
+    let Walked { seen, cut } = traverse([0], depth.to_u32(), budget, stop, mut rows, { mut _row, _ => true },
+        { position =>
+            let source = evidence[position] / 2
+            let slot = evidence[position] % 2
+            .Some(if slot < source { slot } else { slot + 1 })
+        }, { => true }) catch { Stop.Refused => return false }
+    if cut != oracle.cut || seen.len() != oracle.count { return false }
+    if seen.contains(stop) != oracle.has_path { return false }
+    if !oracle.has_path { return true }
+    let steps = route_to(seen, stop) catch { Stop.Refused => return false }
+    if steps.len() != oracle.hops { return false }
+    for i in 0..oracle.hops {
+        if evidence[steps[i]] != oracle.steps[i] { return false }
+    }
+    true
+}
+
+// Subjects: route_to, traverse
+test "path reports match direct oracle across edges, stops, depths and budgets" {
+    let space = verify.spec<PathBudgets, u64, u64>(PathBudgets {}).explore(.{})
+    assert space.is_exhausted()
+    assert space.states_len() == 1728
+}

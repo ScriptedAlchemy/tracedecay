@@ -1,0 +1,73 @@
+namespace engine
+
+// Subjects: dependency_order, import_links
+
+// Two importers of symbol 0 feed a common dependent, which in turn has
+// an importer and a cycle back to the first file. Evidence arrives in
+// traversal order. File and declaration keys deliberately share ordinals.
+priv fn module_diamond(state: u64) -> bool {
+    let anchors = [sample_anchor(0), sample_anchor(1), sample_anchor(2)]
+    let all = [
+        Dependency { source: 3, target: 0, module: false, forwards: present(state, 8) },
+        Dependency { source: 5, target: 0, module: false, forwards: present(state, 9) },
+        Dependency { source: 2, target: 0, module: false, forwards: false },
+        Dependency { source: 4, target: 0, module: false, forwards: false },
+        Dependency { source: 7, target: 3, module: true, forwards: false },
+        Dependency { source: 7, target: 5, module: true, forwards: false },
+        Dependency { source: 9, target: 7, module: true, forwards: false },
+        Dependency { source: 3, target: 9, module: true, forwards: false },
+    ]
+    let rows = Vec.new<Dependency>()
+    let ids = Vec.new<u64>()
+    for i in 0..8 {
+        if present(state, i) {
+            rows.push(all[i])
+            ids.push(100 + i)
+        }
+    }
+    let left = present(state, 0) && !present(state, 2) && !present(state, 8) && present(state, 4)
+    let right = present(state, 1) && !present(state, 3) && !present(state, 9) && present(state, 5)
+    let tail = (left || right) && present(state, 6)
+    let expected = [present(state, 0), present(state, 1), present(state, 2), present(state, 3),
+                    left, right, tail, tail && present(state, 7)]
+    if !dependency_order(0, rows, anchors, mut ids, { => true }) { return false }
+    let at = 0u64
+    for i in 0..8 {
+        if expected[i] {
+            if at >= ids.len() || ids[at] != 100 + i { return false }
+            at += 1
+        }
+    }
+    ids.len() == at
+}
+
+// Subjects: dependency_order
+test "module propagation through a diamond preserves both independent paths and the closing cycle" {
+    assert first_broken(1024, { state => module_diamond(state) }) == 1024
+}
+
+// Subjects: import_links
+test "import edges are withheld at every interruption" {
+    let row = ImportFact { source: 0, file: .Some(1), symbol: .Some(0), statement: .Some(4), public_binding: false,
+        type_only: false, named: true, module_named: true }
+    let rows = Vec.filled(2049, row)
+    let anchors = [sample_anchor(1)]
+    let checks = 0u64
+    let .Some(links) = import_links(rows, anchors, true, { =>
+        checks += 1
+        true
+    }) else {
+        assert false
+        return
+    }
+    // One statement gives its module a single edge.
+    assert checks == 4 && links.len() == 2050 && links[1].target == 3 && links[2049].ordinal == 2048
+    for stop in 1..=checks {
+        let calls = 0u64
+        let stopped = import_links(rows, anchors, true, { =>
+            calls += 1
+            calls != stop
+        })
+        assert stopped.is_none() && calls == stop
+    }
+}

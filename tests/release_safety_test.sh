@@ -8,50 +8,12 @@ set -euo pipefail
 
 python3 - <<'PY'
 import json
-import tomllib
 from pathlib import Path
 
-PRODUCT_PACKAGE = "tracedecay-engine-node"
-
-with Path("Cargo.toml").open("rb") as handle:
-    root = tomllib.load(handle)
-
 version = Path("version.txt").read_text(encoding="utf-8").strip()
-release_manifest_path = Path(".release-please-manifest.json")
-release_manifest = json.loads(
-    release_manifest_path.read_text(encoding="utf-8")
-)
-# The repository root is a virtual workspace manifest with no package of its
-# own. The released version is the workspace one every member inherits, and the
-# privacy invariant is carried by the per-member loop below, which now includes
-# the product package.
-if "package" in root:
-    raise SystemExit("repository root must remain a virtual workspace manifest")
-if (
-    root["workspace"]["package"]["version"] != version
-    or release_manifest.get(".") != version
-):
-    raise SystemExit(
-        f"release version authorities are not aligned with {release_manifest_path}"
-    )
-with Path("Cargo.lock").open("rb") as handle:
-    lockfile = tomllib.load(handle)
-product_locks = [
-    package
-    for package in lockfile["package"]
-    if package.get("name") == PRODUCT_PACKAGE
-]
-if len(product_locks) != 1 or product_locks[0].get("version") != version:
-    raise SystemExit("Cargo.lock product version is not aligned")
-
-for member in root["workspace"]["members"]:
-    manifest_path = Path(member, "Cargo.toml")
-    with manifest_path.open("rb") as handle:
-        manifest = tomllib.load(handle)
-    if manifest["package"].get("publish") is not False:
-        raise SystemExit(f"workspace package is publishable: {manifest_path}")
-if PRODUCT_PACKAGE not in {Path(member).name for member in root["workspace"]["members"]}:
-    raise SystemExit(f"workspace does not contain the product package {PRODUCT_PACKAGE}")
+manifest = json.loads(Path(".release-please-manifest.json").read_text(encoding="utf-8"))
+if manifest.get(".") != version:
+    raise SystemExit(f"version.txt says {version}, .release-please-manifest.json says {manifest.get('.')}")
 PY
 
 python3 - <<'PY'
@@ -79,12 +41,16 @@ for path, config in (
         )
     if config.get("draft-pull-request") is not True:
         raise SystemExit(
-            f"{path}: release PRs must remain draft while the generated lockfile is updated"
+            f"{path}: release PRs must remain draft until their body is rewritten"
         )
-    # Without these, the release commit fails every build until a second commit.
+    # The `simple` type writes version.txt, the home of the release version. Any
+    # other version-file would leave it behind.
+    if config.get("release-type") != "simple" or "version-file" in config or "version-file" in config["packages"]["."]:
+        raise SystemExit(f"{path}: release-please must write the version to version.txt")
     bumped = {item["path"] for item in config["packages"]["."]["extra-files"]}
-    if not {"Cargo.toml", "Cargo.lock", "crates/tracedecay-engine-node/BUILD.bazel"} <= bumped:
-        raise SystemExit(f"{path}: the release commit must bump every copy of the crate version")
+    missing = sorted(item for item in bumped if not Path(item).is_file())
+    if missing:
+        raise SystemExit(f"{path}: release files do not exist: {', '.join(missing)}")
 sdk_paths = [
     item.get("path", "")
     for item in beta["packages"]["."]["extra-files"]

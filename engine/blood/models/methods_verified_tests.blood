@@ -1,0 +1,261 @@
+namespace engine
+
+// Subjects: go_satisfaction
+
+// Compare Go implementation edges with the shortest paths to each selector.
+// Cover all directed embeddings on three types without self edges and all
+// four-type DAGs up to numbering. Generic types and arbitrary signatures
+// are outside the model. A declaration edge cannot distinguish T from *T.
+priv struct ResolutionGo {
+    embeds: Vec<u64>
+    // 0 absent, 1 M(int), 2 M(string), 3 field M, 4 (*T).M(int).
+    m: Vec<u64>
+    n: u64
+    pointer_fields: bool
+}
+
+priv fn resolution_types(code: u64) -> ResolutionGo {
+    let cyclic = code < 64000
+    let count = if cyclic { 3u64 } else { 4u64 }
+    let radix = if cyclic { 5u64 } else { 4u64 }
+    let rest = if cyclic { code / 64 } else { (code - 64000) / 64 }
+    let types = ResolutionGo { embeds: Vec.filled(count, 0u64), m: [], n: 0, pointer_fields: cyclic }
+    let bit = 0u64
+    for i in 0..count {
+        types.m.push(rest % radix)
+        rest /= radix
+        for j in 0..count {
+            if i == j || (!cyclic && i > j) { continue }
+            if resolution_bit(code, bit) { types.embeds[i] |= 1u64 << j }
+            bit += 1
+        }
+    }
+    types.n = rest
+    types
+}
+
+// Enumerate every simple embedding path, including both arms of a
+// diamond. Count *sites along paths* at the global minimum depth, even
+// for a wrong signature or field. Such a site can hide a valid method.
+priv struct ResolutionSite { depth: u64, count: u64, matches: bool }
+
+priv fn resolution_paths_to(types: ResolutionGo, at: u64, seen: u64, depth: u64, pointer: bool,
+                           second: bool, mutant: u64, mut best: ResolutionSite) {
+    let method = if second { if resolution_bit(types.n, at) { 1u64 } else { 0u64 } } else { types.m[at] }
+    if method != 0 && !(mutant == 3 && method == 3) {
+        if depth < best.depth {
+            best.depth = depth
+            best.count = 1
+            best.matches = method == 1 || (method == 4 && pointer) || (mutant == 2 && method == 2)
+        } else if depth == best.depth && mutant != 1 { best.count += 1 }
+    }
+    let visited = seen | (1u64 << at)
+    for j in 0..types.m.len() {
+        if resolution_bit(types.embeds[at] & ~visited, j) {
+            resolution_paths_to(types, j, visited, depth + 1, pointer || types.pointer_fields, second, mutant, mut best)
+        }
+    }
+}
+
+priv fn resolution_method_set(types: ResolutionGo, root: u64, pointer: bool, mutant: u64) -> u64 {
+    let mask = 0u64
+    for selector in 0..2 {
+        let best = ResolutionSite { depth: 5, count: 0, matches: false }
+        resolution_paths_to(types, root, 0, 0, pointer, selector == 1, mutant, mut best)
+        if best.count == 1 && best.matches { mask |= 1u64 << selector }
+    }
+    mask
+}
+
+// Emit the same token rows as go_evidence. The receiver is a plain
+// type name for both T and *T (item_go.blood, go_receiver).
+priv fn resolution_method(mut file: StoredFile, symbol: u32, kind: u32, receiver: str, name: str, arg: str) {
+    let first = file.tokens.len()
+    let signature = ""
+    let params = 0u32
+    if !arg.is_empty() {
+        let embed = kind == IT_GO_EMBEDS || kind == IT_GO_PROMOTES
+        let token: GoToken = if embed { .Local(arg.clone()) } else { .Text(arg.clone()) }
+        let types: Vec<Vec<GoToken>> = [[move token]]
+        go_token_rows(types, mut signature, mut file.tokens)
+        params = 1
+    }
+    let start = symbol.to_u64() * 10
+    file.methods.push(StoredMethod { symbol, start, end: start + 9, kind, generic: false, parameters: params,
+        name: fact_text(mut file.text, name), receiver: fact_text(mut file.text, receiver),
+        signature: fact_text(mut file.text, signature), first, limit: file.tokens.len() })
+}
+
+priv fn resolution_go_file(types: ResolutionGo, unknown: u64) -> StoredFile {
+    let file = resolution_file("pkg/a.go", "go")
+    for name in ["First", "Second", "Both"] {
+        let id = resolution_symbol(mut file, name, "interface_type", "public")
+        if id == 0 { resolution_method(mut file, id, IT_GO_METHOD, "", "M", "int") }
+        if id == 1 { resolution_method(mut file, id, IT_GO_METHOD, "", "N", "") }
+        if id == 2 {
+            resolution_method(mut file, id, IT_GO_EMBEDS, "", "", "First")
+            resolution_method(mut file, id, IT_GO_EMBEDS, "", "", "Second")
+        }
+    }
+    for i in 0..types.m.len() {
+        let id = resolution_symbol(mut file, "T$i", "struct", "public")
+        resolution_method(mut file, id, IT_GO_NAMED, "", "", "")
+        if resolution_bit(unknown, i) {
+            resolution_method(mut file, id, IT_GO_FIELD, "", "Missing", "")
+            resolution_method(mut file, id, IT_GO_PROMOTES, "", "", "Missing")
+        }
+        if types.m[i] == 3 { resolution_method(mut file, id, IT_GO_FIELD, "", "M", "") }
+        for j in 0..types.m.len() {
+            if resolution_bit(types.embeds[i], j) {
+                resolution_method(mut file, id, IT_GO_FIELD, "", "T$j", "")
+                resolution_method(mut file, id, IT_GO_PROMOTES, "", "", "T$j")
+            }
+        }
+    }
+    for i in 0..types.m.len() {
+        if types.m[i] != 0 && types.m[i] != 3 {
+            let id = resolution_symbol(mut file, "M", "struct_method", "public")
+            resolution_method(mut file, id, IT_GO_RECEIVER, "T$i", "M", if types.m[i] == 2 { "string" } else { "int" })
+        }
+        if resolution_bit(types.n, i) {
+            let id = resolution_symbol(mut file, "N", "struct_method", "public")
+            resolution_method(mut file, id, IT_GO_RECEIVER, "T$i", "N", "")
+        }
+    }
+    file
+}
+
+priv fn resolution_go_edges(move file: StoredFile) -> Option<Vec<StoredEdge>> {
+    let shared = resolution_share([move file])
+    defer release_files(move shared)
+    go_satisfaction(shared.view_linear(), { _, row => row }, { _ => .None }, { _ => true })
+}
+
+priv fn resolution_go(code: u64, mutant: u64) -> bool {
+    let types = resolution_types(code)
+    let .Some(edges) = resolution_go_edges(resolution_go_file(types, 0)) else { return false }
+    let got = 0u64
+    for edge in edges {
+        if edge.from < 3 || edge.from.to_u64() >= types.m.len() + 3 || edge.to > 2 ||
+           edge.kind != RELATION_IMPLEMENTS || edge.start != edge.from.to_u64() * 10 || edge.end != edge.start + 9 { return false }
+        let bit = 1u64 << ((edge.from.to_u64() - 3) * 3 + edge.to.to_u64())
+        if got & bit != 0 { return false }
+        got |= bit
+    }
+    // One receiver must carry the entire interface.
+    let expected = 0u64
+    for i in 0..types.m.len() {
+        let value = resolution_method_set(types, i, false, mutant)
+        let pointer = resolution_method_set(types, i, true, mutant)
+        for required in 1..4 {
+            let need = if mutant == 4 && required == 3 { 1u64 } else { required }
+            if value & need == need || (mutant != 5 && pointer & need == need) {
+                expected |= 1u64 << (i * 3 + required - 1)
+            }
+        }
+    }
+    got == expected
+}
+
+test "resolution Go method sets agree with shortest selector paths and signature inclusion" {
+    verify_resolution(64000 + 64 * 256, resolution_go,
+        ["ignore ties", "ignore type", "ignore field", "drop embedded requirement", "ignore pointer receiver"])
+}
+
+// type T struct{}; func (*T) M(int) {}. Only *T satisfies First.
+// The symbol graph has no receiver-form bit, hence the same edge as T.
+test "resolution Go declaration edges cannot attest value satisfaction" {
+    let types = ResolutionGo { embeds: [0], m: [4], n: 0, pointer_fields: false }
+    assert resolution_method_set(types, 0, false, 0) == 0 && resolution_method_set(types, 0, true, 0) == 1
+    let .Some(edges) = resolution_go_edges(resolution_go_file(types, 0)) else { assert false; return }
+    assert edges.len() == 1 && edges[0].from == 3 && edges[0].to == 0
+}
+
+test "resolution Go byte and uint8 have the same method identity" {
+    let file = resolution_file("p.go", "go")
+    let i = resolution_symbol(mut file, "I", "interface_type", "public")
+    resolution_method(mut file, i, IT_GO_METHOD, "", "M", "byte")
+    let t = resolution_symbol(mut file, "T", "struct", "public")
+    resolution_method(mut file, t, IT_GO_NAMED, "", "", "")
+    let m = resolution_symbol(mut file, "M", "struct_method", "public")
+    resolution_method(mut file, m, IT_GO_RECEIVER, "T", "M", "uint8")
+    assert resolution_go_edges(move file) is .Some(edges) && edges.len() == 1 && edges[0].from == t && edges[0].to == i
+}
+
+test "resolution Go embedding an empty interface preserves nonempty requirements" {
+    let file = resolution_file("p.go", "go")
+    let e = resolution_symbol(mut file, "E", "interface_type", "public")
+    resolution_method(mut file, e, IT_GO_EMPTY, "", "", "")
+    let i = resolution_symbol(mut file, "I", "interface_type", "public")
+    resolution_method(mut file, i, IT_GO_EMBEDS, "", "", "E")
+    resolution_method(mut file, i, IT_GO_METHOD, "", "M", "")
+    let t = resolution_symbol(mut file, "T", "struct", "public")
+    resolution_method(mut file, t, IT_GO_NAMED, "", "", "")
+    let m = resolution_symbol(mut file, "M", "struct_method", "public")
+    resolution_method(mut file, m, IT_GO_RECEIVER, "T", "M", "")
+    assert resolution_go_edges(move file) is .Some(edges) && edges.len() == 1 && edges[0].from == t && edges[0].to == i
+}
+
+// Match signatures across two files. A single argument versus a single
+// result distinguishes the parameter boundary even when the token stream
+// is identical. A private selector's package is part of its identity.
+priv fn resolution_signatures(code: u64, mutant: u64) -> bool {
+    let same_package = resolution_bit(code, 0)
+    let exported = resolution_bit(code, 1)
+    let required = code / 4 % 4
+    let actual = code / 16
+    let name = if exported { "Mark" } else { "mark" }
+    let first = resolution_file("one/i.go", "go")
+    let id = resolution_symbol(mut first, "I", "interface_type", "public")
+    resolution_method(mut first, id, IT_GO_METHOD, "", name, if required % 2 == 0 { "string" } else { "int" })
+    if required >= 2 { first.methods[0].parameters = 0 }
+    let other = resolution_file(if same_package { "one/t.go" } else { "two/t.go" }, "go")
+    let t = resolution_symbol(mut other, "T", "struct", "public")
+    resolution_method(mut other, t, IT_GO_NAMED, "", "", "")
+    let m = resolution_symbol(mut other, name, "struct_method", if exported { "public" } else { "private" })
+    resolution_method(mut other, m, IT_GO_RECEIVER, "T", name, if actual % 2 == 0 { "string" } else { "int" })
+    if actual >= 2 { other.methods[1].parameters = 0 }
+    let files = resolution_share([move first, move other])
+    defer release_files(move files)
+    let .Some(edges) = go_satisfaction(files.view_linear(), { file, row => file.to_u32() + row },
+        { _ => .None }, { _ => true }) else { return false }
+    let compatible = required == actual || (mutant == 1 && required % 2 == actual % 2)
+    if compatible && (exported || same_package || mutant == 2) {
+        edges.len() == 1 && edges[0].from == 1 && edges[0].to == 0
+    } else { edges.is_empty() }
+}
+
+test "resolution Go package identity and input versus result positions matter" {
+    verify_resolution(64, resolution_signatures, ["flatten result", "publish private selector"])
+}
+
+// T0 embeds T1, which embeds T2. At each level independently, a type
+// may have M and may embed a type whose declaration was not indexed.
+// The nearest M is certain only if every missing type lies deeper.
+priv fn resolution_unknown(code: u64, mutant: u64) -> bool {
+    let unknown = code >> 3
+    let methods: Vec<u64> = [if resolution_bit(code, i) { 1u64 } else { 0u64 } for i in 0..3]
+    let types = ResolutionGo { embeds: [2, 4, 0], m: move methods, n: 0, pointer_fields: false }
+    let .Some(edges) = resolution_go_edges(resolution_go_file(types, unknown)) else { return false }
+    let expected = 0u64
+    for root in 0..3 {
+        for at in root..3 {
+            if resolution_bit(code, at) {
+                expected |= 1u64 << root
+                break
+            }
+            if resolution_bit(unknown, at) && mutant != 1 { break }
+        }
+    }
+    for edge in edges {
+        if edge.to != 0 || edge.from < 3 || edge.from > 5 { return false }
+        let bit = 1u64 << (edge.from.to_u64() - 3)
+        if expected & bit == 0 { return false }
+        expected &= ~bit
+    }
+    expected == 0
+}
+
+test "resolution Go unknown embeddings leave only shallower selectors certain" {
+    verify_resolution(64, resolution_unknown, ["assume the missing type has no methods"])
+}

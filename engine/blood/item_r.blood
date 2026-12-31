@@ -1,0 +1,27 @@
+namespace engine
+
+priv fn item_r(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    if recovery_kind(node, "binary_operator") {
+        let lhs = cpp_child(node, 0)
+        let op = cpp_text(source, cpp_child(node, 1))
+        let rhs = cpp_child(node, 2)
+        if op == "<-" || op == "=" || op == "<<-" {
+            if !recovery_kind(rhs, "function_definition") { return item_r(s, source, rhs) }
+            return r_function(s, source, node, lhs, rhs)
+        }
+    }
+    item_each_child(node) { child => item_r(s, source, child) }
+}
+
+priv fn r_function(s: ItemSink, source: [u8], assignment: TSNode, lhs: TSNode, rhs: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    // A namespace operator that names nothing ends in its colons.
+    let name = if recovery_kind(lhs, "namespace_operator") { cpp_child(lhs, cpp_count(lhs) - 1) } else { lhs }
+    let signature = "function${cpp_text(source, cpp_field(rhs, "parameters"))}"
+    if !item_emit(s, assignment, IT_FUNCTION, IT_SIGNATURE, cpp_text(source, name), signature, "") { return false }
+    let body = cpp_field(rhs, "body")
+    if recovery_kind(body, "function_definition") { return true }
+    (!recovery_kind(body, "call") || item_call_node(s, source, body, cpp_field(body, "function"))) &&
+        item_calls(s, source, body, ["function_definition"], "call", { site => cpp_field(site, "function") })
+}

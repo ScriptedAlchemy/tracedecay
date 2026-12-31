@@ -1,0 +1,45 @@
+namespace engine
+
+// How a finished job reaches its caller. An entry leaves one tape, either its
+// answer or its failure. The JavaScript thread turns it into the value or the
+// error that settles the promise.
+
+priv const GENERIC_FAILURE: str = "GenericFailure"
+priv const INVALID_ARGUMENT: str = "InvalidArg"
+
+priv fn failure_tape(code: [u8], message: [u8]) -> Tape {
+    let tape = new_tape()
+    tape.root = [CELL_FAILURE, text_cell(mut tape, code), text_cell(mut tape, message)]
+    tape
+}
+
+// Zero when there is no memory for it, which settles as an inconsistent job.
+priv fn publish_failure(code: str, message: str) -> u64 { publish_tape(failure_tape(code, message)) }
+
+// `status` is a result of `execute`.
+priv fn settlement_failure(status: u32) -> Tape {
+    match status {
+        2 => failure_tape("Cancelled", "code engine job was cancelled"),
+        3 => failure_tape(GENERIC_FAILURE, "code engine job exceeded its 30 second work budget"),
+        5 => failure_tape(GENERIC_FAILURE, "code engine has no indexed generation"),
+        6 => failure_tape(GENERIC_FAILURE, "Blood could not allocate generation storage"),
+        _ => failure_tape(GENERIC_FAILURE, "inconsistent Blood transaction result"),
+    }
+}
+
+// Whether a job may settle with what its entry left. An answer must come with
+// success and a failure with a refusal. No other status takes either.
+priv fn settles(status: u32, tape: Tape) -> bool { status == (if failed(tape) { 4 } else { 1 }) }
+
+// The result is a napi_status.
+@export("td_settle_job")
+pub fn settle_job(api: AnswerValues, env: u64, status: u32, answer: u64, mut rejected: bool, mut out: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { AnswerApi } {
+            let settled = std.hot.try_with_box<Tape, Option<i32>>(answer, { tape =>
+                if settles(status, tape) { .Some(tape_value(api, env, tape, mut rejected, mut out)) } else { .None }
+            }) ?? .None
+            settled ?? tape_value(api, env, settlement_failure(status), mut rejected, mut out)
+        }
+    }
+}

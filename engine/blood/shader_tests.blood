@@ -1,0 +1,10 @@
+namespace engine
+
+test "shader signatures preserve the dialect's punctuation and trim Unicode whitespace" {
+    assert item_trim(" \u{2003}#define X 1;\n") == "#define X 1;"
+    assert item_strip_semicolons("\tfloat x \u{2003};;;\n") == "float x"
+    assert item_strip(" value: i32 ,, ", ',') == "value: i32"
+    assert item_header(" void f() ; ") == "void f()"
+    assert item_header(" void f() ; { body }") == "void f() ;"
+    assert item_strip_semicolons(" ;;; ") == ""
+}

@@ -1,0 +1,34 @@
+namespace engine
+
+priv fn word_count(symbols: u64) -> u64
+ensures { n => n > 0 && n <= 1 + symbols / 64 }
+{
+    if symbols == 0 { 1 } else { 1 + (symbols - 1) / 64 }
+}
+
+priv fn mark(word: u64, id: u64) -> u64
+ensures { updated => (updated & word) == word }
+{
+    word | (1u64 << (id % 64))
+}
+
+priv fn test_route(bits: [u64], node: u64, hops: u32) -> bool {
+    hops != 0 && attributed(bits, node)
+}
+
+priv fn attributed(bits: [u64], node: u64) -> bool {
+    if node & 1 != 0 { return false }
+    let id = node >> 1
+    id / 64 < bits.len() && bits[id / 64] & (1u64 << (id % 64)) != 0
+}
+
+test "only non-seed attributed symbols receive routes across word boundaries" {
+    for id in 0..130 {
+        let bits = [0u64; 3]
+        bits[id / 64] = mark(0, id)
+        for other in 0..130 {
+            assert test_route(bits, other * 2, 1) == (other == id)
+        }
+        assert !test_route(bits, id * 2 + 1, 1) && !test_route(bits, id * 2, 0)
+    }
+}

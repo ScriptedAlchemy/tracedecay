@@ -1,0 +1,143 @@
+namespace engine
+
+priv fn row_count(tape: Tape, cell: u64) -> u64 { tape.lists[cell >> 3].count }
+
+// One property of each record in a list whose records hold no other record.
+priv fn list_column(tape: Tape, cell: u64, column: u64) -> Vec<u64> {
+    let list = tape.lists[cell >> 3]
+    let out = Vec.new<u64>()
+    if list.count == 0 { return out }
+    let width = list.cells.len() / list.count
+    for row in 0..list.count { out.push(list.cells[row * width + 1 + column]) }
+    out
+}
+
+priv fn column_texts(tape: Tape, cell: u64, column: u64) -> str {
+    let out = ""
+    for text in list_column(tape, cell, column) {
+        if text != CELL_ABSENT { out.push(tape_word(tape, text)) }
+        out.push(";")
+    }
+    out
+}
+
+// The second file is larger. Each file calls the other, keeps one open
+// reference and imports from the other.
+priv fn fact_case() -> Sample {
+    let first = sample_file("a.ts", "typescript")
+    add_symbol(mut first, "one", "function", 0, 8)
+    first.symbols[0].signature = .Some(fact_text(mut first.text, "sig"))
+    add_reference(mut first, 0, "lost", RELATION_CALLS, 20)
+    add_import(mut first, "./b", "two", 2)
+    let second = sample_file("b.ts", "typescript")
+    add_symbol(mut second, "two", "function", 0, 8)
+    add_symbol(mut second, "three", "class", 9, 1)
+    add_reference(mut second, 0, "gone", RELATION_USES, 20)
+    add_import(mut second, "./a", "one", 2)
+    sample_generation([move first, move second], [sample_edge(0, 1, RELATION_CALLS), sample_edge(1, 0, RELATION_CALLS),
+        sample_edge(1, 2, RELATION_CONTAINS)])
+}
+
+priv fn fact_targets() -> Vec<ImportTarget> {
+    [ImportTarget { checked: true, file: .Some(1), symbol: .Some(1) }, ImportTarget { checked: true, file: .None, symbol: .None }]
+}
+
+test "a file is charged for every row and every text of a row" {
+    let sample = fact_case()
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1], { => true })?
+    let view = sealed_view(sample.generation, index)
+    // The path "a.ts" is charged for the file, its symbol and its import, and
+    // the texts are "one", "a.ts::one", "sig", "./b", "two" and "lost".
+    let plain = 128 + 256 + 160 + 192 + 256 + 3 * 4 + 3 + 9 + 3 + 3 + 3 + 4
+    assert (fact_costs(view, [], { => true }) ?? [])[0] == plain
+    // A target adds "b.ts" and "symbol:b.ts:two".
+    let resolved = fact_costs(view, fact_targets(), { => true }) ?? []
+    assert resolved[0] == plain + 4 + 15 && resolved[1] == (fact_costs(view, [], { => true }) ?? [])[1]
+}
+
+test "a file fits at exactly its cost and one byte less leaves it out whole" {
+    let sample = fact_case()
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let costs = fact_costs(view, fact_targets(), { => true }) ?? []
+    assert costs[0] < costs[1]
+    for missing in 0..2u64 {
+        let .Some(tape) = answer_facts(view, fact_targets(), costs[0] + costs[1] - missing, { => true }) else {
+            assert false
+            return
+        }
+        assert tape_sound(tape)
+        let root = tape.root
+        let whole = missing == 0
+        assert column_texts(tape, root[1], 0) == (if whole { "" } else { "b.ts;" })
+        assert column_texts(tape, root[2], 0) == (if whole { "a.ts;b.ts;" } else { "a.ts;" })
+        assert row_count(tape, root[3]) == (if whole { 3u64 } else { 1u64 })
+        // A relation needs both of its ends.
+        assert row_count(tape, root[4]) == (if whole { 3u64 } else { 0u64 })
+        // The target of an import can be in a file that was left out.
+        assert column_texts(tape, root[5], 4) == (if whole { "b.ts;;" } else { "b.ts;" })
+        assert column_texts(tape, root[5], 5) == (if whole { "symbol:b.ts:two;;" } else { "symbol:b.ts:two;" })
+        assert column_texts(tape, root[6], 1) == (if whole { "lost;gone;" } else { "lost;" })
+    }
+}
+
+test "test roots prove a test only when attribution is complete" {
+    let sample = fact_case()
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1], { => true })?
+    index.tests = [2u64]
+    for limited in [false, true] {
+        index.limited = limited
+        let view = sealed_view(sample.generation, index)
+        let .Some(tape) = answer_facts(view, [], FACT_BUDGET, { => true }) else {
+            assert false
+            return
+        }
+        let no = flag_cell(false)
+        let yes = flag_cell(true)
+        assert list_column(tape, tape.root[3], 11) == (if limited { [no, no, no] } else { [no, yes, no] })
+        assert list_column(tape, tape.root[3], 13) == (if limited { [no, yes, no] } else { [CELL_ABSENT, CELL_ABSENT, CELL_ABSENT] })
+    }
+}
+
+test "an interruption at any checkpoint leaves no facts" {
+    let sample = fact_case()
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let checks = 0u64
+    assert answer_facts(view, fact_targets(), FACT_BUDGET, { =>
+        checks += 1
+        true
+    }).is_some()
+    assert checks > 5
+    for stop in 1..=checks {
+        let calls = 0u64
+        assert answer_facts(view, fact_targets(), FACT_BUDGET, { =>
+            calls += 1
+            calls != stop
+        }).is_none()
+        assert calls == stop
+    }
+}
+
+// An import shows the statement around it. A side effect in the TypeScript
+// family stands as its own statement.
+test "only an unenclosed side-effect import stands as its own statement" {
+    for language in ["typescript", "tsx", "javascript", "astro", "svelte", "python", "rust", ""] {
+        let script = language != "python" && language != "rust" && language != ""
+        for enclosed in [false, true] {
+            for space in 0..3u32 {
+                let around = if enclosed { Option<ModuleSpan>.Some(ModuleSpan { start: 0, end: 30 }) } else { Option<ModuleSpan>.None }
+                let none = FactText { at: 0, len: 0 }
+                let import = StoredImport { specifier: none, imported: .None, local: .None, scope: none, restriction: 0,
+                    space, public: false, glob: false, relative: false, start: 5, end: 9 }
+                let shown = shown_statement(around, language, import)
+                let expected = if enclosed { 30u64 } else if space == 2 && script { 9 } else { 0 }
+                assert (shown ?? ModuleSpan { start: 0, end: 0 }).end == expected
+            }
+        }
+    }
+}

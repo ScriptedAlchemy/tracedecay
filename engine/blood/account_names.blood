@@ -1,0 +1,102 @@
+namespace engine
+
+@derive(Copy)
+priv struct AccountName {
+    callable: bool
+    home: bool
+}
+
+@derive(Copy)
+priv struct AccountHome {
+    file: u64
+    name: u64
+}
+
+// One group per spelling, in byte order. Words and ends hold the spellings
+// back to back for source scans, extraction and lookups by later evidence.
+// A type use is exempt from call accounting only for an all-callable group.
+priv struct AccountNames {
+    names: Vec<AccountName>
+    words: Vec<u8>
+    ends: Vec<u64>
+    homes: Vec<AccountHome>
+    groups: Map<u64, u64>
+}
+
+priv fn symbol_name(view: SealedView, id: u64) -> Vec<u8> {
+    let at = view.symbols[id]
+    Shared.with(view.records[at.file.to_u64()], { file => std.slice.to_vec(fact_bytes(file.text, file.symbols[at.row.to_u64()].name)) })
+}
+
+priv struct AccountTarget { id: u64, name: Vec<u8> }
+
+priv fn group_accounts(ids: [u64], view: SealedView) -> Option<AccountNames> {
+    let targets = Vec.new<AccountTarget>()
+    for id in ids { targets.push(AccountTarget { id, name: symbol_name(view, id) }) }
+    targets.sort_by { a, b => std.bytes.cmp(a.name, b.name) }
+    let table = AccountNames { names: [], words: [], ends: [], homes: [], groups: Map.new() }
+    for i in 0..targets.len() {
+        let id = targets[i].id
+        if table.groups.contains(id) { return .None }
+        let at = view.symbols[id]
+        let callable = Shared.with(view.records[at.file.to_u64()], { file =>
+            account_callable(fact_bytes(file.text, file.symbols[at.row.to_u64()].kind))
+        })
+        if i == 0 || !std.bytes.eq(targets[i - 1].name, targets[i].name) {
+            table.names.push(AccountName { callable, home: false })
+            table.words.push_bytes(targets[i].name)
+            table.ends.push(table.words.len())
+        } else if !callable {
+            table.names[table.names.len() - 1].callable = false
+        }
+        table.groups.insert(id, table.names.len())
+        table.homes.push(AccountHome { file: view.anchors[id].file.to_u64() + 1, name: table.names.len() - 1 })
+    }
+    table.homes.sort_by { a, b => a.file.cmp(b.file) }
+    .Some(move table)
+}
+
+// The spelling at a zero-based place in the packed list.
+priv fn group_word(words: [u8], ends: [u64], at: u64) -> [u8] {
+    words[(if at == 0 { 0u64 } else { ends[at - 1] })..ends[at]]
+}
+
+// The one-based group with this spelling, or zero for a name not followed.
+priv fn account_group(words: [u8], ends: [u64], text: [u8]) -> u64 {
+    let low = 0u64
+    let high = ends.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        match std.bytes.cmp(text, group_word(words, ends, middle)) {
+            .Equal => return middle + 1,
+            .Less => high = middle,
+            .Greater => low = middle + 1,
+        }
+    }
+    0
+}
+
+// Touch only groups declared in the current file. The caller clears the
+// same slice before lending the table to another file.
+priv fn set_account_homes(mut names: Vec<AccountName>, homes: [AccountHome], file: u64, active: bool) {
+    let start = std.slice.partition_point(homes, { row => row.file < file })
+    for i in start..homes.len() {
+        if homes[i].file != file { break }
+        names[homes[i].name].home = active
+    }
+}
+
+priv fn account_searchable(name: [u8]) -> bool {
+    if name.is_empty() || (name[0] >= 48 && name[0] <= 57) { return false }
+    for byte in name {
+        if byte >= 128 || !text_part(byte, true) { return false }
+    }
+    true
+}
+
+priv fn account_callable(kind: [u8]) -> bool {
+    for word in ["function", "method"] {
+        if std.bytes.find(kind, 0, kind.len(), word) < kind.len() { return true }
+    }
+    false
+}

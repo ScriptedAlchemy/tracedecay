@@ -1,0 +1,155 @@
+namespace engine
+
+// Subjects: write_selection, vacant_tape, syntax_tape, settle_syntax, syntax_answer
+
+// Check nested fields for 64 selection layouts and packed syntax rows
+// for all five four-node trees with any non-root rows filtered.
+// The selection view has no records and syntax uses supplied nodes.
+
+priv fn text_cell_is(tape: Tape, cell: u64, expected: str) -> bool {
+    cell & 7 == 3 && std.bytes.eq(cell_text(tape.text, cell), expected)
+}
+
+priv fn text_empty_list(tape: Tape, cell: u64) -> bool {
+    cell & 7 == 2 && (cell >> 3) < tape.lists.len() && tape.lists[cell >> 3].count == 0 &&
+        tape.lists[cell >> 3].cells.is_empty()
+}
+
+// Independent positional decoder for the flattened selection and its
+// summary, members and path. Distinct fields use independent bits.
+priv fn text_selection_is(t: Tape, state: str, bits: u64, path: u64) -> bool {
+    let cells = t.root.view_of()
+    if cells.len() < 20 || cells[0] != 57 || cells[1] != 65 || !text_cell_is(t, cells[7], state) { return false }
+    for i in 2..6 { if cells[i] != 4 { return false } }
+    if !text_empty_list(t, cells[6]) { return false }
+    for i in 8..14 { if !text_empty_list(t, cells[i]) { return false } }
+    for k in 0..3 {
+        if cells[k + 14] != 5 + ((bits >> k) & 1) * 8 { return false }
+    }
+    let at = 17u64
+    if bits & 8 != 0 {
+        if cells.len() < 24 || cells[at] != 89 || !text_empty_list(t, cells[at + 1]) ||
+            cells[at + 2] != 28 || !text_empty_list(t, cells[at + 3]) || cells[at + 4] != 13 { return false }
+        at += 4
+    } else if cells[at] != 0 { return false }
+    if cells[at + 1] != 0 { return false }
+    at += 2
+    if path == 0 { return cells.len() == at + 1 && cells[at] == 0 }
+    if cells.len() != at + 5 || cells[at] != 81 || cells[at + 1] != 5 ||
+        cells[at + 2] != 20 || cells[at + 3] != 13 { return false }
+    let last = cells[at + 4]
+    if path == 1 { last == 0 } else { text_cell_is(t, last, if path == 2 { "from" } else { "to" }) }
+}
+
+priv fn text_selection(index: u64, mutant: bool) -> bool {
+    let bits = index % 16
+    let path = index / 16
+    let out = nothing_picked(1)
+    out.open_import = bits & 1 != 0
+    out.truncated = bits & 2 != 0
+    out.references_truncated = bits & 4 != 0
+    if bits & 8 != 0 { out.namesakes = .Some(3); out.members_truncated = true }
+    if path != 0 {
+        let open: Option<OpenEnd> = if path == 1 { .None } else if path == 2 { .Some(.From) } else { .Some(.To) }
+        out.path = .Some(PickedPath { found: false, visited: 2, truncated: true, open })
+    }
+    let records = Vec.new_linear<Shared<StoredFile>>()
+    defer std.Vec.drain_with(move records, { move file => Shared.release(move file) })
+    let view = SealedView { records: records.view_linear(), symbols: [], edges: [], imports: [], files: [],
+        places: [], anchors: [], declarations: [], references: [], tests: [], limited: false, languages: [], statements: [] }
+    let names = ["unavailable", "not-required", "not-found", "matched", "ambiguous"]
+    let states = [Answer.Unavailable, .Census, .Missing, .Matched, .Ambiguous]
+    for i in 0..5 {
+        let t = write_selection(view, states[i], out)
+        if mutant { t.root[16] = t.root[15] }
+        if !text_selection_is(t, names[i], bits, path) { return false }
+    }
+    true
+}
+
+// Subjects: write_selection, vacant_tape
+test "text selection and vacant answers keep nested fields aligned" {
+    verify_text(text_selection, 64, "copy truncation into references flag")
+    assert text_selection_is(vacant_tape(.Selection(text_query(.Status, 0))), "not-required", 0, 0)
+    assert text_selection_is(vacant_tape(.Selection(text_query(.Symbols, 1))), "unavailable", 0, 0)
+    let t = vacant_tape(.Facts { resolve: false })
+    assert t.root.len() == 7 && t.root[0] == 1
+    for i in 1..7 { assert text_empty_list(t, t.root[i]) }
+    let reached = vacant_tape(.Reached(text_query(.Callers, 4)))
+    assert reached.root.len() == 1 && text_empty_list(reached, reached.root[0])
+}
+
+// Five plane trees with four nodes include a chain, siblings and branching
+// above or below another kept node. Filter any non-root subset. Unlike the
+// cursor stack, the oracle counts visible nodes up to the next outside row.
+priv fn text_syntax(index: u64, mutant: bool) -> bool {
+    let depths = [[0u64, 1, 1, 1], [0u64, 1, 1, 2], [0u64, 1, 2, 1], [0u64, 1, 2, 2], [0u64, 1, 2, 3]]
+    let d = depths[index % 5]
+    let mask = (index / 5) * 2 + 1
+    let table = syntax_table()
+    if syntax_name(mut table, c"界") != .Some(1) || syntax_name(mut table, c"é") != .Some(2) ||
+       syntax_name(mut table, c"界") != .Some(1) { return false }
+    let rows = [std.u64.MAX; 4]
+    let stack = Vec.new<u64>()
+    let boundaries = [0u32, 1, 3, 6, 10]
+    for i in 0..4 {
+        while stack.len() > d[i] {
+            let .Ok(row) = try stack.pop() else { return false }
+            syntax_close_row(mut table.words, row)
+        }
+        let named = mask & (1u64 << i) != 0
+        if syntax_keep(named, 0, '+') {
+            rows[i] = table.words.len() / 5
+            let after = i + 1
+            while after < 4 && d[after] > d[i] { after += 1 }
+            for n in [3u32, 2, boundaries[i], boundaries[after], 0] { table.words.push(n) }
+        }
+        stack.push(rows[i])
+    }
+    while !stack.is_empty() {
+        let .Ok(row) = try stack.pop() else { return false }
+        syntax_close_row(mut table.words, row)
+    }
+    let expected = Vec.new<u32>()
+    for i in 0..4 {
+        if mask & (1u64 << i) == 0 { continue }
+        let end = 4u64
+        for j in (i + 1)..4 { if d[j] <= d[i] { end = j; break } }
+        let count = 0u32
+        for j in 0..end { if mask & (1u64 << j) != 0 { count += 1 } }
+        for word in [3u32, 2, boundaries[i], boundaries[end], count] { expected.push(word) }
+    }
+    let .Ok(read) = try syntax_answer(.Rows, move table) else { return false }
+    let tape = syntax_tape(move read, "digest")
+    if mutant { tape.words[0][4] = 0 }
+    if tape.root.len() != 5 || tape.root[0] != 161 || !text_cell_is(tape, tape.root[1], "rows") ||
+        tape.root[2] != 2 || tape.root[3] != 6 || !text_cell_is(tape, tape.root[4], "digest") ||
+        tape.words.len() != 1 || tape.words[0] != expected || tape.lists.len() != 1 { return false }
+    let names = tape.lists[0]
+    names.count == 3 && names.cells.len() == 3 && text_cell_is(tape, names.cells[0], "") &&
+        text_cell_is(tape, names.cells[1], "界") && text_cell_is(tape, names.cells[2], "é")
+}
+
+// Subjects: syntax_tape, settle_syntax, syntax_answer
+test "text syntax closes only visible rows and never publishes an interrupted prefix" {
+    verify_text(text_syntax, 40, "forget exclusive subtree end")
+    for running in [false, true] {
+        for now in 0u64..3 {
+            let clock = syntax_clock(running, now, 1)
+            for outcome in [SyntaxOutcome.Rows, .TooLarge, .Failed, .Interrupted, .TimedOut] {
+                let table = syntax_table()
+                table.words = [3, 0, 0, 1, 1]
+                let result = try syntax_answer(settle_syntax(outcome, clock), move table)
+                let stopped = outcome == .Interrupted || (!running && (outcome == .Rows || outcome == .TooLarge))
+                if stopped { assert result is .Err(.Stopped) }
+                else if outcome == .Failed { assert result is .Err(.ReadFailed) }
+                else {
+                    let .Ok(read) = result else { assert false; return }
+                    let t = syntax_tape(read.clone(), "digest")
+                    assert (t.root[4] != 0) == (outcome == .Rows)
+                    if outcome != .Rows { assert text_empty_list(t, t.root[2]) && t.words[0].is_empty() }
+                }
+            }
+        }
+    }
+}

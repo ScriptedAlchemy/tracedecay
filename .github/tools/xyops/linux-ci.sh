@@ -253,17 +253,14 @@ linux_tests() {
 
 standalone() {
   local profile=$1 addon bin pack filename checksum
-  # The engine without Rust keeps its Node addon in engine/node.
-  local engine=engine/node
-  [[ ! -d crates/tracedecay-engine-node ]] || engine=crates/tracedecay-engine-node
   local output=$scratch/$profile
   local mode=()
   if [[ $profile == dist ]]; then
     mode+=(--config=dist)
   fi
-  build build "${mode[@]}" "//$engine:addon"
+  build build "${mode[@]}" //engine/node:addon
   bin=$(build info "${mode[@]}" bazel-bin)
-  addon=$bin/$engine/tracedecay_engine_node.node
+  addon=$bin/engine/node/tracedecay_engine_node.node
   checksum=$(sha256sum "$addon" | cut -d ' ' -f1)
   mkdir -p "$output"
   pack=$output/package
@@ -280,13 +277,9 @@ standalone() {
 }
 
 index_benchmark() {
-  if [[ -d crates/tracedecay-code-index ]]; then
-    build test //crates/tracedecay-code-index:code_index_chunks //crates/tracedecay-code-index:index_build
-  else
-    build build //engine/node:addon
-    TRACEDECAY_ENGINE_ADDON=$(build info bazel-bin)/engine/node/tracedecay_engine_node.node \
-      node engine/node/tests/support/index-benchmark.cjs
-  fi
+  build build //engine/node:addon
+  TRACEDECAY_ENGINE_ADDON=$(build info bazel-bin)/engine/node/tracedecay_engine_node.node \
+    node engine/node/tests/support/index-benchmark.cjs
 }
 
 stock_hosts() {

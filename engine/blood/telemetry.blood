@@ -1,0 +1,148 @@
+namespace engine
+
+// Process telemetry. Blood decides whether timings are on and which hot-loop
+// passes to measure. It reads the clock, totals each span and writes the
+// operator log. The C host reads the setting once and opens the one handle of
+// the process, which every job passes to its steps.
+
+priv const HOT_LOOP_PERIOD: u64 = 32
+
+// Span names are source literals. More than this means a caller is minting
+// names from paths or generations.
+priv const TELEMETRY_NAMES: u64 = 128
+
+@derive(Copy, Eq)
+priv struct SpanTotals {
+    closed: u64
+    busy: u64
+    longest: u64
+}
+
+priv struct Telemetry {
+    offered: u64
+    spans: Map<str, SpanTotals>
+}
+
+priv fn new_telemetry() -> Telemetry { Telemetry { offered: 0, spans: Map.new() } }
+
+// Whether to measure the next pass of any hot loop.
+priv fn sample_pass(mut telemetry: Telemetry) -> bool {
+    let measured = telemetry.offered == 0
+    telemetry.offered = (telemetry.offered + 1) % HOT_LOOP_PERIOD
+    measured
+}
+
+priv fn close_span(mut telemetry: Telemetry, move name: str, nanos: u64) -> Option<SpanTotals> {
+    let totals = SpanTotals { closed: 0, busy: 0, longest: 0 }
+    if telemetry.spans.lookup(name) is .Some(prior) {
+        totals = prior
+    } else if telemetry.spans.len() >= TELEMETRY_NAMES {
+        return .None
+    }
+    totals.closed = std.u64.saturating_add(totals.closed, 1)
+    totals.busy = std.u64.saturating_add(totals.busy, nanos)
+    totals.longest = std.num.max(totals.longest, nanos)
+    telemetry.spans.insert(move name, totals)
+    .Some(totals)
+}
+
+// Three significant digits, truncated.
+priv fn scaled_duration(nanos: u64, unit: u64, suffix: str) -> str
+requires unit >= 100
+{
+    let whole = nanos / unit
+    if whole >= 100 { return "$whole$suffix" }
+    let hundredths = nanos % unit / (unit / 100)
+    let tenth = hundredths / 10
+    if whole >= 10 { return "${whole}.${tenth}${suffix}" }
+    let hundredth = hundredths % 10
+    "${whole}.${tenth}${hundredth}${suffix}"
+}
+
+priv fn duration_text(nanos: u64) -> str {
+    if nanos < 1000 { return "${nanos}ns" }
+    if nanos < 1000000 { return scaled_duration(nanos, 1000, "µs") }
+    if nanos < 1000000000 { return scaled_duration(nanos, 1000000, "ms") }
+    scaled_duration(nanos, 1000000000, "s")
+}
+
+priv fn close_text(name: str, nanos: u64, totals: SpanTotals, sampled: bool) -> str {
+    let time = duration_text(nanos)
+    let busy = duration_text(totals.busy)
+    let longest = duration_text(totals.longest)
+    let rate = if sampled { " sampled=1/$HOT_LOOP_PERIOD" } else { "" }
+    "TRACE $name: close time.busy=$time closed=${totals.closed} busy.total=$busy busy.max=$longest$rate"
+}
+
+priv fn event_text(failed: bool, name: str, message: str) -> str {
+    let level = if failed { "ERROR" } else { "TRACE" }
+    "$level $name: $message"
+}
+
+// Any other setting than 1 leaves timings off, without a handle. False is a
+// fault.
+@export("td_telemetry_open")
+pub fn telemetry_open(setting: [u8], mut handle: u64) -> bool {
+    if setting.len() != 1 || setting[0] != '1' { return true }
+    handle = keep_boxed<Shared<Mutex<Telemetry>>>(Shared.new_mutex<Telemetry>(new_telemetry()),
+        { move refused => Shared.release_mutex<Telemetry>(move refused) })
+    handle != 0
+}
+
+// Whether to measure this pass.
+priv fn sample_telemetry(handle: u64) -> bool {
+    let .Ok(state) = share_handle<Mutex<Telemetry>>(handle) else { return false }
+    defer Shared.release_mutex<Telemetry>(move state)
+    state.with_mutex<Telemetry, bool> { mut telemetry => sample_pass(mut telemetry) }
+}
+
+priv fn record_span(handle: u64, name: str, nanos: u64) -> Option<SpanTotals> {
+    if name.is_empty() { return .None }
+    let .Ok(state) = share_handle<Mutex<Telemetry>>(handle) else { return .None }
+    defer Shared.release_mutex<Telemetry>(move state)
+    state.with_mutex<Telemetry, Option<SpanTotals>> { mut telemetry =>
+        close_span(mut telemetry, name.clone(), nanos)
+    }
+}
+
+// Nothing is locked while `work` runs, so a trap in it costs one close line
+// and leaves the totals usable.
+priv fn span_step<T: ?Discard>(handle: u64, name: str, sampled: bool, work: () -> T from { work } fails E) -> T
+needs { std.sys.Stdio } fails E {
+    let started = std.perf.now_ns()
+    defer close_step(handle, name, started, sampled)
+    work()?
+}
+
+// Take the end timestamp before contention and never hold the lock across I/O.
+priv fn close_step(handle: u64, name: str, started: u64, sampled: bool) needs { std.sys.Stdio } {
+    let nanos = std.u64.saturating_sub(std.perf.now_ns(), started)
+    let .Some(totals) = record_span(handle, name, nanos) else {
+        log_error(name, "span close not logged")
+        return
+    }
+    std.sys.Stdio.eprintln(close_text(name, nanos, totals, sampled))
+}
+
+// Run one step and log its close, also when it fails. Timings that are off
+// have no handle, and then this takes no lock and reads no clock.
+priv fn timed<T: ?Discard>(handle: u64, name: str, work: () -> T from { work } fails E) -> T
+needs { std.sys.Stdio } fails E {
+    if handle == 0 { work()? } else { span_step(handle, name, false, { => work()? })? }
+}
+
+// One pass of a hot loop. One in 32 is measured, across every hot loop.
+priv fn timed_sample<T: ?Discard>(handle: u64, name: str, work: () -> T from { work } fails E) -> T
+needs { std.sys.Stdio } fails E {
+    if handle == 0 || !sample_telemetry(handle) { work()? } else { span_step(handle, name, true, { => work()? })? }
+}
+
+// A state worth knowing next to the spans, such as why a build started over.
+priv fn log_state(handle: u64, name: str, message: str) needs { std.sys.Stdio } {
+    if handle != 0 { std.sys.Stdio.eprintln(event_text(false, name, message)) }
+}
+
+// Errors are logged with timings on or off.
+priv fn log_error(name: str, message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(event_text(true, name, message))
+}

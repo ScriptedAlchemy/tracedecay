@@ -1,0 +1,127 @@
+namespace engine
+
+priv const TS_CONFIG_PAIRS: [str; 2] = ["extends", "compilerOptions"]
+
+// Every configuration of one directory adds to the same row.
+priv fn ts_add_config(mut modules: TsModules, dir: str) -> u64 {
+    let id = modules.directories.lookup_str(dir) ?? modules.configs.len()
+    if id == modules.configs.len() {
+        modules.directories.insert(dir.clone(), id)
+        modules.configs.push(TsConfig { parents: [], has_paths: false, aliases: [], base: .None })
+    }
+    id
+}
+
+priv fn ts_config_pair(mut modules: TsModules, id: u64, dir: str, key: str, value: std.json.DocNode) {
+    if key == "compilerOptions" {
+        ts_compiler_options(mut modules, id, dir, value)
+        return
+    }
+    let parents = Vec.new<str>()
+    manifest_strings(value, mut parents)
+    for parent in parents {
+        if !parent.starts_with(".") { continue }
+        let home = module_parent(module_join(dir, parent))
+        ts_measure(mut modules, home)
+        modules.configs[id].parents.push(move home)
+    }
+}
+
+priv fn ts_option(options: std.json.DocNode, key: str) -> Option<str> {
+    let .Some(value) = options.get(key) else { return .None }
+    value.as_str()
+}
+
+priv fn ts_enabled(options: std.json.DocNode, key: str) -> bool {
+    options.get(key) is .Some(value) && value.as_bool() == .Some(true)
+}
+
+priv fn ts_compiler_options(mut modules: TsModules, id: u64, dir: str, options: std.json.DocNode) {
+    // Aliases use their file's baseUrl. Bare imports use the directory's first baseUrl.
+    let alias_base = dir.clone()
+    if ts_option(options, "baseUrl") is .Some(base) {
+        alias_base = module_join(dir, base)
+        ts_measure(mut modules, alias_base)
+        if modules.configs[id].base.is_none() { modules.configs[id].base = .Some(alias_base.clone()) }
+    }
+    if !ts_enabled(options, "noEmit") && !ts_enabled(options, "emitDeclarationOnly") &&
+       ts_option(options, "rootDir") is .Some(source) && ts_option(options, "outDir") is .Some(output) {
+        ts_add_mapping(mut modules, dir, source, output)
+    }
+    let .Some(paths) = options.get("paths") else { return }
+    modules.configs[id].has_paths = true
+    for member in manifest_members(paths) {
+        let rule = ts_path_rule(mut modules, member.0, member.1)
+        for target in mut rule.targets {
+            target = module_join(alias_base, target)
+            ts_measure(mut modules, target)
+        }
+        modules.configs[id].aliases.push(move rule)
+    }
+}
+
+priv fn ts_nearest(modules: TsModules, dir: str) -> Option<u64> {
+    let end = dir.len()
+    loop {
+        if modules.directories.lookup_str(dir[0..end]) is .Some(id) { return .Some(id) }
+        if end == 0 { return .None }
+        end = std.bytes.rfind_byte(dir[0..end], '/') ?? 0
+    }
+}
+
+priv fn ts_search_configs(modules: TsModules, config: u64, paths: bool, probe: TsConfig -> Option<u64>) -> Option<u64> {
+    if modules.configs[config].parents.is_empty() { return probe(modules.configs[config]) }
+    let pending: Vec<u64> = [config]
+    let visited = Set.new<u64>()
+    loop {
+        let id = pending.pop() catch { std.NotFound { .. } => break, }
+        if !visited.insert(id) { continue }
+        if probe(modules.configs[id]) is .Some(found) { return .Some(found) }
+        // An explicit paths object replaces the entire inherited map, including when empty.
+        if paths && modules.configs[id].has_paths { continue }
+        let remaining = modules.configs[id].parents.len()
+        while remaining > 0 {
+            remaining -= 1
+            if modules.directories.lookup_str(modules.configs[id].parents[remaining]) is .Some(parent) {
+                pending.push(parent)
+            }
+        }
+    }
+    .None
+}
+
+priv fn ts_alias(modules: TsModules, config: u64, specifier: str) -> Option<u64> {
+    ts_search_configs(modules, config, true) { current =>
+        let best: Option<u64> = .None
+        let prefix = 0u64
+        for i in 0..current.aliases.len() {
+            let pattern: view str = current.aliases[i].pattern
+            if pattern == specifier && !pattern.contains("*") {
+                best = .Some(i)
+                break
+            }
+            let star = std.bytes.find(pattern, 0, pattern.len(), "*")
+            if star == pattern.len() || (best.is_some() && star <= prefix) { continue }
+            if ts_capture(pattern, specifier).is_some() {
+                best = .Some(i)
+                prefix = star
+            }
+        }
+        let .Some(index) = best else { return .None }
+        let rule: view TsPattern = current.aliases[index]
+        let .Some(matched) = ts_capture(rule.pattern, specifier) else { return .None }
+        let wildcard = rule.pattern.contains("*")
+        for target in rule.targets {
+            let path = if wildcard { target.clone().replace("*", matched) } else { target.clone() }
+            if ts_probe(modules, path) is .Some(found) { return .Some(found) }
+        }
+        .None
+    }
+}
+
+priv fn ts_base(modules: TsModules, config: u64, specifier: str) -> Option<u64> {
+    ts_search_configs(modules, config, false) { current =>
+        if current.base is .Some(base) { ts_probe(modules, module_join(base, specifier)) }
+        else { .None }
+    }
+}

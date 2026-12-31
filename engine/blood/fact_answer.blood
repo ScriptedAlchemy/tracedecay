@@ -1,0 +1,115 @@
+namespace engine
+
+// One read of a generation's facts. The budget chooses whole files, and only
+// rows whose every end is in a chosen file are written.
+priv struct FactWriter {
+    tape: Tape
+    words: RelationWords
+    // By file.
+    fits: Vec<bool>
+    // Cells of the texts that later rows repeat, by file and by symbol.
+    paths: Vec<u64>
+    ids: Vec<u64>
+}
+
+priv fn symbol_fits(view: SealedView, w: FactWriter, id: u32) -> bool {
+    w.fits[view.anchors[id.to_u64()].file.to_u64()]
+}
+
+// The lists of files that were left out and of those that were read.
+priv fn write_files(view: SealedView, mut w: FactWriter) -> (u64, u64) {
+    let kept = new_list()
+    let left = new_list()
+    let reason = text_cell(mut w.tape, "its facts did not fit the 8 MiB transfer budget")
+    for file in 0..view.files.len() {
+        if !file_shown(view.files, file) { continue }
+        let path = file_path_cell(mut w.tape, view, file)
+        w.paths[file] = path
+        if w.fits[file] { list_file_cells(mut kept, mut w.tape, view, file, path) }
+        else { put_record(mut left, SHAPE_NOT_READ, [path, reason]) }
+    }
+    (list_cell(mut w.tape, move left), list_cell(mut w.tape, move kept))
+}
+
+priv fn write_symbols(view: SealedView, mut w: FactWriter, check: () -> bool) -> Option<u64> {
+    let out = new_list()
+    for id in 0..view.symbols.len() {
+        if id % 1024 == 0 && !check() { return .None }
+        if !symbol_fits(view, w, id.to_u32()) { continue }
+        let marked = attributed(view.tests, id * 2)
+        w.ids[id] = occurrence_cell(mut w.tape, view, id)
+        list_symbol_cells(mut out, mut w.tape, view, id, std.u64.MAX, SymbolCells {
+            id: w.ids[id], path: w.paths[view.anchors[id].file.to_u64()],
+            tested: flag_cell(marked && !view.limited),
+            potential: if view.limited { flag_cell(marked) } else { CELL_ABSENT },
+        })
+    }
+    .Some(list_cell(mut w.tape, move out))
+}
+
+priv fn write_relations(view: SealedView, mut w: FactWriter, check: () -> bool) -> Option<u64> {
+    let out = new_list()
+    for i in 0..view.edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let edge = view.edges[i]
+        if !symbol_fits(view, w, edge.from) || !symbol_fits(view, w, edge.to) { continue }
+        relation_cells(mut out, w.words, edge, w.ids[edge.from.to_u64()], w.ids[edge.to.to_u64()])
+    }
+    .Some(list_cell(mut w.tape, move out))
+}
+
+priv fn write_references(view: SealedView, mut w: FactWriter, check: () -> bool) -> Option<u64> {
+    let out = new_list()
+    for i in 0..view.references.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let row = view.references[i]
+        if !symbol_fits(view, w, row.source) { continue }
+        reference_cells(mut out, mut w.tape, w.words, view, row, w.ids[row.source.to_u64()])
+    }
+    .Some(list_cell(mut w.tape, move out))
+}
+
+// The target can be in a file that this read left out. It still exists.
+priv fn write_imports(view: SealedView, targets: [ImportTarget], mut w: FactWriter, check: () -> bool) -> Option<u64> {
+    let out = new_list()
+    let unresolved = ImportTarget { checked: false, file: .None, symbol: .None }
+    for i in 0..view.imports.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let record = view.imports[i].file.to_u64()
+        let file = view.places[record].to_u64()
+        if !w.fits[file] { continue }
+        let row = import_row(view, i)
+        let target = if targets.is_empty() { unresolved } else { targets[i] }
+        let specifier = record_cell(mut w.tape, view, record, .Some(row.specifier))
+        let path = CELL_ABSENT
+        if target.file is .Some(other) { path = record_path_cell(mut w.tape, view, other.to_u64()) }
+        let symbol = CELL_ABSENT
+        if target.symbol is .Some(id) { symbol = occurrence_cell(mut w.tape, view, id.to_u64()) }
+        let name = record_cell(mut w.tape, view, record, row.imported)
+        let start = CELL_ABSENT
+        let end = CELL_ABSENT
+        if import_shown(view, i, target) is .Some(span) {
+            start = number_cell(span.start.to_u32())
+            end = number_cell(span.end.to_u32())
+        }
+        put_record(mut out, SHAPE_IMPORT, [w.paths[file], specifier, flag_cell(target.checked),
+            number_cell(row.start.to_u32()), path, symbol, name, start, end])
+    }
+    .Some(list_cell(mut w.tape, move out))
+}
+
+// `targets` is empty when imports stay unresolved. None is an interruption.
+priv fn answer_facts(view: SealedView, targets: [ImportTarget], budget: u64, check: () -> bool) -> Option<Tape> {
+    let costs = fact_costs(view, targets, check)?
+    let tape = new_tape()
+    let words = relation_words(mut tape)
+    let w = FactWriter { tape: move tape, words: move words, fits: fit_files(costs, budget),
+        paths: Vec.filled(view.files.len(), 0u64), ids: Vec.filled(view.symbols.len(), 0u64) }
+    let (left, kept) = write_files(view, mut w)
+    let symbols = write_symbols(view, mut w, check)?
+    let relations = write_relations(view, mut w, check)?
+    let imports = write_imports(view, targets, mut w, check)?
+    let unresolved = write_references(view, mut w, check)?
+    push_record(mut w.tape.root, SHAPE_FACTS, [left, kept, symbols, relations, imports, unresolved])
+    .Some(move w.tape)
+}

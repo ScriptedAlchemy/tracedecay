@@ -1,0 +1,86 @@
+namespace engine
+
+// A leading dot starts a hidden name instead of an extension.
+priv fn item_script_name(path: str) -> str {
+    let from = after_last(path, "/")
+    let end = if std.bytes.rfind_byte(path, '.') is .Some(dot) && dot > from { dot } else { path.len() }
+    if from == path.len() { path.clone() } else { path[from..end].clone() }
+}
+
+priv fn item_declare(mut g: ItemGraph, e: ItemEvent, source: [u8], given: str, signature: str, suffix: str) -> str
+needs { SyntaxWalkTree } {
+    let flags = e.flags
+    if flags & IT_SIGNATURE == 0 && !signature.is_empty() { return FAULT_DECLARATION_FLAGS }
+    let script = e.kind == IT_SCRIPT
+    let name = if script { item_script_name(g.path) }
+        else if flags & IT_OWNER_NAME != 0 {
+            item_scope_name(g) catch { std.Malformed { .. } => return FAULT_TEXT, }
+        }
+        else { given.clone() }
+
+    let node = item_node(source, e.site, if script { IT_MODULE } else { e.kind })
+    node.async_fn = flags & IT_ASYNC != 0
+    node.signed = flags & IT_SIGNATURE != 0
+    if flags & IT_RS_ATTRS != 0 { node.attrs = e.detail }
+    if flags & IT_PARENT_ID != 0 { node.parent = item_parent(g) }
+    item_place(mut node, e)
+    node.visibility = flags & (IT_PRIVATE | IT_PUB_CRATE | IT_PUB_SUPER)
+
+    let path: view str = if suffix.is_empty() { name } else { suffix }
+    let qualified = if flags & IT_FILE != 0 { item_join(g.path, path) }
+        else if flags & (IT_OUTER_NAME | IT_OUTER_SCOPE) != 0 { item_outer_name(g, path) }
+        else { item_qualify(g, path) }
+
+    let auxiliary = flags & IT_AUX != 0
+    if auxiliary && g.latest == 0 { return FAULT_PARAMETER_OWNER }
+    let depth = g.scopes.len()
+    let parent = if auxiliary { g.latest }
+        else if flags & IT_OUTER_SCOPE == 0 { item_parent(g) }
+        else if depth < 2 { ITEM_ABSENT }
+        else { g.scopes[depth - 2].owner }
+    let ordinal = item_add(mut g, node, name, qualified, signature)
+    if flags & IT_SELF_PARENT != 0 { parent = ordinal }
+    if parent != ITEM_ABSENT {
+        item_edge(mut g, IT_CONTAINS, parent, if script { 0 } else { node.line }, item_known(ordinal), "")
+    }
+    if auxiliary { return "" }
+    g.latest = ordinal
+    if flags & IT_SCOPE != 0 { item_enter(mut g, ordinal, name) }
+    ""
+}
+
+// A second node replaces the span, or only its end for IT_END_BODY. An
+// annotated declaration keeps its attributes' line and its own end.
+priv fn item_place(mut node: ItemNode, e: ItemEvent) needs { SyntaxWalkTree } {
+    if e.flags & IT_END_LINE != 0 {
+        node.end = e.detail
+        node.end_column = 0
+    }
+    let annotated = e.flags & IT_ANNOTATED != 0
+    if e.count == 2 {
+        if e.flags & IT_END_BODY == 0 {
+            let start = item_start(e.span)
+            node.line = start.row
+            node.column = start.column
+            if !annotated { node.attrs = start.row }
+        }
+        if !annotated {
+            let end = item_end(e.span)
+            node.end = end.row
+            node.end_column = end.column
+        }
+    }
+    if e.flags & IT_ZERO_COLUMNS != 0 {
+        node.column = 0
+        node.end_column = 0
+    }
+}
+
+test "a script is named after its file without the extension" {
+    assert item_script_name("bin/run.sh") == "run"
+    assert item_script_name("a.b/run") == "run"
+    assert item_script_name("bin/a.test.sh") == "a.test"
+    assert item_script_name("bin/.profile") == ".profile"
+    assert item_script_name("run.") == "run"
+    assert item_script_name("bin/é.sh") == "é"
+}

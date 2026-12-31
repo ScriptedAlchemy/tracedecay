@@ -28,7 +28,7 @@ type ComparisonOptions = { owner?: Owner; standaloneFirst?: boolean; savedAt?: n
 type ResultByOperation = { 'code-query': Graph; impact: History; 'checkout-map': typeof Survey.Type };
 
 const fixture = resolve(import.meta.dirname,
-  '../../../../crates/tracedecay-code-extraction/fixtures/typescript-monorepo');
+  '../../../../tests/fixtures/typescript-monorepo');
 const path = 'apps/web/src/report.helpers.ts';
 const testPath = 'apps/web/test/report.helpers.test.ts';
 const symbol = 'buildReport';

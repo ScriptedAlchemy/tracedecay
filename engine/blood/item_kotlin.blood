@@ -1,0 +1,345 @@
+namespace engine
+
+priv fn kotlin_header(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let ident = item_find_child(s, node, ["identifier"])
+    if recovery_kind(node, "package_header") {
+        let signature = std.text.from_utf8_slice(source[cpp_start(node)..item_line_end(source, node)]) catch {
+            std.Malformed { .. } => return false,
+        }
+        return item_emit(s, node, IT_KOTLIN_PACKAGE, IT_SIGNATURE, cpp_text(source, ident), signature, "")
+    }
+    item_import(s, node, cpp_text(source, ident), item_text(source, node))
+}
+
+priv fn kotlin_modifiers(s: ItemSink, node: TSNode) -> Vec<TSNode> needs { SyntaxWalkTree } {
+    item_children(s, item_find_child(s, node, ["modifiers"]))
+}
+
+priv fn kotlin_modifier(source: [u8], parts: Vec<TSNode>, keyword: str) -> bool needs { SyntaxWalkTree } {
+    parts.any({ part => cpp_text(source, part) == keyword })
+}
+
+priv fn kotlin_visibility(source: [u8], parts: Vec<TSNode>) -> u32 needs { SyntaxWalkTree } {
+    for part in parts {
+        match cpp_text(source, part) {
+            "private" => return IT_PRIVATE,
+            "internal" => return IT_PUB_CRATE,
+            "protected" => return IT_PUB_SUPER,
+            "public" => return 0,
+            _ => (),
+        }
+    }
+    0
+}
+
+priv fn kotlin_property_names(s: ItemSink, source: [u8], node: TSNode) -> Vec<str>
+needs { SyntaxWalkTree } {
+    let pattern = item_find_child(s, node, ["multi_variable_declaration"])
+    if pattern.id == 0 {
+        let variable = item_find_child(s, node, ["variable_declaration"])
+        return [item_name(source, item_find_child(s, variable, ["simple_identifier"]))]
+    }
+    let names = Vec.new<str>()
+    for component in item_children(s, pattern) {
+        if !recovery_kind(component, "variable_declaration") { continue }
+        let ident = item_find_child(s, component, ["simple_identifier"])
+        if ident.id == 0 { continue }
+        let name = cpp_text(source, ident)
+        if name != "_" { names.push(move name) }
+    }
+    names
+}
+
+priv fn kotlin_property_signature(text: str, variable: bool) -> str {
+    let prefix = if variable { "var " } else { "val " }
+    let trimmed = item_trim(text)
+    let end = std.bytes.find_byte(trimmed, 0, trimmed.len(), '=')
+    if trimmed.starts_with(prefix) { return item_trim(trimmed[0..end]) }
+    item_trim("$prefix${trimmed[0..end]}")
+}
+
+priv fn kotlin_user_type(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let invocation = item_find_child(s, node, ["constructor_invocation"])
+    let target = item_find_child(s, invocation, ["user_type"])
+    if target.id == 0 { item_find_child(s, node, ["user_type"]) } else { target }
+}
+
+priv fn kotlin_annotations(s: ItemSink, source: [u8], parts: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree } {
+    for annotation in parts {
+        if !recovery_kind(annotation, "annotation") { continue }
+        let user_type = kotlin_user_type(s, annotation)
+        let ident = TSNode { id: 0, ..user_type }
+        for child in item_children(s, user_type) {
+            if recovery_kind(child, "type_identifier") { ident = child }
+        }
+        if !item_annotation_use(s, source, annotation, ident) { return false }
+    }
+    true
+}
+
+priv fn kotlin_delegations(s: ItemSink, source: [u8], children: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree } {
+    for site in children {
+        if !recovery_kind(site, "delegation_specifier") { continue }
+        let explicit = item_find_child(s, site, ["explicit_delegation"])
+        let target = if explicit.id != 0 {
+            item_find_child(s, explicit, ["user_type", "function_type"])
+        } else {
+            kotlin_user_type(s, site)
+        }
+        if explicit.id != 0 && target.id == 0 { continue }
+        let text = cpp_text(source, if target.id == 0 { site } else { target })
+        let name = item_trim(text[0..std.bytes.find_byte(text, 0, text.len(), '<')])
+        if !name.is_empty() && !item_emit(s, site, IT_EXTENDS, 0, name, "", "") { return false }
+    }
+    true
+}
+
+priv fn kotlin_builtin(name: str) -> bool {
+    match name {
+        "Unit" | "Int" | "Long" | "Short" | "Byte" | "Char" | "Float" | "Double" |
+        "Boolean" | "String" | "Any" | "Nothing" | "Array" | "List" | "Map" | "Set" |
+        "MutableList" | "MutableMap" | "MutableSet" => true,
+        _ => false,
+    }
+}
+
+priv fn kotlin_type_refs(s: ItemSink, source: [u8], header: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree } {
+    for child in header {
+        let ok = match complexity_child_kind(child) {
+            "function_value_parameters" => kotlin_type_refs(s, source, item_children(s, child)),
+            "parameter" | "user_type" | "nullable_type" => item_walk(s, child, [], { site, tag =>
+                if tag != "type_identifier" { return true }
+                let name = cpp_text(source, site)
+                kotlin_builtin(name) || item_emit(s, site, IT_USES, 0, name, "", "")
+            }),
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn kotlin_members(s: ItemSink, source: [u8], children: Vec<TSNode>, mut names: Set<str>)
+needs { SyntaxWalkTree } {
+    for child in children {
+        match complexity_child_kind(child) {
+            "primary_constructor" => {
+                for parameter in item_children(s, child) {
+                    if item_find_child(s, parameter, ["binding_pattern_kind"]).id == 0 { continue }
+                    let ident = item_find_child(s, parameter, ["simple_identifier"])
+                    if ident.id != 0 { names.insert(cpp_text(source, ident)) }
+                }
+            },
+            "property_declaration" => {
+                for name in kotlin_property_names(s, source, child) { names.insert(name.clone()) }
+            },
+            "companion_object" =>
+                kotlin_members(s, source, item_children(s, item_find_child(s, child, ["class_body"])), mut names),
+            _ => (),
+        }
+    }
+}
+
+priv fn kotlin_walk_owner(s: ItemSink, root: TSNode, collecting: bool,
+                           visit: (TSNode, str, bool) -> bool) -> bool
+needs { SyntaxWalkTree } {
+    item_walk_owner(s, root, collecting, { kind => kind == "statements" }, { site, kind =>
+        match kind {
+            "class_declaration" | "object_declaration" | "companion_object" => .Type,
+            "function_declaration" => {
+                // A bare name in an extension may be a member of its receiver.
+                if !collecting && cpp_field(site, "receiver").id != 0 { .Type } else { .Function }
+            },
+            _ => .Plain,
+        }
+    }, visit)
+}
+
+priv fn kotlin_calls(s: ItemSink, source: [u8], node: TSNode, body: TSNode,
+                     members: Vec<Set<str>>) -> bool needs { SyntaxWalkTree } {
+    if body.id == 0 { return true }
+    let bindings = item_bindings()
+    let ok = kotlin_walk_owner(s, node, true, { site, kind, _nested =>
+        match kind {
+            "class_declaration" | "object_declaration" | "companion_object" | "function_declaration" => {
+                let key = if kind == "function_declaration" { "simple_identifier" } else { "type_identifier" }
+                let ident = item_child(site, key)
+                if ident.id != 0 { bindings.definitions.insert(cpp_text(source, ident)) }
+            },
+            "parameter" | "parameter_with_optional_type" | "variable_declaration" | "catch_block" => {
+                let ident = item_child(site, "simple_identifier")
+                if ident.id != 0 { bindings.values.insert(cpp_text(source, ident)) }
+            },
+            _ => (),
+        }
+        true
+    })
+    if !ok { return false }
+    kotlin_walk_owner(s, body, false, { site, kind, nested =>
+        if kind == "call_expression" {
+            let name = cpp_text(source, cpp_child(site, 0))
+            item_hides(bindings, members, name, nested) || item_call(s, site, name)
+        } else { true }
+    })
+}
+
+priv fn kotlin_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32,
+                           members: Vec<Set<str>>, children: Vec<TSNode>, parts: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree } {
+    let flags = IT_SIGNATURE | IT_ANNOTATED
+    if kind == IT_COMPANION_OBJECT {
+        let ident = item_find_child(s, node, ["type_identifier"])
+        let name = if ident.id != 0 { cpp_text(source, ident) } else { "Companion" }
+        return item_emit(s, node, kind, flags, name, item_first_line(source, node), "")
+    }
+    flags |= kotlin_visibility(source, parts)
+    if kind == IT_PROPERTY {
+        let binding = item_find_child(s, node, ["binding_pattern_kind"])
+        let variable = item_text(source, binding) == "var"
+        let signature = kotlin_property_signature(cpp_text(source, node), variable)
+        for name in kotlin_property_names(s, source, node) {
+            if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+        }
+        return true
+    }
+    if kind == IT_CONSTRUCTOR {
+        return item_emit(s, node, kind, flags, "constructor", item_first_line(source, node), "")
+    }
+    let body = item_find_child(s, node, ["function_body"])
+    if kind == IT_FUNCTION || kind == IT_METHOD || kind == IT_ABSTRACT_METHOD {
+        let name = item_name(source, item_find_child(s, node, ["simple_identifier"]))
+        if kotlin_modifier(source, parts, "suspend") { flags |= IT_ASYNC }
+        let signature = item_expression_header(source, node, body.id != 0)
+        return item_emit(s, node, kind, flags, name, signature, "") &&
+            kotlin_annotations(s, source, parts) && kotlin_type_refs(s, source, children) &&
+            kotlin_calls(s, source, node, body, members)
+    }
+    let name = item_name(source, item_find_child(s, node, ["type_identifier"]))
+    let signature = item_expression_header(source, node, body.id != 0)
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+    if kind != IT_KOTLIN_OBJECT && !kotlin_annotations(s, source, parts) { return false }
+    if kind == IT_CLASS || kind == IT_INNER_CLASS || kind == IT_DATA_CLASS || kind == IT_KOTLIN_OBJECT {
+        return kotlin_delegations(s, source, children)
+    }
+    true
+}
+
+priv fn kotlin_type_kind(source: [u8], node: TSNode, parts: Vec<TSNode>, nested: bool) -> u32
+needs { SyntaxWalkTree } {
+    if recovery_kind(node, "object_declaration") { return IT_KOTLIN_OBJECT }
+    if recovery_kind(node, "companion_object") { return IT_COMPANION_OBJECT }
+    if item_child(node, "interface").id != 0 { return IT_TRAIT }
+    if item_child(node, "enum").id != 0 { return IT_ENUM }
+    if kotlin_modifier(source, parts, "data") { return IT_DATA_CLASS }
+    if kotlin_modifier(source, parts, "sealed") { return IT_SEALED_CLASS }
+    if nested { IT_INNER_CLASS } else { IT_CLASS }
+}
+
+@derive(Copy)
+priv enum KotlinStep { Visit(TSNode), Variant(TSNode), Close(TSNode, bool), LeaveBody }
+
+priv fn item_kotlin(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let members = Vec.new<Set<str>>()
+    let steps = Vec.new<KotlinStep>()
+    steps.push(.Visit(node))
+    let inside_trait = false
+    let depth: u64 = 0
+    while steps.try_pop() is .Some(step) {
+        let site = match step {
+            .Close(owner, previous_trait) => {
+                if !item_close(s, owner) { return false }
+                depth -= 1
+                inside_trait = previous_trait
+                members.truncate(members.len() - 1)
+                continue
+            },
+            .LeaveBody => {
+                members.truncate(members.len() - 1)
+                continue
+            },
+            .Variant(entry) => {
+                let name = cpp_text(source, item_find_child(s, entry, ["simple_identifier"]))
+                if !item_emit(s, entry, IT_VARIANT, IT_SIGNATURE | IT_ANNOTATED, name, item_text(source, entry), "") {
+                    return false
+                }
+                continue
+            },
+            .Visit(current) => current,
+        }
+        let tag = complexity_child_kind(site)
+        let enum_body = false
+        let children = match tag {
+            "package_header" | "import_header" => {
+                if !kotlin_header(s, source, site) { return false }
+                continue
+            },
+            "import_list" => {
+                for child in item_children(s, site) {
+                    if recovery_kind(child, "import_header") && !kotlin_header(s, source, child) { return false }
+                }
+                continue
+            },
+            "class_declaration" | "object_declaration" | "companion_object" => {
+                let header = item_children(s, site)
+                let parts = kotlin_modifiers(s, site)
+                let kind = kotlin_type_kind(source, site, parts, depth != 0)
+                if !kotlin_declaration(s, source, site, kind, members, header, parts) { return false }
+                enum_body = kind == IT_ENUM
+                let body = item_find_child(s, site, [if enum_body { "enum_class_body" } else { "class_body" }])
+                if body.id == 0 { continue }
+                if !item_open(s, site) { return false }
+                steps.push(.Close(site, inside_trait))
+                inside_trait = inside_trait || kind == IT_TRAIT
+                depth += 1
+                let names = Set.new<str>()
+                if tag == "class_declaration" { kotlin_members(s, source, header, mut names) }
+                let body_children = item_children(s, body)
+                let parent = if kind == IT_COMPANION_OBJECT { cpp_parent(site) } else { site }
+                if !recovery_kind(parent, "class_body") && !recovery_kind(parent, "enum_class_body") {
+                    kotlin_members(s, source, body_children, mut names)
+                }
+                members.push(move names)
+                body_children
+            },
+            "function_declaration" | "property_declaration" | "secondary_constructor" => {
+                let header = item_children(s, site)
+                let parts = kotlin_modifiers(s, site)
+                let kind = if tag == "property_declaration" { IT_PROPERTY }
+                           else if tag == "secondary_constructor" { IT_CONSTRUCTOR }
+                           else if depth != 0 && (kotlin_modifier(source, parts, "abstract") ||
+                               (inside_trait && item_find_child(s, site, ["function_body"]).id == 0)) {
+                               IT_ABSTRACT_METHOD
+                           }
+                           else if depth != 0 { IT_METHOD }
+                           else { IT_FUNCTION }
+                if !kotlin_declaration(s, source, site, kind, members, header, parts) { return false }
+                continue
+            },
+            "class_body" | "enum_class_body" => {
+                let names = Set.new<str>()
+                let body_children = item_children(s, site)
+                kotlin_members(s, source, body_children, mut names)
+                members.push(move names)
+                steps.push(.LeaveBody)
+                body_children
+            },
+            _ => item_children(s, site),
+        }
+        children.reverse()
+        for child in children {
+            if enum_body && recovery_kind(child, "enum_entry") { steps.push(.Variant(child)) }
+            else { steps.push(.Visit(child)) }
+        }
+    }
+    true
+}
+
+test "Kotlin property signatures keep modifier text and stop at the first equals sign" {
+    assert kotlin_property_signature("private var count: Int = 0", true) == "var private var count: Int"
+    assert kotlin_property_signature(" val (a, b) = pair ", false) == "val (a, b)"
+}

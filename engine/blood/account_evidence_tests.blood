@@ -1,0 +1,128 @@
+namespace engine
+
+// One relation row over six independent conditions: matching group,
+// inherited, call, broken role 9 versus role 6, wrong end, and a start after
+// the mention.
+priv fn account_correct(mask: u64) -> bool {
+    let matching = mask & 1 != 0
+    let inherited = mask & 2 != 0
+    let call = mask & 4 != 0
+    let broken = mask & 8 != 0
+    let wrong_end = mask & 16 != 0
+    let after = mask & 32 != 0
+    let reached = !wrong_end && !after
+    let matches = reached && (matching || broken)
+    let expected_use = matches
+    let expected_call = matches && call
+    let expected_unrelated = reached && !broken && !matching && !inherited
+    let m = Mention { start: 10, end: 20, name: 2,
+        role: if broken { 9 } else { 6 }, module_path: false, renamed: false,
+        home: false, callable: false, scoped: false, original: false,
+        default_export: false, top: false, related_call: false, related_use: false,
+        unrelated: false, resolved: false, other: false, declared_here: false }
+    let row = AccountEdge { file: 1, start: if after { 11 } else { 10 },
+        end: if wrong_end { 21 } else { 20 },
+        group: if matching { 3 } else { 4 }, binding: 0, call: call,
+        inherited: inherited, resolved: false }
+    let edges = [row; 1]
+    let imports = Vec.new<AccountEdge>()
+    join_account(mut m, edges, imports, 0, { _binding, _name, _slot, _broken => true })
+    m.related_use == expected_use &&
+        m.related_call == expected_call &&
+        m.unrelated == expected_unrelated
+}
+
+test "account relation joins cover every mask of matching, inheritance, calls, broken roles and offsets" {
+    for mask in 0..64 { assert account_correct(mask) }
+}
+
+test "accounting keeps import order within a file and stops at an interruption" {
+    let groups = Map.new<u64, u64>()
+    let inherited = Set.new<u64>()
+    groups.insert(0, 1)
+    let first = sample_file("a.ts", "typescript")
+    add_import(mut first, "./b", "single", 2)
+    let second = sample_file("b.ts", "typescript")
+    add_symbol(mut second, "single", "function", 0, 1)
+    for _ in 0..2 { add_import(mut second, "./c", "single", 2) }
+    let sample = sample_generation([move first, move second], [StoredEdge { start: 2, end: 8, ..sample_edge(0, 0, RELATION_CALLS) }])
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.places = [0u32, 1]
+    index.anchors = [sample_anchor(1)]
+    let found = ImportTarget { checked: true, file: .Some(1), symbol: .Some(0) }
+    let targets = [found, ImportTarget { checked: true, file: .None, symbol: .None }, found]
+    let view = sealed_view(sample.generation, index)
+    for stop in 1..3u64 {
+        let calls = 0u64
+        assert index_accounts(view, targets, groups, inherited, { =>
+            calls += 1
+            calls != stop
+        }).is_none()
+    }
+    let .Some(evidence) = index_accounts(view, targets, groups, inherited, { => true }) else { assert false; return }
+    let rows = evidence.rows
+    assert rows.len() == 4 && evidence.locals.len() == 3
+    for file in [0u64, 3u64] {
+        let known = account_file(rows, file)
+        assert known.edges.len() == 0 && known.imports.len() == 0
+    }
+    let known = account_file(rows, 2)
+    assert known.edges.len() == 1 && known.imports.len() == 2 && known.imports[0].binding == 2
+    let m = Mention { start: 4, end: 8, name: 0, role: 7, module_path: false,
+        renamed: false, home: false, callable: true, scoped: true, original: false,
+        default_export: false, top: false, related_call: false, related_use: false,
+        unrelated: false, resolved: false, other: false, declared_here: false }
+    join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => false })
+    assert !m.resolved
+    m.role = 6
+    join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => true })
+    assert !m.resolved
+    m.role = 9
+    join_account(mut m, known.edges, known.imports, 0, { _id, _name, _slot, _broken => true })
+    assert m.resolved
+}
+
+test "relations skip structure" {
+    let groups = Map.new<u64, u64>()
+    let inherited = Set.new<u64>()
+    groups.insert(1, 1)
+    inherited.insert(1)
+    let file = sample_file("a.rs", "rust")
+    for name in ["user", "used"] { add_symbol(mut file, name, "function", 0, 1) }
+    let kinds = [RELATION_CALLS, RELATION_CONTAINS, RELATION_ANNOTATES, RELATION_USES, RELATION_EXTENDS]
+    let edges = Vec.new<StoredEdge>()
+    for i in 0..300u64 { edges.push(StoredEdge { start: i, end: i + 1, ..sample_edge(0, 1, kinds[i % 5]) }) }
+    let sample = sample_generation([move file], edges)
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.anchors = Vec.filled(2, sample_anchor(2))
+    let .Some(evidence) = index_accounts(sealed_view(sample.generation, index), [], groups, inherited, { => true }) else {
+        assert false
+        return
+    }
+    assert evidence.rows.len() == 180 && evidence.locals.len() == 0
+    for row in evidence.rows {
+        assert row.file == 3 && row.group == 1 && row.inherited && row.resolved && row.binding == 0
+        assert row.end == row.start + 1
+        assert row.start % 5 != 1 && row.start % 5 != 2 && row.call == (row.start % 5 == 0)
+    }
+}
+
+test "an import explains only the spelling it binds" {
+    let words = std.bytes.of_str("usedother")
+    let ends = [4u64, 9u64]
+    let text = std.bytes.of_str("alias")
+    let site = SourceSite { start: 0, end: 5, group: 0, original: 1, role: 6, default_export: false,
+        top: false, spelling_start: 0, spelling_end: 5 }
+    let sites = [site; 2]
+    sites[1].group = 2
+    let locals: Vec<Option<Vec<u8>>> = [.Some(b"used"), .Some(b"alias"), .Some(b"other"), .None]
+    // A broken file compares the followed name and ignores its sites.
+    assert same_local(1, 0, 0, true, locals, words, ends, text, sites)
+    assert !same_local(3, 0, 0, true, locals, words, ends, text, sites)
+    assert same_local(2, 0, 1, false, locals, words, ends, text, sites)
+    assert !same_local(1, 0, 1, false, locals, words, ends, text, sites)
+    assert same_local(3, 0, 2, false, locals, words, ends, text, sites)
+    assert !same_local(4, 0, 1, false, locals, words, ends, text, sites)
+}

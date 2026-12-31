@@ -1,0 +1,205 @@
+namespace engine
+
+priv fn pascal_module_name(source: [u8], module: TSNode) -> str needs { SyntaxWalkTree } {
+    cpp_text(source, item_child(module, "identifier"))
+}
+
+// Pascal ignores case. These words steer control flow and call nothing named.
+priv fn pascal_control(name: str) -> bool {
+    let word = std.text.ascii_lower_str(name)
+    match word {
+        "inherited" | "break" | "continue" | "exit" => true,
+        _ => false,
+    }
+}
+
+// The name of a generic name, without its type arguments.
+priv fn pascal_plain(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    if recovery_kind(node, "genericTpl") { cpp_named(node, 0) } else { node }
+}
+
+priv fn pascal_call(s: ItemSink, source: [u8], site: TSNode, callee: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    if recovery_kind(callee, "identifier") && pascal_control(cpp_text(source, callee)) { return true }
+    item_call_node(s, source, site, callee)
+}
+
+priv fn pascal_bare_call(s: ItemSink, source: [u8], site: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let first = cpp_named(site, 0)
+    if !recovery_kind(first, "identifier") { return true }
+    if item_child(site, "exprCall").id != 0 { return true }
+    let name = cpp_text(source, first)
+    pascal_control(name) || item_call(s, first, name)
+}
+
+priv fn pascal_calls(s: ItemSink, source: [u8], block: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    item_walk(s, block, [], { site, kind =>
+        match kind {
+            "exprCall" => pascal_call(s, source, site, cpp_named(site, 0)),
+            "statement" => pascal_bare_call(s, source, site),
+            _ => true,
+        }
+    })
+}
+
+priv fn pascal_proc(s: ItemSink, source: [u8], node: TSNode, visibility: u32) -> bool
+needs { SyntaxWalkTree } {
+    let definition = recovery_kind(node, "defProc")
+    let decl = if definition { cpp_field(node, "header") } else { node }
+    let kind = if item_find_child(s, decl, ["kConstructor"]).id != 0 { IT_CONSTRUCTOR }
+               else if item_find_child(s, decl, ["kDestructor"]).id != 0 { IT_METHOD }
+               else if item_find_child(s, decl, ["kProcedure"]).id != 0 { IT_PROCEDURE }
+               else { IT_FUNCTION }
+    let dot = item_find_child(s, decl, ["genericDot"])
+    let ident = if dot.id != 0 { dot }
+                else { pascal_plain(item_find_child(s, decl, ["identifier", "genericTpl"])) }
+    let receiver = ""
+    // In `A.B<T>.Run`, the method belongs to `B`.
+    let qualifier = cpp_field(dot, "lhs")
+    let owner = pascal_plain(if recovery_kind(qualifier, "genericDot") { cpp_field(qualifier, "rhs") }
+                             else { qualifier })
+    let member = pascal_plain(cpp_field(dot, "rhs"))
+    if definition && recovery_kind(owner, "identifier") && recovery_kind(member, "identifier") {
+        ident = member
+        receiver = cpp_text(source, owner)
+        if kind != IT_CONSTRUCTOR { kind = IT_METHOD }
+    }
+    let signature = item_statement(source, decl)
+    let flags = IT_SIGNATURE | visibility | if definition { IT_SCOPE } else { 0 }
+    if !item_emit(s, node, kind, flags, item_name(source, ident), signature, "") { return false }
+    if !definition { return true }
+    if !receiver.is_empty() && !item_emit(s, node, IT_RECEIVES, 0, receiver, "", "") { return false }
+    if !pascal_calls(s, source, item_find_child(s, node, ["block"])) { return false }
+    for child in item_children(s, node) {
+        if recovery_kind(child, "declConsts") &&
+           !pascal_section(s, source, child, "declConsts", IT_PRIVATE) { return false }
+    }
+    item_close(s, node)
+}
+
+priv fn pascal_leaf(s: ItemSink, source: [u8], node: TSNode, kind: u32, visibility: u32) -> bool
+needs { SyntaxWalkTree } {
+    let name = item_name(source, item_find_child(s, node, ["identifier"]))
+    item_emit(s, node, kind, IT_SIGNATURE | visibility, name, item_statement(source, node), "")
+}
+
+priv fn pascal_class_member(s: ItemSink, source: [u8], node: TSNode, tag: str, visibility: u32) -> bool
+needs { SyntaxWalkTree } {
+    match tag {
+        "declField" => pascal_leaf(s, source, node, IT_FIELD, visibility),
+        "declProp" => pascal_leaf(s, source, node, IT_PROPERTY, visibility),
+        "declProc" => pascal_proc(s, source, node, visibility),
+        "declConsts" => pascal_section(s, source, node, tag, visibility),
+        _ => true,
+    }
+}
+
+priv fn pascal_members(s: ItemSink, source: [u8], children: Vec<TSNode>, kind: u32, visibility: u32) -> bool
+needs { SyntaxWalkTree } {
+    let access: u32 = 0
+    for child in children {
+        let tag = complexity_child_kind(child)
+        if kind == IT_PASCAL_RECORD {
+            if tag == "declField" && !pascal_leaf(s, source, child, IT_FIELD, visibility) { return false }
+        } else if kind == IT_INTERFACE {
+            if tag == "declProc" && !pascal_proc(s, source, child, 0) { return false }
+        } else if tag == "declSection" {
+            for member in item_children(s, child) {
+                let key = complexity_child_kind(member)
+                match key {
+                    "kPublic" | "kPublished" => access = 0,
+                    "kPrivate" => access = IT_PRIVATE,
+                    "kProtected" => access = IT_PUB_SUPER,
+                    _ => {
+                        if !pascal_class_member(s, source, member, key, access) { return false }
+                    },
+                }
+            }
+        } else if !pascal_class_member(s, source, child, tag, access) { return false }
+    }
+    true
+}
+
+priv fn pascal_type(s: ItemSink, source: [u8], node: TSNode, visibility: u32) -> bool
+needs { SyntaxWalkTree } {
+    let body = item_find_child(s, node, ["declClass", "declIntf"])
+    if body.id == 0 { return pascal_leaf(s, source, node, IT_ALIAS, visibility) }
+    let name = item_name(source, item_find_child(s, node, ["identifier"]))
+    let kind = if recovery_kind(body, "declIntf") { IT_INTERFACE }
+               else if item_find_child(s, body, ["kRecord"]).id != 0 { IT_PASCAL_RECORD }
+               else { IT_CLASS }
+    let base = item_find_child(s, body, ["typeref"])
+    let signature = match kind {
+        IT_INTERFACE => "$name = interface",
+        IT_PASCAL_RECORD => "$name = record",
+        _ if base.id == 0 => "$name = class",
+        _ => "$name = class(${cpp_text(source, base)})",
+    }
+    if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE | visibility, name, signature, "") { return false }
+    if kind == IT_CLASS && base.id != 0 &&
+       !item_emit(s, base, IT_EXTENDS, 0, cpp_text(source, base), "", "") { return false }
+    pascal_members(s, source, item_children(s, body), kind, visibility) && item_close(s, node)
+}
+
+priv fn pascal_section(s: ItemSink, source: [u8], node: TSNode, tag: str, visibility: u32) -> bool
+needs { SyntaxWalkTree } {
+    for child in item_children(s, node) {
+        let kind = complexity_child_kind(child)
+        let ok = match tag {
+            "declUses" if kind == "moduleName" => {
+                let name = pascal_module_name(source, child)
+                item_import(s, child, name, "uses $name")
+            },
+            "declTypes" if kind == "declType" => pascal_type(s, source, child, visibility),
+            "declConsts" if kind == "declConst" => pascal_leaf(s, source, child, IT_CONST, visibility),
+            "declVars" if kind == "declVar" => pascal_leaf(s, source, child, IT_STATIC, visibility),
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    true
+}
+
+@derive(Copy)
+priv enum PascalStep { Visit(TSNode), Close(TSNode) }
+
+priv fn item_pascal(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let steps = Vec.new<PascalStep>()
+    steps.push(.Visit(node))
+    let visibility: u32 = 0
+    while steps.try_pop() is .Some(step) {
+        let current = match step {
+            .Close(owner) => {
+                if !item_close(s, owner) { return false }
+                continue
+            },
+            .Visit(site) => site,
+        }
+        let tag = complexity_child_kind(current)
+        match tag {
+            "program" | "unit" => {
+                steps.push(.Close(current))
+                let kind = if tag == "program" { IT_PASCAL_PROGRAM } else { IT_PASCAL_UNIT }
+                let name = pascal_module_name(source, item_child(current, "moduleName"))
+                if !item_emit(s, current, kind, IT_SIGNATURE | IT_SCOPE, name, "$tag $name",
+                              "") { return false }
+            },
+            "interface" => visibility = 0,
+            "implementation" => visibility = IT_PRIVATE,
+            "declUses" | "declTypes" | "declConsts" | "declVars" => {
+                if !pascal_section(s, source, current, tag, visibility) { return false }
+                continue
+            },
+            "defProc" => {
+                if !pascal_proc(s, source, current, visibility) { return false }
+                continue
+            },
+            _ => (),
+        }
+        for child in item_stacked(s, current) { steps.push(.Visit(child)) }
+    }
+    true
+}

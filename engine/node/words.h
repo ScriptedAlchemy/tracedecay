@@ -1,0 +1,132 @@
+#ifndef TRACEDECAY_NODE_WORDS_H
+#define TRACEDECAY_NODE_WORDS_H
+#include "node_api_internal.h"
+#include <stdlib.h>
+#include <string.h>
+#include <stdatomic.h>
+
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+typedef SRWLOCK WordLock;
+static inline void lock(WordLock *m) { AcquireSRWLockExclusive(m); }
+static inline void unlock(WordLock *m) { ReleaseSRWLockExclusive(m); }
+#define UNLOCKED (WordLock) SRWLOCK_INIT
+#else
+#include <pthread.h>
+typedef pthread_mutex_t WordLock;
+static inline void lock(WordLock *m) { pthread_mutex_lock(m); }
+static inline void unlock(WordLock *m) { pthread_mutex_unlock(m); }
+#define UNLOCKED (WordLock) PTHREAD_MUTEX_INITIALIZER
+#endif
+
+typedef engine_ReportText Text;
+#ifdef _WIN32
+typedef struct {
+  uint64_t key, size, stamp, flags;
+} engine_WordRow;
+typedef struct {
+  uint64_t context, cancelled, expired, read, vocabulary, list, create, live, retain, release;
+} engine_RefreshHost;
+typedef struct {
+  uint64_t editor, hosted, blob, length, changed, modified, inode, size;
+} engine_WordSource;
+typedef struct {
+  uint64_t size, inode, device, changed, modified, regular, exists;
+} engine_WordStat;
+#endif
+extern uint32_t td_processor_count(void);
+extern uint32_t td_control_is_cancelled(uint64_t);
+extern bool td_register_refresh(uint64_t *, uint64_t, uint64_t);
+extern void td_retire_refresh(uint64_t *, uint64_t);
+extern uint32_t td_cancel_refresh(uint64_t, uint64_t);
+extern uint64_t td_checkout_select(uint64_t, const uint8_t *, size_t, uint64_t);
+extern void td_checkout_drop(uint64_t, uint64_t);
+extern bool td_checkout_known(uint64_t, uint64_t, const uint8_t *, size_t);
+extern bool td_checkout_bytes(const uint8_t *, size_t, uint8_t *, size_t);
+extern uint64_t td_pool_open(void);
+extern void td_pool_drop(uint64_t, uint64_t);
+extern void td_drop_words(uint64_t);
+extern uint64_t td_vocabulary_open(void);
+extern void td_vocabulary_drop(uint64_t);
+extern int32_t td_word_blob_size(const uint8_t *, size_t, const uint8_t *, size_t);
+extern void td_word_sources(const Text *, size_t, const Text *, size_t, const Text *, size_t, bool, const Text *, size_t,
+                            const uint8_t *, size_t, uint64_t, uint64_t *, size_t, engine_WordSource *,
+                            size_t);
+extern uint32_t td_word_disk(uint64_t, uint64_t, const engine_WordSource *, const engine_WordStat *,
+                             uint64_t, double, engine_WordRow *);
+extern uint32_t td_word_refresh(const uint64_t *, size_t, uint64_t, uint64_t, uint64_t,
+                                const engine_RefreshHost *);
+extern uint32_t td_word_read(uint64_t, const engine_WordRow *, const uint8_t *, size_t, bool, const uint8_t *,
+                             size_t, const uint8_t *, size_t, bool);
+extern int32_t td_word_query(const engine_AnswerValues *, uint64_t, const uint64_t *, size_t, uint64_t,
+                             uint64_t, uint32_t, const uint8_t *, size_t, const uint64_t *, size_t,
+                             uint64_t *);
+
+#define api td_node_api
+#define CHARS(text) ((char *)(text).address)
+#define BYTES(text) (const uint8_t *)(text).address, (text).length
+typedef struct {
+  Text *items;
+  uint32_t count;
+} Strings;
+// One source for each path. Those of an editor have only their bytes.
+typedef struct {
+  Strings paths;
+  TdSource *items;
+} Sources;
+// The first argument is the program. Both lists end with a null pointer.
+typedef struct {
+  char **args, **env;
+  Text entries;
+  Strings converted;
+  double before;
+} Git;
+typedef struct {
+  Text root;
+  Strings paths;
+  Sources buffers, hosted;
+  Git git;
+  uint32_t ticket, budget;
+  bool has_budget, supplied;
+} Inputs;
+
+typedef struct {
+  uint64_t handle;
+  atomic_uint owners;
+} Vocabulary;
+typedef struct {
+  uint64_t checkout, pool;
+  Vocabulary *vocab;
+} Storage;
+// Only the JS thread moves tickets and releases owners, which are the wrapped
+// index and its jobs.
+typedef struct {
+  Storage storage;
+  uint64_t tickets;
+  WordLock work;
+  unsigned owners;
+} Index;
+typedef struct View View;
+typedef struct Reader Reader;
+typedef struct {
+  TdCall call;
+  Index *index;
+  Inputs inputs;
+  uint64_t control, deadline, *keys;
+  bool cancelled;
+  Reader *reader;
+  View *view;
+  _Atomic(const char *) error;
+  atomic_uint from_git;
+  atomic_int trap;
+} Refresh;
+
+bool words_strings(TdCall *, napi_value, const char *, Strings *);
+bool words_inputs(TdCall *, napi_value *, Inputs *);
+bool words_prepare(Refresh *);
+void words_finish(Refresh *);
+uint32_t words_read(uint64_t, uint64_t, uint64_t, uint64_t);
+uint64_t words_now(void);
+bool words_checked(Refresh *);
+#endif

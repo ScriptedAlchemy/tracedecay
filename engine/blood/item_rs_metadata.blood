@@ -1,0 +1,81 @@
+namespace engine
+
+priv fn rs_visibility(s: ItemSink, source: [u8], node: TSNode) -> u32
+needs { SyntaxWalkTree } {
+    let modifier = item_find_child(s, node, ["visibility_modifier"])
+    if modifier.id == 0 { return IT_PRIVATE }
+    let text = cpp_text(source, modifier)
+    if text.contains("crate") { return IT_PUB_CRATE }
+    if text.contains("super") { return IT_PUB_SUPER }
+    0
+}
+
+priv fn rs_previous_metadata(node: TSNode) -> Option<TSNode> needs { SyntaxWalkTree } {
+    let prev = item_prev_named(node)
+    if prev.id == 0 { return .None }
+    match complexity_child_kind(prev) {
+        "attribute_item" | "line_comment" | "block_comment" => .Some(prev),
+        _ => .None,
+    }
+}
+
+priv fn rs_attrs(node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    let first = node
+    while rs_previous_metadata(first) is .Some(prev) { first = prev }
+    item_start(first).row
+}
+
+priv fn rs_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let current = node
+    while rs_previous_metadata(current) is .Some(prev) {
+        current = prev
+        if !recovery_kind(prev, "attribute_item") { continue }
+        let signature = item_text(source, prev)
+        if signature.contains("derive") { continue }
+        let closed = signature.ends_with("]")
+        let start: u64 = if closed && signature.starts_with("#[") { 2 } else { 0 }
+        let end = if closed { signature.len() - 1 } else { signature.len() }
+        let stop = std.bytes.find_byte(signature, start, end, '(')
+        let name = item_trim(signature[start..stop])
+        if !rs_declare(s, prev, IT_RS_ANNOTATION, 0, name, signature) { return false }
+    }
+    true
+}
+
+priv fn rs_derives(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let current = node
+    while rs_previous_metadata(current) is .Some(prev) {
+        current = prev
+        if !recovery_kind(prev, "attribute_item") { continue }
+        let text = cpp_text(source, prev)
+        let offset = std.bytes.find(text, 0, text.len(), "derive(")
+        if offset == text.len() { continue }
+        let start = offset + 7
+        let end = std.bytes.find_byte(text, start, text.len(), ')')
+        if end == text.len() { continue }
+        while start < end {
+            let stop = std.bytes.find_byte(text, start, end, ',')
+            let name = item_trim(text[start..stop])
+            if !name.is_empty() && !item_emit(s, prev, IT_DERIVES, 0, name, "", "") { return false }
+            start = stop + 1
+        }
+    }
+    true
+}
+
+priv fn rs_type_refs(s: ItemSink, source: [u8], node: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree } {
+    if node.id == 0 { return true }
+    SyntaxWalkTree.reset(s.cursor, node)
+    loop {
+        let site = SyntaxWalkTree.current_node(s.cursor)
+        let tag = complexity_child_kind(site)
+        let scoped = tag == "scoped_type_identifier"
+        if scoped || tag == "type_identifier" || tag == "primitive_type" {
+            if !item_emit(s, site, kind, 0, cpp_text(source, site), "", "") { return false }
+        }
+        if !recovery_step(s.cursor, !scoped) { return true }
+    }
+}

@@ -1,0 +1,38 @@
+namespace engine
+
+// Where one import leads. `checked` is false where no resolver covers the row:
+// other languages, and a Rust import without a target. `file` and `symbol` are
+// ordinals in the tables of the generation.
+@derive(Copy)
+priv struct ImportTarget { checked: bool, file: Option<u32>, symbol: Option<u32> }
+
+// One row for each of `imports`, in the same order. References resolve
+// through the same module and name lookups.
+priv fn import_targets(files: [Shared<StoredFile>], symbols: [FileRow], imports: [FileRow],
+                       admit: u64 -> bool) -> Option<Vec<ImportTarget>> {
+    let held = add_charge(ordinal_bytes(files.len(), symbols.len()),
+                          binding_bytes(imports.len(), std.mem.size_of<ImportTarget>()))
+    if !admit(0) || !admit(held) { return .None }
+    let ordinals = symbol_ordinals(files.len(), symbols)
+    let targets = Vec.with_capacity<ImportTarget>(imports.len())
+    let .Some(binders) = open_binders(files, true, mut held, admit) else { return .None }
+    for row in imports {
+        if !admit(0) { return .None }
+        let id = row.file.to_u64()
+        let slot = row.row.to_u64()
+        let target = ImportTarget { checked: false, file: .None, symbol: .None }
+        let answers = file_answers(binders, id)
+        if answers.len() > 0 {
+            let symbol = answers[slot].symbol.map({ move at => symbol_ordinal(ordinals, at.file.to_u64(), at.row.to_u64()) })
+            target = ImportTarget { checked: true, file: answers[slot].module, symbol }
+        } else if binders.index.files[id].language == CROSS_RUST {
+            let .Some(found) = cross_dependency(binders.index, files, id, slot, admit) else { return .None }
+            if found is .Some(hit) {
+                target = ImportTarget { checked: true, file: .Some(hit.file.to_u32()),
+                                        symbol: .Some(symbol_ordinal(ordinals, hit.file, hit.symbol)) }
+            }
+        }
+        targets.push(target)
+    }
+    .Some(move targets)
+}

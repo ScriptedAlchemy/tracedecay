@@ -1,0 +1,80 @@
+namespace engine
+
+// A reference of a known symbol. Rows keep the order of the facts, so those
+// that start at one place are adjacent.
+@derive(Copy)
+priv struct FileRef {
+    caller: u32
+    name: view str
+    // One RELATION_* bit, or 0 for a relation that the graph cannot hold.
+    kind: u64
+    line: u32
+    column: u32
+    arguments: Option<u32>
+    // The code of `StoredReference.unmodeled`.
+    unmodeled: u32
+}
+
+// Both name symbols by their row in source order.
+priv struct FileBindings {
+    edges: Vec<StoredEdge>
+    gaps: Vec<FileGap>
+}
+
+// Where a reference of one kind stands in its caller.
+@derive(Copy, Eq, Hash)
+priv struct ReferenceSite { caller: u32, kind: u64, start: u64, end: u64 }
+
+priv fn reference_site(caller: u32, kind: u64, span: ModuleSpan) -> ReferenceSite {
+    ReferenceSite { caller, kind, start: span.start, end: span.end }
+}
+
+// Bind references to the file's own symbols. A call at one of the `scoped`
+// sites goes through a binding that its scope imports, so no symbol of the
+// file is its target.
+priv fn file_resolve(language: u32, path: u32, source: [u8], lines: [u32], symbols: [FileSymbol], refs: [FileRef],
+                     imports: FileImports, scoped: Set<ReferenceSite>) -> FileBindings {
+    let spans = file_spans(source, lines, path, refs)
+    let index = file_candidates(language == LOCAL_RUST, symbols)
+    let resolved = Set.new<ReferenceSite>()
+    let chosen = Vec.new<u32>()
+    let found = FileBindings { edges: [], gaps: [] }
+    for i in 0..refs.len() {
+        let reference = refs[i]
+        if reference.kind == 0 { continue }
+        let caller = symbols[reference.caller.to_u64()]
+        let exact = spans[i].exact
+        if exact is .Some(site) && scoped.contains(reference_site(reference.caller, reference.kind, site)) {
+            found.gaps.push(FileGap { reference: i, span: site, member: 0, ambiguous: false })
+            continue
+        }
+        let candidates = file_bucket(index, reference.name)
+        let choice = file_select(language, symbols, candidates, reference, spans[i].leading_dot, imports, mut chosen)
+        if choice != .Bound {
+            if file_retain(path, reference, i, caller, exact, choice == .Ambiguous, imports, index.roots) is .Some(gap) {
+                found.gaps.push(gap)
+            }
+            continue
+        }
+        // A dotted self-edge can be suppressed while still covering the exact
+        // receiver site. A fallback declaration span never covers another call.
+        if exact is .Some(site) { resolved.insert(reference_site(reference.caller, reference.kind, site)) }
+        let evidence = exact ?? ModuleSpan { start: caller.start, end: caller.end }
+        for target in chosen {
+            if target == reference.caller && dotted_sibling(refs[spans[i].first..spans[i].end], reference) { continue }
+            found.edges.push(syntax_edge(reference.caller, target, reference.kind, evidence))
+        }
+    }
+    found.gaps.retain { gap =>
+        let reference = refs[gap.reference]
+        !resolved.contains(reference_site(reference.caller, reference.kind, gap.span))
+    }
+    found
+}
+
+// `authority_word` spells it "syntax_exact".
+priv const AUTHORITY_SYNTAX: u32 = 1
+
+priv fn syntax_edge(from: u32, to: u32, kind: u64, span: ModuleSpan) -> StoredEdge {
+    StoredEdge { from, to, kind, authority: AUTHORITY_SYNTAX, start: span.start, end: span.end }
+}

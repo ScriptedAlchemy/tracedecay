@@ -1,0 +1,47 @@
+namespace engine
+
+priv fn is_test_marker(file: StoredFile, symbol: StoredSymbol) -> bool {
+    std.bytes.eq(fact_bytes(file.text, symbol.kind), "annotation_usage") &&
+        test_annotation(fact_bytes(file.text, symbol.name))
+}
+
+// A declaration is a test when a parser-attested marker annotates it. No file
+// is resolved against another here, so every declaration of a test file counts.
+priv fn outline_tests(file: StoredFile) -> Vec<bool> {
+    let tests = Vec.filled(file.symbols.len(), test_file(fact_bytes(file.text, file.path)))
+    for edge in file.edges {
+        if edge.kind == RELATION_ANNOTATES && is_test_marker(file, file.symbols[edge.from.to_u64()]) {
+            tests[edge.to.to_u64()] = true
+        }
+    }
+    tests
+}
+
+priv fn outline_file(file: StoredFile, mut files: TapeList, mut symbols: TapeList, mut tape: Tape) {
+    let path = text_cell(mut tape, fact_bytes(file.text, file.path))
+    file_cells(mut files, mut tape, file, path)
+    let tests = outline_tests(file)
+    for i in 0..file.symbols.len() {
+        let id = text_cell(mut tape, fact_bytes(file.text, file.symbols[i].occurrence))
+        symbol_cells(mut symbols, mut tape, file, file.symbols[i], std.u64.MAX,
+            SymbolCells { id, path, tested: flag_cell(tests[i]), potential: CELL_ABSENT })
+    }
+}
+
+// The declarations of `records` with the identities that a generation gives
+// them, but no relations. A file that was not read has none.
+priv fn outline_tape(report: GenerationReport, records: [Shared<StoredFile>]) -> Tape {
+    let tape = new_tape()
+    let files = new_list()
+    let symbols = new_list()
+    for record in records {
+        Shared.with(record, { file =>
+            if file.outcome != FILE_OMITTED { outline_file(file, mut files, mut symbols, mut tape) }
+        })
+    }
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_OUTLINE << 3), list_cell(mut tape, move files), list_cell(mut tape, move symbols)]
+    push_coverage(report, false, mut tape, mut root)
+    root.push(partial_list(report, mut tape))
+    tape.root = move root
+    tape
+}

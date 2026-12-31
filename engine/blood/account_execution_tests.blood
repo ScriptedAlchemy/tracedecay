@@ -1,0 +1,70 @@
+namespace engine
+
+// Bijective base four covers every sequence of up to three reached rows:
+// callback, unsearchable, function and property.
+priv fn account_run_correct(state: u64) -> bool {
+    let truncated = state % 2 == 1
+    let refused = state / 2 % 2 == 1
+    let cancel = state / 4 % 5
+    let file = sample_file("a.ts", "typescript")
+    let reached = Vec.new<u64>()
+    let expected = Vec.new<u64>()
+    let callable = Vec.new<bool>()
+    let code = state / 20
+    while code > 0 {
+        let kind = (code - 1) % 4
+        code = (code - 1) / 4
+        let id = reached.len()
+        reached.push(id)
+        let name = if kind == 1 { "9" } else { ["f", "ff", "fff"][id].clone() }
+        add_symbol(mut file, name, if kind == 3 { "property" } else { "function" }, 0, 1)
+        // A callback has a searchable title, so only its signature can exclude it.
+        file.symbols[id].signature = .Some(fact_text(mut file.text, if kind == 0 { "test(\"f\", () => {" } else { "function f() {" }))
+        if kind >= 2 {
+            expected.push(id)
+            callable.push(kind == 2)
+        }
+    }
+    let sample = sample_generation([move file], [])
+    let index = empty_index()
+    index.anchors = Vec.filled(3, sample_anchor(6))
+    let view = sealed_view(sample.generation, index)
+    let count = reached.len()
+    let checks = 0u64
+    let runs = 0u64
+    let matched = true
+    let status = run_account(Followed { ids: move reached, cut: truncated }, view,
+        { =>
+            checks += 1
+            cancel == 0 || checks < cancel
+        },
+        { mut table =>
+            runs += 1
+            matched = table.groups.len() == expected.len() && table.names.len() == expected.len() &&
+                table.ends.len() == expected.len() && table.homes.len() == expected.len()
+            let letters = 0u64
+            if matched {
+                for i in 0..expected.len() {
+                    let id = expected[i]
+                    letters += id + 1
+                    if table.groups.lookup(id) != .Some(i + 1) || table.homes[i].file != 7 ||
+                       table.homes[i].name != i || table.ends[i] != letters ||
+                       table.names[i].callable != callable[i] { matched = false }
+                }
+            }
+            if table.words.len() != letters { matched = false }
+            for b in table.words { if b != 'f' { matched = false } }
+            if refused { .Stopped } else { .Complete }
+        })
+    release_sample(move sample)
+    if truncated { return status == .Withheld && checks == 0 && runs == 0 }
+    if cancel != 0 && cancel <= count + 1 {
+        return status == .Stopped && checks == cancel && runs == 0
+    }
+    runs == 1 && matched && checks == count + 1 && status == (if refused { AccountEnd.Stopped } else { AccountEnd.Complete })
+}
+
+test "a truncated or cancelled walk never starts accounting and a refusal never completes it" {
+    // Both flags, five cancellation points and all 1 + 4 + 16 + 64 walks.
+    for state in 0..1700 { assert account_run_correct(state) }
+}

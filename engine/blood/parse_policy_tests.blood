@@ -1,0 +1,39 @@
+namespace engine
+
+test "Elixir plans skip only complete leading blank lines" {
+    let source = std.bytes.of_str("  \r\n\t\n  a\nbc")
+    assert plan_parse(.Elixir, source, 1000) == .Some(ParsePlan { fuel: 4102, range: .Some(TSRange {
+        start_point: TSPoint { row: 2, column: 0 }, end_point: TSPoint { row: 3, column: 2 },
+        start_byte: 6, end_byte: 12,
+    }) })
+    let whole = ParsePlan { fuel: 4098, range: .None }
+    assert plan_parse(.Elixir, std.bytes.of_str("  a\n"), 1000) == .Some(whole)
+    whole.fuel = 4102
+    assert plan_parse(.Other, source, 1000) == .Some(whole)
+    assert plan_parse(.Elixir, std.bytes.of_str(" \n \n"), 1000) == .Some(ParsePlan { fuel: 4098, range: .Some(TSRange {
+        start_point: TSPoint { row: 2, column: 0 }, end_point: TSPoint { row: 2, column: 0 },
+        start_byte: 4, end_byte: 4,
+    }) })
+}
+
+test "parse plans refuse Objective-C blocks past the limit" {
+    let source = std.bytes.of_str("{ { /* { */ // {\n'{' \"{\" }")
+    assert plan_parse(.ObjectiveC, source, 2).is_some()
+    assert plan_parse(.ObjectiveC, source, 1).is_none()
+    assert plan_parse(.Other, source, 1).is_some()
+}
+
+test "Objective-C depth ignores extra closers and resumes after an open string" {
+    let source = std.bytes.of_str("} } { {/* { **/ // {\n'{' \"\\\"{\\\n{\" }{")
+    assert objc_fits(source, 2)
+    assert !objc_fits(std.bytes.of_str("{ {\"unterminated\n{"), 2)
+}
+
+test "only cut or hidden source is reported beside the tree" {
+    assert parse_cut(.C, false, false, false) == .None && parse_cut(.C, true, false, false) == .None
+    assert parse_cut(.Perl, false, true, false) == .None && parse_cut(.Ruby, false, true, false) == .None
+    assert parse_cut(.Kotlin, false, true, false) == .Nested
+    assert parse_cut(.Fortran, true, false, true) == .Nested
+    assert parse_cut(.Fortran, true, false, false) == .Hidden
+    assert parse_cut(.Fortran, false, false, false) == .None
+}

@@ -1,0 +1,68 @@
+namespace engine
+
+priv const DIALECT_MARKDOWN: u32 = 49
+
+priv struct MdHeading {
+    site: TSNode
+    parent: u64
+    level: u32
+    title: str
+    qualified: str
+    signature: str
+    last: u32
+    column: u32
+}
+
+priv struct MdLink {
+    owner: u64
+    line: u32
+    text: str
+}
+
+priv enum MdEvent { Heading(u64), Direct(MdLink) }
+
+// Headings count from one. `owner` is the innermost open heading, or zero for the file.
+priv struct MdDocument {
+    headings: Vec<MdHeading>
+    owner: u64
+    events: Vec<MdEvent>
+    definitions: Map<str, str>
+    pending_refs: Vec<MdLink>
+}
+
+priv fn md_emit_link(mut g: ItemGraph, link: MdLink, raw: str) {
+    let path = md_target(raw)
+    if path.is_empty() { return }
+    item_edge(mut g, IT_USES, link.owner.to_u32(), link.line, ItemEndpoint { kind: IT_FILE_ROOT }, path)
+}
+
+// Headings are the only nodes after the file, so a heading's one-based index
+// is also its ordinal.
+priv fn md_emit_heading(mut g: ItemGraph, source: [u8], h: MdHeading) -> bool needs { SyntaxWalkTree } {
+    let node = item_node(source, h.site, IT_MODULE)
+    if h.last < node.line { return false }
+    node.end = h.last
+    node.end_column = h.column
+    node.signed = true
+    let ordinal = item_add(mut g, node, h.title, std.bytes.of_str(h.qualified), h.signature)
+    item_edge(mut g, IT_CONTAINS, h.parent.to_u32(), node.line, item_known(ordinal), "")
+    true
+}
+
+// Links resolve last, because a definition may follow its uses.
+priv fn md_document(mut g: ItemGraph, cursor: u64, source: [u8]) -> bool
+needs { std.Unsafe, HostTree } {
+    let doc = MdDocument { headings: [], owner: 0, events: [], definitions: Map.new(), pending_refs: [] }
+    md_walk(cursor, source, mut g, mut doc)
+    if !md_spans(source, mut doc) { return false }
+    for event in doc.events {
+        match event {
+            .Heading(index) => if !md_emit_heading(mut g, source, doc.headings[index - 1]) { return false },
+            .Direct(link) => md_emit_link(mut g, link, link.text),
+        }
+    }
+    for link in doc.pending_refs {
+        if doc.definitions.get_view_str(link.text) is .Some(raw) { md_emit_link(mut g, link, raw) }
+    }
+    true
+}

@@ -13,7 +13,7 @@ package_root=${TRACEDECAY_PACKAGE_DIR:-${HOME}/.local/lib/tracedecay}
 requested_version=${TRACEDECAY_VERSION:-latest}
 release_root="https://github.com/${repository}/releases"
 entry=plugin/t3/standalone.mjs
-addon=bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node
+addon=bazel-bin/engine/node/tracedecay_engine_node.node
 
 fail() {
   printf 'tracedecay installer: %s\n' "$*" >&2

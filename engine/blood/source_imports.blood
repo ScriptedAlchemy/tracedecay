@@ -1,0 +1,30 @@
+namespace engine
+
+// The whole import statements of one file, including their clauses and their
+// terminator. A binding span names one imported name, and a file relation
+// needs the statement around it. A statement with an error is left out.
+priv fn import_statements(tree: SyntaxTree) -> Vec<ModuleSpan>
+needs { std.Unsafe, TreeSitter, SyntaxWalkTree } fails { ParseRefusal } {
+    let statements = Vec.new<ModuleSpan>()
+    let walk = open_walk(tree)?
+    defer close_walk(move walk)
+    let _ = item_scan(walk.cursor) { node =>
+        if (recovery_kind(node, "import_statement") || recovery_kind(node, "import_from_statement")) &&
+           !cpp_damaged(node) { statements.push(site_binding_span(node)) }
+        true
+    }
+    statements
+}
+
+// The reason of a file that cannot be read is the parser's.
+priv fn read_import_statements(language: str, path: [u8], source: [u8], telemetry: u64) -> Result<Vec<ModuleSpan>, str>
+needs { std.Unsafe, HostTree } {
+    let parsed = parse_file(language, path, source, 0, telemetry) catch {
+        refusal => return .Err(refusal_text(language, refusal)),
+    }
+    defer close_file(move parsed)
+    let statements = import_statements(parsed.tree) catch {
+        refusal => return .Err(refusal_text(language, refusal)),
+    }
+    .Ok(statements)
+}

@@ -1,0 +1,137 @@
+namespace engine
+
+// Turns a tape into JavaScript values on the thread that owns the environment.
+// The table matches `answer_values` in node_api.c. Each call answers with a
+// napi_status.
+@repr(C)
+pub struct AnswerValues {
+    text: u64
+    number: u64
+    flag: u64
+    record: u64
+    list: u64
+    element: u64
+    open: u64
+    close: u64
+    words: u64
+    failure: u64
+}
+
+extern service AnswerApi {
+    @indirect priv fn text(call: u64, env: u64, text: [u8], mut out: u64) -> i32;
+    @indirect priv fn number(call: u64, env: u64, value: u32, mut out: u64) -> i32;
+    @indirect priv fn flag(call: u64, env: u64, value: bool, mut out: u64) -> i32;
+    @indirect priv fn record(call: u64, env: u64, keys: [u64], values: [u64], mut out: u64) -> i32;
+    @indirect priv fn list(call: u64, env: u64, count: u64, mut out: u64) -> i32;
+    @indirect priv fn element(call: u64, env: u64, list: u64, index: u64, value: u64) -> i32;
+    @indirect priv fn open(call: u64, env: u64, mut scope: u64) -> i32;
+    @indirect priv fn close(call: u64, env: u64, scope: u64) -> i32;
+    @indirect priv fn words(call: u64, env: u64, data: [u32], wide: bool, mut out: u64) -> i32;
+    @indirect priv fn bytes(call: u64, env: u64, data: [u8], wide: bool, mut out: u64) -> i32;
+    @indirect priv fn failure(call: u64, env: u64, code: [u8], message: [u8], mut out: u64) -> i32;
+}
+
+// Handles of these rows are freed together, so a long list does not keep one
+// handle for each of its values.
+priv const HANDLE_PAGE: u64 = 256
+
+// The first status that is not zero ends the conversion.
+@derive(Copy)
+priv struct NodeRefusal { status: i32 }
+
+priv fn accept(status: i32) fails { NodeRefusal } {
+    if status != 0 { fail NodeRefusal { status } }
+}
+
+priv fn key_handles(api: AnswerValues, env: u64, names: [str]) -> Vec<u64> needs { AnswerApi } fails { NodeRefusal } {
+    let handles = Vec.new<u64>()
+    for name in names {
+        let handle = 0u64
+        accept(AnswerApi.text(api.text, env, name, mut handle))?
+        handles.push(handle)
+    }
+    handles
+}
+
+// Property names by shape. The handles belong to the scope of the whole conversion.
+priv fn load_keys(api: AnswerValues, env: u64) -> Vec<Vec<u64>> needs { AnswerApi } fails { NodeRefusal } {
+    let keys = Vec.new<Vec<u64>>()
+    for shape in 0..SHAPE_COUNT { keys.push(key_handles(api, env, shape_keys(shape))?) }
+    keys
+}
+
+// An absent cell has no value, so its handle is zero.
+priv fn cell_value(api: AnswerValues, env: u64, keys: [Vec<u64>], tape: Tape, cells: [u64], mut at: u64) -> u64
+needs { AnswerApi } fails { NodeRefusal } {
+    let cell = cells[at]
+    at += 1
+    let body = cell >> 3
+    let out = 0u64
+    match cell & 7 {
+        CELL_ABSENT => {},
+        CELL_RECORD => {
+            let count = keys[body].len()
+            let values = [0u64; 14]
+            for i in 0..count { values[i] = cell_value(api, env, keys, tape, cells, mut at)? }
+            accept(AnswerApi.record(api.record, env, keys[body], values[0..count], mut out))?
+        },
+        CELL_LIST => out = list_value(api, env, keys, tape, tape.lists[body])?,
+        CELL_TEXT => accept(AnswerApi.text(api.text, env, cell_text(tape.text, cell), mut out))?,
+        CELL_NUMBER => accept(AnswerApi.number(api.number, env, body.to_u32(), mut out))?,
+        CELL_FLAG => accept(AnswerApi.flag(api.flag, env, body != 0, mut out))?,
+        CELL_WORDS => accept(AnswerApi.words(api.words, env, tape.words[body], true, mut out))?,
+        _ => fail NodeRefusal { status: -1 },
+    }
+    out
+}
+
+priv fn fill_page(api: AnswerValues, env: u64, keys: [Vec<u64>], tape: Tape, list: TapeList, array: u64,
+                  first: u64, last: u64, mut at: u64) needs { AnswerApi } fails { NodeRefusal } {
+    for i in first..last {
+        let value = cell_value(api, env, keys, tape, list.cells, mut at)?
+        accept(AnswerApi.element(api.element, env, array, i, value))?
+    }
+}
+
+// Node aborts when a scope stays open, so each one closes on failure as well.
+priv fn list_value(api: AnswerValues, env: u64, keys: [Vec<u64>], tape: Tape, list: TapeList) -> u64
+needs { AnswerApi } fails { NodeRefusal } {
+    let array = 0u64
+    accept(AnswerApi.list(api.list, env, list.count, mut array))?
+    let at = 0u64
+    let first = 0u64
+    while first < list.count {
+        let last = std.num.min(first + HANDLE_PAGE, list.count)
+        let scope = 0u64
+        accept(AnswerApi.open(api.open, env, mut scope))?
+        let filled = try fill_page(api, env, keys, tape, list, array, first, last, mut at)
+        let closed = AnswerApi.close(api.close, env, scope)
+        if filled is .Err(refusal) { fail refusal }
+        accept(closed)?
+        first = last
+    }
+    array
+}
+
+priv fn failed(tape: Tape) -> bool { tape.root.len() == 3 && tape.root[0] == CELL_FAILURE }
+
+// The value of an answer, or the error of a failure, which is then `rejected`.
+priv fn tape_value(api: AnswerValues, env: u64, tape: Tape, mut rejected: bool, mut out: u64) -> i32 needs { AnswerApi } {
+    rejected = failed(tape)
+    if rejected {
+        return AnswerApi.failure(api.failure, env, cell_text(tape.text, tape.root[1]), cell_text(tape.text, tape.root[2]), mut out)
+    }
+    let at = 0u64
+    out = try {
+        let keys = load_keys(api, env)?
+        cell_value(api, env, keys, tape, tape.root, mut at)?
+    } catch { NodeRefusal { status } => return status }
+    0
+}
+
+priv fn publish_tape(move tape: Tape) -> u64 { keep_boxed<Tape>(move tape, { move _ => () }) }
+
+@export("td_release_answer")
+pub fn release_answer(handle: u64) {
+    if handle != 0 { let _released = std.hot.try_box_drop<Tape>(handle) }
+}

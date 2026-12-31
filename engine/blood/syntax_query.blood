@@ -1,0 +1,95 @@
+namespace engine
+
+// One read of an indexed file's syntax tree, for readers that need statement
+// order: the document's plan and parse, the walk and the state its caller sees.
+
+// One file at a time. The largest admitted source stays well inside both.
+priv const SYNTAX_MAX_ROWS: u64 = 400_000
+priv const SYNTAX_MAX_NANOSECONDS: u64 = 5_000_000_000
+
+@derive(Copy, Eq)
+priv enum SyntaxClock { Running, Expired, Refused }
+
+@derive(Copy, Eq)
+priv enum SyntaxOutcome { Rows, TooLarge, TimedOut, Interrupted, Failed }
+
+// `nodes` has SYNTAX_COLUMNS numbers for each row and is empty unless `state`
+// is "rows": no prefix of a tree is ever returned. Spelling i of the kinds and
+// fields is `names[ends[i - 1]..ends[i]]`.
+priv struct SyntaxRead {
+    state: str
+    names: Vec<u8>
+    ends: Vec<u64>
+    nodes: Vec<u32>
+}
+
+// A stopped job outranks the time limit of the read.
+priv fn syntax_clock(running: bool, now: u64, deadline: u64) -> SyntaxClock {
+    if !running { .Refused }
+    else if now >= deadline { .Expired }
+    else { .Running }
+}
+
+priv fn read_syntax_clock(watch: SyntaxWatch) -> SyntaxClock needs { JobCell, std.Unsafe } {
+    let running = watch.job == 0 || job_running(watch.job)
+    syntax_clock(running, std.perf.now_ns(), watch.deadline)
+}
+
+// Why the clock stopped a read. A stop it cannot explain is a failure.
+priv fn syntax_stop(clock: SyntaxClock) -> SyntaxOutcome {
+    match clock {
+        .Running => .Failed,
+        .Expired => .TimedOut,
+        .Refused => .Interrupted,
+    }
+}
+
+// A stopped job gets no answer, even from a walk that finished. The time limit
+// does not withdraw one.
+priv fn settle_syntax(outcome: SyntaxOutcome, clock: SyntaxClock) -> SyntaxOutcome {
+    if (outcome == .Rows || outcome == .TooLarge) && clock == .Refused { .Interrupted } else { outcome }
+}
+
+priv fn syntax_unread(state: str) -> SyntaxRead {
+    SyntaxRead { state: state.clone(), names: [], ends: [], nodes: [] }
+}
+
+priv fn syntax_answer(outcome: SyntaxOutcome, move table: SyntaxTable) -> SyntaxRead fails { ParseRefusal } {
+    match outcome {
+        .Rows => {
+            let SyntaxTable { names, ends, words, .. } = move table
+            SyntaxRead { state: "rows", names: move names, ends: move ends, nodes: move words }
+        },
+        .TooLarge => syntax_unread("too-large"),
+        .TimedOut => syntax_unread("timed-out"),
+        .Interrupted => fail .Stopped,
+        .Failed => fail .ReadFailed,
+    }
+}
+
+// Every other language names its grammar.
+priv fn syntax_grammar(language: str) -> str {
+    if language == "csharp" { "c_sharp" } else { language.clone() }
+}
+
+// The document's plan and repair. The nesting cut is for recursive extractors,
+// and would put a literal the author never wrote in the rows. `.Stopped` says
+// that the job stopped, and its owner knows why.
+priv fn read_syntax(language: str, source: [u8], job: u64) -> SyntaxRead
+needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
+    let key = syntax_grammar(language)
+    let entry = grammar_entry(key)
+    if entry == 0 { return syntax_unread("unsupported") }
+    let watch = SyntaxWatch { job, deadline: std.u64.saturating_add(std.perf.now_ns(), SYNTAX_MAX_NANOSECONDS) }
+    let parsed = parse_source(watch, entry, grammar_kind(key), source, true) catch {
+        ParseRefusal.Stopped => return syntax_answer(syntax_stop(read_syntax_clock(watch)), syntax_table())?,
+        refusal => fail refusal,
+    }
+    let ParsedSource { tree, cut: _ } = move parsed
+    defer close_tree(move tree)
+    let walk = open_walk(tree)?
+    defer close_walk(move walk)
+    let table = syntax_table()
+    let outcome = walk_syntax(walk.cursor, SYNTAX_MAX_ROWS, watch, mut table)
+    syntax_answer(settle_syntax(outcome, read_syntax_clock(watch)), move table)?
+}

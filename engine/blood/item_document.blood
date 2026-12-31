@@ -1,0 +1,52 @@
+namespace engine
+
+// The TypeScript walk without calls, for a reader that only wants declarations.
+priv const DIALECT_TS_DECLARATIONS: u32 = 48
+
+// A file's facts, and the line that says what its parse lost.
+priv struct ReadDocument { facts: FileFacts, lost: Option<str> }
+
+// Parses and reads a whole file. `job` is the control cell that can stop the
+// parse, or zero.
+priv fn read_document(language: ParserLanguage, dialect: u32, path: str, source: [u8], job: u64, telemetry: u64) -> ReadDocument
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let parsed = parse_file(language.name, path, source, job, telemetry)?
+    defer close_file(move parsed)
+    let text = if parsed.script.is_empty() { source } else { parsed.script.view_of() }
+    let facts = extract_facts(parsed.tree, dialect, path, text, telemetry)?
+    let lost = incomplete_reason(language.id, parsed, facts)?
+    ReadDocument { facts, lost }
+}
+
+priv fn declaration_dialect(language: ParserLanguage) -> u32 {
+    if language.name == "TypeScript" { DIALECT_TS_DECLARATIONS } else { language.dialect }
+}
+
+// What a file declares, for choosing which files to read in full. The names
+// carry no positions and no relations.
+priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool }
+
+// `.None` when no parser takes the path. A file that cannot be parsed has no
+// names and is partial.
+priv fn declared_names(path: str, source: [u8], telemetry: u64) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
+    let .Some(language) = language_for_path(path) else { return .None }
+    let id = language.id.clone()
+    let .Some(read) = (try read_document(language, declaration_dialect(language), path, source, 0, telemetry)).ok() else {
+        return .Some(DeclaredNames { language: id, names: [], partial: true })
+    }
+    .Some(DeclaredNames { language: id, names: fact_names(read.facts), partial: !read.facts.errors.is_empty() })
+}
+
+priv fn fact_names(f: FileFacts) -> Vec<str> {
+    let names = Vec.new<str>()
+    for ordinal in f.order {
+        let row = f.declarations[ordinal.to_u64()]
+        match row.kind {
+            IT_FILE_ROOT | IT_USE | IT_ANNOTATION | IT_INCLUDE_DECL | IT_DECORATOR | IT_EXPORT => {},
+            _ => names.push(std.text.from_utf8_lossy(fact_bytes(f.text, row.name))),
+        }
+    }
+    names.sort()
+    names.dedup()
+    names
+}

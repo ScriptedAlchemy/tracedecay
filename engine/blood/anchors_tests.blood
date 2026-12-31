@@ -1,0 +1,36 @@
+namespace engine
+
+// One line from the start of the source, unless a test says otherwise.
+priv fn located(source: [u8], start: u64, end: u64, span: u32) -> Option<Anchor> {
+    let .Some(anchor) = symbol_anchor(1, start, end, source.len()) else { return .None }
+    .Some(locate(source, line_starts(source), 0, span, anchor))
+}
+
+test "a site skips blank edges while the anchor keeps the whole span" {
+    let source = [32u8, 97, 98, 99, 100, 32, 13, 10, 101]
+    let .Some(row) = located(source, 0, 6, 1) else { assert false; return }
+    assert row.file == 1 && row.start == 0 && row.end == 6 && row.site_slot == 2 && row.after_last == 8
+}
+
+test "anchors refuse foreign spans and distinguish the last line from missing sites" {
+    let source = [97u8, 98, 99]
+    let .Some(named) = located(source, 0, 3, 1) else {
+        assert false
+        return
+    }
+    assert named.site_slot == 1 && named.after_last == 0
+    assert symbol_anchor(1, 0, 4, 3).is_none() && symbol_anchor(1, 2, 1, 3).is_none()
+}
+
+test "a declaration ending just after a newline retains its exclusive end line" {
+    let source = [97u8, 13, 10, 98]
+    let .Some(after) = located(source, 0, 3, 2) else {
+        assert false
+        return
+    }
+    let .Some(before) = located(source, 0, 2, 2) else {
+        assert false
+        return
+    }
+    assert after.site_slot == 1 && before.site_slot == 0
+}

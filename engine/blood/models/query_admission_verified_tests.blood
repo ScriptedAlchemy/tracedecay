@@ -1,0 +1,209 @@
+namespace engine
+
+// Subjects: valid_query, admit_query, text_refusal
+
+// Cross 40 source selectors with 41 targets, operation codes, optional
+// fields and numeric limits. Check line ranges and UTF-16 counts at the
+// request boundary. The host supplies typed values after JS conversion.
+
+// A path is absent or validated. A name is absent, empty, or has 1, 512
+// or 513 UTF-16 units. A line is absent, zero, one or the largest u32.
+priv fn text_endpoint(code: u64) -> CodeSelector {
+    let name = (code / 2) % 5
+    let line = code / 10
+    let units = [0u64, 0, 1, 512, 513]
+    let numbers = [0u32, 0, 1, std.u32.MAX]
+    CodeSelector {
+        path: if code % 2 == 1 { .Some(b"a") } else { .None },
+        name: if name == 0 { .None } else { .Some(Vec.filled(units[name], 120u8)) },
+        line: if line == 0 { .None } else { .Some(numbers[line]) },
+    }
+}
+
+priv fn text_query(op: Operation, source: u64) -> CodeQuery {
+    CodeQuery { operation: op, source: text_endpoint(source), target: .None, restricted: false,
+        ranges: [], member: .None, limit: 1, depth: 1 }
+}
+
+priv fn text_named(code: u64) -> bool {
+    let part = code % 10
+    part >= 4 && part <= 7 && code / 10 != 1
+}
+
+// Validate the operation code before constructing the typed query.
+// Reuse the same selector bytes across all combinations of flags and limits.
+priv fn text_queries(index: u64, mutant: bool) -> bool {
+    let a = index % 40
+    let b = index / 40
+    let limits = [0u32, 1, 199, 200, 201, std.u32.MAX]
+    let depths = [0u32, 1, 4, 5, 8, 9, std.u32.MAX]
+    for op in [0u32, 1, 2, 3, 4, 5, 6, 7, 8, 9, std.u32.MAX] {
+        let .Some(kind) = operation(op) else {
+            if op != 0 && op != std.u32.MAX { return false }
+            continue
+        }
+        if op == 0 || op == std.u32.MAX { return false }
+        let query = text_query(kind, a)
+        if b < 40 { query.target = .Some(text_endpoint(b)) }
+        let pattern = match op {
+            1 => a == 0,
+            2 => text_named(a) || (a % 10 == 1 && a / 10 != 1),
+            3 | 4 | 5 | 6 | 7 => text_named(a),
+            8 => a == 1,
+            9 => text_named(a) && b < 40 && text_named(b),
+            _ => false,
+        }
+        for flags in 0..4 {
+            let member = flags & 1 != 0
+            let ranges = flags & 2 != 0
+            let allowed = pattern && (op == 9 || b == 40) && (!member || op == 3 || op == 5) &&
+                (!ranges || op == 8)
+            query.restricted = ranges
+            query.member = if member { .Some(MemberPattern { exact: [], suffix: [] }) } else { .None }
+            for limit in limits {
+                query.limit = limit
+                for depth in depths {
+                    query.depth = depth
+                    let expected = allowed && (limit == 1 || limit == 199 || (limit == 200 && !mutant)) &&
+                        (depth == 1 || depth == 4 || (op == 9 && (depth == 5 || depth == 8)))
+                    if valid_query(query) != expected { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+// Subjects: valid_query
+test "text queries cross every selector pair with operation flags and numeric bounds" {
+    verify_text(text_queries, 1640, "exclude inclusive limit")
+}
+
+// Place a bad row anywhere, even after 199 good ones. Start and end can
+// coincide at the maximum without requiring end + 1.
+priv fn text_ranges(index: u64, mutant: bool) -> bool {
+    let sizes = [0u64, 1, 199, 200, 201]
+    let values = [0u32, 1, 2, std.u32.MAX]
+    let n = sizes[index / 16]
+    let start = values[index % 4]
+    let end = values[(index / 4) % 4]
+    let good = Lines { start: 1, end: 1 }
+    let query = text_query(.Affected, 1)
+    query.ranges = Vec.filled(n, good)
+    for i in 0..=n {
+        if i < n { query.ranges[i] = Lines { start, end } }
+        for present in [false, true] {
+            query.restricted = present
+            let valid = i == n || (start != 0 && (start < end || (!mutant && start == end)))
+            // Only the request boundary enforces the row count.
+            if valid_query(query) != (n == 0 || (present && valid)) { return false }
+        }
+        if i < n { query.ranges[i] = good }
+    }
+    true
+}
+
+// Subjects: valid_query
+test "text ranges validate even the last row" {
+    verify_text(text_ranges, 80, "refuse single-line ranges")
+}
+
+priv fn text_arg(s: std.ffi.CStr) -> ReportText { ReportText { address: s.as_ptr(), length: s.len() } }
+
+// Subjects: admit_query, text_refusal
+test "text request ABI distinguishes absent empty and non BMP at the exported boundary" {
+    // The host passes pointers and lengths in 64-bit slots.
+    assert std.mem.size_of<RequestSelector>() == 40 && std.mem.size_of<EngineRequest>() == 216
+    assert std.mem.size_of<Lines>() == 8 && std.mem.size_of<HostedSource>() == 32
+    assert std.mem.size_of<AnswerValues>() == 80
+    let none = RequestSelector { path: absent_text(), name: absent_text(), has_line: false, line: 0 }
+    let req = EngineRequest { files: 0, commit: absent_text(), source: none, target: none,
+        ranges: 0, range_count: 0, exact: absent_text(), suffix: absent_text(), root: absent_text(),
+        others: 0, other_count: 0, hosted: 0, hosted_count: 0, operation: 1, limit: 200, depth: 1,
+        has_target: false, resolve: false }
+    assert admit_query(req)
+    // The host uses one-based indices in this order. Several operations
+    // accept identical selectors, so admission alone cannot detect a swap.
+    let names = [Operation.Status, .Symbols, .Callers, .Callees, .References, .Impact, .Tests, .Affected, .Path]
+    for i in 0..names.len() { assert operation(i.to_u32() + 1) == .Some(names[i]) }
+    for code in [0u32, std.u32.MAX] { assert !admit_query(EngineRequest { operation: code, ..req }) }
+    req.source.name = text_arg(c"")
+    assert !admit_query(req)
+    req.operation = 2
+    assert !admit_query(req)
+    for units in 511u64..514 {
+        provide { std.mem.Arena } {
+            let name = text_repeat("🌍", 255)
+            name.push(text_repeat("a", units - 510))
+            let c_name = std.ffi.CStr.from_str(name)?
+            req.source.name = text_arg(c_name)
+            assert admit_query(req) == (units <= 512)
+            req.source.name = absent_text()
+        }
+    }
+    req.operation = 8
+    req.source.path = text_arg(c"a")
+    assert admit_query(req)
+    provide { std.Unsafe } {
+        provide { IndexMemory } {
+            // Empty and absent range lists differ only by address. An empty
+            // list restricts an affected query and invalidates a symbols query.
+            let address = IndexMemory.zeroed(201, std.mem.size_of<Lines>())
+            assert address != 0
+            defer IndexMemory.release(address)
+            let rows = std.ffi.MutPtr.from_raw<Lines>(address)
+            for i in 0..201 { rows.write_at(i, Lines { start: 1, end: 1 }) }
+            assert admit_query(EngineRequest { operation: 2, ..req })
+            req.ranges = address
+            assert !admit_query(EngineRequest { operation: 2, ..req })
+            for n in [0u64, 1, 199, 200, 201] {
+                req.range_count = n
+                assert admit_query(req) == (n <= 200)
+                for i in 0..n {
+                    for start in [0u32, 1, 2, std.u32.MAX] {
+                        for end in [0u32, 1, 2, std.u32.MAX] {
+                            rows.write_at(i, Lines { start, end })
+                            assert admit_query(req) == (n <= 200 && start > 0 && end >= start)
+                        }
+                    }
+                    rows.write_at(i, Lines { start: 1, end: 1 })
+                }
+            }
+            req.ranges = 0
+        }
+    }
+    req.range_count = 0
+    req.source = RequestSelector { name: text_arg(c"x"), ..none }
+    let to = RequestSelector { name: text_arg(c"y"), ..none }
+    for line in [0u32, 1, std.u32.MAX] {
+        for present in [false, true] {
+            let from = RequestSelector { line, has_line: present, ..req.source }
+            let dest = RequestSelector { line, has_line: present, ..to }
+            let path = EngineRequest { operation: 9, target: to, has_target: true, ..req }
+            assert !admit_query(EngineRequest { has_target: false, ..path })
+            assert admit_query(EngineRequest { source: from, ..path }) == (!present || line != 0)
+            assert admit_query(EngineRequest { target: dest, ..path }) == (!present || line != 0)
+        }
+    }
+    req.operation = 4
+    assert admit_query(req)
+    req.exact = text_arg(c"")
+    req.suffix = text_arg(c"")
+    assert !admit_query(req)
+    req.operation = 3
+    assert admit_query(req)
+    // Oversize counts must be rejected before looking at the null address.
+    for n in [201u64, 4294967295, 1u64 << 61, std.u64.MAX] {
+        req.range_count = n
+        assert !admit_query(req)
+    }
+    assert text_refusal(TEXT_PATH, "").is_some()
+    // The host allocates a pointer-sized header plus
+    // a u32 row count, or a string and terminator. Use the maximum product
+    // to prove every smaller count fits the same monotone expression.
+    let max = std.u32.MAX.to_u64()
+    for size in [std.mem.size_of<Lines>(), std.mem.size_of<ReportText>(), std.mem.size_of<HostedSource>()] {
+        assert max <= (std.u64.MAX - 8) / size && (8 + max * size - 8) / size == max
+    }
+    assert 3 * max + 1 + 8 < std.u64.MAX
+}

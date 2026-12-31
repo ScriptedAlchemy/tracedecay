@@ -11,7 +11,7 @@ import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import * as Option from 'effect/Option';
-import { checkCitedFiles } from './citation.ts';
+import { citedStates } from './citation.ts';
 import { Decision, decisions } from './impact.ts';
 import { decisionKey, prefix } from './impactHost.ts';
 import { decisionCandidates, queryTokens } from './recall/rank.ts';
@@ -84,12 +84,15 @@ const withSources = Effect.fn('TraceDecay.decisionSources')(function* <Found ext
   const { queryProjectWorker } = yield* FeatureInvocation;
   const { readWorkspaceWithRepositories } = yield* FeatureEvidence;
   if (!found?.decisions.length || !readWorkspaceWithRepositories) return found;
-  const check = yield* readWorkspaceWithRepositories.pipe(
-    Effect.flatMap(workspace => checkCitedFiles(queryProjectWorker, workspace, found.decisions)),
+  const states = yield* readWorkspaceWithRepositories.pipe(
+    Effect.flatMap(({ cwd, repositories = [] }) =>
+      citedStates(queryProjectWorker, found.decisions, { cwd, repositories: Effect.succeed(repositories) })),
     Effect.timeoutOption('5 seconds'), Effect.map(Option.getOrNull), Effect.orElseSucceed(() => null),
   );
   // Only the source changes, so each decision keeps the shape of its list or ranked reply.
-  return check ? { ...found, decisions: found.decisions.map(item => ({ ...item, source: check(item) })) } as Found : found;
+  return states
+    ? { ...found, decisions: found.decisions.map(item => ({ ...item, source: states.get(item) ?? 'unavailable' })) } as Found
+    : found;
 });
 
 const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });

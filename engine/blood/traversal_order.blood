@@ -1,0 +1,63 @@
+namespace engine
+
+// What orders one edge among those that share an endpoint. `node` is the other
+// endpoint, `file` its file and `rank` that file's rank.
+@derive(Copy)
+priv struct EdgeKey {
+    id: u64
+    node: u64
+    file: u32
+    rank: u32
+    start: u64
+    end: u64
+    authority: u32
+    imported: bool
+}
+
+// Files follow the caller's ranks. Path order settles equal ones.
+priv fn compare_files(a: u32, a_rank: u32, b: u32, b_rank: u32) -> Ordering {
+    if a_rank != b_rank { a_rank.cmp(b_rank) } else { a.cmp(b) }
+}
+
+// Both nodes are in the same file, which precedes its declarations. Only
+// declarations with one span need their names compared.
+priv fn compare_nodes(a: u64, b: u64, anchors: [Anchor], names: (u64, u64) -> Ordering) -> Ordering {
+    if a == b { return .Equal }
+    if a & 1 != b & 1 { return if a & 1 != 0 { .Less } else { .Greater } }
+    let x = anchors[a >> 1]
+    let y = anchors[b >> 1]
+    if x.start != y.start { return x.start.cmp(y.start) }
+    if x.end != y.end { return x.end.cmp(y.end) }
+    names(a >> 1, b >> 1)
+}
+
+// Relations precede imports. Incoming edges compare the source before the
+// authority, and outgoing ones the authority before the target.
+priv fn compare_edge(a: EdgeKey, b: EdgeKey, incoming: bool, anchors: [Anchor],
+                     names: (u64, u64) -> Ordering) -> Ordering {
+    if a.imported != b.imported { return if b.imported { .Less } else { .Greater } }
+    let place = compare_files(a.file, a.rank, b.file, b.rank)
+    if incoming && place != .Equal { return place }
+    if a.start != b.start { return a.start.cmp(b.start) }
+    if a.end != b.end { return a.end.cmp(b.end) }
+    let authority = a.authority.cmp(b.authority)
+    if !incoming && authority != .Equal { return authority }
+    if place != .Equal { return place }
+    let nodes = compare_nodes(a.node, b.node, anchors, names)
+    if nodes == .Equal { authority } else { nodes }
+}
+
+// The evidence ID settles complete ties, so a row that several walks share
+// always returns to the same order. False is an interruption.
+priv fn order_edges(mut rows: [EdgeKey], incoming: bool, anchors: [Anchor], names: (u64, u64) -> Ordering,
+                    check: () -> bool) -> bool {
+    let refusal = Stop.Refused
+    let comparisons = 0u64
+    rows.sort_by({ a, b =>
+        comparisons += 1
+        if comparisons % 1024 == 0 && !check() { fail refusal }
+        let order = compare_edge(a, b, incoming, anchors, names)
+        if order == .Equal { a.id.cmp(b.id) } else { order }
+    }) catch { Stop.Refused => return false }
+    check()
+}

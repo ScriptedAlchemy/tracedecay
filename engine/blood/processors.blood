@@ -1,0 +1,134 @@
+namespace engine
+
+// How many processors a job may use: those the scheduler gives this process,
+// within the CPU quota of its cgroup. Both can change while the process runs,
+// so nothing is kept. The rules match Rust's available_parallelism.
+
+shareable extern service ProcessorHost {
+    priv fn count() -> u32 = "td_processor_count";
+}
+
+priv const NO_CPU_QUOTA: u64 = std.u64.MAX
+
+// `path` has no leading slash and is empty for the root group.
+@derive(Eq)
+priv struct CpuGroup {
+    path: str
+    unified: bool
+}
+
+@derive(Eq)
+priv struct CpuMount {
+    point: str
+    group: str
+}
+
+// A hierarchy that names the cpu controller trumps the unified one, which
+// lists no controllers.
+priv fn cpu_group(membership: str) -> Option<CpuGroup> {
+    let found: Option<CpuGroup> = .None
+    for line in membership.split("\n") {
+        let fields = line.splitn(":", 3)
+        if fields.len() != 3 || !fields[2].starts_with("/") { continue }
+        let unified = fields[1].is_empty()
+        if unified && found.is_some() { continue }
+        if !unified && !fields[1].split(",").contains("cpu") { continue }
+        found = .Some(CpuGroup { path: fields[2][1..].clone(), unified })
+    }
+    move found
+}
+
+priv fn cpu_share(limit: str, period: str) -> u64 {
+    let .Some(time) = (try std.num.parse_u64(limit)).ok() else { return NO_CPU_QUOTA }
+    let .Some(window) = (try std.num.parse_u64(period)).ok() else { return NO_CPU_QUOTA }
+    if window == 0 { NO_CPU_QUOTA } else { time / window }
+}
+
+// Nothing means that the file does not have the form "LIMIT PERIOD".
+priv fn unified_share(text: str) -> Option<u64> {
+    let lines = text.lines()
+    if lines.is_empty() { return .None }
+    let fields = lines[0].split(" ")
+    if fields.len() < 2 { return .None }
+    .Some(cpu_share(fields[0], fields[1]))
+}
+
+priv fn group_directory(mount: CpuMount) -> str {
+    if mount.group.is_empty() { mount.point.clone() } else { "${mount.point}/${mount.group}" }
+}
+
+// A parent's quota also binds its children, so the tightest one up to the
+// mount counts. A container may see only its own group, as the mount itself.
+priv fn tightest_share(move mount: CpuMount, unified: bool) -> u64 needs { std.sys.Fs } {
+    let tightest = NO_CPU_QUOTA
+    loop {
+        let dir = group_directory(mount)
+        let share = NO_CPU_QUOTA
+        if !unified {
+            share = cpu_share(kernel_text("$dir/cpu.cfs_quota_us").trim(), kernel_text("$dir/cpu.cfs_period_us").trim())
+        } else if (try std.sys.Fs.read_text("$dir/cpu.max")).ok() is .Some(text) {
+            let .Some(stated) = unified_share(text) else { return tightest }
+            share = stated
+        }
+        tightest = std.num.min(tightest, share)
+        if mount.group.is_empty() { return tightest }
+        let slash = std.text.rfind(mount.group, "/") ?? 0
+        mount.group = mount.group[0..slash].clone()
+    }
+}
+
+// The mount of the cpu controller, for a system that keeps it elsewhere. A
+// bind mount can start inside the hierarchy, and then its own part of the path
+// is left out of the group's.
+priv fn find_cpu_mount(mounts: str, group: str) -> Option<CpuMount> {
+    for line in mounts.lines() {
+        let fields = line.trim().split(" ")
+        let count = fields.len()
+        if count < 8 { return .None }
+        if fields[count - 3] != "cgroup" || !fields[count - 1].split(",").contains("cpu") { continue }
+        if !fields[3].starts_with("/") { return .None }
+        let bound: view str = fields[3][1..]
+        if bound.is_empty() || group == bound {
+            let rest = if bound.is_empty() { group.clone() } else { "" }
+            return .Some(CpuMount { point: fields[4].clone(), group: move rest })
+        }
+        if group.starts_with("$bound/") {
+            return .Some(CpuMount { point: fields[4].clone(), group: group[bound.len() + 1..].clone() })
+        }
+    }
+    .None
+}
+
+// The trailing slash follows a link, as the usual cpu mount is one.
+priv fn mounted(mount: CpuMount) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists("${mount.point}/${mount.group}") ?? false
+}
+
+priv fn cpu_quota() -> u64 needs { std.sys.Fs } {
+    let .Some(group) = cpu_group(kernel_text("/proc/self/cgroup")) else { return NO_CPU_QUOTA }
+    if group.unified {
+        let mount = CpuMount { point: CGROUP_ROOT, group: group.path.clone() }
+        let controllers = "${group_directory(mount)}/cgroup.controllers"
+        if !(std.sys.Fs.exists(controllers) ?? false) { return NO_CPU_QUOTA }
+        return tightest_share(move mount, true)
+    }
+    for name in ["cpu", "cpu,cpuacct"] {
+        let mount = CpuMount { point: "$CGROUP_ROOT/$name", group: group.path.clone() }
+        if mounted(mount) { return tightest_share(move mount, false) }
+    }
+    let .Some(mount) = find_cpu_mount(kernel_text("/proc/self/mountinfo"), group.path) else { return NO_CPU_QUOTA }
+    if mounted(mount) { tightest_share(move mount, false) } else { NO_CPU_QUOTA }
+}
+
+// A share below one processor still gets one. Zero means that the host could
+// not count its processors.
+priv fn usable_processors(count: u32, quota: u64) -> u32 {
+    std.num.min(count.to_u64(), std.num.max(quota, 1)).to_u32()
+}
+
+@export("td_available_processors")
+pub fn available_processors() -> u32 {
+    provide { std.sys.Host, ProcessorHost } {
+        usable_processors(ProcessorHost.count(), if std.os.linux() { cpu_quota() } else { NO_CPU_QUOTA })
+    }
+}

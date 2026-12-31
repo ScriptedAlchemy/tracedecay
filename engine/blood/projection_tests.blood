@@ -1,0 +1,73 @@
+namespace engine
+
+// Each view sees the same evidence in sealed order. The seed is symbol 0 for a
+// restricted view and otherwise symbol 1, which symbol 0 contains.
+test "graph views respect source authority, direction, near restrictions and containment" {
+    let edges = [judged_edge(0, 1, RELATION_CALLS, 1), judged_edge(1, 0, RELATION_USES, 2),
+        judged_edge(0, 1, RELATION_CONTAINS, 3), judged_edge(0, 1, RELATION_ANNOTATES, 1),
+        judged_edge(1, 0, RELATION_CALLS, 4)]
+    let anchors = [sample_anchor(4), sample_anchor(5)]
+    for follow in [FOLLOW_CALLS, FOLLOW_DEPENDENCIES, FOLLOW_REFERENCES] {
+        for incoming in [false, true] {
+            for near in [false, true] {
+                let plan = GraphPlan { follow, incoming, near, imports: false, modules: false }
+                let .Some(found) = select_relations(plan, if near { 0 } else { 1 }, edges, anchors, { => true }) else {
+                    assert false
+                    return
+                }
+                let expected = Vec.new<u32>()
+                if !near || !incoming { expected.push(0) }
+                if (!near || incoming) && follow != FOLLOW_CALLS { expected.push(1) }
+                if (!near || !incoming) && follow == FOLLOW_REFERENCES { expected.push(2) }
+                assert found.ids == expected
+                let shown = follow == FOLLOW_REFERENCES && incoming && near
+                assert found.member == (if shown { Option<u32>.Some(4) } else { Option<u32>.None })
+                assert select_relations(plan, 0, edges, anchors, { => false }).is_none()
+            }
+        }
+    }
+}
+
+// A binding may be forwarded, local to a function, or in its own file.
+// Only an external top-level binding opens the next module hop.
+test "dependency order keeps direct evidence ahead of transitive module imports" {
+    for state in 0..8 {
+        let anchors = [sample_anchor(if present(state, 0) { 1 } else { 0 }), sample_anchor(if present(state, 1) { 1 } else { 2 })]
+        let rows = [
+            Dependency { source: 3, target: 0, module: false, forwards: present(state, 2) },
+            Dependency { source: 5, target: 3, module: true, forwards: false },
+            Dependency { source: 2, target: 0, module: false, forwards: false },
+        ]
+        let kept: Vec<u64> = [11, 12, 13]
+        assert dependency_order(0, rows, anchors, mut kept, { => true })
+        assert kept.len() == (if state == 0 { 3u64 } else { 2 })
+        assert kept[0] == 11 && kept[1] == 13
+        if state == 0 { assert kept[2] == 12 }
+    }
+}
+
+// Two bindings of one statement. Without a target there is no declaration in
+// the imported file, so nothing makes that file active either.
+priv fn correct_imports(state: u64) -> bool {
+    let found = present(state, 0)
+    let anchors = Vec.new<Anchor>()
+    if found { anchors.push(sample_anchor(1)) }
+    let row = ImportFact { source: 0, file: .Some(1), symbol: if found { Option<u32>.Some(0) } else { Option<u32>.None },
+        statement: .Some(0), public_binding: present(state, 2), type_only: present(state, 3),
+        named: !present(state, 1), module_named: false }
+    let .Some(links) = import_links([row, row], anchors, present(state, 4), { => true }) else { return false }
+    let expected = Vec.new<ImportLink>()
+    let binding = ImportLink { source: 1, target: 0, ordinal: 0, start: 0,
+        forwards: present(state, 2) || present(state, 3), named: true }
+    let named = found && !present(state, 1)
+    if named { expected.push(binding) }
+    if found && present(state, 4) {
+        expected.push(ImportLink { source: 1, target: 3, ordinal: 0, start: 0, forwards: false, named: false })
+    }
+    if named { expected.push(ImportLink { ordinal: 1, ..binding }) }
+    links == expected
+}
+
+test "import statements are selected once while bindings retain their own evidence" {
+    assert first_broken(32, { state => correct_imports(state) }) == 32
+}

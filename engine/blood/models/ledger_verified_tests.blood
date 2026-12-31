@@ -1,0 +1,190 @@
+namespace engine
+
+// Subjects: admit_bytes, return_bytes, open_operation, close_operation
+
+// Compare every ledger update against each owner's outstanding bytes. Two
+// lanes share one operation, another runs beside it and a generation holds
+// its own lease. Explore pressure, traps and slot reuse assuming a fair mutex.
+// Bits 0 and 1 name siblings, bit 2 the other operation and bit 3 the lease.
+priv const JOBS_LIMIT: u64 = 16777220
+priv const JOBS_FLOOR: u64 = 8388608
+
+@derive(Copy, Eq, Hash)
+priv struct JobsBook {
+    priv started: u64 = 0, priv held: u64 = 0, priv ended: u64 = 0, priv closed: u64 = 0,
+    priv used: u64 = 0, priv first: u64 = 0, priv second: u64 = 0,
+    priv observed: u64 = 0, priv pressure: u64 = 0, priv refused: u64 = 0,
+    priv bad: bool = false
+}
+@derive(Copy, Eq, Hash)
+priv enum JobsCharge { Grow(u64, u64), Return(u64), Trap(u64), Join(u64), Wait }
+@derive(Copy, Eq)
+priv enum JobsBookFault { None, Foreign, Forget, Split, Strand }
+@derive(Copy)
+priv struct JobsLedger { priv fault: JobsBookFault = .None }
+
+priv fn jobs_bytes(bit: u64) -> u64 {
+    if bit == 1 { JOBS_FLOOR } else if bit == 4 { JOBS_FLOOR + 3 } else { 1 }
+}
+
+priv fn jobs_sum(held: u64) -> u64 {
+    let total = 0u64
+    for bit in [1u64, 2, 4, 8] { if held & bit != 0 { total += jobs_bytes(bit) } }
+    total
+}
+
+priv fn jobs_restore(s: JobsBook) -> ProcessLedger {
+    let pressure = resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: JOBS_LIMIT })
+    pressure.observed = s.observed
+    pressure.state = if s.pressure == 2 { .OverBudget } else if s.pressure == 1 { .Nominal } else { .Unobserved }
+    ProcessLedger { used: s.used, pressure, next: 2 + (s.closed & 1) + (s.closed >> 1), operations: [
+        OperationCharge { id: if s.closed & 1 == 0 { 1 } else { 0 }, bytes: s.first },
+        OperationCharge { id: if s.closed & 2 == 0 { 2 } else { 0 }, bytes: s.second },
+    ] }
+}
+
+priv fn jobs_owner(bit: u64) -> u64 { if bit == 8 { 0 } else if bit == 4 { 2 } else { 1 } }
+
+priv fn jobs_charge(m: JobsLedger, mut n: JobsBook, mut book: ProcessLedger, bit: u64, sample: u64) {
+    // Independent thresholds for this ceiling. Exact low, gap and exact high
+    // from peer consumption exercise both hysteresis transitions and sticky
+    // pressure. A missing reading preserves the last observation.
+    let reading: Option<MemoryReading> = .None
+    if sample != 0 {
+        n.observed = if sample == 1 { 12582915 } else if sample == 2 { 14000000 } else { 15099498 }
+        reading = .Some(if sample == 3 { MemoryReading { charge: 1, room: 1677722 } }
+                        else { MemoryReading { charge: n.observed, room: std.u64.MAX } })
+        if sample == 3 { n.pressure = 2 }
+        else if sample == 1 || n.pressure == 0 { n.pressure = 1 }
+    }
+    let bytes = jobs_bytes(bit)
+    let family = if bit < 4 { 3u64 } else { bit }
+    let total = jobs_sum((n.held & family) | bit)
+    let expected: Option<MemoryRefusal> = if total > JOBS_FLOOR && (n.pressure == 2 || n.observed + bytes > JOBS_LIMIT) {
+        .Some(.Pressure { observed: n.observed, limit: JOBS_LIMIT, high: 15099498, requested: total })
+    } else if jobs_sum(n.held) + bytes > JOBS_LIMIT {
+        .Some(.Ceiling { used: jobs_sum(n.held), requested: bytes, limit: JOBS_LIMIT })
+    } else { .None }
+    let id = if m.fault is .Split && bit == 2 { 0u64 } else { jobs_owner(bit) }
+    let actual = admit_bytes(mut book, id, bytes, reading).err()
+    if actual != expected { n.bad = true }
+    n.started |= bit
+    if expected.is_none() { n.held |= bit }
+    else {
+        n.ended |= bit
+        n.refused |= if expected is .Some(.Pressure { .. }) { 1 } else { 2 }
+    }
+}
+
+// Probe a recycled slot with the old name. The new bytes must still be
+// present after a stale release, an extra close and a rejected stale grow.
+priv fn jobs_reuse(mut book: ProcessLedger, old: u64) -> bool {
+    let before = book.used
+    let last = book.next
+    let fresh = open_operation(mut book)
+    if fresh != last + 1 { return false }
+    let size = if before < JOBS_LIMIT { 1u64 } else { 0 }
+    if admit_bytes(mut book, fresh, size, .None).is_err() { return false }
+    return_bytes(mut book, old, JOBS_LIMIT)
+    close_operation(mut book, old)
+    if admit_bytes(mut book, old, 1, .None).err() != .Some(.Closed) || book.used != before + size { return false }
+    close_operation(mut book, fresh)
+    book.used == before
+}
+
+priv fn jobs_book_step(m: JobsLedger, s: JobsBook, a: JobsCharge) -> JobsBook {
+    let n = s
+    let book = jobs_restore(s)
+    match a {
+        .Grow(bit, sample) => jobs_charge(m, mut n, mut book, bit, sample),
+        // Success, refusal and stop return the reservation. A trap leaves
+        // its bytes for the operation to return after the join.
+        .Return(bit) => {
+            let id = if m.fault is .Foreign && bit == 1 { 2u64 } else { jobs_owner(bit) }
+            return_bytes(mut book, id, jobs_bytes(bit))
+            n.held -= bit
+            n.ended |= bit
+        },
+        .Trap(bit) => n.ended |= bit,
+        .Join(id) => {
+            if !(m.fault is .Forget) { close_operation(mut book, id) }
+            n.closed |= id
+            n.held &= if id == 1 { 12 } else { 11 }
+            if !jobs_reuse(mut book, id) { n.bad = true }
+        },
+        .Wait => (),
+    }
+    n.used = book.used
+    n.first = book.operations[0].bytes
+    n.second = book.operations[1].bytes
+    let state: ResidentState = if n.pressure == 2 { ResidentState.OverBudget } else if n.pressure == 1 { .Nominal } else { .Unobserved }
+    if book.next != 2 + (n.closed & 1) + (n.closed >> 1) || book.pressure.observed != n.observed || book.pressure.state != state ||
+       book.operations[0].id != (if n.closed & 1 == 0 { 1u64 } else { 0 }) ||
+       book.operations[1].id != (if n.closed & 2 == 0 { 2u64 } else { 0 }) { n.bad = true }
+    n
+}
+
+impl verify.Model<JobsBook, JobsCharge> for JobsLedger {
+    fn init(_m: Self, mut out: Vec<JobsBook>) {
+        let book = jobs_restore(JobsBook { closed: 3 })
+        book.next = 0
+        let ok = open_operation(mut book) == 1 && open_operation(mut book) == 2 && open_operation(mut book) == 0
+        out.push(JobsBook { bad: !ok || book.operations[0].id != 1 || book.operations[1].id != 2 })
+    }
+    fn actions(m: Self, s: JobsBook, mut out: Vec<JobsCharge>) {
+        out.push(.Wait)
+        for bit in [1u64, 2, 4, 8] {
+            if s.started & bit == 0 {
+                out.push(.Grow(bit, 0))
+                if bit != 8 { for sample in 1u64..4 { out.push(.Grow(bit, sample)) } }
+            } else if s.ended & bit == 0 {
+                out.push(.Return(bit))
+                if bit != 8 { out.push(.Trap(bit)) }
+            }
+        }
+        if s.ended & 3 == 3 && s.closed & 1 == 0 && !(m.fault is .Strand) { out.push(.Join(1)) }
+        if s.ended & 4 == 4 && s.closed & 2 == 0 { out.push(.Join(2)) }
+    }
+    fn step(m: Self, s: JobsBook, a: JobsCharge) -> Option<JobsBook> { .Some(jobs_book_step(m, s, a)) }
+    fn check(_m: Self, s: JobsBook, mut broken: Vec<verify.FailureId>) {
+        if s.bad || s.used != jobs_sum(s.held) || s.first != jobs_sum(s.held & 3) ||
+           s.second != jobs_sum(s.held & 4) || s.used > JOBS_LIMIT {
+            broken.push(verify.FailureId.invariant("ledger", .Custom("ownership or admission")))
+        }
+    }
+}
+
+// Every non-wait edge advances one finite obligation. Weak progress means
+// the mutex is eventually granted and a joined operation can run its cleanup.
+impl verify.Temporal<JobsBook, JobsCharge, u64, u64> for JobsLedger {
+    fn holds(_m: Self, _p: u64, s: JobsBook) -> bool { s.closed == 3 && s.ended == 15 && s.used == 0 }
+    fn law(_m: Self, a: JobsCharge) -> Option<u64> { if a is .Wait { .None } else { .Some(1) } }
+    fn properties(_m: Self, mut props: Vec<verify.Property<u64>>, mut fair: Vec<verify.Fairness<u64>>) {
+        props.push(.Eventually { pred: 1 })
+        fair.push(.Weak { law: 1 })
+    }
+}
+
+// Subjects: admit_bytes, return_bytes, open_operation, close_operation
+test "jobs conserve lane charges through pressure traps and recycled slots" {
+    let spec = verify.spec<JobsLedger, JobsBook, JobsCharge>(JobsLedger {})
+    let space = spec.explore(.{})
+    let seen = 0u64
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { assert false; return }
+        seen |= s.refused
+        if s.held == 7 && s.ended & 3 == 3 { seen |= 4 }
+        if s.held == 8 && s.closed == 3 { seen |= 8 }
+        if s.pressure == 2 && s.observed == 14000000 { seen |= 16 }
+    }
+    assert seen == 31
+    assert space.is_exhausted()
+    spec.liveness(space, .{})
+    for fault in [JobsBookFault.Foreign, .Forget, .Split] {
+        let bad = verify.spec<JobsLedger, JobsBook, JobsCharge>(JobsLedger { fault }).try_explore(.{})
+        verify.breaks("incorrect ledger update", bad.verdict, op: .Some("ledger")).assert_caught()
+    }
+    let stranded = verify.spec<JobsLedger, JobsBook, JobsCharge>(JobsLedger { fault: .Strand })
+    let graph = stranded.explore(.{})
+    verify.breaks("lost cleanup", stranded.try_liveness(graph, .{}), kind: .Some(.Liveness)).assert_caught()
+}

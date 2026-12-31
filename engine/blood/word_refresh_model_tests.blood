@@ -1,0 +1,182 @@
+namespace engine
+
+// Subjects: record_word, remap, merge_lanes, word_read, admission, read_files, consume, publish_lanes, list_row
+
+// Bijective base three covers every file of up to three words drawn from two
+// spellings and one word that found no room.
+priv fn file_tokens(state: u64) -> Vec<u32> {
+    let tokens = Vec.new<u32>()
+    let rest = state
+    while rest != 0 {
+        let pick = (rest - 1) % 3
+        let id = if pick == 2 { ID_LIMIT.to_u32() } else { pick.to_u32() }
+        tokens.push(id << 3 | (1u32 << tokens.len().to_u32()))
+        rest = (rest - 1) / 3
+    }
+    tokens
+}
+
+priv fn collect(mut lane: WordLane, tokens: [u32]) {
+    let key = lane.files.len()
+    let row = LaneFile {
+        row: WordRow { key: key, size: 0, stamp: 0, flags: 0 }, version: Vec.new(), kept: true, words: Vec.new()
+    }
+    for token in tokens { record_word(mut lane, mut row, token >> 3, token & 7) }
+    lane.files.push(move row)
+}
+
+// The same file twice, so a place from the first cannot leak into the second.
+priv fn correct_word_file(state: u64) -> bool {
+    let tokens = file_tokens(state)
+    let lane = empty_lane()
+    collect(mut lane, tokens)
+    collect(mut lane, tokens)
+    remap(mut lane, [9u32, 4])
+    if lane.files.len() != 2 || lane.places.len() != 0 { return false }
+    let evidence = [0u32; 2]
+    let lost = false
+    for token in tokens {
+        let id = (token >> 3).to_u64()
+        if id == ID_LIMIT { lost = true } else { evidence[id] = evidence[id] | (token & 7) }
+    }
+    let expected = Vec.new<u32>()
+    if evidence[1] != 0 { expected.push(4u32 << 3 | evidence[1]) }
+    if evidence[0] != 0 { expected.push(9u32 << 3 | evidence[0]) }
+    for i in 0..lane.files.len() {
+        if lane.files[i].kept == lost { return false }
+        if lost { continue }
+        if lane.files[i].words.len() != expected.len() { return false }
+        for at in 0..expected.len() {
+            if lane.files[i].words[at] != expected[at] { return false }
+        }
+    }
+    true
+}
+
+// Subjects: record_word, remap
+test "a file keeps one entry per word with all its evidence, or no words at all" {
+    for state in 0..40 { assert correct_word_file(state) }
+}
+
+// Subjects: admission
+test "a reader claims a file only while live and in time" {
+    for cancelled in 0u32..3 {
+        for expired in 0u32..3 {
+            let asked = Atomic.new(0u64)
+            let decision = admission({ => cancelled }, { =>
+                let _ = asked.fetch_add(1, .Relaxed)
+                expired
+            })
+            assert decision == (if cancelled != 1 { cancelled } else { expired })
+            assert asked.load(.Relaxed) == (if cancelled == 1 { 1u64 } else { 0u64 })
+        }
+    }
+}
+
+// Subjects: read_files, consume
+test "a stopped reader reads each file of the claimed prefix once, in order" {
+    let next = Atomic.new(0u64)
+    let seen = 0u64
+    let exit = consume(next, 97, 32,
+        { => if next.load(.Relaxed) == 64 { 2 } else { 1 } },
+        { start, end => read_files(start, end, { index =>
+            assert index == seen
+            seen += 1
+            1
+        }) })
+    assert exit == .Stopped && next.load(.Relaxed) == 64 && seen == 64
+}
+
+// Subjects: read_files
+test "a refused read ends its chunk" {
+    for refused in 0u64..4 {
+        let seen = 0u64
+        let read = read_files(0, 3, { index =>
+            seen += 1
+            if index == refused { 0 } else { 1 }
+        })
+        assert read == (if refused == 3 { 1u32 } else { 0u32 })
+        assert seen == std.num.min(refused + 1, 3u64)
+    }
+}
+
+// Subjects: merge_lanes, word_read
+test "a file without readable text keeps its row and version" {
+    let buffers = match std.hot.try_box_new_shared<WordLane>(empty_lane()) {
+        .Ok(handle) => handle,
+        .Err(_) => 0,
+    }
+    let row = WordRow { key: 9, size: 7, stamp: 3, flags: 8 }
+    assert word_read(buffers, row, [1u8, 2], false, [97u8], [98u8], false) == 1
+    assert word_read(buffers, row, [], true, [97u8], [98u8, 32, 99, 32, 98], false) == 1
+    let .Some(taken) = std.hot.try_box_take<WordLane>(buffers) else { assert false; return }
+    let lanes: Vec<WordLane> = [taken]
+    let vocabulary = vocabulary_open()
+    provide { std.Unsafe, IndexMemory, std.tasks.PoolTasks } {
+        assert merge_lanes(mut lanes, vocabulary) is .Ok(batch) && batch.words == 2
+    }
+    vocabulary_drop(vocabulary)
+    let lane = lanes[0]
+    assert lane.files.len() == 2 && lane.lex.text == 0
+    assert !lane.files[0].kept && lane.files[0].words.is_empty() && lane.files[0].version.len() == 2
+    assert lane.files[0].row.key == 9 && lane.files[0].row.size == 7
+    assert lane.files[1].kept && lane.files[1].words.len() == 2
+    assert word_read(buffers, row, [], false, [], [], false) == 0
+}
+
+// Subjects: record_word, remap
+test "a missing shared spelling drops only its own file" {
+    let lane = empty_lane()
+    collect(mut lane, [0u32, 8])
+    collect(mut lane, [0u32, 4])
+    collect(mut lane, [16u32])
+    remap(mut lane, [3u32, ID_LIMIT.to_u32()])
+    assert !lane.files[0].kept && lane.files[0].words.is_empty()
+    assert lane.files[1].kept && lane.files[1].words.len() == 1 && lane.files[1].words[0] == 28
+    assert !lane.files[2].kept && lane.files[2].words.is_empty()
+}
+
+// Subjects: record_word, publish_lanes
+test "publication follows lane and read order and stops at the first refusal" {
+    for limit in 0u64..4 {
+        let first = empty_lane()
+        collect(mut first, [8u32])
+        collect(mut first, [16u32])
+        let second = empty_lane()
+        collect(mut second, [24u32])
+        let lanes = Vec.new<WordLane>()
+        lanes.push(move first)
+        lanes.push(move second)
+        let seen = Vec.new<u64>()
+        let status = publish_lanes(lanes, { file =>
+            if seen.len() == limit { 3 } else {
+                seen.push(file.row.key * 100 + file.words[0].to_u64())
+                1
+            }
+        })
+        assert seen.len() == std.num.min(limit, 3u64)
+        assert status == (if limit == 3 { 1u32 } else { 3u32 })
+        if limit == 3 { assert seen[0] == 8 && seen[1] == 116 && seen[2] == 24 }
+    }
+}
+
+// Subjects: list_row
+test "the listing separates pending, data, linked and left out files" {
+    let listing = empty_listing()
+    let file = CachedFile { next: 0, key: 0, size: 7, stamp: 0, pin: 11, length: 0, flags: 12, age: 0 }
+    list_row(mut listing, .None)
+    list_row(mut listing, .Some(file))
+    file.flags = 1
+    file.size = 5000000000
+    file.pin = 0
+    list_row(mut listing, .Some(file))
+    file.flags = 6
+    file.pin = 13
+    list_row(mut listing, .Some(file))
+    assert listing.pending == 1 && listing.sizes.len() == 4
+    assert listing.sizes[1] == 7 && listing.sizes[2] == std.u32.MAX
+    assert listing.data.len() == 1 && listing.data[0] == 2
+    assert listing.links.len() == 1 && listing.links[0] == 3
+    assert listing.left_out.len() == 1 && listing.left_out[0] == 2
+    assert listing.pins.len() == 4 && listing.pins[1] == 11 && listing.pins[2] == 0 && listing.pins[3] == 13
+}

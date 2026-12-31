@@ -1,0 +1,25 @@
+namespace engine
+
+priv fn md_walk(cursor: u64, source: [u8], mut g: ItemGraph, mut doc: MdDocument)
+needs { std.Unsafe, HostTree } {
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        let descend = match complexity_child_kind(node) {
+            "minus_metadata" | "plus_metadata" => false,
+            "atx_heading" | "setext_heading" => {
+                md_heading(source, g.path, node, mut doc)
+                true
+            },
+            "link_reference_definition" => {
+                md_definition(source, node, mut doc)
+                false
+            },
+            "inline" => {
+                md_inline(source, node, mut g, mut doc)
+                false
+            },
+            _ => true,
+        }
+        if !recovery_step(cursor, descend) { return }
+    }
+}

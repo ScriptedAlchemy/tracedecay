@@ -1,0 +1,114 @@
+namespace engine
+
+priv fn item_event(mut g: ItemGraph, received: ItemEvent, source: [u8], name: str, signature: str, extra: str,
+                   suffix: str, tokens: [u32]) -> str needs { SyntaxWalkTree } {
+    let e = received
+    if !item_owns(g, e.site) || !item_owns(g, e.span) { return FAULT_SITE }
+    let kind = e.kind
+    // A deferred reference can follow nested declarations, so its visitor
+    // returns the owner's ordinal.
+    if (g.dialect == 47 || g.dialect == 48) && item_names_owner(kind) {
+        if e.detail == 0 || e.detail.to_u64() >= g.facts.declarations.len() { return FAULT_OWNER_INDEX }
+        g.latest = e.detail
+        e.detail = 0
+    }
+    match kind {
+        IT_GO_TYPE_LIMIT => FAULT_GO_TYPE_LIMIT,
+        IT_GO_FIELD | IT_GO_NAMED | IT_GO_EMPTY | IT_GO_GENERIC | IT_GO_RECEIVER | IT_GO_METHOD | IT_GO_PROMOTES |
+        IT_GO_EMBEDS => item_go_row(mut g, e, tokens, name, signature, extra),
+        IT_GO_MANIFEST => item_go_manifest(mut g, e, source, name, signature),
+        IT_TS_LITERAL_ERROR => {
+            let at = item_start(e.site)
+            let line = at.row.to_u64() + 1
+            let column = at.column.to_u64() + 1
+            item_error(mut g.facts, "TypeScript import literal at $line:$column: $name")
+            ""
+        },
+        IT_RS_INCOMPLETE => { incomplete_rust_call(mut g.facts); "" },
+        IT_TS_INSTANCE | IT_TS_RETURN | IT_TS_NAMED | IT_TS_FACTORY | IT_TS_MODULE => {
+            g.facts.types.push(TypeFact {
+                owner: g.latest, kind, flag: e.flags != 0, start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),
+                name: fact_text(mut g.facts.text, name), imported: fact_text(mut g.facts.text, signature),
+            })
+            ""
+        },
+        IT_IMPORT_NAMED | IT_IMPORT_GLOB | IT_IMPORT_SIDE_EFFECT | IT_IMPORT_NAMESPACE =>
+            fact_import(mut g.facts, g.dialect, e, name, signature, extra, suffix),
+        IT_ARITY => {
+            g.facts.arities.push(ArityFact {
+                owner: g.latest, parameters: e.detail, variadic: e.flags != 0,
+            })
+            ""
+        },
+        IT_OPEN_MODULE => item_open_module(mut g, e, name),
+        IT_OPEN => {
+            if g.latest == 0 { return FAULT_SCOPE_OWNER }
+            let owner = g.latest
+            let own = g.facts.declarations[owner.to_u64()].name
+            let scope = if name.is_empty() { fact_bytes(g.facts.text, own).to_vec() } else { std.bytes.of_str(name) }
+            item_enter(mut g, owner, scope)
+            ""
+        },
+        IT_CLOSE => if item_leave(mut g) { "" } else { FAULT_FILE_SCOPE },
+        IT_FILE_USE | IT_STAGE_USE | IT_EXTERNAL_USE => item_use(mut g, e, source, name, signature),
+        IT_ANNOTATION | IT_ATTRIBUTE | IT_LOOSE_ATTRIBUTE | IT_DECORATOR | IT_RS_ANNOTATION =>
+            item_annotation(mut g, e, source, name, signature, suffix),
+        IT_RS_USE => {
+            let at = item_start(e.site)
+            item_refer(mut g, IT_USES, at.row, at.column, .None, 0, item_identity(source, IT_MODULE, e.span), signature, name)
+            ""
+        },
+        IT_CALL | IT_COUNTED_CALL | IT_INCLUDE | IT_EXTENDS | IT_USES | IT_IMPLEMENTS | IT_RECEIVES |
+        IT_TYPE_OF | IT_RETURNS | IT_DERIVES => item_reference(mut g, e, source, name),
+        _ => if item_declares(kind) {
+            item_declare(mut g, e, source, name, signature, suffix)
+        } else { FAULT_KIND },
+    }
+}
+
+priv fn item_names_owner(kind: u32) -> bool {
+    match kind {
+        IT_OPEN | IT_CALL | IT_USES | IT_TYPE_OF | IT_EXTENDS | IT_IMPLEMENTS | IT_DECORATOR => true,
+        _ => kind >= IT_TS_INSTANCE && kind <= IT_TS_MODULE,
+    }
+}
+
+// A receiver row belongs to the method just declared. Every other row belongs
+// to the type whose scope is open directly under the file.
+priv fn item_go_row(mut g: ItemGraph, e: ItemEvent, tokens: [u32], name: str, signature: str, extra: str) -> str
+needs { SyntaxWalkTree } {
+    let owner = if e.kind == IT_GO_RECEIVER {
+        if g.facts.declarations[g.latest.to_u64()].kind != IT_STRUCT_METHOD { return FAULT_GO_METHOD_OWNER }
+        g.latest
+    } else {
+        if g.scopes.len() != 2 { return FAULT_GO_TYPE_OWNER }
+        item_parent(g)
+    }
+    let first = g.facts.tokens.len()
+    for token in tokens { g.facts.tokens.push(token) }
+    g.facts.methods.push(FileMethod {
+        first, limit: g.facts.tokens.len(), owner, kind: e.kind, generic: e.flags != 0, parameters: e.detail,
+        name: fact_text(mut g.facts.text, name), receiver: fact_text(mut g.facts.text, signature),
+        text: fact_text(mut g.facts.text, extra),
+    })
+    ""
+}
+
+priv fn item_go_manifest(mut g: ItemGraph, e: ItemEvent, source: [u8], name: str, signature: str) -> str
+needs { SyntaxWalkTree } {
+    let line = e.flags
+    let node = item_node(source, e.site, IT_MODULE)
+    node.id_line = line
+    node.id_column = ITEM_ABSENT
+    node.line = line
+    node.attrs = line
+    node.end = line
+    node.column = 0
+    node.end_column = e.detail
+    node.signed = true
+    let qualified = item_qualify(g, name)
+    let ordinal = item_add(mut g, node, name, qualified, signature)
+    let parent = item_parent(g)
+    item_edge(mut g, IT_CONTAINS, parent, line, item_known(ordinal), "")
+    ""
+}

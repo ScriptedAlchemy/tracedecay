@@ -1,0 +1,66 @@
+namespace engine
+
+priv fn rust_relative_start(qualified: str) -> u64 {
+    let split = std.bytes.find(qualified, 0, qualified.len(), "::")
+    if split == qualified.len() { 0 } else { split + 2 }
+}
+
+// A generic inherent impl names its nominal type. A trait impl keeps the
+// implementing type, including any parameters inside the outer brackets.
+priv fn rust_method_owner(path: str) -> Option<str> {
+    let split = std.text.rfind(path, "::") catch { std.NotFound { .. } => return .None, }
+    if path.starts_with("<") && split > 1 && path.byte(split - 1) == '>' {
+        // The implementing type ends before the trait. A function pointer
+        // in the trait arguments can contain an unrelated arrow token.
+        let depth = 0i64
+        for i in 1..(split - 1) {
+            if path.byte(i) == '<' { depth += 1 }
+            else if path.byte(i) == '>' { depth -= 1 }
+            else if depth == 0 && path.byte(i) == ' ' && path[i..split].starts_with(" as ") {
+                let owner = path[1..i].trim()
+                if owner.is_empty() { return .None }
+                return .Some(owner.clone())
+            }
+        }
+    }
+    let open = std.bytes.find(path, 0, split, "<")
+    if open < split && path.byte(split - 1) != '>' { return .None }
+    .Some(path[0..open].clone())
+}
+
+priv fn rust_nominal_method(path: str, alias: Option<str>) -> str {
+    if alias.is_some() { return "" }
+    let open = std.bytes.find(path, 0, path.len(), "<")
+    if open == path.len() { return "" }
+    let split = std.text.rfind(path, "::") catch { std.NotFound { .. } => return "", }
+    if open >= split || path.byte(split - 1) != '>' { return "" }
+    "${path[0..open]}${path[split..path.len()]}"
+}
+
+// Only the outer " as " separates the implementing type from its trait.
+priv fn rust_method_alias(path: str) -> Option<str> {
+    let open = std.bytes.find(path, 0, path.len(), "<")
+    if open == path.len() || (open != 0 && !path[0..open].ends_with("::")) { return .None }
+    let depth = 1u64
+    let split = path.len()
+    for i in (open + 1)..path.len() {
+        match path.byte(i) {
+            '<' => { depth += 1 },
+            '>' => {
+                depth -= 1
+                if depth != 0 { continue }
+                if split == path.len() || !path[i + 1..path.len()].starts_with("::") { return .None }
+                let name = path[open + 1..split].trim()
+                let method: view str = path[i + 3..path.len()]
+                if name.is_empty() || path[split + 4..i].trim().is_empty() ||
+                   method.is_empty() || method.contains(":") || method.contains("<") { return .None }
+                return .Some("${path[0..open]}${name}::${method}")
+            },
+            ' ' if depth == 1 && split == path.len() && path[i..path.len()].starts_with(" as ") => {
+                split = i
+            },
+            _ => {},
+        }
+    }
+    .None
+}

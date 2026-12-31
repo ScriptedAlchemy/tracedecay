@@ -1,0 +1,68 @@
+namespace engine
+
+priv fn haskell_import_name(text: str) -> str {
+    let next = item_next_word(text, item_next_word(text, 0).end)
+    while next.start < next.end {
+        let word = text[next.start..next.end]
+        if item_uppercase(word) { return word.clone() }
+        next = item_next_word(text, next.end)
+    }
+    "?"
+}
+
+priv fn haskell_name(source: [u8], node: TSNode) -> str
+needs { SyntaxWalkTree } {
+    let ident = cpp_field(node, "name")
+    if ident.id != 0 { return cpp_text(source, ident) }
+    let infix = item_named_child(node, ["infix"])
+    let operator = cpp_field(infix, "operator")
+    if operator.id != 0 {
+        if recovery_kind(operator, "infix_id") { return cpp_text(source, cpp_named(operator, 0)) }
+        let name = cpp_text(source, operator)
+        return if name.is_empty() { "" } else { "($name)" }
+    }
+    let head = item_named_child(node, ["parens", "function_head_parens"])
+    if head.id == 0 { "" } else { haskell_name(source, head) }
+}
+
+priv fn haskell_instance_name(source: [u8], node: TSNode) -> str
+needs { SyntaxWalkTree } {
+    let class = cpp_text(source, cpp_field(node, "name"))
+    if class.is_empty() { return "" }
+    let patterns = cpp_field(node, "patterns")
+    for i in 0..cpp_named_count(patterns).to_u64() {
+        let pattern = cpp_named(patterns, i.to_u32())
+        if SyntaxWalkTree.node_extra(pattern) { continue }
+        let argument = cpp_text(source, pattern)
+        if !argument.is_empty() { return "$class $argument" }
+    }
+    class
+}
+
+priv fn item_haskell(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let kind = match complexity_child_kind(node) {
+        "signature" => return true,
+        "function" => {
+            if cpp_field(node, "arrow").id != 0 { return true }
+            IT_FUNCTION
+        },
+        "bind" => IT_FUNCTION,
+        "data_type" | "newtype" | "class" => IT_CLASS,
+        "instance" => {
+            let signature = item_first_line(source, node)
+            let name = haskell_instance_name(source, node)
+            if name.is_empty() { return true }
+            return item_qualified(s, node, IT_CLASS, IT_FILE | IT_SIGNATURE,
+                                  name, signature, "", "instance $name")
+        },
+        "import" => {
+            let text = cpp_text(source, node)
+            return item_qualified(s, node, IT_USE, IT_FILE | IT_SIGNATURE | IT_PRIVATE,
+                                  haskell_import_name(text), item_trim(text), "", "import")
+        },
+        _ => return item_each_child(node) { child => item_haskell(s, source, child) },
+    }
+    let name = haskell_name(source, node)
+    name.is_empty() || item_emit(s, node, kind, item_spelled(node), name, item_first_line(source, node), "")
+}

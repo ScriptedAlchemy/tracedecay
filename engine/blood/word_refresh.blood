@@ -1,0 +1,278 @@
+namespace engine
+
+// One refresh of a checkout's words. Blood admits files, numbers spellings,
+// keeps one entry per word and file, publishes the rows and lists the view.
+// The host reads files and counts the pins.
+
+@repr(C)
+pub struct RefreshHost {
+    context: u64
+    cancelled: u64
+    expired: u64
+    read: u64
+    vocabulary: u64
+    list: u64
+    create: u64
+    live: u64
+    retain: u64
+    release: u64
+}
+
+shareable extern service WordHost {
+    @indirect priv fn cancelled(callback: u64, context: u64) -> u32;
+    @indirect priv fn expired(callback: u64, context: u64) -> u32;
+    @indirect priv fn read(callback: u64, context: u64, lane: u64, index: u64, buffers: u64) -> u32;
+    @indirect priv fn list(callback: u64, context: u64, sizes: [u32], left_out: [u32], data: [u32],
+                           links: [u32], pins: [u64], pending: u64, changed: u64, bytes: u64, words: u64) -> u32;
+}
+
+// A place names the file that last saw a word, so a repeat in that file adds
+// its evidence to the entry already there.
+@derive(Copy)
+priv struct WordPlace {
+    file: u64
+    at: u64
+}
+
+priv struct LaneFile {
+    row: WordRow
+    version: Vec<u8>
+    kept: bool
+    words: Vec<u32>
+}
+
+// What one reader holds until publication, numbered by its own spellings.
+priv struct WordLane {
+    lex: Lexicon
+    places: Vec<WordPlace>
+    files: Vec<LaneFile>
+}
+
+priv fn empty_lane() -> WordLane {
+    WordLane { lex: empty_lexicon(), places: Vec.new(), files: Vec.new() }
+}
+
+// Scan directly into the file row. A spelling without room disqualifies
+// this file, but later spellings must still receive their ordinary numbers.
+priv fn record_word(mut lane: WordLane, mut row: LaneFile, number: u32, evidence: u32) {
+    let id = number.to_u64()
+    if id == ID_LIMIT {
+        row.kept = false
+        row.words.clear()
+        return
+    }
+    if !row.kept { return }
+    let file = lane.files.len() + 1
+    while lane.places.len() <= id { lane.places.push(WordPlace { file: 0, at: 0 }) }
+    let place = lane.places[id]
+    if place.file == file {
+        row.words[place.at] = row.words[place.at] | evidence
+    } else {
+        lane.places[id] = WordPlace { file: file, at: row.words.len() }
+        row.words.push(number << 3 | evidence)
+    }
+}
+
+priv fn scan_spelling(mut lane: WordLane, mut row: LaneFile, word: [u8], evidence: u32) -> bool
+needs { std.Unsafe, IndexMemory } {
+    let number = intern_word(mut lane.lex, word)
+    if number == std.u32.MAX { return false }
+    record_word(mut lane, mut row, number, evidence)
+    true
+}
+
+priv fn scan_file(mut lane: WordLane, mut row: LaneFile, path: [u8], text: [u8]) -> bool
+needs { std.Unsafe, IndexMemory } {
+    if !token_scan(path, text, { start, end, evidence =>
+        if evidence == TOKEN_STAR { return scan_spelling(mut lane, mut row, std.bytes.of_str("export *"), TOKEN_USES) }
+        scan_spelling(mut lane, mut row, text[start..end], evidence)
+    }) { return false }
+    if !scan_words(text, false, { start, end => scan_spelling(mut lane, mut row, text[start..end], TOKEN_USES) }) { return false }
+    if !whole_modules(path, text, { label => scan_spelling(mut lane, mut row, label, TOKEN_USES) }) { return false }
+    !generated_header(text) || scan_spelling(mut lane, mut row, std.bytes.of_str("generated header"), TOKEN_USES)
+}
+
+// Editor buffers are already text, including any embedded NUL.
+@export("td_word_read")
+pub fn word_read(buffers: u64, row: WordRow, version: [u8], readable: bool, path: [u8], text: [u8],
+                 raw: bool) -> u32 {
+    provide { std.Unsafe, IndexMemory } {
+        std.hot.try_with_box_mut<WordLane, u32>(buffers, { mut lane =>
+            let file = LaneFile { row: row, version: version.to_vec(), kept: readable, words: Vec.new() }
+            if readable && raw {
+                match source_text(std.bytes.Bytes.from_vec(text.to_vec())) {
+                    .Ok(decoded) => if !scan_file(mut lane, mut file, path, std.bytes.of_str(decoded)) { return 2 },
+                    .Err(_) => file.row.flags |= 1,
+                }
+            } else if readable && !scan_file(mut lane, mut file, path, text) { return 2 }
+            lane.files.push(move file)
+            1
+        }) ?? 0
+    }
+}
+
+// A single translation table serves all the files a reader kept.
+priv fn remap(mut lane: WordLane, numbers: [u32]) {
+    lane.places = Vec.new()
+    for i in 0..lane.files.len() {
+        if !lane.files[i].kept { continue }
+        if !translate_words(numbers, mut lane.files[i].words) {
+            lane.files[i].kept = false
+            lane.files[i].words = Vec.new()
+        }
+    }
+}
+
+// One continues, two stops and keeps what was read. A cancelled refresh never
+// consults the deadline.
+priv fn admission(cancelled: () -> u32, expired: () -> u32) -> u32 {
+    let live = cancelled()
+    if live != 1 { return live }
+    expired()
+}
+
+// The host answers one for a file it already knows or gave to `td_word_read`.
+priv fn read_files(start: u64, end: u64, read: (u64) -> u32) -> u32 {
+    for index in start..end {
+        if read(index) != 1 { return 0 }
+    }
+    1
+}
+
+priv const WORD_CHUNK: u64 = 32
+
+priv fn read_lane(lane: u64, buffers: u64, next: Atomic<u64>, files: u64, host: RefreshHost) -> ReaderExit
+needs { WordHost }
+{
+    consume(next, files, WORD_CHUNK,
+        { => admission({ => WordHost.cancelled(host.cancelled, host.context) },
+                       { => WordHost.expired(host.expired, host.context) }) },
+        { start, end => read_files(start, end, { index =>
+            WordHost.read(host.read, host.context, lane, index, buffers)
+        }) })
+}
+
+// The shared spellings after a merge, and what they occupy.
+@derive(Copy)
+priv struct WordBatch {
+    words: u64
+    bytes: u64
+}
+
+// Hold the vocabulary only for ordered numbering. File I/O and parallel
+// remapping never block a query on an older view.
+priv fn merge_lanes(mut lanes: Vec<WordLane>, vocabulary: u64) -> Result<WordBatch, u32>
+needs { std.tasks.Tasks, std.Unsafe, IndexMemory }
+{
+    let numbers = Vec.new<Vec<u32>>()
+    let batch: Result<WordBatch, u32> = .Err(0)
+    let merged = with_vocabulary(vocabulary, { mut shared =>
+        for lane in mut lanes {
+            let table = merge_words(mut shared, lane.lex)
+            release_lexicon(mut lane.lex)
+            let .Some(ids) = table else {
+                batch = .Err(4)
+                return false
+            }
+            numbers.push(ids)
+        }
+        batch = .Ok(WordBatch { words: shared.count, bytes: shared.slots * 8 + shared.text_capacity + shared.capacity * 4 })
+        true
+    })
+    if merged { std.tasks.par_for_chunks_mut(mut lanes, 1, { i, mut lane => remap(mut lane[0], numbers[i]) }) }
+    batch
+}
+
+// Publication is sequential, in lane order and then read order. It stops at the
+// first refusal and answers with that status, or one.
+priv fn publish_lanes(lanes: [WordLane], put: (LaneFile) -> u32) -> u32 {
+    for lane in lanes {
+        for file in lane.files {
+            let status = put(file)
+            if status != 1 { return status }
+        }
+    }
+    1
+}
+
+// One keeps the file, two and three found no memory for its words or its row.
+// The checkout takes a pin of its own, so a trimmed pool cannot free its words.
+priv fn publish_file(mut pool: WordPool, checkout: u64, file: LaneFile, host: RefreshHost) -> u32
+needs { IndexMemory, WordPins, PoolPins, std.Unsafe }
+{
+    let pin = 0u64
+    if file.kept {
+        let .Some(shared) = share_words(mut pool, file.words, host) else { return 2 }
+        pin = shared
+    }
+    if put_file(checkout, file.row, file.version, pin, host.retain, host.release) { 1 } else { 3 }
+}
+
+// A closure cannot capture the pool that `publish_refresh` is lent.
+priv fn publish_rows(mut pool: WordPool, lanes: [WordLane], checkout: u64, host: RefreshHost) -> u32
+needs { IndexMemory, WordPins, PoolPins, std.Unsafe }
+{
+    publish_lanes(lanes, { file => publish_file(mut pool, checkout, file, host) })
+}
+
+priv fn publish_refresh(lanes: [WordLane], keys: [u64], checked: u64, batch: WordBatch, checkout: u64, pool: u64,
+                        host: RefreshHost) -> u32
+needs { WordHost, IndexMemory, WordPins, PoolPins, std.Unsafe }
+{
+    let bytes = 0u64
+    let status = std.hot.try_with_box_mut<WordPool, u32>(pool, { mut pool =>
+        let status = publish_rows(mut pool, lanes, checkout, host)
+        bytes = pool_bytes(pool)
+        status
+    }) ?? 0
+    if status != 1 { return status }
+    let changed = 0u64
+    for lane in lanes { changed += lane.files.len() }
+    let listing = list_files(checkout, keys, checked)
+    bytes += finish_files(checkout, host.release)
+    WordHost.list(host.list, host.context, listing.sizes, listing.left_out, listing.data,
+        listing.links, listing.pins, listing.pending, changed, bytes + batch.bytes, batch.words)
+}
+
+priv fn refresh_rows(keys: [u64], available: u64, checkout: u64, pool: u64, host: RefreshHost) -> u32
+needs { WordHost, IndexMemory, WordPins, PoolPins, std.Unsafe, std.tasks.Tasks }
+{
+    let files = keys.len()
+    let n = width(files, available, WORD_CHUNK)
+    let buffers = Vec.new<u64>()
+    for _ in 0..n {
+        match std.hot.try_box_new_shared<WordLane>(empty_lane()) {
+            .Ok(handle) => buffers.push(handle),
+            .Err(_) => break,
+        }
+    }
+    let next = Atomic.new(0u64)
+    let read = buffers.len() == n
+    if read {
+        for exit in std.tasks.run_workers<ReaderExit>(n, { lane => read_lane(lane, buffers[lane], next, files, host) }) {
+            if exit == .Failed { read = false }
+        }
+    }
+    // Every handle is taken back exactly once, whatever the readers answered.
+    let lanes = Vec.new<WordLane>()
+    for handle in buffers {
+        if std.hot.try_box_into_inner<WordLane>(handle) is .Some(lane) { lanes.push(lane) }
+    }
+    let merged: Result<WordBatch, u32> = if read && lanes.len() == n { merge_lanes(mut lanes, host.vocabulary) } else { .Err(0) }
+    // A lane that was not merged still holds its spellings.
+    for lane in mut lanes { release_lexicon(mut lane.lex) }
+    match merged {
+        .Ok(batch) => publish_refresh(lanes, keys, std.num.min(files, next.load(.Relaxed)), batch, checkout, pool, host),
+        .Err(status) => status,
+    }
+}
+
+@export("td_word_refresh")
+pub fn word_refresh(keys: [u64], available: u64, checkout: u64, pool: u64, host: RefreshHost) -> u32 {
+    if available == 0 { return 0 }
+    provide { std.Unsafe } {
+        provide { WordHost, IndexMemory, WordPins, PoolPins, std.tasks.PoolTasks } {
+            refresh_rows(keys, available, checkout, pool, host)
+        }
+    }
+}

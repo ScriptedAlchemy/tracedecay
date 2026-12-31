@@ -4,15 +4,18 @@ import { PluginOperationScope } from '@t3tools/contracts';
 import { FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { openWorkspace, repositoryRoot, sameCheckout } from './core/checkoutScope.ts';
 import { chooseRepository, type RegisteredCheckout } from './core/repositoryRouting.ts';
 
 export const sameScope = Schema.toEquivalence(PluginOperationScope);
 
 export function activeWorkspace(workspace: FeatureEvidenceWorkspace, scope: PluginOperationScope, before?: FeatureEvidenceWorkspace) {
-  return sameScope(workspace.scope, scope) && workspace.cwd === (workspace.worktreePath ?? workspace.workspaceRoot) &&
-    !workspace.projectArchived && !workspace.threadArchived && !workspace.projectDeleted && !workspace.threadDeleted &&
-    (!before || (workspace.workspaceRoot === before.workspaceRoot && workspace.worktreePath === before.worktreePath));
+  return sameScope(workspace.scope, scope) && (before ? sameCheckout(before, workspace) : openWorkspace(workspace));
 }
+
+/** Whether a finished read still answers for the thread and the checkout where it began. */
+export const heldCheckout = (before: FeatureEvidenceWorkspace, after: FeatureEvidenceWorkspace, scope: PluginOperationScope, repository?: string) =>
+  sameScope(after.scope, scope) && sameCheckout(before, after, repository);
 
 // T3 attaches repositories only after granting filesystem access. Never use a
 // plain workspace snapshot to authorize a selection when that grant is absent.
@@ -20,11 +23,7 @@ export function registeredWorkspace(source: FeatureEvidence['Service']) {
   return source.readWorkspaceWithRepositories ?? Effect.fail(new FeatureEvidenceError({ reason: 'unavailable' }));
 }
 
-export function repositoryRoot(workspace: FeatureEvidenceWorkspace, repository?: string) {
-  if (repository === undefined) return workspace.cwd;
-  const matches = workspace.repositories?.filter(folder => folder.id === repository);
-  return matches?.length === 1 ? matches[0]?.root : undefined;
-}
+export { repositoryRoot };
 
 /** Prefer the registered workspace, so a read without an ID can still find the thread's own repository. */
 export function selectableWorkspace(source: FeatureEvidence['Service'], repository?: string) {

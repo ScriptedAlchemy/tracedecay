@@ -1,0 +1,66 @@
+namespace engine
+
+priv fn python_use(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let signature = item_text(source, node)
+    let module = cpp_text(source, cpp_field(node, "module_name"))
+    let prefix = if module.is_empty() || module.ends_with(".") { module.clone() } else { "$module." }
+    if item_named_child(node, ["wildcard_import"]).id != 0 {
+        return item_import(s, node, "${prefix}*", signature)
+    }
+    SyntaxWalkTree.reset(s.cursor, node)
+    for site in python_import_names(s) {
+        let target = if recovery_kind(site, "aliased_import") { cpp_field(site, "name") } else { site }
+        if !item_import(s, node, "${prefix}${cpp_text(source, target)}", signature) { return false }
+    }
+    true
+}
+
+// The grammar assigns the same field to each imported name, including aliases.
+priv fn python_import_names(s: ItemSink) -> Vec<TSNode>
+needs { SyntaxWalkTree } {
+    let names = Vec.new<TSNode>()
+    let _ = item_scan(s.cursor) { child =>
+        if item_on_field(s.cursor, "name") { names.push(child) }
+        true
+    }
+    move names
+}
+
+priv fn python_bindings(s: ItemSink, source: [u8], node: TSNode, from: bool,
+                        module_scope: bool, mut imports: Set<str>) -> bool
+needs { SyntaxWalkTree } {
+    let module = if from { cpp_text(source, cpp_field(node, "module_name")) } else { "" }
+    if from && item_named_child(node, ["wildcard_import"]).id != 0 {
+        return item_emit(s, node, IT_IMPORT_GLOB, IT_VALUE, module, "", "")
+    }
+    for site in python_import_names(s) {
+        let aliased = recovery_kind(site, "aliased_import")
+        let name = cpp_text(source, if aliased { cpp_field(site, "name") } else { site })
+        let local = if aliased { cpp_text(source, cpp_field(site, "alias")) } else { name.clone() }
+        if from {
+            if !item_emit(s, site, IT_IMPORT_NAMED, IT_VALUE, module, name, local) { return false }
+        } else if !item_emit(s, site, IT_IMPORT_NAMESPACE, IT_VALUE, name, "", local) { return false }
+        if module_scope { let _ = imports.insert(move local) }
+    }
+    true
+}
+
+priv fn python_imports(s: ItemSink, source: [u8], node: TSNode, mut imports: Set<str>) -> bool
+needs { SyntaxWalkTree } {
+    let local_end: u64 = 0
+    SyntaxWalkTree.reset(s.cursor, node)
+    loop {
+        let site = SyntaxWalkTree.current_node(s.cursor)
+        let kind = complexity_child_kind(site)
+        // Retain import evidence from nested scopes without exporting local aliases.
+        if kind == "function_definition" || kind == "class_definition" {
+            local_end = std.num.max(local_end, cpp_end(site))
+        }
+        let from = kind == "import_from_statement"
+        if from || kind == "import_statement" {
+            if !python_bindings(s, source, site, from, cpp_start(site) >= local_end, mut imports) { return false }
+        } else if SyntaxWalkTree.first_child(s.cursor) { continue }
+        if !recovery_step(s.cursor, false) { return true }
+    }
+}

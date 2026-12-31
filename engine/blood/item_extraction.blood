@@ -1,0 +1,519 @@
+namespace engine
+
+priv const IT_FUNCTION: u32 = 1
+priv const IT_STRUCT: u32 = 2
+priv const IT_FIELD: u32 = 3
+priv const IT_CONST: u32 = 4
+priv const IT_STATIC: u32 = 5
+priv const IT_ALIAS: u32 = 6
+priv const IT_INCLUDE: u32 = 7
+priv const IT_CALL: u32 = 8
+priv const IT_CLASS: u32 = 9
+priv const IT_MODULE: u32 = 10
+priv const IT_USE: u32 = 11
+priv const IT_MACRO: u32 = 12
+priv const IT_METHOD: u32 = 13
+priv const IT_ENUM: u32 = 14
+priv const IT_VARIANT: u32 = 15
+priv const IT_INTERFACE: u32 = 16
+priv const IT_EXTENDS: u32 = 17
+priv const IT_CLOSE: u32 = 18
+priv const IT_CONSTRUCTOR: u32 = 19
+priv const IT_LIBRARY: u32 = 20
+priv const IT_EXTENSION: u32 = 21
+priv const IT_MIXIN: u32 = 22
+priv const IT_TRAIT: u32 = 23
+priv const IT_IMPL: u32 = 24
+priv const IT_INCLUDE_DECL: u32 = 25
+priv const IT_PREPROCESSOR_DEF: u32 = 26
+priv const IT_PROPERTY: u32 = 27
+priv const IT_TYPEDEF: u32 = 28
+priv const IT_USES: u32 = 29
+priv const IT_IMPLEMENTS: u32 = 30
+priv const IT_ANNOTATION: u32 = 31
+priv const IT_OPEN: u32 = 32
+priv const IT_ABSTRACT_METHOD: u32 = 33
+priv const IT_CASE_CLASS: u32 = 34
+priv const IT_COMPANION_OBJECT: u32 = 35
+priv const IT_DATA_CLASS: u32 = 36
+priv const IT_GENERIC_PARAM: u32 = 37
+priv const IT_INNER_CLASS: u32 = 38
+priv const IT_KOTLIN_OBJECT: u32 = 39
+priv const IT_KOTLIN_PACKAGE: u32 = 40
+priv const IT_PASCAL_PROGRAM: u32 = 41
+priv const IT_PASCAL_RECORD: u32 = 42
+priv const IT_PASCAL_UNIT: u32 = 43
+priv const IT_PROCEDURE: u32 = 44
+priv const IT_SCALA_OBJECT: u32 = 45
+priv const IT_SCALA_PACKAGE: u32 = 46
+priv const IT_SEALED_CLASS: u32 = 47
+priv const IT_VAL_FIELD: u32 = 48
+priv const IT_VAR_FIELD: u32 = 49
+priv const IT_RECEIVES: u32 = 50
+
+priv const IT_UNION: u32 = 51
+priv const IT_CSHARP_PROPERTY: u32 = 52
+priv const IT_NAMESPACE: u32 = 53
+priv const IT_RECORD: u32 = 54
+priv const IT_DELEGATE: u32 = 55
+priv const IT_EVENT: u32 = 56
+priv const IT_PACKAGE: u32 = 57
+priv const IT_INIT_BLOCK: u32 = 58
+priv const IT_ANNOTATION_TYPE: u32 = 59
+priv const IT_ATTRIBUTE: u32 = 60
+priv const IT_LOOSE_ATTRIBUTE: u32 = 61
+priv const IT_IMPORT_NAMED: u32 = 62
+priv const IT_IMPORT_GLOB: u32 = 63
+priv const IT_IMPORT_SIDE_EFFECT: u32 = 64
+priv const IT_ARITY: u32 = 65
+priv const IT_COUNTED_CALL: u32 = 66
+priv const IT_TEMPLATE: u32 = 67
+priv const IT_SCRIPT: u32 = 68
+priv const IT_IMPORT_NAMESPACE: u32 = 69
+priv const IT_DECORATOR: u32 = 70
+priv const IT_FILE_USE: u32 = 72
+priv const IT_STAGE_USE: u32 = 73
+priv const IT_EXTERNAL_USE: u32 = 74
+priv const IT_OPEN_MODULE: u32 = 75
+priv const IT_PROTO_MESSAGE: u32 = 76
+priv const IT_PROTO_SERVICE: u32 = 77
+priv const IT_PROTO_RPC: u32 = 78
+priv const IT_GO_TYPE_LIMIT: u32 = 98
+priv const IT_GO_PACKAGE: u32 = 85
+priv const IT_GO_MANIFEST: u32 = 86
+priv const IT_STRUCT_METHOD: u32 = 87
+priv const IT_STRUCT_TAG: u32 = 88
+priv const IT_INTERFACE_TYPE: u32 = 89
+priv const IT_GO_FIELD: u32 = 90
+priv const IT_GO_NAMED: u32 = 91
+priv const IT_GO_EMPTY: u32 = 92
+priv const IT_GO_GENERIC: u32 = 93
+priv const IT_GO_RECEIVER: u32 = 94
+priv const IT_GO_METHOD: u32 = 95
+priv const IT_GO_PROMOTES: u32 = 96
+priv const IT_GO_EMBEDS: u32 = 97
+priv const IT_TYPE_OF: u32 = 99
+priv const IT_RETURNS: u32 = 100
+priv const IT_DERIVES: u32 = 101
+priv const IT_RS_USE: u32 = 102
+priv const IT_RS_ANNOTATION: u32 = 103
+priv const IT_MACRO_INVOCATION: u32 = 104
+priv const IT_RS_INCOMPLETE: u32 = 105
+priv const IT_ARROW_FUNCTION: u32 = 107
+priv const IT_EXPORT: u32 = 108
+priv const IT_TS_INSTANCE: u32 = 109
+priv const IT_TS_RETURN: u32 = 110
+priv const IT_TS_NAMED: u32 = 111
+priv const IT_TS_FACTORY: u32 = 112
+priv const IT_TS_MODULE: u32 = 113
+priv const IT_TS_LITERAL_ERROR: u32 = 114
+priv const IT_RS_ATTRS: u32 = 33554432
+priv const IT_BLOCK_GLOB: u32 = 67108864
+priv const IT_MODULE_GLOB: u32 = 134217728
+priv const IT_PARENT_ID: u32 = 8388608
+priv const IT_END_LINE: u32 = 16777216
+priv const IT_VALUE: u32 = 2097152
+
+priv const IT_PRIVATE: u32 = 1
+priv const IT_SCOPE: u32 = 2
+priv const IT_SIGNATURE: u32 = 4
+priv const IT_FILE: u32 = 32
+priv const IT_ZERO_COLUMNS: u32 = 64
+priv const IT_SELF_PARENT: u32 = 128
+priv const IT_OWNER_NAME: u32 = 256
+priv const IT_PARENT: u32 = 512
+priv const IT_ASYNC: u32 = 2048
+priv const IT_OWNER_LINE: u32 = 4096
+priv const IT_END_BODY: u32 = 8192
+priv const IT_OUTER_NAME: u32 = 16384
+priv const IT_OUTER_SCOPE: u32 = 65536
+priv const IT_PUB_CRATE: u32 = 131072
+priv const IT_PUB_SUPER: u32 = 262144
+priv const IT_AUX: u32 = 524288
+priv const IT_ANNOTATED: u32 = 1048576
+
+// What a visitor needs besides its node: the scratch cursor, which it may
+// reset freely, and the graph that receives what it finds.
+priv linear struct ItemSink {
+    source: [u8]
+    graph: Shared<Mutex<ItemGraph>>
+    cursor: u64
+    dialect: u32
+    flake: bool
+}
+
+// Hands one finding to the graph. The first fault is final and stops the walk.
+priv fn item_send(s: ItemSink, kind: u32, flags: u32, detail: u32, sites: [TSNode], name: str, signature: str,
+                  extra: str, suffix: str, tokens: [u32]) -> bool needs { SyntaxWalkTree } {
+    s.graph.with_mutex<ItemGraph, bool> { mut g =>
+        if g.fault.is_empty() {
+            let span = if sites.len() > 1 { sites[1] } else { sites[0] }
+            let event = ItemEvent { kind, flags, detail, count: sites.len(), site: sites[0], span }
+            g.fault = item_event(mut g, event, s.source, name, signature, extra, suffix, tokens)
+        }
+        g.fault.is_empty()
+    }
+}
+
+// Offers each child of the cursor's node in one pass, then returns the cursor
+// to that node. A visit must leave the cursor on its child.
+@inline
+priv fn item_scan(cursor: u64, visit: TSNode -> bool) -> bool needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(cursor) { return true }
+    loop {
+        if !visit(SyntaxWalkTree.current_node(cursor)) { return false }
+        if !SyntaxWalkTree.next_sibling(cursor) { return SyntaxWalkTree.parent(cursor) }
+    }
+}
+
+// Offers each root child to its visitor, with the scratch cursor on it.
+// Visitors move the scratch cursor freely, and the document cursor never.
+priv fn item_roots(s: ItemSink, document: u64, visit: (TSNode) -> bool) -> bool
+needs { SyntaxWalkTree } {
+    item_scan(document) { node =>
+        SyntaxWalkTree.reset(s.cursor, node)
+        visit(node)
+    }
+}
+
+priv fn visit_item(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    match s.dialect {
+        1 => shader_glsl(s, source, node),
+        2 => shader_hlsl(s, source, node),
+        3 => shader_wgsl(s, source, node),
+        4 => item_fsharp(s, source, node),
+        5 => item_ocaml(s, source, node),
+        6 => item_haskell(s, source, node),
+        7 => item_elixir(s, source, node),
+        8 => item_erlang(s, source, node),
+        9 => item_clojure(s, source, node),
+        10 => item_julia(s, source, node),
+        11 => item_r(s, source, node),
+        12 => item_powershell(s, source, node),
+        13 => item_fortran(s, source, node),
+        14 => item_zig(s, source, node),
+        15 => item_dart(s, source, node),
+        16 => item_php(s, source, node),
+        17 => item_objc(s, source, node),
+        18 => item_lua(s, source, node),
+        19 => item_nix(s, source, node),
+        20 => item_kotlin(s, source, node),
+        21 => item_scala(s, source, node),
+        22 => item_swift(s, source, node),
+        23 => item_vbnet(s, source, node),
+        24 => item_pascal(s, source, node),
+        25 => item_c(s, source, node),
+        27 => item_java(s, source, node),
+        28 => item_ruby(s, source, node),
+        30 => item_cpp(s, source, node),
+        36 => item_toml(s, source, node),
+        37 => item_lean(s, source, node),
+        40 => item_qbasic(s, source, node),
+        43 => item_proto(s, source, node),
+        44 => item_sql(s, source, node),
+        _ => false,
+    }
+}
+
+priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], path: str) -> bool
+needs { std.Unsafe, HostTree } {
+    let file: view str = path[after_last(path, "/")..path.len()]
+    match s.dialect {
+        26 => item_csharp(s, source, root),
+        29 => {
+            let modules: u64 = 0
+            if !item_roots(s, document, { node => item_cobol(s, source, node, mut modules) }) { return false }
+            for _ in 0..modules {
+                if !item_close(s, root) { return false }
+            }
+            true
+        },
+        31 => item_emit(s, root, IT_SCRIPT, IT_SCOPE | IT_PARENT_ID, "", "", "") &&
+            item_roots(s, document, { node => item_bash(s, source, node) }) && item_close(s, root),
+        32 => {
+            let children = item_children(s, root)
+            for index in 0..children.len() {
+                if !item_batch(s, source, children, index) { return false }
+            }
+            true
+        },
+        33 => {
+            let member = false
+            item_roots(s, document, { node => item_perl(s, source, node, false, mut member) }) &&
+                (!member || item_close(s, root))
+        },
+        34 => {
+            let imports = Set.new<str>()
+            item_roots(s, document, { node => item_python(s, source, node, mut imports) })
+        },
+        35 => {
+            let package = path.ends_with("package.json")
+            item_roots(s, document, { node => item_json(s, source, node, package) })
+        },
+        38 => {
+            let quint = quint_state()
+            item_roots(s, document, { node => item_quint(s, source, node, mut quint) }) &&
+                quint_finish(s, root, mut quint)
+        },
+        39 => {
+            let stages = docker_stages()
+            item_roots(s, document, { node => item_dockerfile(s, source, node, mut stages) }) &&
+                docker_finish(s, root, stages)
+        },
+        41 | 42 => {
+            let lines = Vec.new<BasicLine>()
+            item_roots(s, document, { node => basic_line(s, source, node, mut lines) }) &&
+                basic_finish(s, source, lines)
+        },
+        45 => {
+            if path.ends_with(".mod") { return file != "go.mod" || go_manifest(s, source, root) }
+            let packages = go_packages(s, source, document)
+            let structs = Map.new<str, TSNode>()
+            item_roots(s, document, { node => item_go(s, source, node, packages, mut structs) })
+        },
+        46 => {
+            let rust = RsContext { roots: Map.new<str, TSNode>(), crate_root: file == "lib.rs" || file == "main.rs",
+                                   files: Map.new<u64, Set<str>>(), bodies: Map.new<u64, RsBody>() }
+            let frame = RsFrame { path: "", self_ty: "", method: false, trait_visibility: .None }
+            rs_roots(s, source, root, mut rust, true)
+            item_roots(s, document, { node => rs_visit(s, source, node, mut rust, frame) })
+        },
+        47 | 48 => {
+            let ts = ts_state(root, file.to_owned(), s.dialect == 47)
+            let visited = item_roots(s, document, { node =>
+                ts_visit(s, source, node, mut ts) &&
+                    (!ts_unowned(s, source, node) || ts_module_calls(s, source, node, mut ts))
+            })
+            s.graph.with_mutex<ItemGraph, ()> { mut g => g.facts.visits = ts.receivers.visits }
+            visited && ts_finish(s, source, ts)
+        },
+        _ => item_roots(s, document, { node => visit_item(s, source, node) }),
+    }
+}
+
+// The facts of a finished walk. A document that broke a rule has no rows.
+priv fn finish_items(mut g: ItemGraph, complete: bool) -> FileFacts {
+    let facts = std.mem.replace(mut g.facts, file_facts())
+    order_facts(mut facts)
+    if g.fault.is_empty() && complete && g.scopes.len() != 1 { g.fault = FAULT_UNCLOSED_SCOPE }
+    let reason = if g.fault == FAULT_GO_TYPE_LIMIT { g.fault.clone() }
+        else if !g.fault.is_empty() { "Invalid Blood item event: ${g.fault}" }
+        else if !complete { "Blood item extraction failed (status 0, trap 0)" }
+        else if facts.order.is_empty() { "Invalid Blood item event: missing file root" }
+        else { return facts }
+    let refused = file_facts()
+    for error in facts.errors { item_error(mut refused, fact_bytes(facts.text, error)) }
+    item_error(mut refused, reason)
+    refused
+}
+
+priv fn walk_items(move g: ItemGraph, tree: SyntaxTree, document: TreeWalk, path: str, text: [u8], telemetry: u64) -> FileFacts
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let scratch = open_walk(tree)?
+    defer close_walk(move scratch)
+    let dialect = g.dialect
+    let s = ItemSink {
+        source: text, graph: Shared.new_mutex<ItemGraph>(move g), cursor: scratch.cursor, dialect,
+        flake: dialect == 19 && path.ends_with("flake.nix"),
+    }
+    let complete = timed(telemetry, "code_extraction.query", { =>
+        item_document(s, document.cursor, TreeSitter.root(tree.address), text, path)
+    })
+    let ItemSink { graph, .. } = move s
+    let facts = graph.with_mutex<ItemGraph, FileFacts> { mut done =>
+        for body in done.embedded.items_view() { TreeSitter.discard(body) }
+        finish_items(mut done, complete)
+    }
+    Shared.release_mutex<ItemGraph>(move graph)
+    facts
+}
+
+// Everything `dialect` finds in one parsed document. `text` is what `tree` was
+// parsed from. A document that cannot be walked has no rows, and its last
+// error says why.
+priv fn extract_facts(tree: SyntaxTree, dialect: u32, path: str, text: [u8], telemetry: u64) -> FileFacts
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    // Discovery of TypeScript names has only ever logged its walk.
+    if dialect == DIALECT_TS_DECLARATIONS { return tree_facts(tree, dialect, path, text, telemetry)? }
+    timed(telemetry, "code_extraction.traverse_file", { => tree_facts(tree, dialect, path, text, telemetry)? })?
+}
+
+priv fn tree_facts(tree: SyntaxTree, dialect: u32, path: str, text: [u8], telemetry: u64) -> FileFacts
+needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let document = open_walk(tree)?
+    defer close_walk(move document)
+    let g = item_graph(path, dialect, tree.address)
+    if !item_file(mut g, TreeSitter.root(tree.address), text, path) { return finish_items(mut g, false) }
+    if dialect != DIALECT_MARKDOWN { return walk_items(move g, tree, document, path, text, telemetry)? }
+    let complete = timed(telemetry, "code_extraction.query", { => md_document(mut g, document.cursor, text) })
+    finish_items(mut g, complete)
+}
+
+priv fn item_end_line(s: ItemSink, node: TSNode, kind: u32, flags: u32, name: str,
+                      signature: str, doc: str, line: u32) -> bool needs { SyntaxWalkTree } {
+    item_send(s, kind, flags | IT_END_LINE, line, [node],
+                    name, signature, doc, "", [])
+}
+
+priv fn item_name(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    if node.id == 0 { "<anonymous>" } else { cpp_text(source, node) }
+}
+
+// Indexed Tree-sitter lookups restart from the first child. Collect wide
+// sibling lists in order before nested visitors reuse the cursor.
+priv fn item_children(s: ItemSink, node: TSNode) -> Vec<TSNode> needs { SyntaxWalkTree } {
+    let children = Vec.with_capacity<TSNode>(cpp_count(node).to_u64())
+    if node.id == 0 { return children }
+    SyntaxWalkTree.reset(s.cursor, node)
+    let _ = item_scan(s.cursor) { child => children.push(child); true }
+    children
+}
+
+priv fn item_find_child(s: ItemSink, node: TSNode, kinds: [str]) -> TSNode
+needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.reset(s.cursor, node)
+    if SyntaxWalkTree.first_child(s.cursor) {
+        loop {
+            let child = SyntaxWalkTree.current_node(s.cursor)
+            let tag = complexity_child_kind(child)
+            if kinds.any({ kind => tag == kind }) { return child }
+            if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+        }
+    }
+    TSNode { id: 0, ..node }
+}
+
+priv fn item_child(node: TSNode, kind: str) -> TSNode needs { SyntaxWalkTree } {
+    let index: u32 = 0
+    loop {
+        let child = cpp_child(node, index)
+        if child.id == 0 || recovery_kind(child, kind) { return child }
+        index += 1
+    }
+}
+
+priv fn item_descendant(cursor: u64, node: TSNode, kind: str) -> TSNode
+needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.reset(cursor, node)
+    while recovery_step(cursor, true) {
+        let child = SyntaxWalkTree.current_node(cursor)
+        if recovery_kind(child, kind) { return child }
+    }
+    TSNode { id: 0, ..node }
+}
+
+priv fn item_annotation_prefix(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    match complexity_child_kind(node) {
+        "decorator" | "attribute_list" | "preproc_if_in_attribute_list" | "marker_annotation" | "annotation" => true,
+        _ => SyntaxWalkTree.node_extra(node),
+    }
+}
+
+priv fn item_after_annotations(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    for child in item_children(s, node) {
+        if item_annotation_prefix(child) { continue }
+        if !recovery_kind(child, "modifiers") { return child }
+        for modifier in item_children(s, child) {
+            if !item_annotation_prefix(modifier) { return modifier }
+        }
+    }
+    node
+}
+
+priv fn item_qualified(s: ItemSink, node: TSNode, kind: u32, flags: u32,
+                       name: str, signature: str, doc: str, suffix: str) -> bool
+needs { SyntaxWalkTree } {
+    if node.id == 0 || node.tree == 0 { return false }
+    if flags & IT_ANNOTATED != 0 {
+        return item_send(s, kind, flags, 0, [node, item_after_annotations(s, node)],
+                               name, signature, doc, suffix, [])
+    }
+    item_send(s, kind, flags, 0, [node], name, signature, doc, suffix, [])
+}
+
+priv fn item_arity(s: ItemSink, node: TSNode, count: u32, variadic: bool) -> bool needs { SyntaxWalkTree } {
+    item_send(s, IT_ARITY, item_flag(variadic), count, [node], "", "", "", "", [])
+}
+
+priv fn item_counted_call(s: ItemSink, site: TSNode, name: str, count: u32) -> bool needs { SyntaxWalkTree } {
+    item_send(s, IT_COUNTED_CALL, 0, count, [site], name, "", "", "", [])
+}
+
+priv fn item_loose_attribute(s: ItemSink, child: TSNode, name: str, signature: str,
+                             target: TSNode, target_kind: u32, target_name: str) -> bool
+needs { SyntaxWalkTree } {
+    let sites: Vec<TSNode> = if target.id == 0 { [child] } else { [child, target] }
+    item_send(s, IT_LOOSE_ATTRIBUTE, 0, target_kind, sites, name, signature, "", target_name, [])
+}
+
+priv fn item_reference_line(s: ItemSink, node: TSNode, kind: u32, name: str, offset: u32) -> bool
+needs { SyntaxWalkTree } {
+    if node.id == 0 { return false }
+    item_send(s, kind, IT_ZERO_COLUMNS, offset, [node], name, "", "", "", [])
+}
+
+priv fn item_spanned(s: ItemSink, node: TSNode, span: TSNode, kind: u32, flags: u32,
+                     name: str, signature: str, doc: str) -> bool needs { SyntaxWalkTree } {
+    if node.id == 0 || span.id == 0 { return false }
+    item_send(s, kind, flags, 0, [node, span], name, signature, doc, "", [])
+}
+
+priv fn item_emit(s: ItemSink, node: TSNode, kind: u32, flags: u32,
+                  name: str, signature: str, doc: str) -> bool
+needs { SyntaxWalkTree } {
+    item_qualified(s, node, kind, flags, name, signature, doc, "")
+}
+
+priv fn item_open(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree } {
+    item_emit(s, node, IT_OPEN, 0, "", "", "")
+}
+
+priv fn item_close(s: ItemSink, node: TSNode) -> bool needs { SyntaxWalkTree } {
+    item_emit(s, node, IT_CLOSE, 0, "", "", "")
+}
+
+priv fn item_call(s: ItemSink, site: TSNode, name: str) -> bool needs { SyntaxWalkTree } {
+    item_emit(s, site, IT_CALL, 0, name, "", "")
+}
+
+priv fn item_walk(s: ItemSink, root: TSNode, boundaries: [str], visit: (TSNode, str) -> bool) -> bool
+needs { SyntaxWalkTree } {
+    if root.id == 0 { return true }
+    SyntaxWalkTree.reset(s.cursor, root)
+    let nested = false
+    while recovery_step(s.cursor, !nested) {
+        let node = SyntaxWalkTree.current_node(s.cursor)
+        let kind = complexity_child_kind(node)
+        nested = boundaries.any({ boundary => boundary == kind })
+        if !nested && !visit(node, kind) { return false }
+    }
+    true
+}
+
+priv fn item_binding_pattern(cursor: u64, source: [u8], mut names: Set<str>) -> bool
+needs { SyntaxWalkTree } {
+    let depth: u64 = 0
+    loop {
+        let part = SyntaxWalkTree.current_node(cursor)
+        if recovery_kind(part, "identifier") {
+            names.insert(cpp_text(source, part))
+        } else if SyntaxWalkTree.first_child(cursor) {
+            depth += 1
+            continue
+        }
+        while depth > 0 && !SyntaxWalkTree.next_sibling(cursor) {
+            if !SyntaxWalkTree.parent(cursor) { return false }
+            depth -= 1
+        }
+        if depth == 0 { return true }
+    }
+}
+
+// A binding may repeat a field. The cursor stays on its node for the owner's walk.
+priv fn item_record_field(cursor: u64, source: [u8], field: str, mut names: Set<str>) -> bool
+needs { SyntaxWalkTree } {
+    item_scan(cursor) { _ => !item_on_field(cursor, field) || item_binding_pattern(cursor, source, mut names) }
+}

@@ -1,0 +1,52 @@
+namespace engine
+
+// Whether the bytes spell a lowercase ASCII word in any case. Folding only the
+// input is exact because no word contains an uppercase letter.
+priv fn folds_to(bytes: [u8], word: str) -> bool {
+    if bytes.len() != word.len() { return false }
+    for i in 0..word.len() {
+        if std.text.ascii_lower(bytes[i]) != word.byte(i) { return false }
+    }
+    true
+}
+
+priv fn test_directory(name: [u8]) -> bool {
+    folds_to(name, "test") || folds_to(name, "tests") || folds_to(name, "__tests__") || folds_to(name, "spec") ||
+        folds_to(name, "e2e")
+}
+
+// Every filename marker is six bytes: ".test.", ".spec.", "_test.", "_spec.".
+priv fn marked_filename(name: [u8]) -> bool {
+    for end in 6..=name.len() {
+        let mark = name[end - 6..end]
+        if (mark[0] == '.' || mark[0] == '_') && (folds_to(mark[1..], "test.") || folds_to(mark[1..], "spec.")) {
+            return true
+        }
+    }
+    false
+}
+
+// Pytest discovery is case-sensitive, unlike directories and markers.
+priv fn pytest_filename(name: [u8]) -> bool {
+    name.len() >= 8 && std.bytes.starts_with(name, "test_") && std.bytes.ends_with(name, ".py")
+}
+
+// Logical paths are separated by '/'. The final component is the filename,
+// even when empty, and never counts as a directory.
+priv fn test_file(path: [u8]) -> bool {
+    let start = 0u64
+    for i in 0..path.len() {
+        if path[i] == '/' {
+            if test_directory(path[start..i]) { return true }
+            start = i + 1
+        }
+    }
+    pytest_filename(path[start..]) || marked_filename(path[start..])
+}
+
+// Only the segment after the last "::" names the annotation.
+priv fn test_annotation(name: [u8]) -> bool {
+    let last = name[after_last(name, "::")..]
+    std.bytes.eq(last, "test") || std.bytes.eq(last, "wasm_bindgen_test") || std.bytes.eq(last, "rstest") ||
+        std.bytes.eq(last, "parameterized")
+}

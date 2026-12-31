@@ -1,0 +1,47 @@
+namespace engine
+
+// Row 0 is a marker of row 1. Row 1 annotates row 2, and row 3 is a plain
+// annotation of row 4.
+priv fn annotated_file(path: str) -> StoredFile {
+    let file = sample_file(path, "rust")
+    add_symbol(mut file, "tokio::test", "annotation_usage", 0, 1)
+    add_symbol(mut file, "check", "function", 1, 1)
+    add_symbol(mut file, "helper", "function", 2, 1)
+    add_symbol(mut file, "inline", "annotation_usage", 3, 1)
+    add_symbol(mut file, "normal", "function", 4, 1)
+    file.edges = [sample_edge(0, 1, RELATION_ANNOTATES), sample_edge(0, 2, RELATION_CONTAINS),
+        sample_edge(1, 2, RELATION_ANNOTATES), sample_edge(3, 4, RELATION_ANNOTATES)]
+    file
+}
+
+test "a marker makes a test of the declaration it annotates and of nothing else" {
+    assert outline_tests(annotated_file("src/lib.rs")) == [false, true, false, false, false]
+}
+
+test "every declaration of a test file is a test" {
+    assert outline_tests(annotated_file("tests/helper.rs")) == [true, true, true, true, true]
+}
+
+test "a plain file without annotations has no tests" {
+    let file = sample_file("src/lib.rs", "rust")
+    add_symbol(mut file, "test", "function", 0, 1)
+    assert outline_tests(file) == [false]
+}
+
+test "an outline leaves out a file that was not read and still covers it" {
+    let long = sample_file("a.rs", "rust")
+    add_symbol(mut long, "f", "function", 0, 1)
+    long.symbols[0].signature = .Some(fact_text(mut long.text, Vec.filled(3000, 97u8)))
+    let sample = sample_generation([move long, outcome_file("b.rs", FILE_OMITTED, "deep"), outcome_file("c.rs", FILE_PARTIAL, "cut")], [])
+    defer release_sample(move sample)
+    let records = sample.generation.files.view_linear()
+    let report = collect_report([], "unavailable", 0, false, sample.sources.view_linear(), [], records)
+    let tape = outline_tape(report, records)
+    assert tape_sound(tape) && column_texts(tape, tape.root[1], 0) == "a.rs;c.rs;"
+    assert column_texts(tape, tape.root[2], 5) == "a.rs;"
+    // An outline shows every signature whole.
+    assert column_texts(tape, tape.root[2], 12).len() == 3001
+    assert column_texts(tape, tape.root[4], 0) == "b.rs;"
+    let partial = tape.root[tape.root.len() - 1]
+    assert row_count(tape, partial) == 1 && cell_text(tape.text, tape.lists[partial >> 3].cells[0]) == b"c.rs"
+}

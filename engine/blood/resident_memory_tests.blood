@@ -1,0 +1,70 @@
+namespace engine
+
+priv fn resident_budget(limit: u64) -> ResidentPressure {
+    resident_cell(ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: limit })
+}
+
+priv fn charged(charge: u64) -> MemoryReading { MemoryReading { charge, room: std.u64.MAX } }
+
+test "resident limits take the tighter of the host reserve and the service ceiling" {
+    let host = ResidentHost { physical: 1600, hard: 3000, reclaim: 0, configured: 0 }
+    let reserve = resident_cell(host)
+    assert reserve.limit == 1200 && reserve.high == 1080 && reserve.low == 900
+    host.physical = 12800
+    host.reclaim = 2600
+    let band = resident_cell(host)
+    assert band.limit == 3000 && band.high == 2600 && band.low == 2166
+    host.configured = 6400
+    assert resident_cell(host).limit == 3000
+    host.hard = 0
+    let lone = resident_cell(host)
+    assert lone.limit == 2600 && lone.high == 2340
+    let unknown = ResidentHost { physical: 0, hard: 0, reclaim: 0, configured: 0 }
+    assert resident_cell(unknown).limit == RESIDENT_FALLBACK_BYTES
+}
+
+test "resident watermarks stay exact at the 64-bit limit" {
+    let cell = resident_budget(std.u64.MAX)
+    assert cell.high == 16602069666338596453u64
+    assert cell.low == 13835058055282163711u64
+}
+
+test "resident pressure holds its verdict between the watermarks" {
+    let cell = resident_budget(1000)
+    resident_publish(mut cell, charged(800))
+    assert cell.state == .Nominal
+    resident_publish(mut cell, charged(900))
+    assert cell.state == .OverBudget && cell.observed == 900
+    resident_publish(mut cell, charged(800))
+    assert cell.state == .OverBudget
+    resident_publish(mut cell, charged(750))
+    assert cell.state == .Nominal
+    resident_publish(mut cell, MemoryReading { charge: 1, room: 20 })
+    assert cell.state == .OverBudget && cell.observed == 980
+    resident_publish(mut cell, charged(std.u64.MAX))
+    assert cell.observed == std.u64.MAX
+}
+
+test "kernel charges exclude clean file pages and include swapped anonymous pages" {
+    assert proc_charge("VmRSS: 999 kB\nRssAnon: 10 kB\nRssShmem: 4 kB\nVmSwap: 3 kB\n") == .Some(17408)
+    assert proc_charge("VmRSS: 999 kB\n") == .None
+    assert memory_room(100, 95, 20, 10) == 15
+    assert memory_room(100, 101, 0, 0) == 0
+}
+
+test "unified membership stays under the mount and finite ancestors tighten independently" {
+    assert unified_directory("1:cpu:/a\n0::/b/c") == .Some("/sys/fs/cgroup/b/c")
+    assert unified_directory("0::/") == .Some("/sys/fs/cgroup")
+    assert unified_directory("0::/a/../b") == .None
+    assert unified_directory("1:cpu:/a") == .None
+    assert tighter_limit(memory_control("max"), memory_control(" 80\n")) == 80
+    assert tighter_limit(100, memory_control("max")) == 100
+    assert tighter_limit(100, memory_control("0")) == 1
+}
+
+test "procfs supplies live anonymous memory even with a zero stat size" {
+    provide { std.sys.Host } {
+        let reading = proc_charge(kernel_text("/proc/self/status"))
+        assert (reading.unwrap_or(0) > 0) == std.os.linux()
+    }
+}

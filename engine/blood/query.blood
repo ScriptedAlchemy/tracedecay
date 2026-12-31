@@ -1,0 +1,89 @@
+namespace engine
+
+@derive(Copy, Eq)
+priv enum Operation { Status, Symbols, Callers, Callees, References, Impact, Tests, Affected, Path }
+
+priv fn operation(code: u32) -> Option<Operation> {
+    match code {
+        1 => .Some(.Status),
+        2 => .Some(.Symbols),
+        3 => .Some(.Callers),
+        4 => .Some(.Callees),
+        5 => .Some(.References),
+        6 => .Some(.Impact),
+        7 => .Some(.Tests),
+        8 => .Some(.Affected),
+        9 => .Some(.Path),
+        _ => .None,
+    }
+}
+
+priv fn supports_members(op: Operation) -> bool {
+    op == .Callers || op == .References
+}
+
+priv struct CodeSelector {
+    path: Option<Vec<u8>>
+    name: Option<Vec<u8>>
+    line: Option<u32>
+}
+
+// Calls of one receiver pattern, by their whole name or its end.
+priv struct MemberPattern { exact: Vec<u8>, suffix: Vec<u8> }
+
+// One admitted query. `valid_query` holds for its shape.
+priv struct CodeQuery {
+    operation: Operation
+    source: CodeSelector
+    target: Option<CodeSelector>
+    // Restricted to the declarations on these lines, which can be none.
+    restricted: bool
+    ranges: Vec<Lines>
+    member: Option<MemberPattern>
+    limit: u32
+    depth: u32
+}
+
+// JavaScript counts a name in UTF-16 units.
+priv fn valid_selector(s: CodeSelector) -> bool {
+    if s.line == .Some(0) { return false }
+    let .Some(name) = s.name else { return true }
+    !name.is_empty() && units_fit(name, NAME_UNITS)
+}
+
+priv fn valid_query(q: CodeQuery) -> bool {
+    let op = q.operation
+    if q.limit == 0 || q.limit > 200 || q.depth == 0 || q.depth > 8 { return false }
+    if op != .Path && q.depth > 4 { return false }
+    if (op == .Path) != q.target.is_some() { return false }
+    if q.target is .Some(target) && (target.name.is_none() || !valid_selector(target)) { return false }
+    if q.member.is_some() && !supports_members(op) { return false }
+    if q.restricted && op != .Affected { return false }
+    if !q.restricted && !q.ranges.is_empty() { return false }
+    for r in q.ranges {
+        if r.start == 0 || r.end < r.start { return false }
+    }
+    let s = q.source
+    if !valid_selector(s) { return false }
+    match op {
+        .Status => s.path.is_none() && s.name.is_none() && s.line.is_none(),
+        .Symbols => s.path.is_some() || s.name.is_some(),
+        .Affected => s.path.is_some() && s.name.is_none() && s.line.is_none(),
+        _ => s.name.is_some(),
+    }
+}
+
+// A path that no answer can show selects nothing. Only an omitted path
+// searches every file.
+priv fn selector_window(selector: CodeSelector, restricted: bool, view: SealedView) -> QueryWindow from { selector } {
+    let file = if selector.path is .Some(path) { shown_file(view, path) ?? view.files.len().to_u32() } else { ANY_FILE }
+    QueryWindow { name: if selector.name is .Some(name) { .Some(name.view_of()) } else { .None }, file,
+        line: selector.line ?? 0, restricted }
+}
+
+@derive(Copy, Eq)
+priv enum Answer { Unavailable, Census, Missing, Matched, Ambiguous }
+
+// Only a unique, renderable declaration can become a graph seed.
+@derive(Copy)
+priv enum Endpoint { Selected(u64), Refused(Answer) }

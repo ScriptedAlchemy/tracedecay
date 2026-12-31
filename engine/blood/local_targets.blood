@@ -1,0 +1,118 @@
+namespace engine
+
+priv const LOCAL_RUST: u32 = 1
+priv const LOCAL_JAVA: u32 = 2
+priv const LOCAL_SWIFT: u32 = 3
+priv const LOCAL_TYPESCRIPT: u32 = 4
+priv const LOCAL_PYTHON: u32 = 5
+priv const LOCAL_GO_OR_PHP: u32 = 6
+
+// What a declaration is as a target, whatever refers to it.
+@derive(Copy, Eq)
+priv enum TargetRole { Other, Method, Struct, Function, TestFunction, ModuleConstant }
+
+// A module constant is qualified by the file's path and its own name alone.
+priv fn target_role(language: u32, kind: u32, qualified: str, signature: str) -> TargetRole {
+    match kind {
+        IT_METHOD | IT_STRUCT_METHOD | IT_ABSTRACT_METHOD | IT_CONSTRUCTOR => .Method,
+        IT_STRUCT => .Struct,
+        IT_FUNCTION if language == LOCAL_TYPESCRIPT && ts_test_signature(signature) == 1 => .TestFunction,
+        IT_FUNCTION => .Function,
+        IT_CONST if qualified.count("::") == 1 => .ModuleConstant,
+        _ => .Other,
+    }
+}
+
+// The names that the file imports for itself. `names` says whether a name is
+// ever imported as a value, and Python also keeps the span of each binding.
+priv struct FileImports {
+    names: Map<str, bool>
+    python: Map<str, Vec<ModuleSpan>>
+}
+
+priv fn file_imports(language: u32, words: str, imports: [ItemImportFact]) -> FileImports {
+    let found = FileImports { names: Map.new(), python: Map.new() }
+    for row in imports {
+        // A glob and a side effect bind no name.
+        if row.public || row.glob || row.space == 2 { continue }
+        let name: view str = fact_word(words, row.local)
+        found.names.insert_str_view(name, row.space == 0 || (found.names.lookup_str(name) ?? false))
+        if language == LOCAL_PYTHON {
+            found.python.push_entry(name.to_owned(), ModuleSpan { start: row.start.to_u64(), end: row.end.to_u64() })
+        }
+    }
+    found
+}
+
+// Whether an import that the caller sees takes the name of its reference.
+priv fn imported_name(language: u32, reference: FileRef, caller: FileSymbol, imports: FileImports) -> bool {
+    let call = reference.kind == RELATION_CALLS
+    match language {
+        LOCAL_TYPESCRIPT => if call { imports.names.lookup_str(reference.name) ?? false }
+                            else { imports.names.contains_str(reference.name) },
+        LOCAL_PYTHON => call && imports.python.get_view_str(reference.name) is .Some(spans) &&
+            spans.any({ span => caller.start <= span.start && span.end <= caller.end }),
+        _ => false,
+    }
+}
+
+priv fn local_enclosing_scope(scope: FileSymbol, caller: FileSymbol) -> bool {
+    (scope.kind is IT_FUNCTION | IT_METHOD | IT_CONSTRUCTOR | IT_ARROW_FUNCTION) &&
+        scope.start <= caller.start && caller.end <= scope.end
+}
+
+// Whether the reference can mean `target` by the rules of its language.
+priv fn eligible_target(language: u32, reference: FileRef, imported: bool, target: FileSymbol, caller: FileSymbol,
+                        symbols: [FileSymbol]) -> bool {
+    let call = reference.kind == RELATION_CALLS
+    let compatible = target.relations & reference.kind != 0
+    if language == LOCAL_TYPESCRIPT {
+        if target.role == .TestFunction || !(compatible || (call && target.role == .ModuleConstant)) { return false }
+        // Only a declaration in an enclosing function can shadow a module import.
+        return !imported || (target.parent is .Some(parent) && local_enclosing_scope(symbols[parent.to_u64()], caller))
+    }
+    if !compatible || imported { return false }
+    if language == LOCAL_JAVA && reference.arguments is .Some(arguments) && target.arity is .Some(arity) {
+        return accepts_arguments(arity.to_u64(), target.variadic, arguments.to_u64())
+    }
+    if !call { return true }
+    if language == LOCAL_RUST && target.role == .Struct && target.arity.is_none() { return false }
+    // A bare name calls no method where a method needs its receiver.
+    target.role != .Method || reference.name.contains(".") || reference.name.contains(":") ||
+        !(language is LOCAL_RUST | LOCAL_PYTHON | LOCAL_GO_OR_PHP)
+}
+
+@derive(Copy, Eq)
+priv enum LocalChoice {
+    // Nothing in the file can be meant.
+    Missing
+    // The file cannot tell its candidates apart.
+    Ambiguous
+    Bound
+}
+
+// Choose what a reference binds in its own file. `chosen` receives the targets
+// when they are bound.
+priv fn file_select(language: u32, symbols: [FileSymbol], candidates: [u32], reference: FileRef, leading_dot: bool,
+                    imports: FileImports, mut chosen: Vec<u32>) -> LocalChoice {
+    chosen.clear()
+    let caller = symbols[reference.caller.to_u64()]
+    let imported = imported_name(language, reference, caller, imports)
+    for row in candidates {
+        let target = symbols[row.to_u64()]
+        if !eligible_target(language, reference, imported, target, caller, symbols) { continue }
+        // Rust cfg variants with the same qualified name and kind bind together.
+        if !chosen.is_empty() && (language != LOCAL_RUST || target.group != symbols[chosen[0].to_u64()].group) {
+            // Java resolves overloads later using its own rules.
+            return if language == LOCAL_JAVA { .Missing } else { .Ambiguous }
+        }
+        chosen.push(row)
+    }
+    if chosen.is_empty() { return .Missing }
+    // A Swift member token cannot prove a same-named free function.
+    if language == LOCAL_SWIFT && leading_dot && reference.kind == RELATION_CALLS &&
+       symbols[chosen[0].to_u64()].role == .Function {
+        return .Ambiguous
+    }
+    .Bound
+}

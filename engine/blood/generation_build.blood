@@ -1,0 +1,184 @@
+namespace engine
+
+// Why a job left no answer. Settlement finds out whether a stopped one was
+// cancelled or ran out of time. An invalid request is the caller's mistake.
+priv enum JobStop { Stopped, Invalid(str), Failed(str) }
+
+// One readable file of the roster. A shared one keeps the record at that place
+// in the parent.
+@derive(Copy)
+priv struct PlannedFile { source: u64, shared: Option<u64> }
+
+// A file that a window has to read, and its place in that window.
+@derive(Copy)
+priv struct FreshFile { source: u64, place: u64 }
+
+// Why one file has no record. The code is that of a trap in its own work.
+priv enum FileStop { Stopped, Refused(str), Trapped(i32) }
+
+// Records are ordered by occurrence, which covers the repository, the path and
+// the content of a file. Only its language needs another comparison.
+priv fn parent_record(parent: [Shared<StoredFile>], source: SourceFile) -> Option<u64> {
+    let at = std.slice.partition_point(parent, { file =>
+        Shared.with(file, { row => std.bytes.cmp(fact_bytes(row.text, row.occurrence), source.occurrence) == .Less })
+    })
+    if at == parent.len() { return .None }
+    let same = Shared.with(parent[at], { row =>
+        std.bytes.eq(fact_bytes(row.text, row.occurrence), source.occurrence) &&
+            std.bytes.eq(fact_bytes(row.text, row.language), source.language)
+    })
+    if same { .Some(at) } else { .None }
+}
+
+priv fn plan_files(sources: [Shared<SourceFile>], parent: [Shared<StoredFile>]) -> Vec<PlannedFile> {
+    let rows = Vec.with_capacity<PlannedFile>(sources.len())
+    for i in 0..sources.len() {
+        Shared.with(sources[i], { source =>
+            if !source.language.is_empty() { rows.push(PlannedFile { source: i, shared: parent_record(parent, source) }) }
+        })
+    }
+    rows
+}
+
+priv fn quoted_path(path: [u8]) -> str {
+    let text = std.bytes.Bytes.new()
+    std.json.push_str_bytes(mut text, path)
+    text.to_str() ?? ""
+}
+
+// A trap ends the work on its own file. The report names that file and its
+// place in the window.
+priv fn trapped_file(source: SourceFile, place: u64, code: i32) -> str {
+    let file = "${quoted_path(source.path)} (${source.digest.to_str() ?? ""})"
+    let unit = "code-index worker unit $place panicked: Blood trap $code"
+    "code-index source file $file panicked: code-index parallel worker runtime failed: $unit"
+}
+
+// The records of one window, or the failure of its first file in input order.
+priv fn window_records(sources: [Shared<SourceFile>], fresh: [FreshFile], move answers: Vec<Result<StoredFile, FileStop>>) -> Vec<StoredFile>
+fails { JobStop } {
+    let records = Vec.with_capacity<StoredFile>(fresh.len())
+    for answer in move answers {
+        match move answer {
+            .Ok(file) => records.push(move file),
+            .Err(stop) => match move stop {
+                .Stopped => fail .Stopped,
+                .Refused(reason) => fail .Failed(move reason),
+                .Trapped(code) => {
+                    let job = fresh[records.len()]
+                    fail .Failed(Shared.with(sources[job.source], { source => trapped_file(source, job.place, code) }))
+                },
+            },
+        }
+    }
+    records
+}
+
+// Read the new files in windows of `workers` and share the others. A window
+// counts nothing until all of its files have a record. `held` grows by the size
+// of each file, whether it is shared or not.
+priv fn read_windows(plan: [PlannedFile], sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], workers: u64,
+                   mut files: Vec<Shared<StoredFile>>, mut held: u64,
+                   read: [FreshFile] -> Vec<Result<StoredFile, FileStop>>, admit: u64 -> bool, check: () -> bool) fails { JobStop }
+requires workers > 0
+{
+    let start = 0u64
+    while start < plan.len() {
+        let end = start + std.num.min(workers, plan.len() - start)
+        if !check() { fail .Stopped }
+        let fresh = Vec.new<FreshFile>()
+        for i in start..end {
+            if plan[i].shared.is_none() { fresh.push(FreshFile { source: plan[i].source, place: i - start }) }
+        }
+        let records = if fresh.is_empty() { Vec.new<StoredFile>() } else { window_records(sources, fresh, read(fresh))? }
+        let next = 0u64
+        for i in start..end {
+            let file = match plan[i].shared {
+                .Some(at) => parent[at].share(),
+                .None => {
+                    next += 1
+                    Shared.new(std.mem.replace(mut records[next - 1], empty_file()))
+                },
+            }
+            held = add_charge(held, Shared.with(file, { row => stored_file_bytes(row) }))
+            files.push_linear(move file)
+            if !admit(held) { fail .Stopped }
+        }
+        start = end
+    }
+}
+
+priv fn order_files(mut files: Vec<Shared<StoredFile>>) {
+    let order = Vec.with_capacity<u64>(files.len_linear())
+    for i in 0..files.len_linear() { order.push(i) }
+    order.sort_by { a, b => stored_order(files.view_linear(), a, b, { file => file.occurrence }) }
+    for i in 0..order.len() {
+        // An earlier swap moved whatever a smaller place named.
+        let at = order[i]
+        while at < i { at = order[at] }
+        files.swap(i, at)
+    }
+}
+
+priv struct SealedTables { symbols: Vec<FileRow>, relations: Relations, imports: Vec<FileRow> }
+
+// Every table is admitted beside the files and stays charged while the next one
+// is made.
+priv fn seal_tables(files: [Shared<StoredFile>], mut held: u64, admit: u64 -> bool, check: () -> bool) -> SealedTables fails { JobStop } {
+    if !check() { fail .Stopped }
+    let symbols = order_symbols(files, { bytes => admit_above(held, bytes, admit) })?
+    held = add_rows<FileRow>(held, symbols.len())
+    if !admit(held) { fail .Stopped }
+    let found = relate_files(files, symbols, { bytes => admit_above(held, bytes, admit) }, check)
+    let .Some(relations) = found else { fail .Stopped }
+    held = add_charge(held, edge_bytes(relations.edges.len()))
+    if !admit(add_rows<FileRow>(add_rows<u64>(held, files.len()), import_count(files))) { fail .Stopped }
+    SealedTables { symbols: move symbols, relations: move relations, imports: order_imports(files) }
+}
+
+priv fn fill_generation(plan: [PlannedFile], sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], workers: u64,
+                        mut files: Vec<Shared<StoredFile>>, mut held: u64,
+                        read: [FreshFile] -> Vec<Result<StoredFile, FileStop>>, admit: u64 -> bool, check: () -> bool) -> SealedTables fails { JobStop } {
+    read_windows(plan, sources, parent, workers, mut files, mut held, read, admit, check)?
+    order_files(mut files)
+    seal_tables(files.view_linear(), mut held, admit, check)?
+}
+
+// What a generation and all of its files retain. A replaced generation is
+// charged for the files they share as well, so releasing either one leaves the
+// other covered.
+priv fn generation_bytes(generation: StoredGeneration) -> u64 {
+    let bytes = stored_generation_bytes(generation)
+    for file in generation.files.view_linear() { bytes = add_charge(bytes, Shared.with(file, { row => stored_file_bytes(row) })) }
+    bytes
+}
+
+// One generation from the readable files of a roster. Unchanged files keep the
+// record of `parent`, which this never changes. A failure releases whatever was
+// built. `admit` states all bytes that the build holds, and `check` is the
+// checkpoint between steps that hold nothing new.
+priv fn build_generation_files(id: [u8], sources: [Shared<SourceFile>], parent: [Shared<StoredFile>], workers: u64,
+                               read: [FreshFile] -> Vec<Result<StoredFile, FileStop>>, admit: u64 -> bool, check: () -> bool) -> StoredGeneration
+fails { JobStop } {
+    let held = binding_bytes(sources.len(), std.mem.size_of<PlannedFile>() + std.mem.size_of<Shared<StoredFile>>())
+    if !admit(held) { fail .Stopped }
+    let plan = plan_files(sources, parent)
+    let files = Vec.with_capacity<Shared<StoredFile>>(plan.len())
+    let tables = fill_generation(plan, sources, parent, workers, mut files, mut held, read, admit, check) catch {
+        stop => {
+            release_files(move files)
+            fail stop
+        },
+    }
+    let SealedTables { symbols, relations, imports } = move tables
+    let Relations { edges, abstentions } = move relations
+    let generation = StoredGeneration {
+        id: std.slice.to_vec(id), files: move files, symbols: move symbols, edges: move edges,
+        imports: move imports, abstentions,
+    }
+    if !admit(generation_bytes(generation)) {
+        release_generation(move generation)
+        fail .Stopped
+    }
+    generation
+}

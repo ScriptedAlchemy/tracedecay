@@ -1,0 +1,53 @@
+namespace engine
+
+// A role says which walks may use a relation. Zero is no known kind.
+priv fn relation_role(kind: u64) -> u32
+ensures { role => role <= 5 }
+{
+    if kind == RELATION_CALLS { return 1 }
+    if kind == RELATION_CONTAINS { return 2 }
+    if kind == RELATION_ANNOTATES { return 3 }
+    if kind == RELATION_IMPLEMENTS || kind == RELATION_EXTENDS { return 5 }
+    if kind == RELATION_USES || kind == RELATION_TYPE_OF || kind == RELATION_RETURNS ||
+        kind == RELATION_RECEIVES { return 4 }
+    0
+}
+
+// Low bits authorize public graph views: a call, a dependency and containment.
+// Accounting also needs the structural kind independently of authority.
+priv const MEMBER_LINK: u8 = 8
+priv const BASE_LINK: u8 = 16
+
+// Only exact syntax, name resolution and compiler resolution authorize a walk.
+// An annotation binds sites but is not a use.
+priv fn edge_class(edge: StoredEdge) -> u8 {
+    let walks = if edge.authority >= 1 && edge.authority <= 3 { 7u8 } else { 0 }
+    match relation_role(edge.kind) {
+        1 => walks & 1,
+        2 => walks & 4 | MEMBER_LINK,
+        4 => walks & 2,
+        5 => walks & 2 | BASE_LINK,
+        _ => 0,
+    }
+}
+
+// Where a relation or a reference stands within its source symbol.
+@derive(Copy, Eq, Ord)
+priv struct Site { start: u64, end: u64, kind: u64 }
+
+// The sites of every relation from one symbol. Edges are ordered by source.
+priv fn explained_sites(edges: [StoredEdge], source: u32) -> Vec<Site> {
+    let first = std.slice.partition_point(edges, { edge => edge.from < source })
+    let sites = Vec.new<Site>()
+    for edge in edges[first..] {
+        if edge.from != source { break }
+        sites.push(Site { start: edge.start, end: edge.end, kind: edge.kind })
+    }
+    sites.sort()
+    sites
+}
+
+priv fn explains(sites: [Site], site: Site) -> bool {
+    let at = std.slice.partition_point(sites, { row => row < site })
+    at < sites.len() && sites[at] == site
+}

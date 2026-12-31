@@ -1,0 +1,106 @@
+namespace engine
+
+priv fn cobol_program(s: ItemSink, source: [u8], division: TSNode, mut modules: u64) -> bool
+needs { SyntaxWalkTree } {
+    let name = item_find_child(s, division, ["program_name"])
+    if name.id == 0 { return true }
+    modules += 1
+    let signature = ""
+    for line in cpp_text(source, division).lines() {
+        if std.text.upper(line).contains("PROGRAM-ID") {
+            signature = item_trim(line)
+            break
+        }
+    }
+    let flags = if signature.is_empty() { IT_SCOPE } else { IT_SCOPE | IT_SIGNATURE }
+    item_emit(s, division, IT_MODULE, flags, cpp_text(source, name), signature, "")
+}
+
+priv fn cobol_storage(s: ItemSink, source: [u8], section: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    for entry in item_children(s, section) {
+        if !recovery_kind(entry, "data_description") { continue }
+        let level = item_find_child(s, entry, ["level_number"])
+        if item_text(source, level) != "01" { continue }
+        let name = item_find_child(s, entry, ["entry_name"])
+        if name.id == 0 { continue }
+        let value = item_find_child(s, entry, ["value_clause"])
+        let kind = if value.id != 0 { IT_CONST } else { IT_FIELD }
+        if !item_emit(s, entry, kind, IT_SIGNATURE, cpp_text(source, name),
+                      item_text(source, entry), "") { return false }
+    }
+    true
+}
+
+priv fn cobol_calls(s: ItemSink, source: [u8], body: [TSNode]) -> bool
+needs { SyntaxWalkTree } {
+    let pending = body.to_vec()
+    pending.reverse()
+    while pending.try_pop() is .Some(site) {
+        match complexity_child_kind(site) {
+            "perform_statement_call_proc" => {
+                let procedure = cpp_field(site, "procedure")
+                let label = item_find_child(s, procedure, ["label"])
+                let target = item_find_child(s, label, ["qualified_word", "number"])
+                let word = if recovery_kind(target, "number") { target }
+                           else { item_find_child(s, target, ["WORD"]) }
+                if word.id != 0 && !item_call(s, site, cpp_text(source, word)) { return false }
+            },
+            "call_statement" => {
+                for child in item_children(s, site) {
+                    if !recovery_kind(child, "string") { continue }
+                    let text = cpp_text(source, child)
+                    let name = std.text.trim_matches(std.text.trim_matches(text, "\""), "'")
+                    if !name.is_empty() && !item_call(s, site, name) { return false }
+                }
+            },
+            _ => pending.append_copy(item_stacked(s, site)),
+        }
+    }
+    true
+}
+
+priv fn cobol_procedure(s: ItemSink, source: [u8], children: [TSNode]) -> bool
+needs { SyntaxWalkTree } {
+    let start: u64 = 0
+    while start < children.len() {
+        let header = children[start]
+        if !recovery_kind(header, "paragraph_header") {
+            start += 1
+            continue
+        }
+        let signature = item_text(source, header)
+        let length = signature.rskip_bytes(signature.len()) { byte => byte == '.' }
+        let next = start + 1
+        while next < children.len() && !recovery_kind(children[next], "paragraph_header") { next += 1 }
+        let end = if recovery_kind(children[next - 1], "comment") { next - 1 } else { next }
+        if !item_spanned(s, header, children[end - 1], IT_FUNCTION, IT_SIGNATURE | IT_END_BODY,
+                         signature[0..length], signature, "") { return false }
+        if !cobol_calls(s, source, children[start + 1..end]) { return false }
+        start = next
+    }
+    true
+}
+
+priv fn item_cobol(s: ItemSink, source: [u8], node: TSNode, mut modules: u64) -> bool
+needs { SyntaxWalkTree } {
+    if !recovery_kind(node, "program_definition") { return true }
+    for division in item_children(s, node) {
+        match complexity_child_kind(division) {
+            "identification_division" => {
+                if !cobol_program(s, source, division, mut modules) { return false }
+            },
+            "data_division" => {
+                for section in item_children(s, division) {
+                    if recovery_kind(section, "working_storage_section") &&
+                       !cobol_storage(s, source, section) { return false }
+                }
+            },
+            "procedure_division" => {
+                if !cobol_procedure(s, source, item_children(s, division)) { return false }
+            },
+            _ => (),
+        }
+    }
+    true
+}

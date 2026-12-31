@@ -1,0 +1,77 @@
+namespace engine
+
+@derive(Copy)
+priv struct WalkVisit { id: u64, hops: u32 }
+
+// The edges a walk collects while it runs. A dependency report orders them.
+@derive(Copy, Eq)
+priv enum Report { Nothing, Edges, Dependencies }
+
+// Evidence counts the selected relations and then the import edges.
+priv fn evidence_link(id: u64, view: SealedView, graph: QueryGraph) -> Dependency {
+    if id < graph.selected.len() {
+        let edge = view.edges[graph.selected[id].to_u64()]
+        return Dependency { source: edge.from.to_u64() * 2, target: edge.to.to_u64() * 2, module: false, forwards: false }
+    }
+    let link = graph.imports[id - graph.selected.len()]
+    Dependency { source: link.source, target: link.target, module: link.target & 1 != 0, forwards: link.forwards }
+}
+
+priv struct WalkResult {
+    seen: Map<u64, Discovery>
+    edges: Vec<u64>
+    cut: bool
+}
+
+// Every walk may visit this many nodes, its seeds included.
+priv const VISIT_LIMIT: u64 = 2000
+
+// Rows are ordered as the walk first reaches them, so walks that share a graph
+// share the order too. A `stop` ends the walk early, and MAX is no node.
+priv fn run_walk(report: Report, seeds: [u64], stop: u64, depth: u32, view: SealedView, graph: QueryGraph,
+                 mut rows: Adjacency, check: () -> bool) -> WalkResult fails { Stop } {
+    let edges = Vec.new<u64>()
+    let Walked { seen, cut } = traverse(seeds, depth, VISIT_LIMIT, stop, mut rows,
+        { mut row, alive => order_row(mut row, view, graph, alive) },
+        { id =>
+            if id >= graph.selected.len() && !graph.dependencies { return .None }
+            let link = evidence_link(id, view, graph)
+            if report != .Nothing { edges.push(id) }
+            .Some(if graph.incoming { link.source } else { link.target })
+        }, check)?
+    if report == .Dependencies {
+        let links = Vec.with_capacity<Dependency>(edges.len())
+        for id in edges { links.push(evidence_link(id, view, graph)) }
+        if !dependency_order(seeds[0], links, view.anchors, mut edges, check) { fail .Refused }
+    }
+    WalkResult { seen: move seen, edges: move edges, cut }
+}
+
+priv struct Reached {
+    symbols: Vec<WalkVisit>
+    cut: bool
+}
+
+// The declarations that lead to the selected ones. A route is searched from its
+// end, where few declarations lead. Only impact follows dependencies. Uses are
+// explained by names that had another hop left, so those omit the `boundary`.
+priv fn reach(boundary: bool, query: CodeQuery, view: SealedView, check: () -> bool) -> Reached fails { Stop } {
+    let graph = open_graph(view, GraphPlan {
+        follow: if query.operation == .Impact { FOLLOW_DEPENDENCIES } else { FOLLOW_CALLS },
+        incoming: true, near: false, imports: false, modules: false,
+    }, 0, check)?
+    let rows = graph_rows(view, graph, check)?
+    let window = if query.target is .Some(end) { selector_window(end, false, view) }
+        else { selector_window(query.source, query.restricted, view) }
+    let found = find_declarations(window, query.ranges, VISIT_LIMIT, view, check)?
+    let .Some(seeds) = seed_keys(found.ids, check) else { fail .Refused }
+    let walk = run_walk(.Nothing, seeds, std.u64.MAX, query.depth, view, graph, mut rows, check)?
+    let end = if boundary { std.u32.MAX } else { std.num.max(query.depth, 1u32) }
+    let symbols = Vec.new<WalkVisit>()
+    let nodes = walk.seen.keys_view()
+    for i in 0..nodes.len() {
+        let hops = walk.seen.values_view()[i].hops
+        if nodes[i] & 1 == 0 && hops < end { symbols.push(WalkVisit { id: nodes[i] >> 1, hops }) }
+    }
+    Reached { symbols: move symbols, cut: walk.cut || found.total > VISIT_LIMIT }
+}

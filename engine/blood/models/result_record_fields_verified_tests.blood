@@ -1,0 +1,112 @@
+namespace engine
+
+// Subjects: put_record, cell_value, load_keys, shape_keys, settles
+
+// Decode every field subset of all 24 record shapes. Callbacks check key
+// order, absent handles and numeric values at the Node boundary. They
+// return the presence bitmap without constructing JavaScript objects.
+
+extern service TextObserver {
+    @c_symbol("td_text_key") priv fn key() -> std.ffi.CFn<fn(u64, [u8], mut u64) -> i32>;
+    @c_symbol("td_text_number") priv fn number() -> std.ffi.CFn<fn(u64, u32, mut u64) -> i32>;
+    @c_symbol("td_text_record") priv fn record() -> std.ffi.CFn<fn(u64, [u64], [u64], mut u64) -> i32>;
+}
+
+@c_fn("td_text_key")
+pub fn text_key(shape: u64, bytes: [u8], mut out: u64) -> i32 {
+    let keys = text_keys(shape)
+    out = 100
+    for i in 0..keys.len() {
+        if std.bytes.eq(bytes, keys[i]) { out = i + 1 }
+    }
+    0
+}
+
+@c_fn("td_text_number")
+pub fn text_number(_env: u64, number: u32, mut out: u64) -> i32 {
+    out = number.to_u64() + 1
+    0
+}
+
+@c_fn("td_text_record")
+pub fn text_record(shape: u64, keys: [u64], values: [u64], mut out: u64) -> i32 {
+    if keys.len() != values.len() || keys.len() > 16 || keys.len() != text_keys(shape).len() { return 1 }
+    out = 1
+    for i in 0..keys.len() {
+        if keys[i] != i + 1 { return 2 }
+        if values[i] == 0 { continue }
+        if values[i] != std.u32.MAX.to_u64() + 1 - i { return 3 }
+        out += 1u64 << i
+    }
+    0
+}
+
+// Ordered JS schema independent of the production enum and shape_keys.
+priv fn text_keys(shape: u64) -> Vec<str> {
+    let schema = [
+        "notRead files symbols relations imports unresolved", "path reason", "path digest language",
+        "id identity name qualifiedName kind path startLine endLine startByte endByte visibility test signature potentialTest",
+        "source target kind authority startByte endByte name",
+        "path specifier moduleChecked startByte targetPath targetSymbol importedName statementStart statementEnd",
+        "source name kind startByte endByte",
+        "summary state symbols candidates nodes files relations unresolved unresolvedImports truncated unresolvedTruncated memberCalls symbolGroups pathSearch",
+        "nodes edges files pending indexedLanguages", "symbol callers tests", "found visitedSymbols walkTruncated unresolvedEndpoint",
+        "sources sameNameCount incompleteSources truncated", "path name qualifiedName kind visibility hop",
+        "generation partialPaths coverage headCommit",
+        "notRead state scope relationSemantics filesListed filesIndexed filesPartial filesUnsupported edgeAbstentions testProviderState testAttributionLimited resultLimitReached",
+        "files symbols coverage partialPaths", "generation path selection symbols callers tests coverage sourceDigest",
+        "path name line", "truncated places morePlaces unreadable", "path line name form", "state names nodes digest",
+        "path names partial language", "revision languages", "name extensions",
+    ]
+    schema[shape].split(" ")
+}
+
+priv fn text_api() -> AnswerValues needs { TextObserver } {
+    AnswerValues { text: TextObserver.key().raw(), number: TextObserver.number().raw(),
+        record: TextObserver.record().raw(), flag: 0, list: 0, element: 0, open: 0, close: 0, words: 0, failure: 0 }
+}
+
+// 38,116 masks include even subsets a particular writer never emits. A field's
+// value names its original slot, so removing a field cannot shift later ones.
+priv fn text_records(shape: u64, mutant: bool) -> bool {
+    if SHAPE_COUNT != 24 { return false }
+    let count = text_keys(shape).len()
+    let names = shape_keys(shape)
+    if names != text_keys(shape) || count > 14 { return false }
+    let row = new_list()
+    let fields = Vec.filled(count, CELL_ABSENT)
+    if mutant { fields[0] = number_cell(0) }
+    put_record(mut row, shape, fields)
+    row.count == 1 && row.cells.len() == count + 1 && row.cells[0] == 1 + shape * 8 &&
+        row.cells[1..] == Vec.filled(count, 0u64).view_of()
+}
+
+priv fn text_decode(shape: u64) -> bool needs { TextObserver, AnswerApi } {
+    let count = text_keys(shape).len()
+    let api = text_api()
+    let .Ok(keys) = try load_keys(api, shape) else { return false }
+    for mask in 0..(1u64 << count) {
+        let tape = new_tape()
+        let fields = Vec.new<u64>()
+        for i in 0..count {
+            let present = mask & (1u64 << i) != 0
+            fields.push(if present { number_cell(std.u32.MAX - i.to_u32()) } else { CELL_ABSENT })
+        }
+        push_record(mut tape.root, shape, fields)
+        if !settles(1, tape) || settles(4, tape) { return false }
+        let at = 0u64
+        let .Ok(out) = try cell_value(api, shape, keys, tape, tape.root, mut at) else { return false }
+        if out != mask + 1 || at != tape.root.len() || at != count + 1 { return false }
+    }
+    true
+}
+
+// Subjects: put_record, cell_value, load_keys, shape_keys, settles
+test "text records round trip all shapes and absent fields through the real decoder" {
+    verify_text(text_records, 24, "synthesize first absent property")
+    provide { std.Unsafe } {
+        provide { TextObserver, AnswerApi } {
+            for shape in 0..24 { assert text_decode(shape) }
+        }
+    }
+}

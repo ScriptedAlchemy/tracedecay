@@ -1,0 +1,54 @@
+namespace engine
+
+// The source of one symbol. A zero site slot means that the declaration cannot
+// be shown, and a zero `after_last` that it ends on the final line. All
+// offsets fit within the admitted source budget.
+@derive(Copy)
+priv struct Anchor {
+    file: u32
+    start: u32
+    end: u32
+    site_slot: u32
+    after_last: u32
+}
+
+priv fn symbol_anchor(file: u32, start: u64, end: u64, length: u64) -> Option<Anchor> {
+    if start > end || end > length || length > std.u32.MAX.to_u64() { return .None }
+    .Some(Anchor { file, start: start.to_u32(), end: end.to_u32(), site_slot: 0, after_last: 0 })
+}
+
+priv fn line_starts(source: [u8]) -> Vec<u32> {
+    let lines: Vec<u32> = [0]
+    for i in 0..source.len() {
+        if source[i] == '\n' { lines.push(i.to_u32() + 1) }
+    }
+    lines
+}
+
+// Longer names are never displayed.
+priv const NAME_UNITS: u64 = 512
+priv const QUALIFIED_UNITS: u64 = 2048
+
+// The anchor keeps its span either way. It gains a site only when the
+// declaration starts and ends on the lines that its symbol claims.
+priv fn locate(source: [u8], lines: [u32], line: u32, span: u32, anchor: Anchor) -> Anchor {
+    let first = line.to_u64()
+    let after = first + span.to_u64()
+    if first >= lines.len() || after == 0 || after > lines.len() { return anchor }
+    let start = std.num.max(lines[first], anchor.start)
+    let end = anchor.end
+    if after < lines.len() { end = std.num.min(end, lines[after]) }
+    while start < end && std.bytes.is_space(source[start.to_u64()]) { start += 1 }
+    // A line-oriented parser can place its exclusive end at column zero.
+    if end != lines[after - 1] {
+        while end > start && std.bytes.is_space(source[end.to_u64() - 1]) { end -= 1 }
+    }
+    if start >= end || end < lines[after - 1] { return anchor }
+    if first + 1 < lines.len() && start >= lines[first + 1] { return anchor }
+    let last = 0u32
+    if after < lines.len() {
+        if end >= lines[after] { return anchor }
+        last = lines[after]
+    }
+    Anchor { site_slot: start + 1, after_last: last, ..anchor }
+}

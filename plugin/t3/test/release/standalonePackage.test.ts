@@ -198,7 +198,7 @@ test.skipIf(!tarball)('the packed standalone CLI queries real code and reopens h
   assert.deepEqual(manifest.dependencies, { effect: workspaceManifest.devDependencies.effect });
   assert.deepEqual(manifest.bundleDependencies, ['effect']);
   // Release archives, MCPBs and inventories trust these records.
-  const addon = await readFile(join(installed, 'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node'));
+  const addon = await readFile(join(installed, 'bazel-bin/engine/node/tracedecay_engine_node.node'));
   assert.equal(manifest.tracedecayStandalone.addonSha256, createHash('sha256').update(addon).digest('hex'));
   const inlined = new Map(manifest.tracedecayStandalone.bundledPackages.map(item => [item.name, item]));
   assert.equal(inlined.get('typescript')?.license, 'Apache-2.0');

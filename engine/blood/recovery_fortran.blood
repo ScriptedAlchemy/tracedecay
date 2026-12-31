@@ -1,0 +1,27 @@
+namespace engine
+
+// Follow only the first damaged child at each level. Missing nodes can
+// contribute to has_error without being explicit errors themselves.
+priv fn fortran_first_error(cursor: u64) -> Option<u64> needs { SyntaxWalkTree } {
+    let found: Option<u64> = .None
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        if cpp_error(node) { found = .Some(cpp_start(node)) }
+        if !cpp_damaged(node) || !SyntaxWalkTree.first_child(cursor) { return found }
+        while !cpp_damaged(SyntaxWalkTree.current_node(cursor)) {
+            if !SyntaxWalkTree.next_sibling(cursor) { return found }
+        }
+    }
+}
+
+// One malformed line can leave the grammar without a single definition.
+priv fn repair_fortran(cursor: u64, source: [u8], mut output: [u8]) -> bool needs { SyntaxWalkTree } {
+    let root = SyntaxWalkTree.current_node(cursor)
+    if !cpp_error(root) && (cpp_count(root) != 1 || !cpp_error(cpp_child(root, 0))) { return false }
+    let .Some(at) = fortran_first_error(cursor) else { return false }
+    let start = recovery_line_start(source, at)
+    let end = grammar_line_end(source, at)
+    if !std.bytes.is_ascii(source[start..end]) { return false }
+    grammar_blank(mut output, start, end)
+    true
+}

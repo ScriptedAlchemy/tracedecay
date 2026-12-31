@@ -1,0 +1,70 @@
+namespace engine
+
+priv fn code_query(operation: Operation, path: str, name: str) -> CodeQuery {
+    CodeQuery { operation, source: CodeSelector { path: if path.is_empty() { .None } else { .Some(std.bytes.of_str(path)) },
+        name: if name.is_empty() { .None } else { .Some(std.bytes.of_str(name)) }, line: .None },
+        target: .None, restricted: false, ranges: [], member: .None, limit: 20, depth: 3 }
+}
+
+priv const SELECTED_STATE: u64 = 7
+priv const SELECTED_NODES: u64 = 10
+
+// The state and the nodes of one selection. The summary record comes first.
+priv fn selected_nodes(view: SealedView, query: CodeQuery) -> str fails { Stop } {
+    let tape = answer_selection(query, view, { => true })?
+    if !tape_sound(tape) { return "unsound" }
+    let out = std.text.from_utf8_slice(cell_text(tape.text, tape.root[SELECTED_STATE])) ?? "?"
+    let nodes = tape.lists[tape.root[SELECTED_NODES] >> 3]
+    for i in 0..nodes.count {
+        out.push(" ")
+        out.push(std.text.from_utf8_slice(cell_text(tape.text, nodes.cells[i])) ?? "?")
+    }
+    out
+}
+
+test "a query answers by operation, file and name, and withholds files that no answer shows" {
+    let first = sample_file("a.rs", "rust")
+    add_symbol(mut first, "leaf", "function", 0, 1)
+    add_symbol(mut first, "twin", "function", 1, 1)
+    let second = sample_file("b.rs", "rust")
+    add_symbol(mut second, "root", "function", 0, 1)
+    add_symbol(mut second, "twin", "function", 1, 1)
+    let hidden = sample_file("c.rs", "rust")
+    hidden.outcome = FILE_OMITTED
+    let sample = sample_generation([move first, move second, move hidden], [sample_edge(2, 0, RELATION_CALLS)])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32, 1, 2], { => true })?
+    let view = sealed_view(sample.generation, index)
+    assert selected_nodes(view, code_query(.Status, "", ""))? == "not-required"
+    assert selected_nodes(view, code_query(.Symbols, "a.rs", ""))? == "not-required symbol:a.rs:leaf symbol:a.rs:twin"
+    assert selected_nodes(view, code_query(.Callers, "", "leaf"))? == "matched symbol:a.rs:leaf symbol:b.rs:root"
+    assert selected_nodes(view, code_query(.Callers, "", "twin"))? == "ambiguous"
+    assert selected_nodes(view, code_query(.Callers, "a.rs", "root"))? == "not-found"
+    for path in ["c.rs", "missing.rs"] { assert selected_nodes(view, code_query(.Symbols, path, ""))? == "unavailable" }
+    let route = code_query(.Path, "", "root")
+    route.target = .Some(CodeSelector { path: .None, name: .Some(b"leaf"), line: .None })
+    assert selected_nodes(view, route)? == "matched symbol:b.rs:root symbol:a.rs:leaf"
+
+    let reached = answer_reached(code_query(.Callers, "", "leaf"), view, { => true })?
+    assert column_texts(reached, reached.root[0], 1) == "leaf;root;"
+    let names = follow_names(code_query(.Callers, "", "leaf"), view, { => true })?
+    assert names.ids == [0u64, 2] && !names.cut
+}
+
+test "impact without the file still reports what the generation covers" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let report = collect_report(b"generation:1", "partial", 0, false, sample.sources.view_linear(), [],
+        sample.generation.files.view_linear())
+    let index = seal_sample(sample, [0u32, 1, 2, 3, 4], { => true }) catch {
+        // The sample lists its files in extraction order, which the roster refuses.
+        JobStop.Failed(_) => empty_index(),
+        _ => ?,
+    }
+    let view = sealed_view(sample.generation, index)
+    let missing = CodeSelector { path: .Some(b"zz.rs"), name: .None, line: .None }
+    for tape in [impact_tape(report, .None, missing, { => true })?, impact_tape(report, .Some(view), missing, { => true })?] {
+        assert tape_sound(tape) && cell_text(tape.text, tape.root[3]) == b"file_not_indexed"
+        assert tape.root[tape.root.len() - 1] == CELL_ABSENT
+    }
+}

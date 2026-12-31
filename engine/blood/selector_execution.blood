@@ -1,0 +1,343 @@
+namespace engine
+
+// Carries out one selection. Everything it admits is an ordinal until the
+// finished answer is written.
+
+@derive(Copy)
+priv enum Stop { Refused }
+
+priv struct PickedGroup {
+    symbol: u64
+    callers: Vec<u64>
+    tests: Vec<u64>
+}
+
+// Which end of a path has no unique declaration.
+@derive(Copy, Eq)
+priv enum OpenEnd { From, To }
+
+// A search without two unique ends names the open one and visited nothing.
+@derive(Copy)
+priv struct PickedPath {
+    found: bool
+    visited: u64
+    truncated: bool
+    open: Option<OpenEnd>
+}
+
+// Everything one selection shows, in the order of its admission. The limit
+// bounds nodes and relations, and through them what those cite.
+priv struct Picked {
+    limit: u64
+    candidates: Vec<u64>
+    symbols: Set<u64>
+    files: Set<u64>
+    nodes: Set<u64>
+    relations: Map<u64, GraphEdge>
+    // Open references by ordinal.
+    references: Vec<u64>
+    groups: Vec<PickedGroup>
+    // Present once a method's namesakes were counted.
+    namesakes: Option<u64>
+    // Member calls, and their sources that are no nodes.
+    member_sites: Set<u64>
+    member_sources: Set<u64>
+    members_truncated: bool
+    incomplete: Vec<u64>
+    path: Option<PickedPath>
+    open_import: bool
+    truncated: bool
+    references_truncated: bool
+}
+
+priv const MEMBER_LIMIT: u64 = 200
+
+priv fn nothing_picked(limit: u64) -> Picked {
+    Picked {
+        limit, candidates: [], symbols: [], files: [], nodes: [], relations: [], references: [], groups: [],
+        namesakes: .None, member_sites: [], member_sources: [], members_truncated: false, incomplete: [], path: .None,
+        open_import: false, truncated: false, references_truncated: false,
+    }
+}
+
+// Supply one declaration without admitting it as a result node.
+priv fn cite(id: u64, anchors: [Anchor], mut out: Picked) {
+    let _cited = out.symbols.insert(id)
+    let _listed = out.files.insert(anchors[id].file.to_u64())
+}
+
+priv fn renderable(id: u64, anchors: [Anchor]) -> bool { anchors[id].site_slot != 0 }
+
+// Node keys carry the file flag in the low bit. Files can always be shown.
+priv fn visible(key: u64, anchors: [Anchor]) -> bool { key & 1 != 0 || renderable(key >> 1, anchors) }
+
+// False once the budget is spent, or for a declaration that cannot be shown.
+priv fn add_node(key: u64, anchors: [Anchor], mut out: Picked) -> bool {
+    if out.nodes.contains(key) { return true }
+    if out.nodes.len() == out.limit || !visible(key, anchors) {
+        out.truncated = true
+        return false
+    }
+    if key & 1 == 0 { cite(key >> 1, anchors, mut out) } else { out.files.insert(key >> 1) }
+    out.nodes.insert(key)
+    true
+}
+
+// Admit an edge only with both endpoints, so evidence is never orphaned. The
+// source stays when the target does not fit.
+priv fn connect(id: u64, edge: GraphEdge, anchors: [Anchor], mut out: Picked) -> bool {
+    if out.relations.contains(id) { return true }
+    if out.relations.len() == out.limit {
+        out.truncated = true
+        return false
+    }
+    if !add_node(edge.source, anchors, mut out) || !add_node(edge.target, anchors, mut out) { return false }
+    out.relations.insert(id, edge)
+    true
+}
+
+priv fn connect_all(route: [u64], edges: u64 -> GraphEdge, anchors: [Anchor], mut out: Picked) -> bool {
+    for id in route {
+        if !connect(id, edges(id), anchors, mut out) { return false }
+    }
+    true
+}
+
+// An endpoint keeps the uncapped count apart from the visible prefix. One
+// unrenderable candidate withholds them all, so it cannot leave a false
+// unique match behind.
+priv fn resolve_endpoint(ids: [u32], total: u64, anchors: [Anchor], mut out: Picked) -> Endpoint {
+    for id in ids {
+        if !renderable(id.to_u64(), anchors) { return .Refused(.Unavailable) }
+    }
+    out.candidates.clear()
+    for id in ids {
+        cite(id.to_u64(), anchors, mut out)
+        out.candidates.push(id.to_u64())
+    }
+    if total == 0 { return .Refused(.Missing) }
+    if total != 1 { return .Refused(.Ambiguous) }
+    .Selected(ids[0].to_u64())
+}
+
+// Callers and tests lead to the seed, and only callees lead away from it. Uses
+// and impact also follow imports.
+priv fn walk_plan(op: Operation, depth: u32) -> GraphPlan {
+    let follow = match op {
+        .References => FOLLOW_REFERENCES,
+        .Impact => FOLLOW_DEPENDENCIES,
+        _ => FOLLOW_CALLS,
+    }
+    GraphPlan {
+        follow, incoming: op != .Callees,
+        // One hop never leaves the seed, so only its own edges are collected.
+        near: depth == 1,
+        imports: follow != FOLLOW_CALLS, modules: op == .Impact,
+    }
+}
+
+// Member calls have no verified edge. A method caller query reports how many
+// methods share its name.
+priv fn count_namesakes(seed: u64, view: SealedView, check: () -> bool) -> Option<u64> fails { Stop } {
+    let at = view.symbols[seed]
+    let name = Shared.with(view.records[at.file.to_u64()], { file =>
+        let row = file.symbols[at.row.to_u64()]
+        if std.bytes.eq(fact_bytes(file.text, row.kind), "method") { Option<Vec<u8>>.Some(std.slice.to_vec(fact_bytes(file.text, row.name))) }
+        else { Option<Vec<u8>>.None }
+    })
+    let .Some(wanted) = name else { return .None }
+    let same = 0u64
+    for record in view.records {
+        if !check() { fail .Refused }
+        same += Shared.with(record, { file =>
+            let found = 0u64
+            for row in file.symbols {
+                if std.bytes.eq(fact_bytes(file.text, row.kind), "method")
+                    && std.bytes.eq(fact_bytes(file.text, row.name), wanted) { found += 1 }
+            }
+            found
+        })
+    }
+    .Some(same)
+}
+
+priv fn calls_member(view: SealedView, reference: OpenReference, pattern: MemberPattern) -> bool {
+    let record = view.symbols[reference.source.to_u64()].file.to_u64()
+    Shared.with(view.records[record], { file =>
+        let row = file.references[reference.row.to_u64()]
+        let name = fact_bytes(file.text, row.name)
+        row.kind == RELATION_CALLS && (std.bytes.eq(name, pattern.exact) || std.bytes.ends_with(name, pattern.suffix))
+    })
+}
+
+// List the sources that call one receiver pattern, until their sites run out.
+priv fn collect_members(view: SealedView, pattern: MemberPattern, mut out: Picked, check: () -> bool) fails { Stop } {
+    for i in 0..view.references.len() {
+        if i % 1024 == 0 && !check() { fail .Refused }
+        let reference = view.references[i]
+        if !calls_member(view, reference, pattern) || shown_reference(view, reference).is_none() { continue }
+        let source = reference.source.to_u64()
+        if out.member_sites.len() == MEMBER_LIMIT {
+            out.members_truncated = true
+            return
+        }
+        out.member_sites.insert(i)
+        if !out.nodes.contains(source * 2) && out.member_sources.insert(source) {
+            out.files.insert(view.anchors[source].file.to_u64())
+        }
+    }
+}
+
+// Direct callers come first, then each test whose whole route was admitted.
+priv fn admit_group(seed: u64, callers: [u64], seen: Map<u64, Discovery>, tests: [u64], edges: u64 -> GraphEdge,
+                    anchors: [Anchor], mut out: Picked) fails { Stop } {
+    let group = PickedGroup { symbol: seed, callers: [], tests: [] }
+    for id in callers {
+        let edge = edges(id)
+        if edge.evidence != RELATION_EVIDENCE || !connect(id, edge, anchors, mut out) { continue }
+        if !group.callers.contains(edge.source) { group.callers.push(edge.source) }
+    }
+    let nodes = seen.keys_view()
+    for i in 0..nodes.len() {
+        if !test_route(tests, nodes[i], seen.values_view()[i].hops) { continue }
+        if connect_all(route_to(seen, nodes[i])?, edges, anchors, mut out) { group.tests.push(nodes[i]) }
+    }
+    out.groups.push(move group)
+}
+
+// Never split a route to fit the requested bounds. False withholds the answer.
+priv fn admit_path(seed: u64, stop: u64, seen: Map<u64, Discovery>, truncated: bool, edges: u64 -> GraphEdge,
+                   anchors: [Anchor], mut out: Picked) -> bool fails { Stop } {
+    let found = seen.contains(stop)
+    if found {
+        if !add_node(seed * 2, anchors, mut out) { return false }
+        if !connect_all(route_to(seen, stop)?, edges, anchors, mut out) { return false }
+    }
+    out.path = .Some(PickedPath { found, visited: seen.len(), truncated, open: .None })
+    true
+}
+
+priv fn select_path(seed: u64, stop: u64, depth: u32, view: SealedView, mut out: Picked, check: () -> bool) -> bool
+fails { Stop } {
+    out.candidates = [seed, stop]
+    let graph = open_graph(view, GraphPlan {
+        follow: FOLLOW_CALLS, incoming: false, near: false, imports: false, modules: false,
+    }, seed, check)?
+    let rows = graph_rows(view, graph, check)?
+    let walk = run_walk(.Nothing, [seed * 2], stop * 2, depth, view, graph, mut rows, check)?
+    if walk.cut { out.truncated = true }
+    admit_path(seed, stop * 2, walk.seen, walk.cut, { id => graph_edge(id, view, graph) }, view.anchors, mut out)?
+}
+
+priv fn select_tests(seed: u64, direct: bool, depth: u32, view: SealedView, graph: QueryGraph, mut rows: Adjacency,
+                     mut out: Picked, check: () -> bool) fails { Stop } {
+    let walk = run_walk(.Nothing, [seed * 2], std.u64.MAX, depth, view, graph, mut rows, check)?
+    if walk.cut { out.truncated = true }
+    let callers = if direct { node_edges(rows, seed * 2) } else { rows.ids[0..0] }
+    let tests = if view.limited { view.tests[0..0] } else { view.tests }
+    admit_group(seed, callers, walk.seen, tests, { id => graph_edge(id, view, graph) }, view.anchors, mut out)?
+}
+
+priv fn select_walk(op: Operation, seed: u64, depth: u32, view: SealedView, mut out: Picked, check: () -> bool)
+fails { Stop } {
+    let _shown = add_node(seed * 2, view.anchors, mut out)
+    let graph = open_graph(view, walk_plan(op, depth), seed, check)?
+    out.open_import = graph.open_import
+    let rows = graph_rows(view, graph, check)?
+    if op == .Tests {
+        select_tests(seed, false, depth, view, graph, mut rows, mut out, check)?
+    } else {
+        let report = if op == .Impact { Report.Dependencies } else { Report.Edges }
+        let walk = run_walk(report, [seed * 2], std.u64.MAX, depth, view, graph, mut rows, check)?
+        if walk.cut { out.truncated = true }
+        // A capped edge does not end the report: later ones can join nodes
+        // that are already admitted.
+        for id in walk.edges { let _complete = connect(id, graph_edge(id, view, graph), view.anchors, mut out) }
+    }
+    if graph.member is .Some(edge) {
+        let _complete = connect(graph.selected.len() + graph.imports.len(), edge, view.anchors, mut out)
+    }
+}
+
+// Walks of one query share the graph and its rows, but not what they visited.
+// Imports come last, so that they cannot consume the budget of direct callers.
+priv fn select_groups(ids: [u32], depth: u32, view: SealedView, mut out: Picked, check: () -> bool) fails { Stop } {
+    let graph = open_graph(view, GraphPlan {
+        follow: FOLLOW_CALLS, incoming: true, near: false, imports: true, modules: false,
+    }, 0, check)?
+    out.open_import = graph.open_import
+    let rows = graph_rows(view, graph, check)?
+    let seeds = Vec.new<u64>()
+    for id in ids {
+        if add_node(id.to_u64() * 2, view.anchors, mut out) { seeds.push(id.to_u64()) }
+    }
+    for seed in seeds { select_tests(seed, true, depth, view, graph, mut rows, mut out, check)? }
+    for seed in seeds {
+        for id in node_edges(rows, seed * 2) {
+            let edge = graph_edge(id, view, graph)
+            if edge.evidence == IMPORT_EVIDENCE { let _complete = connect(id, edge, view.anchors, mut out) }
+        }
+    }
+}
+
+priv fn find_declarations(window: QueryWindow, ranges: [Lines], limit: u64, view: SealedView,
+                          check: () -> bool) -> Matches fails { Stop } {
+    let .Some(found) = select_declarations(view, window, ranges, limit, check) else { fail .Refused }
+    found
+}
+
+priv fn pick_declarations(window: QueryWindow, ranges: [Lines], limit: u64, view: SealedView, mut out: Picked,
+                          check: () -> bool) -> Matches fails { Stop } {
+    let found = find_declarations(window, ranges, limit, view, check)?
+    if found.total > limit { out.truncated = true }
+    found
+}
+
+// Tests of many declarations at once stay readable for this many.
+priv const GROUP_LIMIT: u64 = 20
+
+// A file remains visible even when none of its declarations match.
+priv fn list_declarations(query: CodeQuery, view: SealedView, mut out: Picked, check: () -> bool) fails { Stop } {
+    let window = selector_window(query.source, query.restricted, view)
+    let grouped = query.operation == .Affected
+    let limit = if grouped { std.num.min(out.limit, GROUP_LIMIT) } else { out.limit }
+    let found = pick_declarations(window, query.ranges, limit, view, mut out, check)?
+    if window.file != ANY_FILE { out.files.insert(window.file.to_u64()) }
+    if grouped { return select_groups(found.ids, query.depth, view, mut out, check)? }
+    for id in found.ids { let _shown = add_node(id.to_u64() * 2, view.anchors, mut out) }
+}
+
+// An answer that is withheld names no open end.
+priv fn open_path(end: OpenEnd, reason: Answer, mut out: Picked) -> Answer {
+    if reason != .Unavailable {
+        out.path = .Some(PickedPath { found: false, visited: 0, truncated: false, open: .Some(end) })
+    }
+    reason
+}
+
+priv fn run_selection(query: CodeQuery, view: SealedView, mut out: Picked, check: () -> bool) -> Answer fails { Stop } {
+    let op = query.operation
+    if op == .Symbols || op == .Affected {
+        list_declarations(query, view, mut out, check)?
+        return .Census
+    }
+    let source = pick_declarations(selector_window(query.source, query.restricted, view), query.ranges, out.limit, view, mut out, check)?
+    let seed = match resolve_endpoint(source.ids, source.total, view.anchors, mut out) {
+        .Selected(id) => id,
+        .Refused(reason) => return if op == .Path { open_path(.From, reason, mut out) } else { reason },
+    }
+    if query.target is .Some(end) {
+        let target = pick_declarations(selector_window(end, false, view), query.ranges, out.limit, view, mut out, check)?
+        return match resolve_endpoint(target.ids, target.total, view.anchors, mut out) {
+            .Selected(stop) => if select_path(seed, stop, query.depth, view, mut out, check)? { .Matched } else { .Unavailable },
+            .Refused(reason) => open_path(.To, reason, mut out),
+        }
+    }
+    select_walk(op, seed, query.depth, view, mut out, check)?
+    if supports_members(op) {
+        out.namesakes = count_namesakes(seed, view, check)?
+        if out.namesakes.is_some() && query.member is .Some(pattern) { collect_members(view, pattern, mut out, check)? }
+    }
+    collect_references(view, mut out, check)?
+    .Matched
+}

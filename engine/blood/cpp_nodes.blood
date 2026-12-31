@@ -1,0 +1,102 @@
+namespace engine
+
+// A failed lookup returns a null TSNode. Keep it through chained lookups
+// without passing it back to Tree-sitter, which dereferences the node id.
+priv fn cpp_child(node: TSNode, index: u32) -> TSNode needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.node_child(node, index)
+}
+
+priv fn cpp_field(node: TSNode, name: str) -> TSNode needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.node_field(node, name, name.len().to_u32())
+}
+
+priv fn cpp_named(node: TSNode, index: u32) -> TSNode needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.node_named_child(node, index)
+}
+
+priv fn cpp_named_count(node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    if node.id == 0 { return 0 }
+    SyntaxWalkTree.node_named_count(node)
+}
+
+priv fn cpp_count(node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    if node.id == 0 { return 0 }
+    SyntaxWalkTree.node_child_count(node)
+}
+
+priv fn cpp_parent(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.node_parent(node)
+}
+
+// Recovery also matches punctuation such as '(' and ';' beside a node.
+priv fn cpp_next(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.node_next(node)
+}
+
+priv fn cpp_prev(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    if node.id == 0 { return node }
+    SyntaxWalkTree.node_previous(node)
+}
+
+priv fn cpp_start(node: TSNode) -> u64 needs { SyntaxWalkTree } {
+    if node.id == 0 { return 0 }
+    SyntaxWalkTree.node_start(node).to_u64()
+}
+
+priv fn cpp_end(node: TSNode) -> u64 needs { SyntaxWalkTree } {
+    if node.id == 0 { return 0 }
+    SyntaxWalkTree.node_end(node).to_u64()
+}
+
+priv fn cpp_missing(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    if node.id == 0 { return false }
+    SyntaxWalkTree.node_missing(node)
+}
+
+priv fn cpp_error(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    if node.id == 0 { return false }
+    SyntaxWalkTree.node_error(node)
+}
+
+priv fn cpp_damaged(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    if node.id == 0 { return false }
+    SyntaxWalkTree.node_has_error(node)
+}
+
+priv fn cpp_text(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    if start >= end || end > source.len() { return "" }
+    std.text.from_utf8_slice(source[start..end]) ?? ""
+}
+
+priv fn cpp_whitespace(source: [u8], start: u64, end: u64) -> bool {
+    start <= end && end <= source.len() && token_trim_start(source, start, end) == end
+}
+
+priv fn cpp_macro_name(name: str) -> bool {
+    if name.is_empty() || !std.text.is_ascii_upper(name.byte(0)) { return false }
+    for i in 1..name.len() {
+        let byte = name.byte(i)
+        if byte != '_' && !std.text.is_ascii_digit(byte) && !std.text.is_ascii_upper(byte) { return false }
+    }
+    true
+}
+
+// What stands before `suffix` in the name of a macro.
+priv fn cpp_macro_prefix(name: str, suffix: str) -> Option<str> {
+    if !name.ends_with(suffix) { return .None }
+    let prefix = name[0..name.len() - suffix.len()]
+    if cpp_macro_name(prefix) { .Some(prefix.clone()) } else { .None }
+}
+
+priv fn cpp_in_scope(node: TSNode) -> bool needs { SyntaxWalkTree } {
+    let owner = cpp_parent(node)
+    owner.id != 0 && complexity_child_kind(owner) is "translation_unit" | "declaration_list" | "preproc_if" |
+        "preproc_ifdef" | "preproc_else" | "preproc_elif" | "preproc_elifdef"
+}

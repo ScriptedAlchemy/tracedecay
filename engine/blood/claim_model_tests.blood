@@ -1,0 +1,123 @@
+namespace engine
+
+// Subjects: cancel_with, claim_with, checkpoint_with
+
+// Cancellation and completion each perform a load followed by a conditional
+// compare-exchange. Every legal interleaving preserves each racer's load before
+// its CAS: 4! / (2! * 2!) = 6 complete interleavings, 19 reachable prefix states
+// and 18 transitions. A history is encoded in base 4 with a leading 1 sentinel.
+//
+// Each simulated CAS is atomic with respect to the other racer's CAS: the
+// compare and store happen as one indivisible step in CAS order, so the first
+// successful exchange wins and a later exchange with a stale expected value
+// cannot write. Loads are scripted from the saved value observed at that load's
+// position in the interleaving.
+@derive(Copy)
+priv struct ClaimRaces {}
+
+impl verify.Model<u64, u64> for ClaimRaces {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(1) }
+
+    fn actions(_m: Self, state: u64, mut out: Vec<u64>) {
+        let seen = [false; 4]
+        let code = state
+        while code > 1 {
+            seen[code % 4] = true
+            code = code / 4
+        }
+        // 0 cancel load, 1 cancel CAS, 2 completion load, 3 completion CAS.
+        if !seen[0] { out.push(0) } else if !seen[1] { out.push(1) }
+        if !seen[2] { out.push(2) } else if !seen[3] { out.push(3) }
+    }
+
+    fn step(_m: Self, state: u64, action: u64) -> Option<u64> { .Some(state * 4 + action) }
+
+    fn check(_m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if !correct_claim_prefix(state) {
+            broken.push(verify.FailureId.invariant("claim", .Custom("wrong claim race winner or refusal")))
+        }
+    }
+}
+
+// The cell and what the exchanges of both racers did to it. Racer 0 cancels
+// and racer 1 completes.
+@derive(Copy)
+priv struct ClaimLog {
+    cell: u32
+    calls: [u64; 2]
+    writes: u64
+    terminal_writes: u64
+    stale: u64
+}
+
+priv fn exchange_claim(mut log: ClaimLog, racer: u64, expected: u32, desired: u32) -> u32 {
+    log.calls[racer] += 1
+    if log.cell != expected {
+        if expected == CONTROL_RUNNING { log.stale += 1 }
+        return 0
+    }
+    if log.cell != CONTROL_RUNNING { log.terminal_writes += 1 }
+    log.cell = desired
+    log.writes += 1
+    1
+}
+
+priv fn correct_claim_prefix(encoded: u64) -> bool {
+    let events = Vec.new<u64>()
+    let code = encoded
+    while code > 1 {
+        events.push(code % 4)
+        code = code / 4
+    }
+    let log = ClaimLog { cell: CONTROL_RUNNING, calls: [0, 0], writes: 0, terminal_writes: 0, stale: 0 }
+    let seen = [CONTROL_RUNNING; 2]
+    let results = [0u32; 2]
+    // One-based positions, and zero for a step that has not happened.
+    let loaded = [0u64; 2]
+    let exchanged = [0u64; 2]
+    for at in 1..=events.len() {
+        let event = events[events.len() - at]
+        let racer = event / 2
+        let load = seen[racer]
+        if event % 2 == 0 {
+            seen[racer] = log.cell
+            loaded[racer] = at
+        } else {
+            exchanged[racer] = at
+            results[racer] = if racer == 0 {
+                cancel_with({ => load }, { expected, desired => exchange_claim(mut log, 0, expected, desired) })
+            } else {
+                claim_with({ => load }, { expected, desired => exchange_claim(mut log, 1, expected, desired) })
+            }
+        }
+    }
+
+    if log.terminal_writes != 0 { return false }
+    let first = if exchanged[1] != 0 && (exchanged[0] == 0 || exchanged[1] < exchanged[0]) { 1u64 } else { 0 }
+    let second = 1 - first
+    if exchanged[first] == 0 {
+        if log.cell != CONTROL_RUNNING || log.writes != 0 || log.calls[first] != 0 { return false }
+    } else {
+        let winner = if first == 0 { CONTROL_CANCELLED } else { CONTROL_COMPLETED }
+        if log.cell != winner || log.writes != 1 || log.calls[first] != 1 || results[first] != 1 { return false }
+    }
+    // The later racer is refused. It tries an exchange only when it loaded the
+    // cell before the first one changed it.
+    let late = exchanged[second] != 0
+    if late && results[second] != 2 { return false }
+    let stale = if late && loaded[second] < exchanged[first] { 1u64 } else { 0 }
+    if log.calls[second] != stale || log.stale != stale { return false }
+
+    let cancelled = log.cell == CONTROL_CANCELLED
+    checkpoint_with({ => log.cell }, false) == (if cancelled { 2u32 } else { 1u32 }) &&
+        checkpoint_with({ => log.cell }, true) == (if cancelled { 2u32 } else { 3u32 })
+}
+
+// Subjects: cancel_with, claim_with, checkpoint_with
+test "cancel and completion claim races preserve load before CAS" {
+    let space = verify.spec<ClaimRaces, u64, u64>(ClaimRaces {}).explore(.{})
+    // There are 1, 2, 4, 6 and 6 legal prefixes at depths zero through four.
+    assert space.is_exhausted()
+    assert space.states_len() == 19
+    assert space.generated_edges() == 18
+}

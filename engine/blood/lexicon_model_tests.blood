@@ -1,0 +1,45 @@
+namespace engine
+
+// Subjects: intern_exact, lookup_word
+
+// All sequences of length 0..4 over three distinct one-byte spellings:
+// 1 + 3 + 9 + 27 + 81 = 121 histories, numbered in bijective base three.
+// Replays every insertion against a fresh real lexicon with a forced hash.
+// The expected ids and lookups come from a separate first-seen spelling list.
+priv fn lexicon_history_matches(history: u64) -> bool
+needs { std.Unsafe, IndexMemory } {
+    let lex = empty_lexicon()
+    let seen = Vec.new<u8>()
+    let ok = true
+    let rest = history
+    while rest > 0 {
+        let letter = 97u8 + ((rest - 1) % 3).to_u8()
+        rest = (rest - 1) / 3
+        let word = [letter]
+        let expected_id = seen.find_index({ other => other == letter }) ?? seen.len()
+        if expected_id == seen.len() { seen.push(letter) }
+        let id = intern_exact(mut lex, word, 7, { slots => IndexMemory.zeroed(slots, 8) }) catch {
+            InternError.Full => std.u32.MAX,
+            InternError.Allocation => std.u32.MAX,
+        }
+        if id == std.u32.MAX || id.to_u64() != expected_id { ok = false }
+        if lex.count != seen.len() { ok = false }
+        for j in 0..seen.len() {
+            let probe = [seen[j]]
+            if lookup_word(lex, probe, 7) != .Some(j.to_u32()) { ok = false }
+        }
+        for choice in 0..3 {
+            let other = 97u8 + choice.to_u8()
+            if !seen.contains(other) && lookup_word(lex, [other], 7) is .Some(_) { ok = false }
+        }
+    }
+    release_lexicon(mut lex)
+    ok
+}
+
+// Subjects: intern_exact, lookup_word
+test "forced-hash histories preserve first-seen ids and full lookup" {
+    provide { std.Unsafe, IndexMemory } {
+        assert first_broken(121, { history => lexicon_history_matches(history) }) == 121
+    }
+}

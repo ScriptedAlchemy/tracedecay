@@ -10,8 +10,8 @@ Follow the [workspace instructions](AGENTS.md) for local verification.
 
 ```sh
 pnpm install
-bazel build //crates/tracedecay-engine-node:addon
-bazel test //crates/tracedecay-code-index:unit_test --test_output=errors
+bazel build //engine/node:addon
+bazel test //engine/blood:containment_test --test_output=errors
 ```
 
 Bazel manages the Rust toolchain and dependencies from `rust-toolchain.toml`,
@@ -36,8 +36,7 @@ without writing. The generator uses Bazel-declared Cargo and rustc matching
 and crate_universe. The generator passes it through Cargo's `--config`, which
 takes precedence over environment configuration. crate_universe copies it
 into its isolated splice, where environment configuration can override it.
-The splice receives only this acquisition file. The generator also discovers
-the checkout's `.cargo/config.toml` normally. Ordinary validation leaves
+The splice receives only this acquisition file. Ordinary validation leaves
 `CARGO_BAZEL_REPIN` and `REPIN` unset. Investigate unexpected lockfile changes
 before repinning.
 
@@ -48,29 +47,29 @@ Keep host transport, storage and generation bindings at their entry points.
 Use [the caller matrix](plugin/t3/CALLER-MATRIX.md) to choose tests. Isolate
 checkout, home directory, history and sessions in disposable fixtures.
 
-The Node-API engine in `crates/tracedecay-engine-node` selects the shipped
-grammar features from `tracedecay-code-index` and `tracedecay-code-extraction`.
+The Node-API addon in `engine/node` links every parser that
+`engine/grammars` pins.
 Use the [grammar guide](docs/GRAMMAR-PROFILE-QUALIFICATION.md) when changing
 a parser. Verify Rust changes with the owning test target and the workspace
 format and Clippy checks.
 
 ```sh
 bazel build //:rustfmt_check
-bazel build --config=clippy //crates/tracedecay-engine-node/...
+bazel build --config=clippy //scripts/...
 ```
 
 ## Adding a new language extractor
 
-1. Add a tree-sitter grammar dependency (or vendor it under `vendor/`).
-2. Create `crates/tracedecay-code-extraction/src/{lang}_extractor.rs` implementing the `LanguageExtractor` trait.
-3. Register it in `LanguageRegistry` with a feature flag (e.g., `lang-{name}`) in that crate's `lib.rs` and `Cargo.toml`.
-4. Add a test module under `crates/tracedecay-code-extraction/tests/main/` and register it in that directory's `main.rs`; follow nearby source and fixture patterns.
-5. Update the feature flag tables in that crate's `Cargo.toml` and this document.
+1. Pin the grammar in `engine/grammars/sources.bzl` and add its key to `engine/grammars/grammars.bzl`. See the [grammar notes](engine/grammars/README.md).
+2. Write the visitor in `engine/blood/item_{lang}.blood`. It takes one top-level node and sends what it finds with `item_send` or the helpers in `item_extraction.blood` and `item_visitor.blood`.
+3. Give it a dialect number in `item_document` or `visit_item`, and a row with the next ordinal in `parser_language` (`engine/blood/language_registry.blood`).
+4. Add `engine/blood/extraction/tests/{lang}.cjs`, where at least one test compares every row of a small source with `everything()`. Run it with `bazel test //engine/blood:extraction_test`.
+5. Raise the language's `extractor` number in `parser_language` whenever a later change gives the same source other rows.
 
-When sharing traversal helpers, preserve child ordering, named versus anonymous
+When sharing steps between visitors, preserve child ordering, named versus anonymous
 node handling, and direct-child versus descendant semantics. Compare against
-`crates/tracedecay-code-extraction/src/traversal.rs` and keep language-specific
-behavior local; cover the consuming extractor before and after consolidation.
+`engine/blood/item_visitor.blood` and keep language-specific behavior local; cover
+the consuming visitor before and after consolidation.
 
 ## SDK and dashboard
 

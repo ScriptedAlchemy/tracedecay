@@ -1,0 +1,83 @@
+namespace engine
+
+// The first symbol calls the last, and one more relation has no row here.
+priv fn calling_file(path: str, digits: [str]) -> StoredFile {
+    let file = named_file(path)
+    let none = FactText { at: 0, len: 0 }
+    for text in digits { add_digits(mut file, text) }
+    file.edges.push(StoredEdge { from: 0, to: digits.len().to_u32() - 1, kind: RELATION_CALLS, authority: 1, start: 5, end: 6 })
+    file.abstentions.push(StoredAbstention { source: none, target: none, kind: 8, unsupported: false })
+    file
+}
+
+test "relations of all files are ordered by their sealed symbols" {
+    let files = Vec.new_linear<Shared<StoredFile>>()
+    files.push_linear(Shared.new(calling_file("z.rs", ["2", "3"])))
+    files.push_linear(Shared.new(calling_file("a.rs", ["1"])))
+    let held = 0u64
+    let tables = seal_tables(files.view_linear(), mut held, { _ => true }, { => true }) catch {
+        stop => {
+            assert false
+            return
+        },
+    }
+    let relations = ""
+    for edge in tables.relations.edges {
+        relations.push("${edge.from}-${edge.to} ${kind_name(edge.kind)} ${edge.authority} ${edge.start}..${edge.end}, ")
+    }
+    assert relations == "0-0 calls 1 5..6, 1-2 calls 1 5..6, "
+    assert tables.relations.abstentions == 2 && tables.symbols.len() == 3
+    release_files(move files)
+}
+
+priv fn repeat_rows<T: std.Clone>(mut rows: Vec<T>) {
+    let count = rows.len()
+    while rows.len() < 1100 { rows.push(rows[rows.len() % count].clone()) }
+}
+
+// One row in every table.
+priv fn every_table() -> StoredFile {
+    let none = FactText { at: 0, len: 0 }
+    let file = empty_file()
+    add_digits(mut file, "")
+    file.edges = [StoredEdge { from: 0, to: 0, kind: RELATION_CALLS, authority: 1, start: 0, end: 1 }]
+    file.abstentions = [StoredAbstention { source: none, target: none, kind: IT_CALL, unsupported: false }]
+    file.imports = [StoredImport {
+        specifier: none, imported: .None, local: .None, scope: none, restriction: 0, space: 0, public: false, glob: false,
+        relative: false, start: 0, end: 1,
+    }]
+    file.references = [StoredReference {
+        from: 0, name: none, kind: RELATION_CALLS, start: 0, end: 1, unmodeled: 0, arguments: .None, ambiguous: false,
+    }]
+    file.arities = [StoredArity { symbol: 0, parameters: 0, variadic: false }]
+    file.methods = [StoredMethod {
+        symbol: 0, start: 0, end: 1, kind: IT_GO_EMPTY, generic: false, parameters: 0, name: none, receiver: none,
+        signature: none, first: 0, limit: 0,
+    }]
+    file.tokens = [0]
+    file.types = [StoredType { symbol: 0, kind: IT_TS_INSTANCE, flag: false, name: none, imported: none, start: 0, end: 1 }]
+    file
+}
+
+// Admission trusts the charge, so a table that a file gains without one must
+// fail here. The runtime rounds blocks up to 4096 bytes to a size class. It
+// adds eight bytes to a larger one, so every table is made larger than that.
+test "a file is charged for every table it allocates" {
+    let file = every_table()
+    repeat_rows(mut file.symbols)
+    repeat_rows(mut file.edges)
+    repeat_rows(mut file.abstentions)
+    repeat_rows(mut file.imports)
+    repeat_rows(mut file.references)
+    repeat_rows(mut file.arities)
+    repeat_rows(mut file.methods)
+    repeat_rows(mut file.types)
+    repeat_rows(mut file.tokens)
+    for _ in 0..12 { let _ = fact_text(mut file.text, std.text.repeat("text", 100)) }
+    let tokens = file.tokens.clone()
+    let before = std.perf.heap_bytes()
+    fit_file(mut file, move tokens)
+    let allocated = std.perf.heap_bytes() - before
+    let tables = 10u64
+    assert allocated - tables * 8 == stored_file_bytes(file) - SHARED_OVERHEAD - std.mem.size_of<StoredFile>()
+}

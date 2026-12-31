@@ -1,0 +1,121 @@
+namespace engine
+
+shareable extern service MemoryHost {
+    priv fn physical() -> u64 = "td_physical_memory";
+    priv fn counters(mut values: [u64]) -> u32 = "td_process_counters";
+    // Installs a ledger unless the process already has one, and returns the
+    // installed one. Zero only asks.
+    priv fn install(ledger: u64) -> u64 = "td_install_ledger";
+}
+
+priv const CGROUP_ROOT: str = "/sys/fs/cgroup"
+
+priv fn unified_directory(membership: str) -> Option<str> {
+    for line in membership.lines() {
+        if !line.starts_with("0::/") { continue }
+        let path = CGROUP_ROOT
+        for part in line[4..line.len()].clone().split("/") {
+            if part == ".." { return .None }
+            if !part.is_empty() && part != "." { path = std.path.join(path, part) }
+        }
+        return .Some(move path)
+    }
+    .None
+}
+
+priv fn kernel_text(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+priv fn memory_control(text: str) -> u64 {
+    let .Some(value) = (try std.num.parse_u64(text.trim())).ok() else { return 0 }
+    std.num.max(value, 1)
+}
+
+priv fn memory_field(text: str, field: str) -> Option<u64> {
+    for line in text.lines() {
+        if !line.starts_with(field) { continue }
+        let parts = line.split_whitespace()
+        if parts.len() >= 2 && parts[0] == field { return (try std.num.parse_u64(parts[1])).ok() }
+    }
+    .None
+}
+
+priv fn memory_room(limit: u64, current: u64, inactive: u64, swap: u64) -> u64 {
+    limit.saturating_sub(current.saturating_sub(inactive).saturating_add(swap))
+}
+
+priv fn tighter_limit(bound: u64, value: u64) -> u64 {
+    if bound == 0 || (value != 0 && value < bound) { value } else { bound }
+}
+
+// The unified group of this process and every group above it, up to the mount.
+priv fn memory_groups() -> Vec<str> needs { std.sys.Fs } {
+    let groups = Vec.new<str>()
+    if !std.os.linux() { return groups }
+    let .Some(dir) = unified_directory(kernel_text("/proc/self/cgroup")) else { return groups }
+    while dir.len() >= CGROUP_ROOT.len() {
+        groups.push(dir.clone())
+        dir = dir[0..std.text.rfind(dir, "/") ?? 0].clone()
+    }
+    groups
+}
+
+// The room below the tightest ceiling. A larger parent can have less room than
+// the leaf because of its other children.
+priv fn cgroup_room() -> u64 needs { std.sys.Fs } {
+    let room = std.u64.MAX
+    for dir in memory_groups() {
+        let limit = memory_control(kernel_text("$dir/memory.max"))
+        if limit == 0 { continue }
+        let .Some(current) = (try std.num.parse_u64(kernel_text("$dir/memory.current").trim())).ok() else { return std.u64.MAX }
+        let inactive = memory_field(kernel_text("$dir/memory.stat"), "inactive_file").unwrap_or(0)
+        let swap = std.num.parse_u64(kernel_text("$dir/memory.swap.current").trim()) ?? 0
+        room = std.num.min(room, memory_room(limit, current, inactive, swap))
+    }
+    room
+}
+
+// The cgroup bounds also apply to a configured limit, because free cgroup room
+// is measured against the limit: one above the ceiling would read as spent.
+priv fn process_pressure(physical: u64) -> ResidentPressure needs { std.sys.Fs, std.sys.Env } {
+    let setting = std.os.env("TRACEDECAY_RESIDENT_MEMORY_LIMIT_BYTES") ?? ""
+    let host = ResidentHost { physical, hard: 0, reclaim: 0, configured: std.num.parse_u64(setting.trim()) ?? 0 }
+    for dir in memory_groups() {
+        host.hard = tighter_limit(host.hard, memory_control(kernel_text("$dir/memory.max")))
+        host.reclaim = tighter_limit(host.reclaim, memory_control(kernel_text("$dir/memory.high")))
+    }
+    resident_cell(host)
+}
+
+// Swapped anonymous pages are still live allocations.
+priv fn proc_charge(status: str) -> Option<u64> {
+    let .Some(anon) = memory_field(status, "RssAnon:") else { return .None }
+    let .Some(shared) = memory_field(status, "RssShmem:") else { return .None }
+    let .Some(swap) = memory_field(status, "VmSwap:") else { return .None }
+    let kib = anon.saturating_add(shared).saturating_add(swap)
+    if kib > std.u64.MAX / 1024 { return .None }
+    .Some(kib * 1024)
+}
+
+priv fn process_reading() -> Option<MemoryReading> needs { MemoryHost, std.sys.Fs } {
+    let values = [0u64, 0, 0]
+    let kind = MemoryHost.counters(mut values)
+    if kind == 1 {
+        let .Some(charge) = proc_charge(kernel_text("/proc/self/status")) else { return .None }
+        return .Some(MemoryReading { charge: charge, room: cgroup_room() })
+    }
+    if kind == 2 {
+        for value in values {
+            if value != 0 { return .Some(MemoryReading { charge: value, room: std.u64.MAX }) }
+        }
+    }
+    if kind == 3 { return .Some(MemoryReading { charge: values[0], room: std.u64.MAX }) }
+    .None
+}
+
+// glibc keeps the pages that a job freed for later allocations, so an idle
+// host would hold its largest build until exit.
+priv fn trim_memory() {
+    if std.os.linux() { let _ = std.mem.trim_heap() }
+}

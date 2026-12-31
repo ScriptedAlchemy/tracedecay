@@ -14,13 +14,13 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { checkCitedFiles } from '../citation.ts';
-import { maxCitedFiles, type Decision } from '../core/impact.ts';
+import { citedStates } from '../citation.ts';
+import type { CitationSource, Decision } from '../core/impact.ts';
 import { scan } from '../decisionSearch.ts';
 import { decisions } from '../impact.ts';
 import { readMessage } from '../messageRecord.ts';
 import { decisionCandidates, indexTerms, wordTerms } from '../recall/rank.ts';
-import { activeWorkspace, sameScope, selectableWorkspace } from '../workspaceScope.ts';
+import { activeWorkspace, registeredWorkspace, sameScope } from '../workspaceScope.ts';
 import {
   editFact, FactId, FactRecord, type FactRefusal, factsCollection, factsDomain, forgetFact, ForgottenRecord, MemoryItem, rateFact, restoreFact, saveFact, searchMemory,
   SettingsRecord, settingsKey, supersedeFact, SupersededRecord, setRecall, VoteRecord,
@@ -220,13 +220,13 @@ export function excerpt(text: string, limit = excerptCharacters) {
 }
 
 /** The state of each distinct citation. A message can only be read from its own thread. */
-const checkCitations = Effect.fn('TraceDecay.checkCitations')(function* (citations: readonly Stored[]) {
+const checkCitations = Effect.fn('TraceDecay.checkCitations')(function* (citations: readonly Stored[], cwd: string) {
   const { scope, queryProjectWorker } = yield* FeatureInvocation;
   const evidence = yield* FeatureEvidence;
   const states = new Map<string, State>();
-  const paths = new Map<string, Extract<Stored, { type: 'file' }>[]>();
+  const files: Extract<Stored, { type: 'file' }>[] = [];
   for (const citation of citations) {
-    if (citation.type === 'file') paths.set(citation.path, [...paths.get(citation.path) ?? [], citation]);
+    if (citation.type === 'file') files.push(citation);
     else states.set(JSON.stringify(citation), yield* citation.threadId !== scope.threadId
       ? Effect.succeed('other-thread' as const)
       : evidence.readWorkspace.pipe(
@@ -236,15 +236,13 @@ const checkCitations = Effect.fn('TraceDecay.checkCitations')(function* (citatio
         Effect.map(message => !message ? 'unavailable' as const : message.text.includes(citation.quote) ? 'matching' as const : 'changed' as const),
         Effect.orElseSucceed(() => 'unavailable' as const)));
   }
-  const checked = [...paths].slice(0, maxCitedFiles);
-  if (checked.length) {
+  if (files.length) {
+    const checked = new Map<(typeof files)[number], typeof CitationSource.Type>();
+    const repositories = registeredWorkspace(evidence).pipe(Effect.map(workspace => workspace.repositories ?? []), Effect.orElseSucceed(() => []));
     // The reader ends a slow check itself. If this wait ends first, T3 stops the reader and the next question starts cold.
     // The wait still ends, because a check can queue behind another question and T3 ends a tool read after 10 seconds.
-    const check = yield* selectableWorkspace(evidence).pipe(
-      Effect.flatMap(workspace => checkCitedFiles(queryProjectWorker, workspace, checked.flatMap(([, cited]) => cited))),
-      Effect.timeoutOption('5 seconds'), Effect.map(Option.getOrNull), Effect.orElseSucceed(() => null),
-    );
-    if (check) for (const [, cited] of checked) for (const citation of cited) states.set(JSON.stringify(citation), check(citation));
+    yield* citedStates(queryProjectWorker, files, { cwd, repositories }, checked).pipe(Effect.timeoutOption('5 seconds'));
+    for (const [citation, state] of checked) states.set(JSON.stringify(citation), state);
   }
   return (citation: Stored): State => states.get(JSON.stringify(citation)) ?? 'unchecked';
 });
@@ -274,7 +272,7 @@ export const memorySearch = implementFeatureOperation(searchMemory, Effect.fn('T
     const offset = cursor?.offset ?? 0;
     const page = matches.slice(offset, offset + limit);
     const stateOf = yield* checkCitations(page.flatMap((match): readonly Stored[] =>
-      match.fact ? match.fact.citations : [fileOf(match)]));
+      match.fact ? match.fact.citations : [fileOf(match)]), before.cwd);
     const items = page.map((match): Item => {
       if (match.fact) {
         const { statement, citations, ...fact } = match.fact;

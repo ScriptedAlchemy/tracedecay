@@ -1,0 +1,24 @@
+namespace engine
+
+priv fn found_names(names: Vec<str>, partial: bool) -> Option<DeclaredNames> {
+    .Some(DeclaredNames { language: "rust", names: names.clone(), partial })
+}
+
+test "discovery lists every file in order and says which are partial" {
+    let files = Vec.new<SourceInput>()
+    for path in ["a.rs", "b.rs", "big.rs", "notes"] {
+        let kind = if path == "big.rs" { SourceKind.Oversized } else { SourceKind.Fresh }
+        files.push(SourceInput { path: std.bytes.of_str(path), text: [], kind, rank: .None })
+    }
+    let found = [found_names(["f", "g"], false), found_names([], true), .None, .None]
+    let tape = discovery_tape(files, found)
+    assert tape_sound(tape)
+    let rows = tape.lists[tape.root[0] >> 3]
+    assert rows.count == 4 && rows.cells.len() == 20
+    for i in 0..4 {
+        assert tape_word(tape, rows.cells[5 * i + 1]) == ["a.rs", "b.rs", "big.rs", "notes"][i]
+        assert rows.cells[5 * i + 3] == flag_cell(i == 1 || i == 2)
+        assert (rows.cells[5 * i + 4] == CELL_ABSENT) == (i > 1)
+    }
+    assert tape_words(tape, rows.cells[2]) == ["f", "g"] && tape_words(tape, rows.cells[7]).is_empty()
+}

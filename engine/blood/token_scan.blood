@@ -1,0 +1,776 @@
+namespace engine
+
+// A quick reading of source text: its identifiers, and where one seems to be
+// declared. It follows brackets, comments and strings but no grammar, so it is
+// wrong now and then. Only the order in which files are parsed depends on it.
+
+// How a name stands where it was found. The word index keeps the first four
+// as evidence bits.
+// The name is used, or bound inside a function, which no outline lists.
+priv const TOKEN_USES: u32 = 0
+// A word in the title of a test.
+priv const TOKEN_TITLE: u32 = 1
+// A member, a field, a variable or a function without a keyword.
+priv const TOKEN_BINDS: u32 = 2
+// A keyword such as `class` or `fn` introduces the name.
+priv const TOKEN_DECLARES: u32 = 4
+// Forwards every name of another module without spelling them.
+priv const TOKEN_STAR: u32 = 8
+
+priv const TOKEN_LONGEST: u64 = 512
+// A template without an end within this many bytes is no template.
+priv const TOKEN_TEMPLATE: u64 = 65_536
+priv const TOKEN_NONE: u32 = 256
+
+@derive(Copy, Eq)
+priv enum TokenFamily {
+    Script
+    Rust
+    Python
+    Shell
+    // C, Go, Java, Swift and the others with braces.
+    Braces
+}
+
+@derive(Copy, Eq)
+priv enum TokenBlock {
+    // The body of a type: what stands in it are members.
+    Members
+    // An interface lists its methods only, and an enum the members without a value.
+    Interface
+    Enum
+    // A namespace or the callback of a test: declares like the file itself.
+    Module
+    // The body of a named function.
+    Body
+    Other
+}
+
+// A word of the source. No word ends at zero, so that value means absent.
+@derive(Copy)
+priv struct TokenSpan {
+    start: u64 = 0
+    end: u64 = 0
+}
+
+@derive(Copy)
+priv struct TokenFrame {
+    block: TokenBlock
+    depth: u64
+}
+
+// What was read last.
+@derive(Copy)
+priv enum Lexeme {
+    Start
+    Word(TokenSpan)
+    Mark(u8)
+    // `=>` or `->`.
+    Arrow(u8)
+    Text
+}
+
+priv struct TokenScanner {
+    at: u64 = 0
+    family: TokenFamily
+    // Backticks hold text over several lines.
+    templates: bool
+    // `$name` is the variable `name`.
+    sigils: bool
+    blocks: Vec<TokenFrame> = []
+    bodies: u64 = 0
+    // Open round and square brackets within the innermost block.
+    depth: u64 = 0
+    // What the current statement began with.
+    members: bool = false
+    named: bool = false
+    // What stands before a dot, as in `def self.name` and `fun View.name`.
+    receiver: u32 = TOKEN_USES
+    // The word before the last bracket that closed.
+    called: TokenSpan = TokenSpan {}
+    openers: Vec<TokenSpan> = []
+    // The first word of a chain of members and calls, as in `it.each(rows)(`.
+    chain: TokenSpan = TokenSpan {}
+    // The block that the next brace of a script opens.
+    opening: Option<TokenBlock> = .None
+    // The bracket depth at which this statement assigns or labels a value.
+    assigned: Option<u64> = .None
+    last: Lexeme = .Start
+    line_start: bool = true
+    // Only blanks stand before this line's first token when this is zero.
+    indent: u64 = 0
+    // Where the last line that was asked for starts and ends.
+    line_from: u64 = 1
+    line_to: u64 = 0
+    // The receiver of the words stopped taking them.
+    refused: bool = false
+}
+
+priv fn token_scanner(path: [u8]) -> Option<TokenScanner> {
+    let extension = path_extension(path)
+    let exact = token_family(extension)
+    // Code admission ignores ASCII case. Only exact spellings select a dialect.
+    if exact.is_none() && token_family(std.text.ascii_lower_str(extension)).is_none() { return .None }
+    let family = exact ?? .Braces
+    let dotted = extension.len() < path.len()
+    .Some(TokenScanner {
+        family,
+        templates: family == .Script || (dotted && extension == "go"),
+        sigils: family == .Shell || (dotted && extension == "php"),
+    })
+}
+
+priv fn token_family(extension: str) -> Option<TokenFamily> {
+    match extension {
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" | "svelte" => .Some(.Script),
+        "rs" => .Some(.Rust),
+        "py" | "rb" => .Some(.Python),
+        "sh" => .Some(.Shell),
+        "go" | "java" | "kt" | "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" |
+        "cs" | "swift" | "scala" | "php" => .Some(.Braces),
+        _ => .None,
+    }
+}
+
+// The spelling of a span that is short enough to be a keyword. Such text is
+// stored inline, without an allocation.
+priv fn token_word(text: [u8], span: TokenSpan) -> str {
+    if span.end <= span.start || span.end - span.start > 16 { return "" }
+    // A span lies on character boundaries, so it always decodes.
+    std.text.from_utf8_slice(text[span.start..span.end]) ?? ""
+}
+
+priv fn token_part(b: u8) -> bool { text_part(b, true) }
+
+priv fn token_all_parts(text: [u8], from: u64, to: u64) -> bool {
+    for i in from..to {
+        if !token_part(text[i]) { return false }
+    }
+    true
+}
+
+// The width of the Unicode White_Space character that starts at `at` and
+// ends by `end`, or zero.
+priv fn token_space_width(text: [u8], at: u64, end: u64) -> u64 {
+    if at >= end { return 0 }
+    let first = text[at]
+    if (first >= 9 && first <= 13) || first == ' ' { return 1 }
+    if first < 128 || at + 1 >= end { return 0 }
+    let second = text[at + 1]
+    if first == 0xC2 { return if second == 0x85 || second == 0xA0 { 2 } else { 0 } }
+    if at + 2 >= end { return 0 }
+    let third = text[at + 2]
+    let space = if first == 0xE1 { second == 0x9A && third == 0x80 }
+        else if first == 0xE3 { second == 0x80 && third == 0x80 }
+        else if first == 0xE2 && second == 0x80 {
+            (third >= 0x80 && third <= 0x8A) || third == 0xA8 || third == 0xA9 || third == 0xAF
+        } else { first == 0xE2 && second == 0x81 && third == 0x9F }
+    if space { 3 } else { 0 }
+}
+
+priv fn token_trim_start(text: [u8], from: u64, to: u64) -> u64 {
+    let at = from
+    loop {
+        let width = token_space_width(text, at, to)
+        if width == 0 { break at }
+        at += width
+    }
+}
+
+priv fn token_trim_end(text: [u8], from: u64, to: u64) -> u64 {
+    let end = to
+    loop {
+        let width = if end >= from + 1 && token_space_width(text, end - 1, end) == 1 { 1u64 }
+            else if end >= from + 2 && token_space_width(text, end - 2, end) == 2 { 2 }
+            else if end >= from + 3 && token_space_width(text, end - 3, end) == 3 { 3 }
+            else { 0 }
+        if width == 0 { break end }
+        end -= width
+    }
+}
+
+// The next byte that is not a blank.
+priv fn token_next_at(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && std.text.is_ascii_space(text[at]) { at += 1 }
+    at
+}
+
+priv fn token_byte(text: [u8], at: u64) -> u32 {
+    if at < text.len() { text[at].to_u32() } else { TOKEN_NONE }
+}
+
+priv fn token_following(text: [u8], from: u64) -> u32 {
+    token_byte(text, token_next_at(text, from))
+}
+
+// Keywords that name a type, whose braces hold members.
+priv fn token_opens_members(word: str) -> bool {
+    word is "class" | "interface" | "enum" | "struct" | "union" | "trait" | "impl" | "protocol" |
+        "extension" | "object" | "record" | "namespace" | "actor"
+}
+
+priv fn token_introduces(word: str) -> bool {
+    word is "class" | "def" | "enum" | "fn" | "func" | "function" | "fun" | "interface" | "mod" |
+        "module" | "namespace" | "object" | "protocol" | "record" | "struct" | "trait" | "type" |
+        "typealias" | "union" | "define" | "extension" | "actor" | "package"
+}
+
+priv fn token_binds(word: str) -> bool {
+    word is "const" | "let" | "static" | "val" | "var" | "mut"
+}
+
+// Words before a name that say nothing about it being declared.
+priv fn token_operator(word: str) -> bool {
+    word is "return" | "await" | "new" | "typeof" | "in" | "of" | "if" | "else" | "case" | "throw" |
+        "yield" | "delete" | "void" | "instanceof" | "extends" | "implements" | "as" | "is" |
+        "keyof" | "from" | "import" | "and" | "or" | "not" | "match" | "while" | "where" | "ref" |
+        "move" | "dyn" | "use" | "raise" | "assert" | "del" | "lambda" | "try" | "for" | "do" |
+        "switch" | "when" | "guard" | "defer" | "go" | "goto" | "satisfies" | "infer" | "export" |
+        "default" | "with"
+}
+
+// `name(...)` with one of these is a statement, not a function.
+priv fn token_control(word: str) -> bool {
+    word is "if" | "for" | "while" | "switch" | "catch" | "with" | "return" | "match" | "elif"
+}
+
+priv fn token_modifier(word: str) -> bool {
+    word is "public" | "private" | "protected" | "internal" | "static" | "readonly" | "async" | "get" |
+        "set" | "override" | "abstract" | "declare" | "pub" | "final" | "open" | "lazy" | "weak" |
+        "accessor" | "case"
+}
+
+// The calls whose callbacks the TypeScript extractor reads like modules.
+priv fn token_test_call(word: str) -> bool {
+    word is "describe" | "it" | "test" | "suite" | "bench" | "context" | "specify" | "beforeEach" |
+        "afterEach" | "beforeAll" | "afterAll"
+}
+
+// A script line that starts with one of these stands outside every block.
+priv fn token_begins_statement(word: str) -> bool {
+    token_introduces(word) || token_binds(word) || token_test_call(word) ||
+        word is "export" | "import" | "declare" | "abstract" | "async"
+}
+
+// The word read last, or nothing.
+priv fn token_before(text: [u8], last: Lexeme) -> str {
+    if last is .Word(span) { token_word(text, span) } else { "" }
+}
+
+priv fn token_send(mut scan: TokenScanner, start: u64, end: u64, evidence: u32,
+                   emit: (u64, u64, u32) -> bool) {
+    if !scan.refused && !emit(start, end, evidence) { scan.refused = true }
+}
+
+// The words of a comment, a string or a pattern.
+priv fn token_words(mut scan: TokenScanner, text: [u8], from: u64, to: u64, evidence: u32,
+                    emit: (u64, u64, u32) -> bool) {
+    if scan.refused { return }
+    let taken = scan_words(text[from..to], true, { first, end => emit(from + first, from + end, evidence) })
+    if !taken { scan.refused = true }
+}
+
+// Bundled code is one long line, so look for its end only once.
+priv fn token_line_end(mut scan: TokenScanner, text: [u8], from: u64) -> u64
+requires from <= text.len()
+{
+    if from < scan.line_from || from > scan.line_to {
+        scan.line_from = from
+        scan.line_to = std.bytes.find_byte(text, from, text.len(), '\n')
+    }
+    scan.line_to
+}
+
+priv fn token_comment(mut scan: TokenScanner, text: [u8], emit: (u64, u64, u32) -> bool)
+requires scan.at + 1 < text.len()
+{
+    let end = if text[scan.at + 1] == '/' {
+        token_line_end(mut scan, text, scan.at)
+    } else { grammar_comment_end(text, scan.at + 2) }
+    token_words(mut scan, text, scan.at, end, TOKEN_USES, emit)
+    scan.at = end
+}
+
+// Skips a regular expression, whose brackets need no partner.
+priv fn token_pattern(mut scan: TokenScanner, text: [u8], emit: (u64, u64, u32) -> bool) -> bool {
+    let begins = match scan.last {
+        .Mark(byte) => !(byte is ')' | ']' | '}' | '<'),
+        .Word(span) => token_operator(token_word(text, span)),
+        .Start | .Arrow(_) => true,
+        .Text => false,
+    }
+    let end = scan.at + 1
+    let class = false
+    let limit = std.num.min(text.len(), end + TOKEN_TEMPLATE)
+    while begins && end < limit && text[end] != '\n' {
+        let byte = text[end]
+        if byte == '\\' {
+            end += 1
+        } else if byte == '[' {
+            class = true
+        } else if byte == ']' {
+            class = false
+        } else if byte == '/' && !class {
+            token_words(mut scan, text, scan.at, end, TOKEN_USES, emit)
+            scan.at = end + 1
+            scan.last = .Text
+            scan.line_start = false
+            return true
+        }
+        end += 1
+    }
+    false
+}
+
+// Where a template ends, past the templates in its substitutions.
+priv fn token_template_end(text: [u8], start: u64) -> Option<u64> {
+    // For each open substitution, its open braces.
+    let braces = Vec.new<u64>()
+    let quoted = true
+    let at = start
+    let limit = std.num.min(text.len(), start + TOKEN_TEMPLATE)
+    while at < limit {
+        let byte = text[at]
+        if byte == '\\' {
+            at += 1
+        } else if byte == '`' {
+            if quoted && braces.len() == 0 { return .Some(at) }
+            quoted = !quoted
+        } else if byte == '$' && quoted && token_byte(text, at + 1) == '{' {
+            at += 1
+            braces.push(0)
+            quoted = false
+        } else if (byte is '{' | '}') && !quoted {
+            if braces.len() == 0 { return .None }
+            let top = braces.len() - 1
+            if byte == '{' {
+                braces[top] += 1
+            } else if braces[top] == 0 {
+                braces.truncate(top)
+                quoted = true
+            } else {
+                braces[top] -= 1
+            }
+        }
+        at += 1
+    }
+    .None
+}
+
+// The block around the current position, or `outside` when there is none.
+priv fn token_innermost(scan: TokenScanner, outside: TokenBlock) -> TokenBlock {
+    if scan.blocks.len() == 0 { outside } else { scan.blocks[scan.blocks.len() - 1].block }
+}
+
+// Whether the innermost bracket holds the arguments of a listed test call.
+priv fn token_in_test_call(scan: TokenScanner, text: [u8]) -> bool {
+    if scan.depth != 1 || scan.openers.len() == 0 || token_innermost(scan, .Module) != .Module {
+        return false
+    }
+    token_test_call(token_word(text, scan.openers[scan.openers.len() - 1]))
+}
+
+priv fn token_string(mut scan: TokenScanner, text: [u8], quote: u8, emit: (u64, u64, u32) -> bool)
+requires scan.at < text.len()
+{
+    let start = scan.at + 1
+    // A lifetime or a character, and an apostrophe in text.
+    if quote == '\'' && scan.family == .Rust {
+        scan.at = if token_byte(text, start + 1) == '\'' { start + 2 } else { start }
+        scan.last = .Text
+        return
+    }
+    let limit = token_line_end(mut scan, text, start)
+    let end = start
+    if quote == '`' && scan.templates {
+        limit = text.len()
+        end = token_template_end(text, start) ?? limit
+    }
+    while end < limit && text[end] != quote {
+        end += if text[end] == '\\' { 2u64 } else { 1 }
+    }
+    scan.line_start = false
+    if end >= limit || text[end] != quote {
+        // No string after all, or one over several lines.
+        scan.at = start
+        scan.last = .Text
+        return
+    }
+    let title = scan.last is .Mark('(') && token_in_test_call(scan, text)
+    if title && end > start && token_all_parts(text, start, end) {
+        token_send(mut scan, start, end, TOKEN_DECLARES, emit)
+    } else {
+        token_words(mut scan, text, start, end, if title { TOKEN_TITLE } else { TOKEN_USES }, emit)
+    }
+    scan.at = end + 1
+    scan.last = .Text
+}
+
+priv fn token_statement(mut scan: TokenScanner) {
+    scan.members = false
+    scan.named = false
+    scan.called = TokenSpan {}
+    scan.assigned = .None
+}
+
+// Whether declarations here are declarations of the file.
+priv fn token_at_module(scan: TokenScanner) -> bool {
+    scan.depth == 0 && token_innermost(scan, .Module) == .Module
+}
+
+priv fn token_assigns_here(scan: TokenScanner) -> bool { scan.assigned == .Some(scan.depth) }
+
+priv fn token_open_script(mut scan: TokenScanner, text: [u8]) -> TokenBlock {
+    let value = scan.last is .Mark('=' | ':' | ',' | '(' | '[' | '<' | '|' | '&')
+    if scan.depth == 0 && !value && scan.opening is .Some(block) {
+        scan.opening = .None
+        return block
+    }
+    let callback = scan.last is .Arrow(_) | .Mark(')')
+    if callback && token_in_test_call(scan, text) { .Module } else { .Other }
+}
+
+priv fn token_open(mut scan: TokenScanner, text: [u8]) {
+    let block: TokenBlock = if scan.family == .Script {
+        token_open_script(mut scan, text)
+    } else if scan.members {
+        .Members
+    } else if scan.named {
+        .Body
+    } else {
+        let called = token_word(text, scan.called)
+        let body = match scan.last {
+            // A function given to a call is part of that call.
+            .Arrow('=') => token_assigns_here(scan),
+            .Mark('=' | '(' | '[' | ',' | ':') => false,
+            // `name(...) {` and `name(...): Type {`.
+            _ => scan.called.end != 0 && !token_control(called) &&
+                (called != "function" || token_assigns_here(scan)),
+        }
+        if body { .Body } else { .Other }
+    }
+    if block == .Body { scan.bodies += 1 }
+    scan.blocks.push(TokenFrame { block, depth: scan.depth })
+    scan.depth = 0
+    token_statement(mut scan)
+}
+
+priv fn token_close(mut scan: TokenScanner) {
+    if (try scan.blocks.pop()).ok() is .Some(frame) {
+        if frame.block == .Body { scan.bodies -= 1 }
+        scan.openers.truncate(std.u64.saturating_sub(scan.openers.len(), scan.depth))
+        scan.depth = frame.depth
+    }
+    token_statement(mut scan)
+}
+
+priv fn token_mark(mut scan: TokenScanner, text: [u8], byte: u8, emit: (u64, u64, u32) -> bool)
+requires scan.at < text.len()
+{
+    let next = token_byte(text, scan.at + 1)
+    scan.at += 1
+    scan.line_start = false
+    let token: Lexeme = .Mark(byte)
+    if byte == '(' || byte == '[' {
+        scan.depth += 1
+        scan.openers.push(match scan.last {
+            _ if byte == '[' => TokenSpan {},
+            .Word(span) if scan.family != .Script => span,
+            // Go's `func (receiver) name(` has no word before it.
+            .Word(_) | .Text | .Mark(')' | '>') => scan.chain,
+            _ => TokenSpan {},
+        })
+    } else if byte == ')' || byte == ']' {
+        if scan.depth > 0 { scan.depth -= 1 }
+        let opener = scan.openers.pop() ?? TokenSpan {}
+        if byte == ')' {
+            scan.called = opener
+            scan.chain = opener
+        }
+    } else if byte == '{' {
+        token_open(mut scan, text)
+    } else if byte == '}' {
+        token_close(mut scan)
+    } else if byte == ';' {
+        token_statement(mut scan)
+    } else if byte == ',' && scan.depth == 0 && scan.family != .Script {
+        scan.called = TokenSpan {}
+        scan.assigned = .None
+    } else if (byte is '=' | '-') && next == '>' {
+        scan.at += 1
+        token = .Arrow(byte)
+    } else if byte == '=' && next != '=' && !(scan.last is .Mark('=' | '!' | '<' | '>')) {
+        scan.assigned = .Some(scan.depth)
+    } else if byte == ':' && scan.assigned.is_none() {
+        scan.assigned = .Some(scan.depth)
+    } else if byte == '*' && token_before(text, scan.last) == "export" {
+        token_send(mut scan, 0, 0, TOKEN_STAR, emit)
+    }
+    scan.last = token
+}
+
+priv fn token_ends_line(text: [u8], from: u64) -> bool {
+    let at = from
+    while at < text.len() && (text[at] is ' ' | '\t' | '\r') { at += 1 }
+    at >= text.len() || text[at] == '\n'
+}
+
+priv fn token_starts(text: [u8], from: u64, to: u64, prefix: str) -> bool
+requires from <= to && to <= text.len()
+{
+    std.bytes.starts_with(text[from..to], prefix)
+}
+
+// Whether `= ...` or `: ...` after this name begins a function.
+priv fn token_function_follows(text: [u8], at: u64) -> bool
+requires at <= text.len()
+{
+    let end = snap_down(text, at + 400)
+    let from = token_trim_start(text, at, end)
+    if from < end { from += 1 }
+    from = token_trim_start(text, from, end)
+    if token_starts(text, from, end, "async") { from = token_trim_start(text, from + 5, end) }
+    if token_starts(text, from, end, "function") { return true }
+    if from >= end { return false }
+    if text[from] == '<' { return true }
+    let line = std.bytes.find_byte(text, from, end, '\n')
+    let arrow = std.bytes.find(text, from, line, "=>")
+    let found = arrow < line
+    if text[from] == '(' && (found || std.bytes.find_byte(text, from, line, ')') == line) { return true }
+    if !found { return false }
+    let name = token_trim_start(text, from, arrow)
+    token_all_parts(text, name, token_trim_end(text, name, arrow))
+}
+
+// Whether the brackets after this name close before a body or a type.
+priv fn token_body_follows(text: [u8], from: u64) -> bool {
+    let depth = 0u64
+    let at = from
+    let limit = std.num.min(text.len(), from + 4000)
+    while at < limit {
+        if text[at] == '(' {
+            depth += 1
+        } else if text[at] == ')' {
+            if depth > 0 { depth -= 1 }
+            if depth == 0 {
+                return token_following(text, at + 1) is '{' | ':'
+            }
+        }
+        at += 1
+    }
+    false
+}
+
+// The TypeScript extractor lists what stands in the file itself, in a
+// namespace, in a class and in the callback of a test. Nothing in a function
+// or an object.
+priv fn token_script_evidence(scan: TokenScanner, text: [u8], first: bool) -> u32 {
+    if scan.depth > 0 { return TOKEN_USES }
+    let next = token_following(text, scan.at)
+    let place = token_innermost(scan, .Module)
+    let begins = match scan.last {
+        .Start | .Mark('{' | '}' | ';' | '#' | '*') => true,
+        .Mark(')' | ']' | '>') | .Text => first,
+        .Word(span) => first || token_modifier(token_word(text, span)),
+        .Mark(_) | .Arrow(_) => false,
+    }
+    let listed = match place {
+        .Module => match scan.last {
+            .Word(span) => {
+                let before = token_word(text, span)
+                if token_introduces(before) { return TOKEN_DECLARES }
+                token_binds(before)
+            },
+            .Mark('*') if scan.named => return TOKEN_DECLARES,
+            // The second name of `let a, b;`.
+            .Mark(',') => scan.members && next is '=' | ',' | ';' | ':',
+            _ => false,
+        },
+        .Members => begins && (next is TOKEN_NONE | '(' | ':' | '=' | ';' | '?' | '!' | '<' | '}' ||
+            token_ends_line(text, scan.at)),
+        .Interface => {
+            let rest = token_trim_start(text, scan.at, text.len())
+            while rest < text.len() && text[rest] == '?' { rest += 1 }
+            begins && token_byte(text, rest) is '(' | '<'
+        },
+        .Enum => (begins || scan.last is .Mark(',')) && next is ',' | '}',
+        .Body | .Other => false,
+    }
+    if listed { TOKEN_BINDS } else { TOKEN_USES }
+}
+
+// Whether the word before reads as the type of this name.
+priv fn token_typing(text: [u8], last: Lexeme) -> bool {
+    let .Word(span) = last else { return false }
+    let before = token_word(text, span)
+    before == "void" || !token_operator(before)
+}
+
+priv fn token_evidence(scan: TokenScanner, text: [u8], span: TokenSpan, first: bool) -> u32 {
+    let next_at = token_next_at(text, scan.at)
+    let next = token_byte(text, next_at)
+    let after = if next_at < text.len() { token_byte(text, next_at + 1) } else { TOKEN_NONE }
+    let assigns = next == '=' && after != '=' && after != '>'
+    let place = token_innermost(scan, .Other)
+    match scan.last {
+        // `typedef void (*name)(`.
+        .Mark('*') if scan.family == .Braces && next == ')' => return TOKEN_BINDS,
+        .Mark('*') if scan.named => return TOKEN_DECLARES,
+        .Mark('!') if scan.family == .Rust && !assigns => return TOKEN_DECLARES,
+        .Word(before) => {
+            let before = token_word(text, before)
+            if token_introduces(before) { return TOKEN_DECLARES }
+            if token_binds(before) {
+                let listed = scan.bodies == 0 || (assigns && token_function_follows(text, scan.at))
+                return if listed { TOKEN_BINDS } else { TOKEN_USES }
+            }
+        },
+        _ => (),
+    }
+    // Go puts the receiver before the name.
+    if scan.named && scan.last is .Mark(')') { return TOKEN_DECLARES }
+    if scan.depth > 0 || token_control(token_word(text, span)) { return TOKEN_USES }
+    let begins = first || match scan.last {
+        .Start | .Mark('{' | '}' | ';' | ',' | '#' | '*' | ')') => true,
+        .Word(before) => token_modifier(token_word(text, before)),
+        _ => false,
+    }
+    if place == .Members && scan.bodies == 0 {
+        let typed = token_typing(text, scan.last) || scan.last is .Mark('*' | '&' | '>' | ']' | '?')
+        let ends = next is TOKEN_NONE | '(' | ':' | '?' | '!' | '=' | ';' | '<' | ',' | '}' | '{' | '[' ||
+            token_ends_line(text, scan.at)
+            // Go puts the type after the name.
+            || (first && next < TOKEN_NONE && token_part(next.to_u8()))
+        return if (begins || typed) && ends { TOKEN_BINDS } else { TOKEN_USES }
+    }
+    match scan.family {
+        .Python => {
+            if first && scan.indent <= 4 && (assigns || next == ':') { return TOKEN_BINDS }
+        },
+        .Shell => {
+            let exported = token_before(text, scan.last) is "readonly" | "export" | "declare"
+            if (first || exported) && ((next == '(' && after == ')') || assigns) { return TOKEN_BINDS }
+        },
+        .Braces | .Rust => {
+            let typed = token_typing(text, scan.last) || scan.last is .Mark('*' | '&' | '>' | ']' | ':')
+            if scan.bodies == 0 &&
+                ((typed && next is '(' | '=' | ';' | '[' | ',' | ':') || (first && next == '(') ||
+                    (scan.last is .Mark('}') && next == ';')) {
+                return TOKEN_BINDS
+            }
+        },
+        .Script => (),
+    }
+    // `name(...) {` and `name: (...) =>` in an object.
+    if begins &&
+        ((next == '(' && token_body_follows(text, scan.at)) ||
+            (next == ':' && token_function_follows(text, scan.at))) {
+        return TOKEN_BINDS
+    }
+    TOKEN_USES
+}
+
+priv fn token_script_word(mut scan: TokenScanner, text: [u8], span: TokenSpan) {
+    if scan.last is .Mark('.') { return }
+    scan.chain = span
+    if !token_at_module(scan) || scan.last is .Mark('=' | ':') { return }
+    match token_word(text, span) {
+        "class" => { scan.opening = .Some(.Members) },
+        "interface" => { scan.opening = .Some(.Interface) },
+        "enum" => { scan.opening = .Some(.Enum) },
+        "namespace" | "module" => { scan.opening = .Some(.Module) },
+        "function" => { scan.named = true },
+        "const" | "let" | "var" => { scan.members = true },
+        _ => (),
+    }
+}
+
+priv fn token_read_word(mut scan: TokenScanner, text: [u8], emit: (u64, u64, u32) -> bool)
+requires scan.at < text.len()
+{
+    let start = scan.at
+    while scan.at < text.len() && token_part(text[scan.at]) { scan.at += 1 }
+    let first = scan.line_start
+    scan.line_start = false
+    if std.text.is_ascii_digit(text[start]) || scan.at - start > TOKEN_LONGEST {
+        scan.last = .Text
+        return
+    }
+    let span = TokenSpan { start, end: scan.at }
+    let word = token_word(text, span)
+    // Code in the first column stands outside every block. In a script, markup
+    // and text can stand there too, and a bracket in them can lack its partner.
+    if first && scan.indent == 0 && (scan.family != .Script || token_begins_statement(word)) {
+        scan.blocks.clear()
+        scan.openers.clear()
+        scan.bodies = 0
+        scan.depth = 0
+        scan.opening = .None
+        token_statement(mut scan)
+    }
+    if scan.family == .Script {
+        let evidence = token_script_evidence(scan, text, first)
+        token_send(mut scan, start, span.end, evidence, emit)
+        token_script_word(mut scan, text, span)
+        scan.last = .Word(span)
+        return
+    }
+    let member = scan.last is .Mark('.')
+    let evidence = if member { scan.receiver } else { token_evidence(scan, text, span, first) }
+    scan.receiver = if token_following(text, scan.at) == '.' { evidence } else { TOKEN_USES }
+    token_send(mut scan, start, span.end, evidence, emit)
+    if !member {
+        if token_opens_members(word) && !(scan.last is .Mark(':' | '<')) {
+            scan.members = true
+        } else if word is "function" | "fn" | "func" | "fun" | "def" {
+            // A name follows. Without one this is a function given to a call.
+            let next = token_following(text, scan.at)
+            scan.named = (next < TOKEN_NONE &&
+                    (token_part(next.to_u8()) || (scan.family == .Braces && next == '('))) ||
+                (word == "function" && next == '*' && scan.assigned.is_none() && scan.depth == 0)
+        }
+    }
+    scan.last = .Word(span)
+}
+
+// Reads one blank, comment, string, pattern, word or mark.
+priv fn token_step(mut scan: TokenScanner, text: [u8], emit: (u64, u64, u32) -> bool)
+requires scan.at < text.len()
+{
+    let byte = text[scan.at]
+    let next = token_byte(text, scan.at + 1)
+    if byte == '\n' {
+        scan.at += 1
+        scan.line_start = true
+        scan.indent = 0
+    } else if byte is ' ' | '\t' | '\r' {
+        scan.at += 1
+        if scan.line_start { scan.indent += 1 }
+    } else if byte == '/' && (next is '/' | '*') && scan.family != .Python && scan.family != .Shell {
+        token_comment(mut scan, text, emit)
+    } else if byte == '#' && (scan.family == .Shell || (scan.family == .Python && next != '{')) {
+        let end = token_line_end(mut scan, text, scan.at)
+        token_words(mut scan, text, scan.at, end, TOKEN_USES, emit)
+        scan.at = end
+    } else if byte is '"' | '\'' | '`' {
+        token_string(mut scan, text, byte, emit)
+    } else if byte == '$' && scan.sigils {
+        scan.at += 1
+    } else if byte == '/' && scan.family == .Script && token_pattern(mut scan, text, emit) {
+    } else if token_part(byte) {
+        token_read_word(mut scan, text, emit)
+    } else {
+        token_mark(mut scan, text, byte, emit)
+    }
+}
+
+// Calls `emit` with the span and standing of every identifier. False when the
+// receiver refused one.
+priv fn token_scan(path: [u8], text: [u8], emit: (u64, u64, u32) -> bool) -> bool {
+    let .Some(scan) = token_scanner(path) else {
+        return scan_words(text, true, { first, end => emit(first, end, TOKEN_USES) })
+    }
+    while scan.at < text.len() && !scan.refused { token_step(mut scan, text, emit) }
+    !scan.refused
+}

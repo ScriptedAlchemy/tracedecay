@@ -1,0 +1,103 @@
+namespace engine
+
+// One open reference in the order that a reader sees. A related one stands in
+// a declaration that the answer already shows.
+@derive(Copy)
+priv struct ReferenceCandidate {
+    ordinal: u64
+    source: u64
+    related: bool
+    file: u32
+    rank: u32
+    start: u64
+    end: u64
+}
+
+// A reference without its own token spans the whole declaration, so a site
+// has to lie strictly inside. It must also start within the declared lines.
+priv fn holds_site(anchor: Anchor, start: u64, end: u64) -> bool {
+    anchor.site_slot != 0 &&
+        start > anchor.start.to_u64() && end < anchor.end.to_u64() &&
+        start >= anchor.site_slot.to_u64() &&
+        (anchor.after_last == 0 || start < anchor.after_last.to_u64())
+}
+
+// None is a reference whose name or place cannot be displayed.
+priv fn shown_reference(view: SealedView, reference: OpenReference) -> Option<StoredReference> {
+    let row = reference_row(view, reference)
+    if !holds_site(view.anchors[reference.source.to_u64()], row.start, row.end) { return .None }
+    let record = view.symbols[reference.source.to_u64()].file.to_u64()
+    let fits = Shared.with(view.records[record], { file => units_fit(fact_bytes(file.text, row.name), NAME_UNITS) })
+    if fits { .Some(row) } else { .None }
+}
+
+// Only rows over one span need their names compared. Sorting is stable, so equal
+// rows keep the order of extraction.
+priv fn compare_reference(a: ReferenceCandidate, b: ReferenceCandidate, names: (u64, u64) -> Ordering) -> Ordering {
+    let place = compare_files(a.file, a.rank, b.file, b.rank)
+    if place != .Equal { return place }
+    if a.start != b.start { return a.start.cmp(b.start) }
+    if a.end != b.end { return a.end.cmp(b.end) }
+    let name = names(a.ordinal, b.ordinal)
+    if name != .Equal { return name }
+    a.source.cmp(b.source)
+}
+
+// Both references stand in the same file, so their names share a record.
+priv fn compare_reference_names(view: SealedView, a: u64, b: u64) -> Ordering {
+    let first = reference_row(view, view.references[a]).name
+    let second = reference_row(view, view.references[b]).name
+    let record = view.symbols[view.references[a].source.to_u64()].file.to_u64()
+    Shared.with(view.records[record], { file => fact_compare(file.text, first, second) })
+}
+
+// Related and supplemental rows have a budget each. A source whose supplemental
+// row does not fit is named once.
+priv fn budget_references(rows: [ReferenceCandidate], mut out: Picked) {
+    let related = 0u64
+    let supplemental = 0u64
+    let incomplete = Set.new<u64>()
+    for row in rows {
+        if row.related {
+            if related == out.limit { out.references_truncated = true; continue }
+            related += 1
+        } else {
+            if supplemental == out.limit {
+                if incomplete.insert(row.source) { out.incomplete.push(row.source) }
+                continue
+            }
+            supplemental += 1
+        }
+        out.references.push(row.ordinal)
+    }
+}
+
+// Member sites retain extraction order. All other evidence is ordered by
+// the reader's canonical key before applying the independent result limits.
+priv fn collect_references(view: SealedView, mut out: Picked, check: () -> bool) fails { Stop } {
+    let rows = Vec.new<ReferenceCandidate>()
+    for i in 0..view.references.len() {
+        if i % 1024 == 0 && !check() { fail .Refused }
+        let reference = view.references[i]
+        let source = reference.source.to_u64()
+        if out.member_sites.contains(i) {
+            out.references.push(i)
+            continue
+        }
+        let related = out.nodes.contains(source * 2)
+        if !related && !out.member_sources.contains(source) { continue }
+        let .Some(row) = shown_reference(view, reference) else { continue }
+        let file = view.anchors[source].file
+        rows.push(ReferenceCandidate { ordinal: i, source, related, file,
+            rank: view.files[file.to_u64()].rank, start: row.start, end: row.end })
+    }
+    let refusal = Stop.Refused
+    let comparisons = 0u64
+    rows.sort_by({ a, b =>
+        comparisons += 1
+        if comparisons % 1024 == 0 && !check() { fail refusal }
+        compare_reference(a, b, { x, y => compare_reference_names(view, x, y) })
+    })?
+    if !check() { fail .Refused }
+    budget_references(rows, mut out)
+}

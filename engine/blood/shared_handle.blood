@@ -1,0 +1,56 @@
+namespace engine
+
+// Give a value to a box, or release it when there is no memory for one.
+priv fn keep_boxed<T: ?Discard + std.Portable + std.Storable>(move value: T, release: (move T) -> ()) -> u64 {
+    match move std.hot.try_box_new_shared<T>(move value) {
+        .Ok(handle) => handle,
+        .Err(refused) => {
+            release(move refused)
+            0
+        },
+    }
+}
+
+priv const HANDLE_STALLED: u32 = 2
+priv const HANDLE_STALE: u32 = 4
+
+// A claim lasts as long as one reference count. After the initial spins,
+// bound the wait by elapsed time. A 100 us pause can take a whole scheduler
+// tick on Windows, so counting pauses can stretch one second into minutes.
+priv const CLAIM_SPINS: u64 = 64
+priv const CLAIM_WAIT_NS: u64 = 1_000_000_000
+priv const CLAIM_PAUSE_NS: u64 = 100_000
+
+priv fn share_handle<T: ?Discard + std.Portable + std.Shareable>(handle: u64) -> Result<Shared<T>, u32> {
+    let pause = std.sync.WaitFlag.new()
+    wait_for_claim<Shared<T>>({ =>
+        match std.hot.try_box_claim<Shared<T>>(handle) {
+            .Claimed(owner) => {
+                let shared = owner.share()
+                std.hot.box_put<Shared<T>>(handle, move owner)
+                .Some(.Ok(move shared))
+            },
+            .Invalid => .Some(.Err(HANDLE_STALE)),
+            .Busy => .None,
+        }
+    }, { => std.perf.now_ns() }, { ns => let _ = pause.wait_timeout(ns) })
+}
+
+// Retries a claim while `attempt` finds the box busy. `now` reads a monotonic
+// clock in nanoseconds and `pause` waits at most the given time.
+priv fn wait_for_claim<R: ?Discard>(attempt: () -> Option<Result<R, u32>>, now: () -> u64, pause: u64 -> ()) -> Result<R, u32> {
+    let spins = 0u64
+    let deadline = 0u64
+    loop {
+        if move attempt() is .Some(result) { return move result }
+        if spins < CLAIM_SPINS {
+            spins += 1
+            continue
+        }
+        let at = now()
+        if deadline == 0 { deadline = std.u64.saturating_add(at, CLAIM_WAIT_NS) }
+        if at >= deadline { return .Err(HANDLE_STALLED) }
+        let left = deadline - at
+        pause(if left < CLAIM_PAUSE_NS { left } else { CLAIM_PAUSE_NS })
+    }
+}

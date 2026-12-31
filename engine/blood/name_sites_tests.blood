@@ -1,0 +1,59 @@
+namespace engine
+
+priv fn use_at(start: u64) -> SourceSite {
+    SourceSite { start, end: start + 1, group: 1, original: 0, role: 6, default_export: true, top: true,
+        spelling_start: start, spelling_end: start + 1 }
+}
+
+// Uses of `x` at every tenth offset and of `y` between them. Scopes 15..45 and
+// 25..35 overlap, and 60..60 is empty.
+priv fn scoped_sites(mut sites: Vec<SourceSite>) -> SiteScopes {
+    let scopes = SiteScopes { spellings: Map.new<str, u64>(), locals: Vec.new<SiteLocals>() }
+    for i in 0..8 {
+        let start = i * 10
+        let scope: Option<ModuleSpan> = match i {
+            1 => .Some(ModuleSpan { start: 15, end: 45 }),
+            2 => .Some(ModuleSpan { start: 25, end: 35 }),
+            6 => .Some(ModuleSpan { start: 60, end: 60 }),
+            _ => .None,
+        }
+        site_record(mut scopes, "x", scope, 6, sites.len(), start)
+        sites.push(use_at(start))
+        site_record(mut scopes, "y", .None, 6, sites.len(), start + 5)
+        sites.push(use_at(start + 5))
+    }
+    scopes
+}
+
+test "a scope hides the uses inside it and only those of its own spelling" {
+    let sites = Vec.new<SourceSite>()
+    let scopes = scoped_sites(mut sites)
+    assert site_apply_scopes(mut scopes, mut sites, { => true })
+    for site in sites {
+        let hidden = site.start == 20 || site.start == 30 || site.start == 40
+        assert (site.role == 2) == hidden && site.top == !hidden && site.default_export == !hidden
+    }
+}
+
+test "a scope pass stops at the first refused checkpoint" {
+    for allowed in [0u64, 1] {
+        let sites = Vec.new<SourceSite>()
+        let scopes = scoped_sites(mut sites)
+        // More spellings than one checkpoint covers.
+        for i in 0..2048 { site_record(mut scopes, "z$i", .None, 6, 0, 0) }
+        let checks = 0u64
+        assert !site_apply_scopes(mut scopes, mut sites, { => checks += 1; checks <= allowed })
+        assert checks == allowed + 1
+    }
+}
+
+priv fn spelled(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let .Some(span) = site_path_spelling(bytes, 0, bytes.len()) else { return "none" }
+    text[span.start..span.end].clone()
+}
+
+test "only a whole name inside a path of a literal counts as its spelling" {
+    assert spelled("\"it\"") == "it" && spelled("it") == "it"
+    assert spelled("\"util::it\"") == "it" && spelled("\"no it here\"") == "none"
+}

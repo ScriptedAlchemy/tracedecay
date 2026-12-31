@@ -7,7 +7,6 @@ import argparse
 import base64
 import hashlib
 import json
-import os
 import re
 import subprocess
 import tarfile
@@ -25,8 +24,16 @@ except ImportError:
     yaml = None
 
 
-TARGET = "//crates/tracedecay-engine-node:tracedecay-engine-node"
-SCOPE_FORMAT = "tracedecay-release-component-scope-v3"
+TARGET = "//engine/node:addon"
+SCOPE_FORMAT = "tracedecay-release-component-scope-v4"
+# Blood builds its standard library and runtime into the engine archive, so
+# the compiler behind this alias ships in the addon although it is a tool.
+BLOOD_TOOLCHAIN = "//engine/blood:toolchain"
+# Blood's LICENSE and README declare MIT. THIRD-PARTY-NOTICES.md names the
+# works that its standard library and runtime include.
+BLOOD_LICENSE = "MIT"
+LINKED_KINDS = {"cc_binary", "cc_import", "cc_library"}
+LICENSE_TEXT = re.compile(r"(?i)licen[cs]e|copying|notice")
 DASHBOARD_TARGET = "//dashboard:npm_package"
 DASHBOARD_PACKAGE = "@tracedecay/dashboard"
 
@@ -53,312 +60,141 @@ def source_tree_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
-def embedded_source_components(
-    source_root: Path, rust_components: list[dict[str, object]]
-) -> list[dict[str, object]]:
-    local_owners = {
-        str(component["local_path"])
-        for component in rust_components
-        if str(component.get("local_path", "")).startswith("crates/")
-    }
-    runtime_names = {str(component["name"]) for component in rust_components}
-    components: list[dict[str, object]] = []
-    for owner in sorted(local_owners):
-        for provenance in sorted((source_root / owner).rglob("vendor/**/PROVENANCE.md")):
-            vendored = provenance.parent
-            text = provenance.read_text(encoding="utf-8")
-            repository = re.search(
-                r"(?im)^\|\s*upstream (?:repository|URL)\s*\|\s*<([^>]+)>",
-                text,
-            )
-            license_match = re.search(
-                r"(?im)^\|\s*licen[cs]e\s*\|\s*([^|]+)\|", text
-            )
-            license_value = (
-                license_match.group(1).split("—", 1)[0].strip()
-                if license_match
-                else "NOASSERTION"
-            )
-            version_match = re.search(
-                r"(?im)^\|\s*upstream release current at retrieval\s*\|\s*`?([^|`]+)",
-                text,
-            )
-            if version_match is None:
-                version_match = re.search(
-                    r"(?i)crates\.io package `[^`]+`\s+([0-9][^ )|]*)", text
-                )
-            version = version_match.group(1).strip() if version_match else "NOASSERTION"
-            package_checksum = re.search(
-                r"(?im)^\|\s*package sha256\s*\|\s*`?([0-9a-f]{64})", text
-            )
-            source_digest = source_tree_digest(vendored)
-            name = vendored.name
-            purl = f"pkg:generic/{quote(name, safe='')}"
-            if version != "NOASSERTION":
-                purl += f"@{quote(version, safe='')}"
-            components.append(
-                {
-                    "name": name,
-                    "version": version,
-                    "source": repository.group(1) if repository else "NOASSERTION",
-                    "downloadLocation": repository.group(1) if repository else "NOASSERTION",
-                    "sourceInfo": (
-                        f"Vendored at {vendored.relative_to(source_root).as_posix()}; "
-                        f"provenance {provenance.relative_to(source_root).as_posix()}; "
-                        f"source tree SHA256 {source_digest}"
-                    ),
-                    "license": license_value,
-                    "license_evidence": provenance.relative_to(source_root).as_posix(),
-                    "checksum": (
-                        {
-                            "algorithm": "SHA256",
-                            "checksumValue": package_checksum.group(1),
-                        }
-                        if package_checksum
-                        else {
-                            "algorithm": "SHA256",
-                            "checksumValue": source_digest,
-                        }
-                    ),
-                    "purl": purl,
-                }
-            )
-
-    notice_path = source_root / "NOTICE"
-    memory_path = source_root / "crates/tracedecay-session-memory/src/memory/diff.rs"
-    if (
-        "tracedecay-session-memory" in runtime_names
-        and notice_path.is_file()
-        and memory_path.is_file()
-    ):
-        notice = notice_path.read_text(encoding="utf-8")
-        source_url = re.search(r"(?im)^mnemon\s+\((https?://[^)]+)\)", notice)
-        license_name = (
-            "Apache-2.0"
-            if re.search(r"(?i)Apache License, Version 2\.0", notice)
-            else "NOASSERTION"
-        )
-        purl = "pkg:generic/mnemon-adapted-content-cues"
-        components.append(
-            {
-                "name": "mnemon adapted content cues",
-                "version": "NOASSERTION",
-                "source": source_url.group(1) if source_url else "NOASSERTION",
-                "downloadLocation": source_url.group(1) if source_url else "NOASSERTION",
-                "sourceInfo": (
-                    "Adaptation identified in NOTICE at "
-                    "crates/tracedecay-session-memory/src/memory/diff.rs; "
-                    "the upstream revision is not recorded."
-                ),
-                "license": license_name,
-                "license_evidence": "NOTICE",
-                "checksum": {
-                    "algorithm": "SHA256",
-                    "checksumValue": sha256(memory_path),
-                },
-                "purl": purl,
-            }
-        )
-    return components
+def license_texts(directory: Path) -> list[dict[str, str]]:
+    """The license and notice files that a component carries."""
+    return [
+        {"path": path.relative_to(directory).as_posix(), "sha256": sha256(path)}
+        for path in sorted(directory.rglob("*"))
+        if path.is_file()
+        and LICENSE_TEXT.search(path.name)
+        and "node_modules" not in path.relative_to(directory).parts
+    ]
 
 
-def label_name(label: str) -> str:
-    label = label.split(" (", 1)[0]
-    return label.strip('"')
-
-
-def cquery(source_root: Path, target: str = TARGET) -> tuple[str, str]:
-    env = os.environ.copy()
-    graph = subprocess.run(
-        [
-            "bazel",
-            "cquery",
-            "--config=dist",
-            "--config=ci",
-            f"deps({target})",
-            "--output=graph",
-            "--nograph:factored",
-            "--graph:node_limit=-1",
-        ],
-        cwd=source_root,
-        env=env,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    kinds = subprocess.run(
-        [
-            "bazel",
-            "cquery",
-            "--config=dist",
-            "--config=ci",
-            f"deps({target})",
-            "--output=label_kind",
-        ],
-        cwd=source_root,
-        env=env,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return graph.stdout, kinds.stdout
-
-
-def parse_graph(graph: str, kinds: str, target: str = TARGET) -> list[dict[str, str]]:
-    target_kinds: dict[str, str] = {}
-    for line in kinds.splitlines():
-        match = re.match(r"(.+?) rule (.+)$", line.strip())
-        if match:
-            target_kinds[match.group(2)] = match.group(1)
-
-    # Configuration is part of a node's identity: a crate used by both the
-    # executable and a proc macro can have different target/exec dependencies.
-    # Collapsing those nodes before traversal would include build-only crates.
-    edges = re.findall(r'"([^"]+)"\s*->\s*"([^"]+)"', graph)
-    nodes = {node for edge in edges for node in edge}
-    if any("\\n" in node or "\n" in node for node in nodes):
-        raise ValueError("Bazel inventory graph must use --nograph:factored")
-    adjacency: dict[str, list[str]] = {}
-    for parent, child in edges:
-        adjacency.setdefault(parent, []).append(child)
-
-    roots = [node for node in nodes if label_name(node) == target]
-    if len(roots) != 1:
-        raise ValueError(f"Bazel query did not expose one configured target: {target}")
-    pending = roots.copy()
-    visited: set[str] = set()
-    included: set[str] = set()
-    while pending:
-        current = pending.pop()
-        if current in visited:
-            continue
-        visited.add(current)
-        kind = target_kinds.get(current, "")
-        if kind in {"cargo_build_script", "rust_proc_macro", "rust_test"}:
-            continue
-        if kind in {"rust_library", "rust_shared_library"}:
-            label = label_name(current)
-            if label.startswith("@"):
-                included.add(label)
-            elif label.startswith("//crates/") or label.startswith("//patches/"):
-                included.add(label)
-        pending.extend(adjacency.get(current, ()))
-
-    if not included:
-        raise ValueError("Bazel query did not expose the engine addon Rust dependency graph")
-    return [{"label": label, "kind": "rust_library"} for label in sorted(included)]
-
-
-def lock_package_index(source_root: Path) -> tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]]:
-    lock = tomllib.loads((source_root / "Cargo.lock").read_text(encoding="utf-8"))
-    by_repo: dict[str, dict[str, object]] = {}
-    by_name: dict[str, dict[str, object]] = {}
-    for package in lock.get("package", []):
-        if package.get("source"):
-            by_repo[f"c__{package['name']}-{package['version']}"] = package
-        else:
-            by_name[package["name"]] = package
-    return by_repo, by_name
-
-
-def cargo_package(
-    source_root: Path,
-    output_base: Path,
-    label: str,
-    lock_packages: tuple[dict[str, dict[str, object]], dict[str, dict[str, object]]],
-) -> dict[str, object] | None:
-    by_repo, by_name = lock_packages
-    if label.startswith("@"):
-        repository = label.split("//", 1)[0].lstrip("@")
-        package = by_repo.get(repository)
-        matched_repository = repository if package is not None else ""
-        if package is None:
-            # Canonical repository labels may include a module-version suffix.
-            matches = [
-                (key, value)
-                for key, value in by_repo.items()
-                if repository.endswith(key)
-                or repository.endswith(key.removeprefix("c__"))
-            ]
-            if matches:
-                matched_repository, package = max(matches, key=lambda item: len(item[0]))
-        if package is None:
-            unknown_name = repository.split("+")[-1].removeprefix("c__")
-            return {
-                "name": unknown_name,
-                "version": "NOASSERTION",
-                "source": "NOASSERTION",
-                "downloadLocation": "NOASSERTION",
-                "license": "NOASSERTION",
-                "checksum": None,
-                "local_path": None,
-                "purl": f"pkg:cargo/{quote(unknown_name, safe='')}@NOASSERTION",
-            }
-        manifest = output_base / "external" / repository / "Cargo.toml"
-        if not manifest.is_file():
-            manifest = output_base / "external" / matched_repository / "Cargo.toml"
-        source = str(package.get("source", "NOASSERTION"))
-        return package_record(package, manifest, source_root, source)
-
-    package_path = label.split("//", 1)[-1].split(":", 1)[0]
-    if not package_path:
-        return None
-    manifest = source_root / package_path / "Cargo.toml"
-    if not manifest.is_file():
-        return None
-    with manifest.open("rb") as source_file:
-        metadata = tomllib.load(source_file).get("package", {})
-    package_name = str(metadata.get("name", ""))
-    package = by_name.get(package_name, {})
-    source = f"git+https://github.com/ScriptedAlchemy/tracedecay#source-revision"
-    local_path = package_path
-    return package_record(
-        {
-            "name": package_name,
-            # Cargo.lock resolves workspace-inherited package versions to strings.
-            "version": package.get("version", "NOASSERTION"),
-            "checksum": package.get("checksum"),
+def vendored_component(source_root: Path, directory: str) -> dict[str, object]:
+    """A grammar copied into this repository, as its PROVENANCE.md describes it."""
+    vendored = source_root / directory
+    provenance = f"{directory}/PROVENANCE.md"
+    text = (source_root / provenance).read_text(encoding="utf-8")
+    repository = re.search(r"(?im)^\|\s*upstream (?:repository|URL)\s*\|\s*<([^>]+)>", text)
+    license_match = re.search(r"(?im)^\|\s*licen[cs]e\s*\|\s*([^|]+)\|", text)
+    version_match = re.search(
+        r"(?im)^\|\s*upstream release current at retrieval\s*\|\s*`?([^|`]+)", text
+    ) or re.search(r"(?i)crates\.io package `[^`]+`\s+([0-9][^ )|]*)", text)
+    package_checksum = re.search(r"(?im)^\|\s*package sha256\s*\|\s*`?([0-9a-f]{64})", text)
+    source_digest = source_tree_digest(vendored)
+    version = version_match.group(1).strip() if version_match else "NOASSERTION"
+    location = repository.group(1) if repository else "NOASSERTION"
+    purl = f"pkg:generic/{quote(vendored.name, safe='')}"
+    if version != "NOASSERTION":
+        purl += f"@{quote(version, safe='')}"
+    return {
+        "name": vendored.name,
+        "version": version,
+        "source": location,
+        "downloadLocation": location,
+        "sourceInfo": f"Vendored at {directory}; provenance {provenance}; source tree SHA256 {source_digest}",
+        "license": license_match.group(1).split("—", 1)[0].strip() if license_match else "NOASSERTION",
+        "license_evidence": provenance,
+        "license_files": license_texts(vendored),
+        "checksum": {
+            "algorithm": "SHA256",
+            "checksumValue": package_checksum.group(1) if package_checksum else source_digest,
         },
-        manifest,
-        source_root,
-        source,
-        local_path=local_path,
-    )
+        "purl": purl,
+    }
 
 
-def package_record(
-    package: dict[str, object],
-    manifest: Path,
-    source_root: Path,
-    source: str,
-    *,
-    local_path: str | None = None,
+def declared_package(directory: Path) -> tuple[str, dict[str, object]]:
+    """The ecosystem and package table of an archive's own Cargo or npm manifest."""
+    if (directory / "Cargo.toml").is_file():
+        return "cargo", tomllib.loads((directory / "Cargo.toml").read_text(encoding="utf-8")).get("package", {})
+    if (directory / "package.json").is_file():
+        return "npm", json.loads((directory / "package.json").read_text(encoding="utf-8"))
+    return "generic", {}
+
+
+def archive_component(
+    directory: Path, entry: dict[str, object], notices: list[dict[str, str]]
 ) -> dict[str, object]:
-    metadata: dict[str, object] = {}
-    if manifest.is_file():
-        with manifest.open("rb") as source_file:
-            metadata = tomllib.load(source_file).get("package", {})
-    license_value = metadata.get("license")
-    name = str(package.get("name", metadata.get("name", "unknown")))
-    version = str(package.get("version", metadata.get("version", "NOASSERTION")))
-    source_url = source.removeprefix("git+")
-    if source.startswith("registry+"):
-        source_url = f"https://crates.io/crates/{quote(name, safe='')}/{quote(version, safe='')}"
-    record: dict[str, object] = {
+    """A downloaded archive. The pin names it; its own manifest declares the license."""
+    ecosystem, declared = declared_package(directory)
+    name = str(entry.get("name") or declared.get("name") or directory.name)
+    version = str(entry.get("version") or declared.get("version") or "NOASSERTION")
+    license_value = entry.get("license") or declared.get("license")
+    location = str(entry.get("url") or "NOASSERTION")
+    digest = entry.get("sha256")
+    return {
         "name": name,
         "version": version,
-        "source": source,
-        "downloadLocation": source_url or "NOASSERTION",
+        "source": location,
+        "downloadLocation": location,
         "license": license_value if isinstance(license_value, str) and license_value else "NOASSERTION",
-        "checksum": package.get("checksum"),
-        "purl": f"pkg:cargo/{quote(name, safe='')}@{quote(version, safe='')}",
+        "license_files": [*license_texts(directory), *notices],
+        "checksum": {"algorithm": "SHA256", "checksumValue": digest} if digest else None,
+        "purl": str(entry.get("purl") or f"pkg:{ecosystem}/{quote(name, safe='/')}@{quote(version, safe='')}"),
     }
-    if local_path:
-        record["local_path"] = local_path
-        record["source"] = f"{local_path} at the release source revision"
-        record["downloadLocation"] = "NOASSERTION"
-        record["source_digest"] = source_tree_digest(source_root / local_path)
-    return record
+
+
+def configured(node: str) -> tuple[str, str]:
+    label, _, configuration = node.rpartition(" (")
+    return label, configuration.removesuffix(")")
+
+
+def linked_sources(graph: str, kinds: str) -> tuple[set[str], dict[str, set[str]], str]:
+    """What the addon links: first-party packages, the top directories of each
+    external repository's compiled sources, and the Blood repository."""
+    kind_of = {node: kind for kind, node in re.findall(r"(?m)^(\S+) rule (.+)$", kinds)}
+    edges = re.findall(r'"([^"]+)"\s*->\s*"([^"]+)"', graph)
+    if any("\\n" in node or "\n" in node for edge in edges for node in edge):
+        raise ValueError("Bazel inventory graph must use --nograph:factored")
+    roots = {node for edge in edges for node in edge if configured(node)[0] == TARGET}
+    if len(roots) != 1:
+        raise ValueError(f"Bazel query did not expose one configured target: {TARGET}")
+    target_configuration = configured(roots.pop())[1]
+    packages: set[str] = set()
+    repositories: dict[str, set[str]] = {}
+    blood: set[str] = set()
+    for parent, child in edges:
+        label, configuration = configured(parent)
+        child_label, child_configuration = configured(child)
+        repository, _, path = child_label.partition("//")
+        if label == BLOOD_TOOLCHAIN and kind_of.get(child) == "filegroup":
+            blood.add(repository)
+        # C rules of the target configuration are linked. An external
+        # repository counts when they compile its sources; Bazel's own default
+        # libraries have none.
+        if kind_of.get(parent) not in LINKED_KINDS or configuration != target_configuration:
+            continue
+        if label.startswith("//"):
+            packages.add(label[2:].split(":", 1)[0])
+        elif child_configuration == "null" and label.startswith(repository + "//"):
+            repositories.setdefault(repository, set()).add(path.replace(":", "/").lstrip("/").split("/", 1)[0])
+    if len(blood) != 1:
+        raise ValueError(f"Bazel query did not expose one compiler behind {BLOOD_TOOLCHAIN}")
+    return packages, repositories, blood.pop()
+
+
+def repository_definitions(text: str) -> dict[str, dict[str, object]]:
+    """`bazel mod show_repo --output=streamed_jsonproto`, by apparent and canonical name."""
+    definitions: dict[str, dict[str, object]] = {}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        repository = json.loads(line)
+        attributes = {
+            item["name"]: item.get("stringListValue", item.get("stringValue"))
+            for item in repository.get("attribute", [])
+        }
+        definition = {
+            "canonicalName": repository["canonicalName"],
+            # An http_archive downloads `url` or the first of `urls`.
+            "url": (attributes.get("urls") or [attributes.get("url")])[0] or None,
+            "sha256": attributes.get("sha256") or None,
+        }
+        definitions[repository["apparentName"]] = definition
+        definitions["@@" + repository["canonicalName"]] = definition
+    return definitions
 
 
 def component_id(purl: str, source: object) -> str:
@@ -491,15 +327,50 @@ def npm_components_from_lock(lock: dict[str, object]) -> list[dict[str, object]]
     return sorted(result, key=lambda component: str(component["purl"]))
 
 
-def scope_inventory(
-    source_root: Path,
-    output: Path,
-    platform: str,
-    source_sha: str,
-    graph_file: Path | None,
-    kinds_file: Path | None,
-    output_base_arg: Path | None,
-) -> None:
+def bazel(source_root: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["bazel", *arguments], cwd=source_root, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def repository_components(
+    source_root: Path, directory: Path, definition: dict[str, object], tops: set[str]
+) -> list[dict[str, object]]:
+    """One component per archive. A repository that unpacks several archives
+    lists them in components.json, keyed by the directory each one fills."""
+    listing = directory / "components.json"
+    if not listing.is_file():
+        return [archive_component(directory, definition, [])]
+    archives = json.loads(listing.read_text(encoding="utf-8"))
+    components = []
+    for top in sorted(tops):
+        entry = archives.get(top)
+        if entry is None:
+            raise ValueError(f"{listing.parent.name}/components.json does not say where {top} comes from")
+        if "path" in entry:
+            components.append(vendored_component(source_root, entry["path"]))
+            continue
+        notices = [{"path": path, "sha256": sha256(source_root / path)} for path in entry.get("notices", [])]
+        components.append(archive_component(directory / top, entry, notices))
+    return components
+
+
+def blood_component(directory: Path, definition: dict[str, object]) -> dict[str, object]:
+    location = str(definition["url"])
+    release = re.match(r"https://github\.com/([^/]+/[^/]+)/releases/download/v([^/]+)/", location)
+    if release is None:
+        raise ValueError(f"the Blood toolchain is not a GitHub release asset: {location}")
+    return archive_component(directory, {
+        "name": "blood",
+        "version": release.group(2),
+        "purl": f"pkg:github/{release.group(1)}@v{release.group(2)}",
+        "url": location,
+        "sha256": definition["sha256"],
+        "license": BLOOD_LICENSE,
+    }, [])
+
+
+def scope_inventory(source_root: Path, output: Path, platform: str, source_sha: str, query=bazel) -> None:
     if platform not in {
         "aarch64-macos",
         "x86_64-linux",
@@ -507,80 +378,46 @@ def scope_inventory(
         "x86_64-windows",
     }:
         raise ValueError(f"unsupported release platform: {platform}")
-    if graph_file and kinds_file:
-        graph = graph_file.read_text(encoding="utf-8")
-        kinds = kinds_file.read_text(encoding="utf-8")
-    else:
-        graph, kinds = cquery(source_root)
-    labels = parse_graph(graph, kinds)
-    output_base = output_base_arg
-    if output_base is None:
-        output_base = Path(
-            subprocess.run(
-                ["bazel", "info", "--config=dist", "--config=ci", "output_base"],
-                cwd=source_root,
-                check=True,
-                capture_output=True,
-                text=True,
-            ).stdout.strip()
-        )
-    cargo_lock = lock_package_index(source_root)
-    rust_components = {
-        str(record["purl"]): record
-        for item in labels
-        if (
-            record := cargo_package(source_root, output_base, item["label"], cargo_lock)
-        )
-        is not None
-    }
-    adapted_sources = []
-    module_file = source_root / "MODULE.bazel"
-    if module_file.is_file():
-        module_text = module_file.read_text(encoding="utf-8")
-        patch_paths = sorted(set(re.findall(r'"//scripts:([^"]+\.patch)"', module_text)))
-        git_packages = {
-            str(component["name"])
-            for component in rust_components.values()
-            if str(component.get("source", "")).startswith("git+")
-        }
-        for relative in patch_paths:
-            if not any(Path(relative).name.startswith(f"{name}-") for name in git_packages):
-                continue
-            path = source_root / "scripts" / relative
-            if path.is_file():
-                adapted_sources.append(
-                    {
-                        "path": path.relative_to(source_root).as_posix(),
-                        "sha256": sha256(path),
-                    }
-                )
+    configs = ("--config=dist", "--config=ci")
+    graph = query(
+        source_root, "cquery", *configs, f"deps({TARGET})",
+        "--output=graph", "--nograph:factored", "--graph:node_limit=-1",
+    )
+    kinds = query(source_root, "cquery", *configs, f"deps({TARGET})", "--output=label_kind")
+    packages, repositories, blood = linked_sources(graph, kinds)
+    definitions = repository_definitions(
+        query(source_root, "mod", "show_repo", *sorted({*repositories, blood}), "--output=streamed_jsonproto")
+    )
+    external = Path(query(source_root, "info", *configs, "output_base").strip()) / "external"
+    directory = lambda name: external / str(definitions[name]["canonicalName"])
+    components = [
+        component
+        for name in sorted(repositories)
+        for component in repository_components(source_root, directory(name), definitions[name], repositories[name])
+    ]
+    components.append(blood_component(directory(blood), definitions[blood]))
     scope = {
         "format": SCOPE_FORMAT,
         "platform": platform,
         "bazel_target": TARGET,
         "source_sha": source_sha,
-        "rust_components": [rust_components[key] for key in sorted(rust_components)],
-        "embedded_sources": embedded_source_components(
-            source_root, list(rust_components.values())
-        ),
-        "adapted_sources": adapted_sources,
+        "first_party": [
+            {"package": package, "source_digest": source_tree_digest(source_root / package)}
+            for package in sorted(packages)
+        ],
+        "components": sorted(components, key=lambda component: str(component["purl"])),
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(canonical_json(scope))
 
 
-def reuse_scope(source_root: Path, earlier: Path, output: Path, platform: str, source_sha: str) -> None:
-    """Write an earlier release's scope for this source. The caller matched every input of the engine."""
+def reuse_scope(earlier: Path, output: Path, platform: str, source_sha: str) -> None:
+    """Write an earlier release's scope for this source. The caller matched every
+    input of the engine, and no component takes the product version."""
     scope = json.loads(earlier.read_text(encoding="utf-8"))
     found = (scope["format"], scope["platform"], scope["bazel_target"])
-    if found != (SCOPE_FORMAT, platform, TARGET) or not scope["rust_components"]:
+    if found != (SCOPE_FORMAT, platform, TARGET) or not scope["components"]:
         raise ValueError(f"cannot reuse the component scope of {found}")
-    # The match ignores the product version, so no listed crate may take its version from there.
-    for component in scope["rust_components"]:
-        if local := component.get("local_path"):
-            package = tomllib.loads((source_root / local / "Cargo.toml").read_text(encoding="utf-8"))["package"]
-            if package["version"] != component["version"]:
-                raise ValueError(f"{component['name']} changed its version, so its component scope cannot be reused")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(canonical_json({**scope, "source_sha": source_sha}))
 
@@ -677,18 +514,17 @@ def spdx_package(record: dict[str, object]) -> dict[str, object]:
     elif isinstance(checksum, str) and checksum:
         package["checksums"] = [{"algorithm": "SHA256", "checksumValue": checksum}]
     source_info = record.get("sourceInfo") or record.get("source")
-    if source_info and source_info != package["downloadLocation"]:
-        package["sourceInfo"] = str(source_info)
+    notes = [str(source_info)] if source_info and source_info != package["downloadLocation"] else []
     if record.get("source_digest"):
-        package["sourceInfo"] = (
-            str(package.get("sourceInfo", ""))
-            + f"; local source tree SHA256 {record['source_digest']}"
-        ).lstrip("; ")
+        notes.append(f"local source tree SHA256 {record['source_digest']}")
     if record.get("license_evidence"):
-        package["sourceInfo"] = (
-            str(package.get("sourceInfo", ""))
-            + f"; license metadata recorded in {record['license_evidence']}"
-        ).lstrip("; ")
+        notes.append(f"license metadata recorded in {record['license_evidence']}")
+    if record.get("license_files"):
+        notes.append("license texts " + ", ".join(
+            f"{item['path']} SHA256 {item['sha256']}" for item in record["license_files"]
+        ))
+    if notes:
+        package["sourceInfo"] = "; ".join(notes)
     return package
 
 
@@ -714,14 +550,27 @@ def release_inventory(
     members = release_members(archive, mcpb)
     manifest = release_package.describe(members, tag.removeprefix("v"))
     manifest_bytes = release_package.mcpb_contents(mcpb)[0]
-    rust_packages = [spdx_package(item) for item in [*scope["rust_components"], *scope.get("embedded_sources", [])]]
+    license_value = str(manifest.get("license") or "NOASSERTION")
+    # This repository's sources carry the package's license and the release version.
+    first_party = [
+        {
+            "name": f"//{item['package']}",
+            "version": tag.removeprefix("v"),
+            "source": f"{item['package']} at the release source revision",
+            "downloadLocation": f"git+https://github.com/{repository}@{source_sha}#{item['package']}",
+            "license": license_value,
+            "purl": f"pkg:github/{repository}@{source_sha}#{item['package']}",
+            "source_digest": item["source_digest"],
+        }
+        for item in scope["first_party"]
+    ]
+    addon_packages = [spdx_package(item) for item in [*first_party, *scope["components"]]]
     npm_packages = [spdx_package(item) for item in standalone_components(members, manifest)]
-    package_map = {str(package["SPDXID"]): package for package in [*rust_packages, *npm_packages]}
+    package_map = {str(package["SPDXID"]): package for package in [*addon_packages, *npm_packages]}
     packages = list(package_map.values())
     archive_package_id = "SPDXRef-Archive"
     mcpb_package_id = "SPDXRef-MCPB"
     package_id = "SPDXRef-Standalone-Package"
-    license_value = str(manifest.get("license") or "NOASSERTION")
     asset_package = lambda name, path, identifier: {
         "name": name,
         "SPDXID": identifier,
@@ -781,18 +630,7 @@ def release_inventory(
     }
     member_files = [file_entry(member.path, member_ids[member.path], member.data) for member in members]
     manifest_file_id = "SPDXRef-MCPB-Manifest"
-    patch_file_entries = [
-        {
-            "fileName": str(item["path"]),
-            "SPDXID": "SPDXRef-Adapted-" + hashlib.sha256(str(item["path"]).encode()).hexdigest()[:20],
-            "checksums": [{"algorithm": "SHA256", "checksumValue": item["sha256"]}],
-            "licenseConcluded": "NOASSERTION",
-            "licenseInfoInFiles": ["NOASSERTION"],
-            "copyrightText": "NOASSERTION",
-        }
-        for item in scope.get("adapted_sources", [])
-    ]
-    file_entries = [file_entry("mcpb/manifest.json", manifest_file_id, manifest_bytes), *member_files, *patch_file_entries]
+    file_entries = [file_entry("mcpb/manifest.json", manifest_file_id, manifest_bytes), *member_files]
     addon_id = member_ids[release_package.ADDON]
     relationships = [
         {"spdxElementId": archive_package_id, "relationshipType": "CONTAINS", "relatedSpdxElement": package_id},
@@ -808,11 +646,7 @@ def release_inventory(
         ),
         *(
             {"spdxElementId": addon_id, "relationshipType": "GENERATED_FROM", "relatedSpdxElement": package["SPDXID"]}
-            for package in rust_packages
-        ),
-        *(
-            {"spdxElementId": addon_id, "relationshipType": "GENERATED_FROM", "relatedSpdxElement": item["SPDXID"]}
-            for item in patch_file_entries
+            for package in addon_packages
         ),
     ]
     write_inventory(
@@ -1026,9 +860,6 @@ def main() -> None:
     scope.add_argument("--source-root", type=Path, default=Path("."))
     scope.add_argument("--platform", required=True)
     scope.add_argument("--source-sha", required=True)
-    scope.add_argument("--graph", type=Path)
-    scope.add_argument("--kinds", type=Path)
-    scope.add_argument("--output-base", type=Path)
     scope.add_argument("--output", type=Path, required=True)
     scope.add_argument("--reuse", type=Path, help="scope of an earlier release built from the same engine inputs")
     document = commands.add_parser("document")
@@ -1054,17 +885,9 @@ def main() -> None:
     verify.add_argument("--mcpb", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "scope" and args.reuse:
-        reuse_scope(args.source_root, args.reuse, args.output, args.platform, args.source_sha)
+        reuse_scope(args.reuse, args.output, args.platform, args.source_sha)
     elif args.command == "scope":
-        scope_inventory(
-            args.source_root,
-            args.output,
-            args.platform,
-            args.source_sha,
-            args.graph,
-            args.kinds,
-            args.output_base,
-        )
+        scope_inventory(args.source_root, args.output, args.platform, args.source_sha)
     elif args.command == "document":
         release_inventory(
             args.source_root,

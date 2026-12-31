@@ -1,0 +1,10 @@
+namespace engine
+
+// Subjects: budget_references
+
+test "all four-row reference streams preserve order and budget decisions" {
+    // Three limits, then two bits for each row.
+    assert first_broken(768, { state =>
+        budget_matches(state / 256, [state & 3, (state >> 2) & 3, (state >> 4) & 3, (state >> 6) & 3])
+    }) == 768
+}

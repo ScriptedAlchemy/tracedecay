@@ -1,0 +1,293 @@
+namespace engine
+
+// Ordinals are stable for the whole walk. A relation to a declaration outside
+// the walk carries its canonical ID instead. Text survives buffer growth.
+@derive(Copy)
+priv struct FactText { at: u64, len: u64 }
+
+@derive(Copy)
+priv struct DeclarationFact {
+    id: FactText
+    name: FactText
+    qualified: FactText
+    signature: FactText
+    kind: u32
+    parent: u32
+    line: u32
+    column: u32
+    end: u32
+    end_column: u32
+    visibility: u32
+    async_fn: bool
+    signed: bool
+    attrs: u32
+}
+
+@derive(Copy)
+priv struct EdgeFact { external: FactText, owner: u32, target: u32, kind: u32, line: u32 }
+
+@derive(Copy)
+priv struct ReferenceFact {
+    external: FactText
+    name: FactText
+    owner: u32
+    kind: u32
+    line: u32
+    column: u32
+    // The code of `StoredReference.unmodeled`.
+    glob: u32
+    arguments: Option<u32>
+}
+
+@derive(Copy)
+priv struct ItemImportFact {
+    module: FactText
+    imported: FactText
+    local: FactText
+    scope: FactText
+    start: u32
+    end: u32
+    line: u32
+    column: u32
+    // The code of `StoredImport.space`.
+    space: u32
+    relative: bool
+    public: bool
+    restriction: u32
+    glob: bool
+}
+
+@derive(Copy)
+priv struct ArityFact { owner: u32, parameters: u32, variadic: bool }
+
+@derive(Copy)
+priv struct FileMethod {
+    name: FactText
+    receiver: FactText
+    text: FactText
+    first: u64
+    limit: u64
+    owner: u32
+    kind: u32
+    generic: bool
+    parameters: u32
+}
+
+@derive(Copy)
+priv struct TypeFact {
+    name: FactText
+    imported: FactText
+    owner: u32
+    kind: u32
+    flag: bool
+    start: u32
+    end: u32
+}
+
+priv struct FileFacts {
+    text: Vec<u8>
+    declarations: Vec<DeclarationFact>
+    order: Vec<u32>
+    edges: Vec<EdgeFact>
+    references: Vec<ReferenceFact>
+    imports: Vec<ItemImportFact>
+    arities: Vec<ArityFact>
+    methods: Vec<FileMethod>
+    tokens: Vec<u32>
+    types: Vec<TypeFact>
+    // In walk order, with the refused parses of embedded text in their places.
+    errors: Vec<FactText>
+    // Nodes that TypeScript scope lookups read, which must grow with the source.
+    visits: u64
+}
+
+priv fn file_facts() -> FileFacts {
+    FileFacts { text: [], declarations: [], order: [], edges: [], references: [], imports: [], arities: [],
+                methods: [], tokens: [], types: [], errors: [], visits: 0 }
+}
+
+priv fn fact_text(mut text: Vec<u8>, value: [u8]) -> FactText {
+    let at = text.len()
+    text.push_bytes(value)
+    FactText { at, len: value.len() }
+}
+
+priv fn fact_bytes(text: [u8], key: FactText) -> [u8] { text[key.at..key.at + key.len] }
+
+priv fn fact_kind(kind: u32) -> str {
+    match kind {
+        IT_FUNCTION => "function",
+        IT_STRUCT => "struct",
+        IT_FIELD => "field",
+        IT_CONST => "const",
+        IT_STATIC => "static",
+        IT_ALIAS => "type_alias",
+        IT_CLASS => "class",
+        IT_MODULE => "module",
+        IT_USE => "use",
+        IT_MACRO => "macro",
+        IT_METHOD => "method",
+        IT_ENUM => "enum",
+        IT_VARIANT => "enum_variant",
+        IT_INTERFACE => "interface",
+        IT_CONSTRUCTOR => "constructor",
+        IT_LIBRARY => "library",
+        IT_EXTENSION => "extension",
+        IT_MIXIN => "mixin",
+        IT_TRAIT => "trait",
+        IT_IMPL => "impl",
+        IT_INCLUDE_DECL => "include",
+        IT_PREPROCESSOR_DEF => "preprocessor_def",
+        IT_PROPERTY => "property",
+        IT_TYPEDEF => "typedef",
+        IT_ANNOTATION => "annotation_usage",
+        IT_ABSTRACT_METHOD => "abstract_method",
+        IT_CASE_CLASS => "case_class",
+        IT_COMPANION_OBJECT => "companion_object",
+        IT_DATA_CLASS => "data_class",
+        IT_GENERIC_PARAM => "generic_param",
+        IT_INNER_CLASS => "inner_class",
+        IT_KOTLIN_OBJECT => "kotlin_object",
+        IT_KOTLIN_PACKAGE => "kotlin_package",
+        IT_PASCAL_PROGRAM => "pascal_program",
+        IT_PASCAL_RECORD => "pascal_record",
+        IT_PASCAL_UNIT => "pascal_unit",
+        IT_PROCEDURE => "procedure",
+        IT_SCALA_OBJECT => "object",
+        IT_SCALA_PACKAGE => "scala_package",
+        IT_SEALED_CLASS => "sealed_class",
+        IT_VAL_FIELD => "val",
+        IT_VAR_FIELD => "var",
+        IT_UNION => "union",
+        IT_CSHARP_PROPERTY => "csharp_property",
+        IT_NAMESPACE => "namespace",
+        IT_RECORD => "record",
+        IT_DELEGATE => "delegate",
+        IT_EVENT => "event",
+        IT_PACKAGE => "package",
+        IT_INIT_BLOCK => "init_block",
+        IT_ANNOTATION_TYPE => "annotation",
+        IT_TEMPLATE => "template",
+        IT_DECORATOR => "decorator",
+        IT_PROTO_MESSAGE => "proto_message",
+        IT_PROTO_SERVICE => "proto_service",
+        IT_PROTO_RPC => "proto_rpc",
+        IT_GO_PACKAGE => "go_package",
+        IT_STRUCT_METHOD => "struct_method",
+        IT_STRUCT_TAG => "struct_tag",
+        IT_INTERFACE_TYPE => "interface_type",
+        IT_MACRO_INVOCATION => "macro_invocation",
+        IT_ARROW_FUNCTION => "arrow_function",
+        IT_EXPORT => "export",
+        IT_FILE_ROOT => "file",
+        IT_CALL => "calls",
+        IT_EXTENDS => "extends",
+        IT_USES => "uses",
+        IT_IMPLEMENTS => "implements",
+        IT_RECEIVES => "receives",
+        IT_TYPE_OF => "type_of",
+        IT_RETURNS => "returns",
+        IT_DERIVES => "derives_macro",
+        IT_CONTAINS => "contains",
+        IT_ANNOTATES => "annotates",
+        _ => "",
+    }
+}
+
+priv fn fact_id(path: str, kind: u32, name: str, line: u32, column: u32) -> str {
+    let tag = fact_kind(kind)
+    let input = if kind == IT_FILE_ROOT { "$name:$tag:$name:$line" } else { "$path:$tag:$name:$line" }
+    if column != ITEM_ABSENT { input.push(":$column") }
+    let digest = std.crypto.sha256(input)
+    let id = "$tag:"
+    std.enc.push_hex(mut id, digest, 16)
+    id
+}
+
+priv fn fact_endpoint(mut f: FileFacts, path: str, to: ItemEndpoint, name: str) -> FactText {
+    if to.ordinal != ITEM_ABSENT { return FactText { at: 0, len: 0 } }
+    fact_text(mut f.text, fact_id(path, to.kind, name, to.line, to.column))
+}
+
+priv fn item_record_node(mut f: FileFacts, path: str, node: ItemNode, name: str,
+                         qualified: [u8], signature: str) {
+    // An export list has no name of its own, so its text identifies it.
+    let key = fact_id(path, node.kind, if node.kind == IT_EXPORT { signature } else { name }, node.id_line, node.id_column)
+    f.declarations.push(DeclarationFact {
+        id: fact_text(mut f.text, key), name: fact_text(mut f.text, name),
+        qualified: fact_text(mut f.text, qualified), signature: fact_text(mut f.text, signature),
+        kind: node.kind, parent: node.parent, line: node.line, column: node.column,
+        end: node.end, end_column: node.end_column, visibility: node.visibility,
+        async_fn: node.async_fn, signed: node.signed, attrs: node.attrs,
+    })
+}
+
+priv fn item_edge(mut g: ItemGraph, kind: u32, from: u32, line: u32, to: ItemEndpoint, name: str) {
+    let external = fact_endpoint(mut g.facts, g.path, to, name)
+    g.facts.edges.push(EdgeFact { external, owner: from, target: to.ordinal, kind, line })
+}
+
+priv fn item_error(mut f: FileFacts, message: [u8]) {
+    f.errors.push(fact_text(mut f.text, message))
+}
+
+priv fn incomplete_rust_call(mut f: FileFacts) {
+    if f.errors.is_empty() { item_error(mut f, "incomplete Rust call target") }
+}
+
+priv fn fact_import(mut f: FileFacts, dialect: u32, e: ItemEvent, module: str,
+                    imported: str, local: str, scope: str) -> str needs { SyntaxWalkTree } {
+    // An unfinished import such as `import ''` or `import { a as } from 'm'` binds
+    // nothing. The seal refuses a row without names, and the whole index with it.
+    let name = if e.kind == IT_IMPORT_NAMED { imported } else { "*" }
+    let bound = e.kind == IT_IMPORT_NAMED || e.kind == IT_IMPORT_NAMESPACE
+    if module.is_empty() || name.is_empty() || (bound && local.is_empty()) { return "" }
+    // Rust's flags are the code of a re-export's scope. Elsewhere they are bits.
+    let rust = dialect == 46
+    let flags = e.flags
+    let pos = item_start(e.site)
+    let binding = fact_text(mut f.text, name)
+    f.imports.push(ItemImportFact {
+        module: fact_text(mut f.text, module), imported: binding, local: fact_text(mut f.text, local),
+        scope: fact_text(mut f.text, scope), start: cpp_start(e.site).to_u32(), end: cpp_end(e.site).to_u32(),
+        line: pos.row, column: pos.column, relative: relative_import(dialect, module), glob: e.kind == IT_IMPORT_GLOB,
+        space: if e.kind == IT_IMPORT_SIDE_EFFECT { 2 } else if rust || flags & IT_VALUE != 0 { 0 } else { 1 },
+        public: if rust { flags == 1 } else { flags & 1 != 0 },
+        restriction: if rust && flags > 1 { flags } else { 0 },
+    })
+    ""
+}
+
+// Each callee in a chain contains all the earlier links. Scan only the
+// trailing member and its separator once the 1024-byte spelling limit is hit.
+priv fn fact_call(mut text: Vec<u8>, name: [u8]) -> FactText {
+    if name.len() <= 1024 { return fact_text(mut text, name) }
+    let start = name.len()
+    while start > 0 {
+        let at = snap_down(name, start - 1)
+        let b = name[at]
+        if b < 128 {
+            if b != '_' && b != '$' && !std.text.is_ascii_alnum(b) { break }
+        } else {
+            let ch = std.text.from_utf8_slice(name[at..start]) catch {
+                std.Malformed { .. } => return fact_text(mut text, "…"),
+            }
+            if !std.text.is_alphanumeric(std.text.decode_char(ch, 0).c) { break }
+        }
+        start = at
+        if name.len() - start > 512 { return fact_text(mut text, "…") }
+    }
+    if start < name.len() {
+        let end = token_trim_end(name, 0, start)
+        for sep in ["::", "->", "."] {
+            if std.bytes.ends_with(name[0..end], sep) {
+                let at = text.len()
+                text.push_bytes("…")
+                text.push_bytes(sep)
+                text.push_bytes(name[start..name.len()])
+                return FactText { at, len: text.len() - at }
+            }
+        }
+    }
+    fact_text(mut text, "…")
+}

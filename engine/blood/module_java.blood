@@ -1,0 +1,101 @@
+namespace engine
+
+priv struct JavaIndex { packages: Map<str, Vec<u64>> }
+
+priv fn java_index(world: ModuleWorld, admit: u64 -> bool) -> Option<JavaIndex> {
+    let index = JavaIndex { packages: Map.new() }
+    for file in 0..world.files.len() {
+        if file % 64 == 0 && !admit(0) { return .None }
+        if world.scopes[file].language != MODULE_JAVA { continue }
+        if world.scopes[file].package.is_none() {
+            index.packages.push_entry("", file)
+            continue
+        }
+        Shared.with(world.files[file], { source =>
+            for symbol in source.symbols {
+                if stored_is(source, .Some(symbol.kind), "package") {
+                    index.packages.push_entry(stored_word(source, symbol.name), file)
+                }
+            }
+        })
+    }
+    .Some(move index)
+}
+
+priv fn java_class(index: JavaIndex, world: ModuleWorld, package: str, simple: str) -> Option<FileRow> {
+    let .Some(candidates) = index.packages.get_view_str(package) else { return .None }
+    for file in candidates {
+        if module_member(world, file, world.scopes[file].path, simple, .None) is .Some(.Symbol(class)) { return .Some(class) }
+    }
+    .None
+}
+
+// The specifier of the first import of `name`, a class for space 1 and a
+// static member for space 0.
+priv fn java_named_import(world: ModuleWorld, file: u64, space: u32, name: str) -> Option<str> {
+    Shared.with(world.files[file], { source =>
+        for row in source.imports {
+            if row.space == space && stored_is(source, row.local, name) {
+                return .Some(stored_word(source, row.specifier))
+            }
+        }
+        .None
+    })
+}
+
+// What the star imports of one space bring in, if only one of them does.
+priv fn java_glob_import(world: ModuleWorld, file: u64, space: u32, find: str -> Option<FileRow>) -> Option<FileRow> {
+    let found: Option<FileRow> = .None
+    for row in world.scopes[file].globs {
+        let binding = module_import(world, file, row.to_u64())
+        if binding.space != space { continue }
+        let candidate = find(module_text(world, file, binding.specifier))
+        if candidate.is_none() { continue }
+        if found.is_some() { return .None }
+        found = candidate
+    }
+    found
+}
+
+priv fn java_simple_class(index: JavaIndex, world: ModuleWorld, file: u64, simple: str) -> Option<FileRow> {
+    if java_named_import(world, file, 1, simple) is .Some(package) { return java_class(index, world, package, simple) }
+    let own = java_class(index, world, module_package(world, file) ?? "", simple)
+    if own.is_some() { return own }
+    java_glob_import(world, file, 1, { package => java_class(index, world, package, simple) })
+}
+
+priv fn java_method(world: ModuleWorld, caller: u64, class: Option<FileRow>, method: str, arguments: Option<u32>) -> Option<FileRow> {
+    let .Some(owner) = class else { return .None }
+    let file = owner.file.to_u64()
+    let .Some(hit) = module_bound(module_member(world, file, module_qualified(world, owner), method, arguments))
+        else { return .None }
+    // The visitor stores both private and package-default declarations as private.
+    if (module_private(world, owner) || module_private(world, hit)) &&
+       module_package(world, caller) != module_package(world, file) { return .None }
+    .Some(hit)
+}
+
+priv fn java_static_member(index: JavaIndex, world: ModuleWorld, file: u64, qualified: str,
+                           method: str, arguments: Option<u32>) -> Option<FileRow> {
+    let class = if std.bytes.rfind_byte(qualified, '.') is .Some(dot) {
+        java_class(index, world, qualified[0..dot], qualified[dot + 1..])
+    } else { java_class(index, world, "", qualified) }
+    java_method(world, file, class, method, arguments)
+}
+
+priv fn java_static_import(index: JavaIndex, world: ModuleWorld, file: u64,
+                           method: str, arguments: Option<u32>) -> Option<FileRow> {
+    if java_named_import(world, file, 0, method) is .Some(member) {
+        return java_static_member(index, world, file, member, method, arguments)
+    }
+    java_glob_import(world, file, 0, { class => java_static_member(index, world, file, class, method, arguments) })
+}
+
+priv fn java_module_call(index: JavaIndex, world: ModuleWorld, file: u64,
+                         segments: Vec<str>, arguments: Option<u32>) -> Option<FileRow> {
+    let last = segments.len() - 1
+    if last == 0 { return java_static_import(index, world, file, segments[0], arguments) }
+    let class = if last == 1 { java_simple_class(index, world, file, segments[0]) }
+                else { java_class(index, world, std.text.join(segments.slice(0, last - 1), "."), segments[last - 1]) }
+    java_method(world, file, class, segments[last], arguments)
+}

@@ -1,0 +1,33 @@
+namespace engine
+
+// Subjects: register_refresh, retire_refresh, ticket_cell
+
+// Bijective base six covers every history of up to four actions. Actions 0 and
+// 1 register ticket 0 or 1 with a fresh cell, and 2 to 5 retire cells 1 to 4.
+// The host serializes the directory.
+// Subjects: register_refresh, retire_refresh, ticket_cell
+test "refresh histories up to four actions preserve both ticket cells" {
+    for history in 0..1555 {
+        let head = 0u64
+        let slots = [0u64; 2]
+        let cell = 0u64
+        let rest = history
+        while rest != 0 {
+            let action = (rest - 1) % 6
+            rest = (rest - 1) / 6
+            cell += 1
+            if action < 2 {
+                assert register_refresh(mut head, action, cell)
+                slots[action] = cell
+            } else {
+                retire_refresh(mut head, action - 1)
+                for ticket in 0..2 { if slots[ticket] == action - 1 { slots[ticket] = 0 } }
+            }
+            provide { std.Unsafe } {
+                assert ticket_cell(head, 0) == slots[0] && ticket_cell(head, 1) == slots[1]
+            }
+        }
+        for retired in 1..5 { retire_refresh(mut head, retired) }
+        assert head == 0
+    }
+}

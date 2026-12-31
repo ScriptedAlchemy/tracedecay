@@ -1,0 +1,55 @@
+namespace engine
+
+priv fn qbasic_name(source: [u8], ident: TSNode) -> str needs { SyntaxWalkTree } {
+    let start = std.num.min(cpp_start(ident), source.len())
+    let end = std.num.min(cpp_end(ident), source.len())
+    while start > 0 && cpp_header_word(source[start - 1]) { start -= 1 }
+    while end < source.len() && cpp_header_word(source[end]) { end += 1 }
+    std.text.from_utf8_slice(source[start..end]) ?? "<invalid utf8>"
+}
+
+priv fn qbasic_call(s: ItemSink, source: [u8], site: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    item_emit(s, site, IT_CALL, IT_PARENT, qbasic_name(source, item_child(site, "identifier")), "", "")
+}
+
+priv fn qbasic_line(s: ItemSink, source: [u8], line: TSNode) -> bool needs { SyntaxWalkTree } {
+    let child = cpp_child(basic_statement(s, line), 0)
+    if child.id == 0 { return true }
+    let kind = match complexity_child_kind(child) {
+        "const_statement" => IT_CONST,
+        "dim_statement" => IT_FIELD,
+        "call_statement" => return qbasic_call(s, source, child),
+        _ => return true,
+    }
+    let text = cpp_text(source, line)
+    let binding = if kind == IT_FIELD {
+        if !text.contains("SHARED") { return true }
+        item_find_child(s, child, ["dim_variable"])
+    } else { child }
+    let name = qbasic_name(source, item_find_child(s, binding, ["identifier"]))
+    item_emit(s, line, kind, IT_SIGNATURE, name, item_trim(text), "")
+}
+
+priv fn item_qbasic(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let kind = match complexity_child_kind(node) {
+        "line" => return qbasic_line(s, source, node),
+        "type_definition" => IT_STRUCT,
+        "sub_definition" | "function_definition" => IT_FUNCTION,
+        _ => return true,
+    }
+    if !item_emit(s, node, kind, IT_SIGNATURE | IT_SCOPE, qbasic_name(source, cpp_field(node, "name")),
+                  item_first_line(source, node), "") { return false }
+    if kind == IT_STRUCT {
+        for member in item_children(s, node) {
+            if !recovery_kind(member, "type_member") { continue }
+            let field = item_find_child(s, member, ["identifier"])
+            if !item_emit(s, member, IT_FIELD, IT_SIGNATURE, qbasic_name(source, field),
+                          item_text(source, member), "") { return false }
+        }
+    } else if !item_walk(s, node, [], { site, tag => tag != "call_statement" || qbasic_call(s, source, site) }) {
+        return false
+    }
+    item_close(s, node)
+}

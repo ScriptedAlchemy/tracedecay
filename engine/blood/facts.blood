@@ -1,0 +1,89 @@
+namespace engine
+
+// The transfer policy of one read of a generation's facts. A rejected file
+// must never contribute half a symbol census to name resolution, so a file is
+// read whole or named as left out.
+priv const FACT_BUDGET: u64 = 8 * 1024 * 1024
+
+// Smaller files go first. Canonical file order breaks ties. A file that costs
+// nothing is one that no answer may show.
+priv fn fit_files(costs: [u64], budget: u64) -> Vec<bool> {
+    let fits = Vec.filled(costs.len(), false)
+    let order = [i for i in 0..costs.len() if costs[i] > 0]
+    order.sort_by { a, b => costs[a].cmp(costs[b]) }
+    let left = budget
+    for file in order {
+        if costs[file] > left { break }
+        left -= costs[file]
+        fits[file] = true
+    }
+    fits
+}
+
+// Every text of a row in UTF-8 bytes, and a fixed charge for the row. A row
+// repeats the path of its file.
+priv fn record_cost(file: StoredFile) -> u64 {
+    let path = file.path.len
+    let cost = 128 + path
+    for row in file.symbols {
+        cost += 256 + path + row.name.len + row.qualified.len
+        if row.signature is .Some(text) { cost += text.len }
+    }
+    for row in file.imports {
+        cost += 192 + path + row.specifier.len
+        if row.imported is .Some(text) { cost += text.len }
+    }
+    cost
+}
+
+// The bytes that the target of an import adds to its row.
+priv fn target_cost(view: SealedView, target: ImportTarget) -> u64 {
+    let cost = 0u64
+    if target.file is .Some(record) { cost += Shared.with(view.records[record.to_u64()], { file => file.path.len }) }
+    if target.symbol is .Some(id) {
+        let at = view.symbols[id.to_u64()]
+        cost += Shared.with(view.records[at.file.to_u64()], { file => file.symbols[at.row.to_u64()].occurrence.len })
+    }
+    cost
+}
+
+// The cost of each file. `targets` is empty when imports stay unresolved.
+priv fn fact_costs(view: SealedView, targets: [ImportTarget], check: () -> bool) -> Option<Vec<u64>> {
+    let costs = Vec.filled(view.files.len(), 0u64)
+    for file in 0..view.files.len() {
+        if !check() { return .None }
+        if file_shown(view.files, file) {
+            costs[file] = Shared.with(view.records[file_record(view, file)], { row => record_cost(row) })
+        }
+    }
+    for i in 0..view.references.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let row = view.references[i]
+        costs[view.anchors[row.source.to_u64()].file.to_u64()] += 160 + reference_row(view, row).name.len
+    }
+    for i in 0..targets.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        costs[view.places[view.imports[i].file.to_u64()].to_u64()] += target_cost(view, targets[i])
+    }
+    for i in 0..view.edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        costs[view.anchors[view.edges[i].from.to_u64()].file.to_u64()] += 256
+    }
+    .Some(move costs)
+}
+
+test "each admitted file fits after every cheaper file and earlier tie" {
+    for code in 0..64 {
+        let costs = [code % 4, (code / 4) % 4, code / 16]
+        for budget in 0..10 {
+            let fits = fit_files(costs, budget)
+            for i in 0..3 {
+                let through = costs[i]
+                for j in 0..3 {
+                    if costs[j] < costs[i] || (costs[j] == costs[i] && j < i) { through += costs[j] }
+                }
+                assert fits[i] == (costs[i] != 0 && through <= budget)
+            }
+        }
+    }
+}

@@ -1,0 +1,127 @@
+namespace engine
+
+priv fn cpp_declarator_name(s: ItemSink, source: [u8], decl: TSNode) -> Option<str>
+needs { SyntaxWalkTree } {
+    if decl.id == 0 { return .None }
+    if recovery_kind(decl, "operator_cast") {
+        let function = item_descendant(s.cursor, decl, "abstract_function_declarator")
+        let params = cpp_field(function, "parameters")
+        if params.id != 0 { return .Some(cpp_before(source, decl, params)) }
+        return .None
+    }
+    for tag in ["operator_name", "destructor_name", "identifier", "field_identifier"] {
+        let ident = item_find_child(s, decl, [tag.clone()])
+        if ident.id != 0 { return .Some(cpp_text(source, ident)) }
+    }
+    let qualified = item_find_child(s, decl, ["qualified_identifier"])
+    let ident = item_find_child(s, qualified, ["identifier"])
+    if ident.id == 0 {
+        let paren = item_find_child(s, decl, ["parenthesized_declarator"])
+        ident = item_descendant(s.cursor, paren, "identifier")
+    }
+    if ident.id == 0 { ident = item_find_child(s, decl, ["type_identifier"]) }
+    if ident.id == 0 { .None } else { .Some(cpp_text(source, ident)) }
+}
+
+priv fn cpp_callable_declarator(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let decl = cpp_field(node, "declarator")
+    while recovery_kind(decl, "qualified_identifier") { decl = cpp_field(decl, "name") }
+    if recovery_kind(decl, "operator_cast") { return decl }
+    item_descendant(s.cursor, node, "function_declarator")
+}
+
+priv fn cpp_declaration_name(s: ItemSink, source: [u8], node: TSNode) -> Option<str>
+needs { SyntaxWalkTree } {
+    let callable = cpp_callable_declarator(s, node)
+    if callable.id != 0 { return cpp_declarator_name(s, source, callable) }
+    let ident = c_object_identifier(cpp_field(node, "declarator"))
+    if ident.id == 0 { .None } else { .Some(cpp_text(source, ident)) }
+}
+
+priv fn cpp_annotations(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    for list in item_children(s, node) {
+        if !recovery_kind(list, "attribute_declaration") { continue }
+        for child in item_children(s, list) {
+            if !recovery_kind(child, "attribute") { continue }
+            let ident = cpp_field(child, "name")
+            let text = item_text(source, child)
+            let name = if ident.id != 0 { cpp_text(source, ident) } else { item_before(source, child, '(') }
+            if !item_emit(s, child, IT_ANNOTATION, IT_SIGNATURE, name, "[[$text]]", "") { return false }
+        }
+    }
+    true
+}
+
+priv fn cpp_pure_tokens(s: ItemSink, source: [u8], node: TSNode, start: u64, end: u64) -> bool
+needs { SyntaxWalkTree } {
+    let eq = false
+    for child in item_children(s, node) {
+        let at = cpp_start(child)
+        if at < start || at >= end { continue }
+        match complexity_child_kind(child) {
+            "pure_virtual_clause" => return true,
+            "=" => eq = true,
+            "number_literal" if eq => return cpp_text(source, child) == "0",
+            "comment" => (),
+            _ => eq = false,
+        }
+    }
+    false
+}
+
+priv fn cpp_pure_virtual(s: ItemSink, source: [u8], node: TSNode, decl: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    if decl.id == 0 { return false }
+    let params = item_find_child(s, decl, ["parameter_list"])
+    let start = if params.id == 0 { cpp_end(decl) } else { cpp_end(params) }
+    let body = cpp_field(node, "body")
+    let end = if body.id == 0 { cpp_end(node) } else { cpp_start(body) }
+    start <= end && (cpp_pure_tokens(s, source, decl, start, end) ||
+                     cpp_pure_tokens(s, source, node, start, end))
+}
+
+priv fn cpp_variable(s: ItemSink, source: [u8], node: TSNode, member: bool, access: u32) -> bool
+needs { SyntaxWalkTree } {
+    let init = item_named_child(node, ["init_declarator"])
+    let ident = c_object_identifier(init)
+    if ident.id == 0 { ident = c_object_identifier(cpp_field(node, "declarator")) }
+    if ident.id == 0 { return true }
+    let kind = if member { IT_FIELD } else { IT_STATIC }
+    let visibility = if member { access } else { c_declaration_flags(s, source, node) & IT_PRIVATE }
+    item_emit(s, node, kind, IT_SIGNATURE | visibility, cpp_text(source, ident),
+              item_statement(source, node), "")
+}
+
+priv fn cpp_callable(s: ItemSink, source: [u8], node: TSNode, owner: Option<str>, access: u32) -> bool
+needs { SyntaxWalkTree } {
+    let definition = recovery_kind(node, "function_definition")
+    let decl = cpp_callable_declarator(s, node)
+    if !definition && decl.id == 0 { return cpp_variable(s, source, node, owner.is_some(), access) }
+    let found = cpp_declarator_name(s, source, decl)
+    let missing = found.is_none()
+    let name = (found ?? "<anonymous>").clone()
+    let flags = IT_SIGNATURE | access
+    let kind = IT_FUNCTION
+    let special = false
+    if owner is .Some(record) {
+        if name == record {
+            kind = IT_CONSTRUCTOR
+            special = true
+        } else {
+            kind = IT_METHOD
+            if definition {
+                let destructor = item_descendant(s.cursor, node, "destructor_name")
+                special = name.starts_with("~") || destructor.id != 0
+                if missing && destructor.id != 0 { name = cpp_text(source, destructor) }
+            }
+            if !special && cpp_pure_virtual(s, source, node, decl) { kind = IT_ABSTRACT_METHOD }
+        }
+    } else {
+        flags = c_declaration_flags(s, source, node)
+    }
+    let signature = cpp_signature(source, node)
+    if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+    if !special && !cpp_annotations(s, source, node) { return false }
+    !definition || item_call_sites(s, source, cpp_body(node), "call_expression")
+}

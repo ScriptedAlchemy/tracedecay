@@ -1,0 +1,49 @@
+namespace engine
+
+// Code-like text keeps dollar signs and every non-ASCII byte in an
+// identifier. The independent checkout scan splits on Unicode punctuation
+// and also indexes a spelling after a leading escape.
+priv fn text_part(b: u8, code: bool) -> bool {
+    std.text.is_ascii_alnum(b) || b == '_' || b >= 128 || (code && b == '$')
+}
+
+priv fn split_run(text: [u8], start: u64, end: u64, emit: (u64, u64) -> bool) -> bool
+requires start <= end && end <= text.len()
+{
+    let value = std.text.from_utf8_slice(text[start..end]) catch { std.Malformed { .. } => return false }
+    let first = start
+    let at = start
+    for ch in std.text.chars(value) {
+        let width = std.text.scalar_len(text[at])
+        if ch != '_' && !std.text.is_alphanumeric(ch) {
+            if first < at && at - first <= TOKEN_LONGEST && !emit(first, at) { return false }
+            first = at + width
+        }
+        at += width
+    }
+    first == end || end - first > TOKEN_LONGEST || emit(first, end)
+}
+
+priv fn scan_words(text: [u8], code: bool, emit: (u64, u64) -> bool) -> bool {
+    let at = 0u64
+    while at < text.len() {
+        if !text_part(text[at], code) { at += 1; continue }
+        let start = at
+        let ascii = true
+        while at < text.len() && text_part(text[at], code) {
+            if text[at] >= 128 { ascii = false }
+            at += 1
+        }
+        if code && std.text.is_ascii_digit(text[start]) { continue }
+        let escaped = !code && start > 0 && text[start - 1] == '\\' && text[start] < 128
+        let first = start
+        loop {
+            if code || ascii {
+                if first < at && at - first <= TOKEN_LONGEST && !emit(first, at) { return false }
+            } else if !split_run(text, first, at, emit) { return false }
+            if !escaped || first != start { break }
+            first += 1
+        }
+    }
+    true
+}

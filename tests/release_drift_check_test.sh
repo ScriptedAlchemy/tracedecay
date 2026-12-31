@@ -11,15 +11,7 @@ write_repo() {
   local path="$GATE_SCRATCH/repo"
   rm -rf "$path"
   mkdir -p "$path"
-  # Mirror the real repository: a virtual workspace manifest that carries the
-  # released version, with no package of its own.
-  cat >"$path/Cargo.toml" <<TOML
-[workspace]
-members = ["crates/tracedecay"]
-
-[workspace.package]
-version = "$version"
-TOML
+  printf '%s\n' "$version" >"$path/version.txt"
   printf '%s\n' "$path"
 }
 
@@ -118,7 +110,7 @@ ahead_repo="$(write_repo 0.0.34)"
 gate_run "$SCRIPT" --repo "$ahead_repo" --release-version v0.0.33
 gate_expect_status "local ahead of release" 1
 gate_output_contains "local ahead of release" \
-  "release drift detected: local Cargo.toml version 0.0.34 is ahead of GitHub release v0.0.33"
+  "release drift detected: local version.txt 0.0.34 is ahead of GitHub release v0.0.33"
 gate_output_contains "local ahead of release" \
   "Reset the unpublished release bump so release automation can recreate it, or create GitHub release v0.0.34 manually before merging more release changes."
 

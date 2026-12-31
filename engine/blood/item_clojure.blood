@@ -1,0 +1,127 @@
+namespace engine
+
+priv fn clojure_is_call(head: str) -> bool {
+    match head {
+        "defn" | "defn-" | "defmacro" | "def" | "defonce" | "ns" => false,
+        _ => true,
+    }
+}
+
+// A symbol without the metadata in front of it.
+priv fn clojure_symbol(source: [u8], symbol: TSNode) -> str needs { SyntaxWalkTree } {
+    let name = cpp_field(symbol, "name")
+    if name.id == 0 { return cpp_text(source, symbol) }
+    let prefix = cpp_field(symbol, "namespace")
+    let start = if prefix.id == 0 { cpp_start(name) } else { cpp_start(prefix) }
+    item_trim(source[start..cpp_end(name)])
+}
+
+priv fn clojure_private(source: [u8], symbol: TSNode) -> bool needs { SyntaxWalkTree } {
+    for i in 0..cpp_named_count(symbol).to_u64() {
+        let part = cpp_named(symbol, i.to_u32())
+        if recovery_kind(part, "meta_lit") && cpp_text(source, cpp_field(part, "value")) == ":private" { return true }
+    }
+    false
+}
+
+priv fn clojure_use(s: ItemSink, source: [u8], node: TSNode, name: str) -> bool needs { SyntaxWalkTree } {
+    item_qualified(s, node, IT_USE, IT_PRIVATE | IT_FILE | IT_SIGNATURE,
+                   name, item_text(source, node), "", "require")
+}
+
+// One use for each namespace or class that `require`, `use` or `import` names. A list or
+// vector starts with a namespace, and for `import` with the package of the classes after it.
+priv fn clojure_uses(s: ItemSink, source: [u8], node: TSNode, head: str) -> bool needs { SyntaxWalkTree } {
+    let found = false
+    for i in 0..cpp_named_count(node).to_u64() {
+        let form = cpp_named(node, i.to_u32())
+        if form.id == cpp_field(node, "value").id { continue }
+        if recovery_kind(form, "quoting_lit") { form = cpp_field(form, "value") }
+        if recovery_kind(form, "sym_lit") {
+            if !clojure_use(s, source, node, clojure_symbol(source, form)) { return false }
+            found = true
+        } else if recovery_kind(form, "list_lit") || recovery_kind(form, "vec_lit") {
+            let first = cpp_field(form, "value")
+            if !recovery_kind(first, "sym_lit") { continue }
+            if head != "import" {
+                if !clojure_use(s, source, node, clojure_symbol(source, first)) { return false }
+                found = true
+                continue
+            }
+            for j in 0..cpp_named_count(form).to_u64() {
+                let member = cpp_named(form, j.to_u32())
+                if member.id == first.id || !recovery_kind(member, "sym_lit") { continue }
+                let prefix = clojure_symbol(source, first)
+                let name = clojure_symbol(source, member)
+                if !clojure_use(s, source, node, "${prefix}.$name") { return false }
+                found = true
+            }
+        }
+    }
+    found || clojure_use(s, source, node, "require")
+}
+
+priv fn clojure_calls(s: ItemSink, source: [u8], skip: u32) -> bool
+needs { SyntaxWalkTree } {
+    if !SyntaxWalkTree.first_child(s.cursor) { return true }
+    for _ in 0..skip.to_u64() {
+        if !SyntaxWalkTree.next_sibling(s.cursor) { return SyntaxWalkTree.parent(s.cursor) }
+    }
+    loop {
+        let child = SyntaxWalkTree.current_node(s.cursor)
+        if recovery_kind(child, "list_lit") {
+            let symbol = cpp_field(child, "value")
+            if recovery_kind(symbol, "sym_lit") {
+                let head = clojure_symbol(source, symbol)
+                if clojure_is_call(head) && !item_call(s, child, head) { return false }
+            }
+            if !clojure_calls(s, source, 1) { return false }
+        } else if !recovery_kind(child, "sym_lit") && !recovery_kind(child, "meta_lit") &&
+                  !recovery_kind(child, "old_meta_lit") && !clojure_calls(s, source, 0) { return false }
+        if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+    }
+    SyntaxWalkTree.parent(s.cursor)
+}
+
+priv fn clojure_children(s: ItemSink, source: [u8]) -> bool
+needs { SyntaxWalkTree } {
+    item_scan(s.cursor) { child => item_clojure(s, source, child) }
+}
+
+priv fn item_clojure(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    if !recovery_kind(node, "list_lit") { return clojure_children(s, source) }
+    let first = cpp_field(node, "value")
+    if !recovery_kind(first, "sym_lit") { return clojure_children(s, source) }
+    let head = clojure_symbol(source, first)
+    let kind = match head {
+        "ns" => IT_MODULE,
+        "defn" | "defn-" => IT_FUNCTION,
+        "defmacro" => IT_MACRO,
+        "def" | "defonce" => IT_CONST,
+        "defprotocol" | "defrecord" | "deftype" | "definterface" => IT_CLASS,
+        "require" | "use" | "import" => { return clojure_uses(s, source, node, head) },
+        _ => return clojure_children(s, source),
+    }
+    let second = cpp_next(first)
+    while second.id != 0 && !recovery_kind(second, "sym_lit") { second = cpp_next(second) }
+    if second.id == 0 { return true }
+    let name = clojure_symbol(source, second)
+    if kind == IT_MODULE {
+        return item_emit(s, node, kind, IT_FILE | IT_SCOPE, name, "", "") &&
+            clojure_children(s, source) && item_close(s, node)
+    }
+    let private = head == "defn-" || clojure_private(source, second)
+    let flags = if private { IT_SIGNATURE | IT_PRIVATE } else { IT_SIGNATURE }
+    item_emit(s, node, kind, flags, name, item_first_line(source, node), "") &&
+        (kind == IT_CONST || kind == IT_CLASS || clojure_calls(s, source, 2))
+}
+
+test "Clojure call references exclude binding forms but include type and import forms" {
+    for head in ["defn", "defn-", "defmacro", "def", "defonce", "ns"] {
+        assert !clojure_is_call(head)
+    }
+    for head in ["defrecord", "require", "map", "clojure.core/defn"] {
+        assert clojure_is_call(head)
+    }
+}

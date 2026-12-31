@@ -1,0 +1,188 @@
+namespace engine
+
+// Subjects: index_units, index_width, execute, window_records
+
+// Two lanes can claim three units in any order. Check each claim, join and
+// first failure for every subset of trapped units. The scheduler is modeled.
+// Index dispatch itself stays serial even when the memory budget admits two.
+priv fn jobs_width() -> u64 {
+    let header = Engine { active: 0, retained: 0, worked: 0 }
+    let width = 0u64
+    let Settlement { status, retired } = execute(mut header, INDEX, 2, { => 1 },
+        { _, _, workers =>
+            width = index_width(workers.to_u64(), 805306368) ?? 0
+            true
+        }, { ok => complete(1, 0, ok) })
+    if status == 1 && retired is .Absent { width } else { 0 }
+}
+
+// Subjects: index_width, execute
+test "index dispatch reads one file at a time even when two workers fit" {
+    assert (try index_width(2, 805306368)).ok() == .Some(2)
+    assert jobs_width() == 1
+}
+
+priv fn jobs_source(i: u64, revision: u64) -> Shared<SourceFile> {
+    Shared.new(SourceFile {
+        path: std.bytes.of_str("p$i"), digest: std.bytes.of_str("d$i"), text: [],
+        occurrence: std.bytes.of_str("f$i-$revision"), language: std.bytes.of_str("rust"), statements: [],
+    })
+}
+
+// Deliberately non-dense places (shared files in between). The expected
+// diagnostic comes from the smallest failed input, independent of finish order.
+priv fn jobs_rows(move rows: Vec<Result<StoredFile, FileStop>>, mask: u64) -> bool {
+    let roster = empty_roster()
+    let fresh = Vec.new<FreshFile>()
+    for i in 0u64..3 {
+        roster.files.push_linear(jobs_source(i, 0))
+        fresh.push(FreshFile { source: i, place: i * 2 })
+    }
+    let found = try window_records(roster.files.view_linear(), fresh, move rows)
+    release_roster(move roster)
+    match move found {
+        .Ok(records) => mask == 0 && records.len() == 3,
+        .Err(.Failed(reason)) => {
+            let first = if mask & 1 != 0 { 0u64 } else if mask & 2 != 0 { 1 } else { 2 }
+            mask != 0 && reason.contains("p$first") && reason.contains("(d$first)") &&
+                reason.contains("unit ${first * 2} panicked: Blood trap ${first + 7}")
+        },
+        _ => false,
+    }
+}
+
+priv fn jobs_row(mask: u64, unit: u64) -> Result<StoredFile, FileStop> {
+    if mask & (1u64 << unit) != 0 { .Err(.Trapped(unit.to_i32() + 7)) } else { .Ok(empty_file()) }
+}
+
+// Three units let a lane claim again while its peer is busy.
+@derive(Copy, Eq, Hash)
+priv struct JobsWindow {
+    priv traps: u64, priv claimed: u64 = 0, priv done: u64 = 0, priv failed: u64 = 0,
+    priv lanes: [u64; 2] = [0u64; 2], priv returned: u64 = 0, priv joined: bool = false,
+    priv first: u64 = 0, priv bad: bool = false
+}
+@derive(Copy, Eq, Hash)
+priv enum JobsLaneEvent { Claim(u64, u64), Export(u64), Write(u64), Join, Wait }
+@derive(Copy, Eq)
+priv enum JobsLaneFault { None, Repeat, FirstReturned, DropPeer, Hang }
+@derive(Copy)
+priv struct JobsLanes { priv fault: JobsLaneFault = .None }
+
+priv fn jobs_lane_step(m: JobsLanes, s: JobsWindow, a: JobsLaneEvent) -> JobsWindow {
+    let n = s
+    match a {
+        // Each bit names one input.
+        .Claim(lane, bit) => {
+            if s.claimed & bit != 0 { n.bad = true }
+            n.claimed |= bit
+            n.lanes[lane] = bit
+        },
+        .Export(lane) => {
+            let bit = s.lanes[lane]
+            n.returned |= bit
+            if s.traps & bit != 0 {
+                n.failed |= bit
+                if s.first == 0 { n.first = bit }
+                if m.fault is .DropPeer { n.lanes[1 - lane] = 0 }
+            }
+        },
+        .Write(lane) => {
+            let bit = s.lanes[lane]
+            n.done |= bit
+            n.returned -= bit
+            n.lanes[lane] = 0
+        },
+        // The join orders rows by input position, regardless of finish order.
+        .Join => {
+            let mask = if m.fault is .FirstReturned { s.first } else { s.failed }
+            let rows = Vec.new<Result<StoredFile, FileStop>>()
+            for unit in 0u64..3 { rows.push(jobs_row(mask, unit)) }
+            n.bad = !jobs_rows(move rows, s.traps)
+            n.joined = true
+        },
+        .Wait => (),
+    }
+    n
+}
+
+impl verify.Model<JobsWindow, JobsLaneEvent> for JobsLanes {
+    fn init(_m: Self, mut out: Vec<JobsWindow>) {
+        for traps in 0u64..8 { out.push(JobsWindow { traps }) }
+    }
+    fn actions(m: Self, s: JobsWindow, mut out: Vec<JobsLaneEvent>) {
+        out.push(.Wait)
+        if s.joined { return }
+        if s.done == 7 { out.push(.Join); return }
+        for lane in 0u64..2 {
+            let bit = s.lanes[lane]
+            if bit == 0 {
+                for pick in [1u64, 2, 4] {
+                    if s.claimed & pick == 0 || m.fault is .Repeat { out.push(.Claim(lane, pick)) }
+                }
+            } else if s.returned & bit == 0 { out.push(.Export(lane)) }
+            else if !(m.fault is .Hang && s.failed & bit != 0) { out.push(.Write(lane)) }
+        }
+    }
+    fn step(m: Self, s: JobsWindow, a: JobsLaneEvent) -> Option<JobsWindow> { .Some(jobs_lane_step(m, s, a)) }
+    fn check(_m: Self, s: JobsWindow, mut broken: Vec<verify.FailureId>) {
+        let running = s.lanes[0] | s.lanes[1]
+        if s.bad || s.claimed != (running | s.done) || running & s.done != 0 || s.lanes[0] & s.lanes[1] != 0 ||
+           s.failed != ((s.returned | s.done) & s.traps) || (s.joined && s.done != 7) {
+            broken.push(verify.FailureId.invariant("lanes", .Custom("claim, trap or report")))
+        }
+    }
+}
+
+// Finite units, no retry. Weak progress excludes starving the last lane.
+impl verify.Temporal<JobsWindow, JobsLaneEvent, u64, u64> for JobsLanes {
+    fn holds(_m: Self, _p: u64, s: JobsWindow) -> bool { s.joined }
+    fn law(_m: Self, a: JobsLaneEvent) -> Option<u64> { if a is .Wait { .None } else { .Some(1) } }
+    fn properties(_m: Self, mut props: Vec<verify.Property<u64>>, mut fair: Vec<verify.Fairness<u64>>) {
+        props.push(.Eventually { pred: 1 })
+        fair.push(.Weak { law: 1 })
+    }
+}
+
+// Subjects: window_records
+test "jobs join every unit and report the lowest trap across lane schedules" {
+    let spec = verify.spec<JobsLanes, JobsWindow, JobsLaneEvent>(JobsLanes {})
+    let space = spec.explore(.{})
+    let reverse = false
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { assert false; return }
+        if s.joined && s.traps == 7 && s.first == 4 { reverse = true }
+    }
+    assert reverse
+    assert space.is_exhausted()
+    spec.liveness(space, .{})
+    for fault in [JobsLaneFault.Repeat, .FirstReturned, .DropPeer] {
+        let bad = verify.spec<JobsLanes, JobsWindow, JobsLaneEvent>(JobsLanes { fault }).try_explore(.{})
+        verify.breaks("lane protocol", bad.verdict, op: .Some("lanes")).assert_caught()
+    }
+    let stuck = verify.spec<JobsLanes, JobsWindow, JobsLaneEvent>(JobsLanes { fault: .Hang })
+    let graph = stuck.explore(.{})
+    verify.breaks("trap lost the lane", stuck.try_liveness(graph, .{}), kind: .Some(.Liveness)).assert_caught()
+}
+
+// Count actual calls on each path and supply the result of containment.
+// A trap inside the unprotected pool closure would terminate the whole job.
+// Subjects: index_units, window_records
+test "serial and pooled units deliver each of the eight trap subsets once" {
+    provide { std.tasks.PoolTasks } {
+        for workers in 1u64..3 {
+            for mask in 0u64..8 {
+                let a = Atomic.new(0u64)
+                let b = Atomic.new(0u64)
+                let c = Atomic.new(0u64)
+                let rows = index_units<Result<StoredFile, FileStop>>(workers, 3, { unit =>
+                    let _ = if unit == 0 { a.fetch_add(1, .SeqCst) } else if unit == 1 { b.fetch_add(1, .SeqCst) }
+                            else { c.fetch_add(1, .SeqCst) }
+                    jobs_row(mask, unit)
+                })
+                assert a.load(.SeqCst) == 1 && b.load(.SeqCst) == 1 && c.load(.SeqCst) == 1
+                assert jobs_rows(move rows, mask)
+            }
+        }
+    }
+}

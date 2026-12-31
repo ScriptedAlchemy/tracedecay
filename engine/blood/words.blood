@@ -1,0 +1,116 @@
+namespace engine
+
+// A row is an immutable list of vocabulary ids with three low evidence bits.
+// The provider shares the allocation across checkouts and retained Node views.
+priv const WORD_LIMIT: u64 = 32 * 1024 * 1024
+
+priv fn word_capacity(used: u64, count: u64) -> bool {
+    used <= WORD_LIMIT && count <= WORD_LIMIT - used
+}
+
+// Rows, spellings and versions live in allocations that outlast a call.
+priv fn write_items<T: std.Copy>(address: u64, items: [T]) needs { std.Unsafe } {
+    let row = std.ffi.MutPtr.from_raw<T>(address)
+    for i in 0..items.len() { row.write_at(i, items[i].clone()) }
+}
+
+// The caller compares the lengths.
+priv fn items_match<T: std.Copy + std.Eq>(address: u64, items: [T]) -> bool needs { std.Unsafe } {
+    let row = std.ffi.Ptr.from_raw<T>(address)
+    for i in 0..items.len() {
+        if row.read_at(i) != items[i] { return false }
+    }
+    true
+}
+
+// The address of a new row, or zero.
+priv fn store_words(words: [u32]) -> u64 needs { std.Unsafe, IndexMemory } {
+    let address = IndexMemory.zeroed(std.num.max(1u64, words.len()), 4)
+    if address != 0 { write_items(address, words) }
+    address
+}
+
+@export("td_drop_words")
+pub fn drop_words(address: u64) {
+    provide { IndexMemory } { IndexMemory.release(address) }
+}
+
+@derive(Copy)
+priv struct WordMark {
+    score: u8
+    parts: u8
+}
+
+@derive(Copy)
+priv struct WordRank {
+    best: u8
+    declared: u8
+    every: u8
+}
+
+priv fn part_mask(count: u64) -> u8 {
+    let width = std.num.min(8u64, std.num.max(count, 1u64))
+    255u8 >> (8 - width).to_u8()
+}
+
+// A name must contain every part itself. A test title may collect them
+// across words. A single title word is weaker evidence than a declaration.
+priv fn rank_words(len: u64, word_at: u64 -> u32, marks: [WordMark], count: u64, filter_only: bool) -> Option<WordRank> {
+    let all = part_mask(count)
+    let held = 0u8
+    let titled = 0u8
+    let best = 0u8
+    let declared = 0u8
+    for i in 0..len {
+        let word = word_at(i)
+        let id = (word >> 3).to_u64()
+        if id >= marks.len() { return .None }
+        let hit = marks[id]
+        if filter_only {
+            held |= hit.parts
+            if held == all { break }
+            continue
+        }
+        if hit.score == 0 { continue }
+        best = std.num.max(best, hit.score)
+        held |= hit.parts
+        if word & 1 != 0 {
+            titled |= hit.parts
+            if count == 1 { declared = std.num.max(declared, std.num.min(hit.score, 3u8)) }
+        }
+        if word & 6 != 0 && (count == 1 || hit.parts == all) {
+            declared = std.num.max(declared, hit.score)
+        }
+    }
+    if count != 1 && titled == all {
+        declared = std.num.max(declared, 3u8)
+        best = 7
+    }
+    .Some(WordRank { best, declared, every: if held == all { 1 } else { 0 } })
+}
+
+// Zero evidence is a real use. Eight is outside the three-bit vocabulary.
+priv fn word_evidence(len: u64, word_at: u64 -> u32, id: u32) -> u8
+ensures { hit => hit <= 8 }
+{
+    let lo = 0u64
+    let hi = len
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if word_at(mid) >> 3 < id { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < len && word_at(lo) >> 3 == id { (word_at(lo) & 7).to_u8() } else { 8 }
+}
+
+// A missing vocabulary id hides a whole row. The low three evidence bits stay
+// attached to the remapped id, and duplicate entries remain in the row.
+priv fn translate_words(numbers: [u32], mut words: [u32]) -> bool {
+    for i in 0..words.len() {
+        let word = words[i]
+        let id = (word >> 3).to_u64()
+        if id >= numbers.len() || numbers[id].to_u64() == ID_LIMIT { return false }
+        words[i] = numbers[id] << 3 | (word & 7)
+    }
+    words.sort_unstable()
+    true
+}

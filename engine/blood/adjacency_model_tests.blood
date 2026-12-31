@@ -1,0 +1,63 @@
+namespace engine
+
+// Subjects: index_rows
+
+// Four unsorted keys drawn from 41, 42, 44 and 45 with repetition: 4^4 = 256
+// states cover duplicates, adjacent keys and the gap at 43.
+priv fn adjacency_model_keys(state: u64) -> Vec<u64> {
+    let choices = [41u64, 42, 44, 45]
+    let keys = Vec.new<u64>()
+    let rest = state
+    for _ in 0..4 {
+        keys.push(choices[rest % 4])
+        rest = rest / 4
+    }
+    keys
+}
+
+priv fn adjacency_model_correct(state: u64) -> bool {
+    let keys = adjacency_model_keys(state)
+    let checks = 0u64
+    let .Some(rows) = index_rows(keys, { =>
+        checks += 1
+        true
+    }) else { return false }
+    if checks == 0 { return false }
+    let min_key = keys[0]
+    let max_key = keys[0]
+    for i in 1..4 {
+        min_key = std.num.min(min_key, keys[i])
+        max_key = std.num.max(max_key, keys[i])
+    }
+    let extent = max_key - min_key + 1
+    if rows.base != min_key { return false }
+    if rows.offsets.len() != extent + 1 { return false }
+    if rows.ids.len() != 4 { return false }
+    let expected_start = 0u64
+    for row in 0..extent {
+        if rows.offsets[row] != expected_start { return false }
+        let cursor = expected_start
+        for i in 0..4 {
+            if keys[i] != min_key + row { continue }
+            if cursor >= rows.offsets[row + 1] || rows.ids[cursor] != i { return false }
+            cursor += 1
+        }
+        if cursor != rows.offsets[row + 1] { return false }
+        expected_start = cursor
+    }
+    if rows.offsets[extent] != 4 || expected_start != 4 { return false }
+    for cut in 1..=checks {
+        let successful = 0u64
+        let interrupted = index_rows(keys, { =>
+            successful += 1
+            successful != cut
+        })
+        let .None = interrupted else { return false }
+        if successful != cut { return false }
+    }
+    true
+}
+
+test "all unsorted adjacency streams preserve extents, stable ids and interruption" {
+    assert first_broken(256, { state => adjacency_model_correct(state) }) == 256
+}

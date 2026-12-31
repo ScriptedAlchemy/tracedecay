@@ -114,8 +114,8 @@ Mach-O, ELF or PE header for the platform and CPU. For Linux it reads the C
 library from the addon's `DT_NEEDED` and interpreter entries. Windows x64
 requires a PE32+ DLL and omits libc.
 Packaging fails if the addon disagrees with its declared worker resources, or if the
-C library is missing or ambiguous. `minNapi` is the highest `napiN` feature of the
-`napi` crate in `crates/tracedecay-engine-node/Cargo.toml`. The current value is 8.
+C library is missing or ambiguous. `minNapi` is the `NAPI_VERSION` that `engine/node/BUILD.bazel`
+defines for the C host. The current value is 8.
 
 A companion holds one release. Every variant must have the same plugin ID, release
 ID and descriptor, apart from its installed web entry and its worker resources. Two
@@ -131,7 +131,7 @@ For example, on a Linux x64 runner with glibc use the following commands.
 
 ```sh
 export TARGET=linux-x64-glibc
-bazel build //crates/tracedecay-engine-node:addon
+bazel build //engine/node:addon
 export TD_BUILD_DIST="$OUT/build"
 node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$TARGET" --dist "$TD_BUILD_DIST"
 node plugin/t3/package.mjs "$T3_ROOT" "$OUT/release" --dist "$TD_BUILD_DIST" --target "$TARGET"
@@ -139,7 +139,7 @@ pnpm exec rstest run --root plugin/t3 test/release/distribution.test.ts test/rel
 ```
 
 On a Windows x64 runner with MSVC, use `bazel build --config=ci-windows
-//crates/tracedecay-engine-node:addon` and set the target to `win32-x64`.
+//engine/node:addon` and set the target to `win32-x64`.
 Keep the directory containing Git for Windows on the execution host's PATH.
 
 The build loads the actual addon and checks the worker contract. For a trusted

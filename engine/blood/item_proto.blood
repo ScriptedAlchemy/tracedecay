@@ -1,0 +1,70 @@
+namespace engine
+
+priv fn proto_name(source: [u8], node: TSNode, kind: str) -> str needs { SyntaxWalkTree } {
+    item_name(source, item_child(item_child(node, kind), "ident"))
+}
+
+priv fn proto_enum(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let name = proto_name(source, node, "enumName")
+    if !item_emit(s, node, IT_ENUM, IT_SIGNATURE | IT_SCOPE, name, "enum $name", "") { return false }
+    for child in item_children(s, item_find_child(s, node, ["enumBody"])) {
+        if !recovery_kind(child, "enumField") { continue }
+        let variant = item_name(source, item_find_child(s, child, ["ident"]))
+        let number = item_find_child(s, child, ["intLit"])
+        let value = if number.id == 0 { "?" } else { cpp_text(source, number) }
+        if !item_emit(s, child, IT_VARIANT, IT_SIGNATURE, variant, "$variant = $value", "") {
+            return false
+        }
+    }
+    item_close(s, node)
+}
+
+priv fn proto_message(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let name = proto_name(source, node, "messageName")
+    if !item_emit(s, node, IT_PROTO_MESSAGE, IT_SIGNATURE | IT_SCOPE, name, "message $name", "") { return false }
+    for child in item_children(s, item_find_child(s, node, ["messageBody"])) {
+        let ok = match complexity_child_kind(child) {
+            "message" => proto_message(s, source, child),
+            "enum" => proto_enum(s, source, child),
+            "field" => proto_field(s, source, child),
+            "oneof" => item_each_child(child) { field =>
+                !recovery_kind(field, "oneofField") || proto_field(s, source, field)
+            },
+            _ => true,
+        }
+        if !ok { return false }
+    }
+    item_close(s, node)
+}
+
+priv fn item_proto(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    // In a damaged file, a lone keyword has the kind of its whole statement.
+    match complexity_child_kind(node) {
+        "package" => {
+            let first = item_child(item_child(node, "fullIdent"), "ident")
+            let name = if first.id == 0 { "<unknown>" } else { cpp_text(source, first) }
+            item_emit(s, node, IT_PACKAGE, IT_SIGNATURE, name, item_statement(source, node), "")
+        },
+        "import" => {
+            let literal = item_child(node, "strLit")
+            let name = if literal.id == 0 { "<unknown>" }
+                       else { cpp_text(source, literal).trim_matches("\"").trim_matches("'") }
+            item_emit(s, node, IT_USE, IT_SIGNATURE, name, item_statement(source, node), "")
+        },
+        "message" => proto_message(s, source, node),
+        "enum" => proto_enum(s, source, node),
+        "service" => {
+            let name = proto_name(source, node, "serviceName")
+            if !item_emit(s, node, IT_PROTO_SERVICE, IT_SIGNATURE | IT_SCOPE,
+                          name, "service $name", "") { return false }
+            for child in item_children(s, node) {
+                if recovery_kind(child, "rpc") && !proto_rpc(s, source, child) { return false }
+            }
+            item_close(s, node)
+        },
+        _ => true,
+    }
+}

@@ -1,0 +1,34 @@
+namespace engine
+
+priv fn component_reads(language: str, source: str, expected: str) -> bool {
+    component_text(language, std.bytes.of_str(source)) == .Some(std.bytes.of_str(expected))
+}
+
+test "Astro keeps only a fence that opens on the first line" {
+    assert component_reads("Astro", "\u{2003}---\r\nlet é\r\n ---\t\r\n<b>é</b>\r\n---\r\nx",
+                           "      \r\nlet é\r\n     \r\n         \r\n   \r\n ")
+    assert component_reads("Astro", "---\nlet a\n--- b\nc", "   \nlet a\n--- b\nc")
+    assert component_reads("Astro", "\n---\nlet a\n---\n", "\n   \n     \n   \n")
+}
+
+test "Svelte keeps every script body and blanks its tags and markup" {
+    assert component_reads("Svelte", "<script module>\r\nlet é\r\n</script>\r\n<b>é</b>\n  <script>\nb\n</script>",
+                           "               \r\nlet é\r\n         \r\n         \n          \nb\n         ")
+    assert component_reads("Svelte", "<script>a</script>\nb\n</script>\nc", "                  \nb\n         \n ")
+    assert component_reads("Svelte", "<script\n>\na\n<script>\nb", "       \n \n \n        \nb")
+}
+
+test "a component keeps its script at the original bytes" {
+    let script = "const résumé = \"界\";"
+    assert component_reads("Astro", "---\r\n$script\r\n---\r\n<h1>界</h1>\r\n",
+                           "   \r\n$script\r\n   \r\n            \r\n")
+    assert component_reads("Svelte", "<script lang=\"ts\">\r\n$script\r\n</script>\r\n<h1>界</h1>\r\n",
+                           "                  \r\n$script\r\n         \r\n            \r\n")
+    assert component_reads("Astro", "\n<b>", "\n   ") && component_reads("Svelte", "\n<b>", "\n   ")
+}
+
+test "a file without markup and any other language are parsed as they are" {
+    assert component_text("Astro", std.bytes.of_str("\n\n")).is_none()
+    assert component_text("Svelte", []).is_none()
+    assert component_text("Markdown", std.bytes.of_str("<b>")).is_none()
+}

@@ -1,0 +1,88 @@
+namespace engine
+
+// The tables that answers need beside the records of a generation. A file is
+// named by the position of its path in the roster. Symbols, relations and
+// imports are named by their position in the generation.
+priv struct SealedIndex {
+    files: Vec<FileEntry>
+    // The file of each record.
+    places: Vec<u32>
+    anchors: Vec<Anchor>
+    declarations: Vec<Declaration>
+    // In the order of the records and of their references.
+    references: Vec<OpenReference>
+    // Bits by symbol. In a limited index they only exclude negative evidence
+    // and never prove that a test reaches a declaration.
+    tests: Vec<u64>
+    limited: bool
+    // The first record of each indexed language, in byte order of the names.
+    languages: Vec<u32>
+    // The whole statement around each import. One inside a function has none.
+    statements: Vec<Option<ModuleSpan>>
+}
+
+// `record` is one-based. Zero is a file that no answer can show.
+@derive(Copy)
+priv struct FileEntry { rank: u32, record: u32 }
+
+// A reference that no relation explains, by its row in the record that
+// declares `source`.
+@derive(Copy)
+priv struct OpenReference { source: u32, row: u32 }
+
+// One generation and its index, borrowed for one query.
+priv struct SealedView {
+    records: [Shared<StoredFile>]
+    symbols: [FileRow]
+    edges: [StoredEdge]
+    imports: [FileRow]
+    files: [FileEntry]
+    places: [u32]
+    anchors: [Anchor]
+    declarations: [Declaration]
+    references: [OpenReference]
+    tests: [u64]
+    limited: bool
+    languages: [u32]
+    statements: [Option<ModuleSpan>]
+}
+
+priv fn sealed_view(generation: StoredGeneration, index: SealedIndex) -> SealedView from { generation, index } {
+    SealedView {
+        records: generation.files.view_linear(), symbols: generation.symbols, edges: generation.edges,
+        imports: generation.imports, files: index.files, places: index.places, anchors: index.anchors,
+        declarations: index.declarations, references: index.references, tests: index.tests, limited: index.limited,
+        languages: index.languages, statements: index.statements,
+    }
+}
+
+// An admitted file is one that an answer may show.
+priv fn file_shown(files: [FileEntry], file: u64) -> bool { file < files.len() && files[file].record != 0 }
+
+priv fn file_record(view: SealedView, file: u64) -> u64 { view.files[file].record.to_u64() - 1 }
+
+// The file at a path, if an answer can show it.
+priv fn shown_file(view: SealedView, path: [u8]) -> Option<u32> {
+    for i in 0..view.files.len() {
+        if !file_shown(view.files, i) { continue }
+        if Shared.with(view.records[file_record(view, i)], { file => std.bytes.eq(fact_bytes(file.text, file.path), path) }) {
+            return .Some(i.to_u32())
+        }
+    }
+    .None
+}
+
+// UTF-16 units of a UTF-8 text.
+priv fn text_units(text: [u8]) -> u64 {
+    let units = 0u64
+    for byte in text {
+        if !utf8_tail(byte) { units += if byte >= 0xf0 { 2u64 } else { 1u64 } }
+    }
+    units
+}
+
+// A text has at most one unit for each byte and at least one for three bytes,
+// so only lengths between those bounds need a count.
+priv fn units_fit(text: [u8], limit: u64) -> bool {
+    text.len() <= limit || (text.len() <= limit * 3 && text_units(text) <= limit)
+}

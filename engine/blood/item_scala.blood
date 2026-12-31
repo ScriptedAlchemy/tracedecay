@@ -1,0 +1,349 @@
+namespace engine
+
+priv fn scala_access(source: [u8], node: TSNode) -> u32 needs { SyntaxWalkTree } {
+    let text = cpp_text(source, node)
+    if text.contains("private") { IT_PRIVATE }
+    else if text.contains("protected") { IT_PUB_CRATE }
+    else { 0 }
+}
+
+priv fn scala_visibility(s: ItemSink, source: [u8], children: Vec<TSNode>) -> u32
+needs { SyntaxWalkTree } {
+    for child in children {
+        let flags = match complexity_child_kind(child) {
+            "access_modifier" => scala_access(source, child),
+            "modifiers" => scala_visibility(s, source, item_children(s, child)),
+            _ => 0,
+        }
+        if flags != 0 { return flags }
+    }
+    0
+}
+
+priv fn scala_case(source: [u8], children: Vec<TSNode>) -> bool needs { SyntaxWalkTree } {
+    for child in children {
+        if recovery_kind(child, "case") { return true }
+        if recovery_kind(child, "modifiers") &&
+           item_has_word(source[cpp_start(child)..cpp_end(child)], "case") { return true }
+    }
+    false
+}
+
+priv fn scala_annotations(s: ItemSink, source: [u8], children: Vec<TSNode>) -> bool
+needs { SyntaxWalkTree } {
+    for child in children {
+        if !recovery_kind(child, "annotation") { continue }
+        let ident = item_find_child(s, child, ["type_identifier"])
+        if !item_annotation_use(s, source, child, ident) { return false }
+    }
+    true
+}
+
+priv fn scala_extends(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    for child in item_children(s, cpp_field(node, "extend")) {
+        if !SyntaxWalkTree.node_named(child) { continue }
+        if recovery_kind(child, "extends") || recovery_kind(child, "with") { continue }
+        let name = item_before(source, child, '[')
+        if !name.is_empty() && !item_emit(s, child, IT_EXTENDS, 0, name, "", "") { return false }
+    }
+    true
+}
+
+priv fn scala_generics(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let params = cpp_field(node, "type_parameters")
+    if params.id == 0 { params = item_find_child(s, node, ["type_parameters"]) }
+    for child in item_children(s, params) {
+        if !SyntaxWalkTree.node_named(child) { continue }
+        // An invariant parameter is its bare name, with no node around it.
+        let ident = match complexity_child_kind(child) {
+            "identifier" | "operator_identifier" | "wildcard" => child,
+            "covariant_type_parameter" | "contravariant_type_parameter" => cpp_field(child, "name"),
+            _ => continue,
+        }
+        let signature = cpp_text(source, child)
+        let name = if ident.id == 0 { signature.clone() } else { cpp_text(source, ident) }
+        if !item_qualified(s, child, IT_GENERIC_PARAM, IT_AUX | IT_SIGNATURE | IT_PRIVATE,
+                           name, signature, "", "<generic>") { return false }
+    }
+    true
+}
+
+priv fn scala_fields(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    for child in item_children(s, cpp_field(node, "class_parameters")) {
+        if !recovery_kind(child, "class_parameter") { continue }
+        let ident = cpp_field(child, "name")
+        let name = if ident.id == 0 { "<param>" } else { cpp_text(source, ident) }
+        let text = cpp_text(source, child)
+        let kind = if text.contains("var ") { IT_VAR_FIELD } else { IT_VAL_FIELD }
+        let flags = IT_AUX | IT_SIGNATURE
+        if kind == IT_VAL_FIELD && !text.contains("val ") { flags |= IT_PRIVATE }
+        if !item_qualified(s, child, kind, flags, name, item_trim(text), "", "<param>") { return false }
+    }
+    true
+}
+
+priv fn scala_members(s: ItemSink, source: [u8], children: Vec<TSNode>, tag: str, mut names: Set<str>) -> bool
+needs { SyntaxWalkTree } {
+    let class_params = tag == "class_definition" || tag == "trait_definition" || tag == "enum_definition"
+    let params = tag == "extension_definition" || tag == "given_definition"
+    let body = tag == "template_body" || tag == "enum_body" || tag == "with_template_body"
+    if !class_params && !params && !body && tag != "class_parameters" && tag != "parameters" {
+        return true
+    }
+    for child in children {
+        let kind = complexity_child_kind(child)
+        if (class_params && kind == "class_parameters") || (params && kind == "parameters") {
+            if !scala_members(s, source, item_children(s, child), kind, mut names) { return false }
+            continue
+        }
+        let field = match kind {
+            "class_parameter" if tag == "class_parameters" => "name",
+            "parameter" if tag == "parameters" => "name",
+            "val_definition" | "var_definition" if body => "pattern",
+            "val_declaration" | "var_declaration" if body => "name",
+            _ => continue,
+        }
+        SyntaxWalkTree.reset(s.cursor, child)
+        if !item_record_field(s.cursor, source, field, mut names) { return false }
+    }
+    true
+}
+
+priv fn scala_local(tag: str) -> bool {
+    match tag {
+        "block" | "indented_block" | "case_clause" | "lambda_expression" => true,
+        _ => false,
+    }
+}
+
+priv fn scala_walk_owner(s: ItemSink, root: TSNode, collecting: bool,
+                         visit: (TSNode, str, bool) -> bool) -> bool
+needs { SyntaxWalkTree } {
+    item_walk_owner(s, root, collecting, { kind => scala_local(kind) }, { _site, kind =>
+        match kind {
+            "class_definition" | "object_definition" | "trait_definition" => .Type,
+            "enum_definition" if collecting => .Type,
+            "function_definition" => .Function,
+            "function_declaration" => .Leaf,
+            _ => .Plain,
+        }
+    }, visit)
+}
+
+priv fn scala_binding(s: ItemSink, source: [u8], node: TSNode, kind: str, mut bindings: ItemBindings) -> bool
+needs { SyntaxWalkTree } {
+    let field = match kind {
+        "class_definition" | "object_definition" | "trait_definition" | "enum_definition" |
+        "function_definition" => {
+            let name = cpp_field(node, "name")
+            if name.id != 0 { bindings.definitions.insert(cpp_text(source, name)) }
+            return true
+        },
+        "parameter" | "binding" => "name",
+        "lambda_expression" => "parameters",
+        "colon_argument" => "lambda_start",
+        "val_definition" | "var_definition" | "case_clause" => "pattern",
+        "enumerator" => {
+            if !SyntaxWalkTree.first_child(s.cursor) { return true }
+            loop {
+                let pattern = SyntaxWalkTree.current_node(s.cursor)
+                if SyntaxWalkTree.node_named(pattern) {
+                    if !recovery_kind(pattern, "guard") &&
+                       !item_binding_pattern(s.cursor, source, mut bindings.values) { return false }
+                    break
+                }
+                if !SyntaxWalkTree.next_sibling(s.cursor) { break }
+            }
+            return SyntaxWalkTree.parent(s.cursor)
+        },
+        _ => return true,
+    }
+    item_record_field(s.cursor, source, field, mut bindings.values)
+}
+
+priv fn scala_callee(source: [u8], node: TSNode) -> str needs { SyntaxWalkTree } {
+    let callee = cpp_child(node, 0)
+    if recovery_kind(callee, "generic_function") { callee = cpp_child(callee, 0) }
+    cpp_text(source, callee)
+}
+
+priv fn scala_call(s: ItemSink, source: [u8], site: TSNode, kind: str, nested: bool,
+                   bindings: ItemBindings, members: Vec<Set<str>>) -> bool
+needs { SyntaxWalkTree } {
+    match kind {
+        "call_expression" => {
+            let name = scala_callee(source, site)
+            item_hides(bindings, members, name, nested) || item_call(s, site, name)
+        },
+        "instance_expression" => item_creation(s, source, site,
+            item_named_child(site, ["type_identifier", "generic_type", "stable_type_identifier"])),
+        _ => true,
+    }
+}
+
+priv fn scala_calls(s: ItemSink, source: [u8], node: TSNode, body: TSNode, members: Vec<Set<str>>) -> bool
+needs { SyntaxWalkTree } {
+    if body.id == 0 { return true }
+    let bindings = item_bindings()
+    let collected = scala_walk_owner(s, node, true, { site, kind, _nested =>
+        scala_binding(s, source, site, kind, mut bindings)
+    })
+    if !collected { return false }
+    // The walk visits only what is below `body`, which can itself be the call.
+    scala_call(s, source, body, complexity_child_kind(body), false, bindings, members) &&
+        scala_walk_owner(s, body, false, { site, kind, nested =>
+            scala_call(s, source, site, kind, nested, bindings, members)
+        })
+}
+
+priv fn scala_package(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let ident = cpp_field(node, "name")
+    let name = if ident.id == 0 { "<unknown>" } else { cpp_text(source, ident) }
+    let signature = std.text.from_utf8_slice(source[cpp_start(node)..item_line_end(source, node)]) ?? "<invalid utf8>"
+    item_emit(s, node, IT_SCALA_PACKAGE, IT_SIGNATURE, name, signature, "")
+}
+
+priv fn scala_import(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let signature = item_text(source, node)
+    item_import(s, node, item_after_keyword(signature, "import "), signature)
+}
+
+priv fn scala_variant(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let ident = item_name_node(s, node, ["identifier"])
+    let signature = item_text(source, node)
+    let name = if ident.id == 0 { signature.clone() } else { cpp_text(source, ident) }
+    item_emit(s, node, IT_VARIANT, IT_SIGNATURE, name, signature, "")
+}
+
+priv fn scala_declaration(s: ItemSink, source: [u8], node: TSNode, children: Vec<TSNode>,
+                          kind: u32) -> bool
+needs { SyntaxWalkTree } {
+    let field = kind == IT_VAL_FIELD || kind == IT_VAR_FIELD
+    let ident = cpp_field(node, "name")
+    if field && ident.id == 0 { ident = cpp_field(node, "pattern") }
+    let name = item_name(source, ident)
+    let signature = if field { item_first_line(source, node) }
+                    else if kind == IT_ALIAS { item_text(source, node) }
+                    else {
+                        item_expression_header(source, node, cpp_field(node, "body").id != 0 ||
+                                               cpp_field(node, "value").id != 0)
+                    }
+    let flags = IT_SIGNATURE | scala_visibility(s, source, children)
+    item_emit(s, node, kind, flags, name, signature, "") &&
+        (kind == IT_ALIAS || scala_annotations(s, source, children))
+}
+
+@derive(Copy, Eq)
+priv enum ScalaScope { File, Type, Trait }
+
+@derive(Copy)
+priv enum ScalaStep {
+    Visit(TSNode, ScalaScope, bool),
+    Close(TSNode),
+    LeaveMembers,
+}
+
+priv fn scala_enter_members(s: ItemSink, source: [u8], children: Vec<TSNode>, tag: str,
+                            mut members: Vec<Set<str>>, mut pending: Vec<ScalaStep>) -> bool
+needs { SyntaxWalkTree } {
+    let names = Set.new<str>()
+    if !scala_members(s, source, children, tag, mut names) { return false }
+    if names.len() != 0 {
+        members.push(move names)
+        pending.push(.LeaveMembers)
+    }
+    true
+}
+
+priv fn scala_children(s: ItemSink, source: [u8], node: TSNode, scope: ScalaScope, cases: bool,
+                       mut members: Vec<Set<str>>, mut pending: Vec<ScalaStep>) -> bool
+needs { SyntaxWalkTree } {
+    if cpp_count(node) == 0 { return true }
+    let children = item_children(s, node)
+    if !scala_enter_members(s, source, children, complexity_child_kind(node), mut members, mut pending) {
+        return false
+    }
+    children.reverse()
+    for child in children { pending.push(.Visit(child, scope, cases)) }
+    true
+}
+
+priv fn scala_type(s: ItemSink, source: [u8], node: TSNode, tag: str, scope: ScalaScope,
+                   mut members: Vec<Set<str>>, mut pending: Vec<ScalaStep>) -> bool
+needs { SyntaxWalkTree } {
+    let children = item_children(s, node)
+    let kind = match tag {
+        "trait_definition" => IT_TRAIT,
+        "object_definition" => IT_SCALA_OBJECT,
+        "enum_definition" => IT_ENUM,
+        _ => if scala_case(source, children) { IT_CASE_CLASS }
+             else if scope != .File { IT_INNER_CLASS } else { IT_CLASS },
+    }
+    if !scala_declaration(s, source, node, children, kind) { return false }
+    if kind != IT_ENUM && !scala_extends(s, source, node) { return false }
+    if kind != IT_SCALA_OBJECT && !scala_generics(s, source, node) { return false }
+    if tag == "class_definition" && !scala_fields(s, source, node) { return false }
+    if !item_open(s, node) { return false }
+    pending.push(.Close(node))
+    let body = cpp_field(node, "body")
+    if body.id == 0 { return true }
+    if !scala_enter_members(s, source, children, tag, mut members, mut pending) { return false }
+    let inner: ScalaScope = if scope == .Trait || kind == IT_TRAIT { .Trait } else { .Type }
+    scala_children(s, source, body, inner, kind == IT_ENUM, mut members, mut pending)
+}
+
+priv fn scala_visit(s: ItemSink, source: [u8], node: TSNode, scope: ScalaScope, cases: bool,
+                    mut members: Vec<Set<str>>, mut pending: Vec<ScalaStep>) -> bool
+needs { SyntaxWalkTree } {
+    let tag = complexity_child_kind(node)
+    match tag {
+        "package_clause" => scala_package(s, source, node) &&
+            scala_children(s, source, cpp_field(node, "body"), scope, false, mut members, mut pending),
+        "import_declaration" => scala_import(s, source, node),
+        "class_definition" | "trait_definition" | "object_definition" | "enum_definition" =>
+            scala_type(s, source, node, tag, scope, mut members, mut pending),
+        "simple_enum_case" | "full_enum_case" if cases => scala_variant(s, source, node),
+        "function_definition" => {
+            let kind = if scope == .File { IT_FUNCTION } else { IT_METHOD }
+            scala_declaration(s, source, node, item_children(s, node), kind) &&
+                scala_calls(s, source, node, cpp_field(node, "body"), members)
+        },
+        "function_declaration" => {
+            let kind = if scope == .Trait { IT_ABSTRACT_METHOD } else { IT_METHOD }
+            scala_declaration(s, source, node, item_children(s, node), kind)
+        },
+        "val_definition" | "val_declaration" | "var_definition" | "var_declaration" => {
+            let kind = if tag.starts_with("val_") { IT_VAL_FIELD } else { IT_VAR_FIELD }
+            scala_declaration(s, source, node, item_children(s, node), kind) &&
+                scala_calls(s, source, node, cpp_field(node, "value"), members)
+        },
+        "type_definition" => scala_declaration(s, source, node, item_children(s, node), IT_ALIAS),
+        _ => scala_children(s, source, node, scope, cases && tag == "enum_case_definitions",
+                            mut members, mut pending),
+    }
+}
+
+priv fn item_scala(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let members = Vec.new<Set<str>>()
+    let pending = Vec.new<ScalaStep>()
+    pending.push(.Visit(node, .File, false))
+    while pending.try_pop() is .Some(step) {
+        match step {
+            .Visit(site, scope, cases) => {
+                if !scala_visit(s, source, site, scope, cases, mut members, mut pending) { return false }
+            },
+            .Close(owner) => {
+                if !item_close(s, owner) { return false }
+            },
+            .LeaveMembers => members.truncate(members.len() - 1),
+        }
+    }
+    true
+}

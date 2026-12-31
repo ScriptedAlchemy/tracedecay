@@ -1,0 +1,78 @@
+namespace engine
+
+// One file whose symbols are all called "Run", except that every second of
+// three is named "run" and every third is qualified by it.
+priv fn named_symbols(count: u64) -> StoredFile {
+    let file = sample_file("a.rs", "rust")
+    let wanted = fact_text(mut file.text, "run")
+    for id in 0..count {
+        add_symbol(mut file, "Run", "function", 0, 1)
+        if id % 3 == 1 { file.symbols[id].name = wanted }
+        if id % 3 == 2 { file.symbols[id].qualified = wanted }
+    }
+    file
+}
+
+test "candidate prefixes agree with an exhaustive scan in source order" {
+    verify.property(seed: 713, trials: 96) { mut t =>
+        let rows = Vec.new<Declaration>()
+        let expected = Vec.new<u32>()
+        let file = if t.bool() { 1u32 } else { ANY_FILE }
+        let line = t.pick(9).to_u32()
+        let restricted = t.bool()
+        let limit = t.pick(21)
+        let count = t.pick(600)
+        for i in 0..count {
+            let start = t.pick(8).to_u32()
+            let span = t.pick(4).to_u32() + 1
+            let path = t.pick(3).to_u32()
+            let id = (count - i - 1).to_u32()
+            rows.push(Declaration { id, file: path, start, span })
+            if (file == ANY_FILE || file == path) && id % 3 != 0 {
+                let hit_line = line == 0
+                let hit_range = !restricted
+                for n in 1..=span.to_u64() {
+                    let at = start.to_u64() + n
+                    if at == line.to_u64() { hit_line = true }
+                    if at == 2 || at == 3 || at == 7 { hit_range = true }
+                }
+                if hit_line && hit_range { expected.push(id) }
+            }
+        }
+        let sample = sample_generation([named_symbols(count)], [])
+        let index = empty_index()
+        index.declarations = move rows
+        let view = sealed_view(sample.generation, index)
+        let query = QueryWindow { name: .Some(b"run"), file, line, restricted }
+        let ranges = [Lines { start: 2, end: 3 }, Lines { start: 7, end: 7 }]
+        let found = select_declarations(view, query, ranges, limit, { => true })
+        release_sample(move sample)
+        let .Some(result) = found else { return false }
+        if result.total != expected.len() || result.ids.len() != std.num.min(expected.len(), limit) { return false }
+        for i in 0..result.ids.len() {
+            if result.ids[i] != expected[i] { return false }
+        }
+        true
+    }
+}
+
+test "an empty range filter matches nothing and a late interruption discards the prefix" {
+    let sample = sample_generation([named_symbols(1)], [])
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.declarations = Vec.filled(257, Declaration { id: 0, file: 0, start: 0, span: 1 })
+    let view = sealed_view(sample.generation, index)
+    let q = QueryWindow { name: .None, file: 0, line: 0, restricted: true }
+    let .Some(result) = select_declarations(view, q, [], 1, { => true }) else {
+        assert false
+        return
+    }
+    assert result.total == 0
+    q.restricted = false
+    let calls = 0u32
+    assert select_declarations(view, q, [], 1, { =>
+        calls += 1
+        calls == 1
+    }).is_none()
+    assert calls == 2
+}

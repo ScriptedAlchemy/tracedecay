@@ -1,0 +1,130 @@
+namespace engine
+
+// Subjects: ts_resolve_path, ts_modules
+
+// Check TypeScript aliases, directory indexes, package targets and output
+// mappings against fixed lookup priorities over every subset of ten paths.
+// This models bundler resolution on project files without a filesystem
+// or an installed dependency tree.
+priv fn resolution_manifest(mut modules: TsModules, dir: str, package: bool, key: str, pair: str) -> bool {
+    let manifest = ts_add_manifest(mut modules, dir, package)
+    if package && !ts_manifest_pair(mut modules, manifest, dir, "name", r#""name":"kit""#, { _ => true }) {
+        return false
+    }
+    ts_manifest_pair(mut modules, manifest, dir, key, pair, { _ => true })
+}
+
+priv fn resolution_first(mask: u64, priority: [u64]) -> Option<u64> {
+    for id in priority { if resolution_bit(mask, id) { return .Some(id) } }
+    .None
+}
+
+// The TypeScript Modules Reference gives the priority of each candidate.
+// TraceDecay also maps emitted paths back through rootDir and outDir.
+priv fn resolution_paths(mask: u64, mutant: u64) -> bool {
+    let modules = ts_modules()
+    let config = r#""compilerOptions":{"baseUrl":"src","paths":{"ui/*":["first/*","backup/*"]},"rootDir":"src","outDir":"gen"}"#
+    if !resolution_manifest(mut modules, "app", false, "compilerOptions", config) { return false }
+    if !resolution_manifest(mut modules, "lib", true, "exports",
+        r#""exports":{".":{"import":"./api.js"},"./tools/*":"./src/*.js"}"#) { return false }
+    let paths = ["app/src/first/a.ts", "app/src/first/a/index.ts", "app/src/backup/a.ts", "app/src/ui/a.ts",
+                 "app/src/a.ts", "app/src/a/index.ts", "app/src/a.tsx", "app/gen/a.ts",
+                 "lib/api.ts", "lib/src/a.ts"]
+    for i in 0..paths.len() {
+        if resolution_bit(mask, i) { modules.sources.insert(paths[i].clone(), i) }
+    }
+    let importer = "app/pages/main.ts"
+    let alias: Vec<u64> = if mutant == 1 { [2, 0, 1, 3] } else { [0, 1, 2, 3] }
+    let base: Vec<u64> = if mutant == 2 { [5, 4, 6] } else { [4, 6, 5] }
+    let output: Vec<u64> = if mutant == 3 { [7] } else { [7, 4, 6] }
+    ts_resolve_path(modules, importer, "ui/a") == resolution_first(mask, alias) &&
+        ts_resolve_path(modules, importer, "a") == resolution_first(mask, base) &&
+        ts_resolve_path(modules, importer, "../gen/a.js") == resolution_first(mask, output) &&
+        ts_resolve_path(modules, importer, "./a").is_none() &&
+        ts_resolve_path(modules, importer, "kit") == resolution_first(mask, [8u64]) &&
+        ts_resolve_path(modules, importer, "kit/tools/a") == resolution_first(mask, if mutant == 4 { [8u64] } else { [9u64] })
+}
+
+// Subjects: ts_resolve_path, ts_modules
+test "resolution TypeScript paths baseUrl output and package targets over all source subsets" {
+    verify_resolution(1024, resolution_paths, ["reverse fallbacks", "index before file", "ignore output", "ignore subpath"])
+}
+
+// Subjects: ts_resolve_path, ts_modules
+test "TypeScript workspace exports skip the browser condition for a Node import" {
+    let modules = ts_modules()
+    assert resolution_manifest(mut modules, "lib", true, "exports",
+        r#""exports":{"browser":"./web.js","import":"./node.js"}"#)
+    modules.sources.insert("lib/web.ts", 0)
+    assert ts_resolve_path(modules, "main.ts", "kit").is_none()
+    modules.sources.insert("lib/node.ts", 1)
+    assert ts_resolve_path(modules, "main.ts", "kit") == .Some(1)
+}
+
+// Subjects: ts_resolve_path, ts_modules
+test "TypeScript package exports block unexported physical subpaths" {
+    let modules = ts_modules()
+    assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":{".":"./api.js"}"#)
+    modules.sources.insert("lib/internal.ts", 1)
+    modules.sources.insert("lib/src/internal.ts", 2)
+    assert ts_resolve_path(modules, "main.ts", "kit/internal").is_none()
+    assert ts_resolve_path(modules, "main.ts", "./lib/internal") == .Some(1)
+}
+
+// Subjects: ts_resolve_path, ts_modules
+test "TypeScript paths select the longest matching prefix before probing its targets" {
+    let modules = ts_modules()
+    assert resolution_manifest(mut modules, "", false, "compilerOptions",
+        r#""compilerOptions":{"paths":{"ui/*":["local/*"],"*":["generic/*"]}}"#)
+    modules.sources.insert("generic/ui/a.ts", 0)
+    assert ts_resolve_path(modules, "main.ts", "ui/a").is_none()
+    modules.sources.insert("local/a.ts", 1)
+    assert ts_resolve_path(modules, "main.ts", "ui/a") == .Some(1)
+}
+
+// Subjects: ts_resolve_path, ts_modules
+test "TypeScript extension substitution prefers source and preserves module kinds" {
+    let modules = ts_modules()
+    modules.sources.insert("a.ts", 1)
+    modules.sources.insert("a.js", 0)
+    assert ts_resolve_path(modules, "main.ts", "./a.mjs").is_none()
+    assert ts_resolve_path(modules, "main.ts", "./a.cjs").is_none()
+    assert ts_resolve_path(modules, "main.ts", "./a.js") == .Some(1)
+    modules.sources.insert("a.mts", 2)
+    modules.sources.insert("a.cts", 3)
+    assert ts_resolve_path(modules, "main.ts", "./a.mjs") == .Some(2)
+    assert ts_resolve_path(modules, "main.ts", "./a.cjs") == .Some(3)
+}
+
+// Subjects: ts_resolve_path, ts_modules
+test "TypeScript package self-reference follows the package's declared output mapping" {
+    let modules = ts_modules()
+    assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":"./compiled/api.js""#)
+    assert resolution_manifest(mut modules, "lib", false, "compilerOptions",
+        r#""compilerOptions":{"rootDir":"source","outDir":"compiled"}"#)
+    modules.sources.insert("lib/source/api.ts", 0)
+    assert ts_resolve_path(modules, "lib/source/main.ts", "../compiled/api.js") == .Some(0)
+    assert ts_resolve_path(modules, "lib/source/main.ts", "kit") == .Some(0)
+}
+
+// Subjects: ts_resolve_path, ts_modules
+test "TypeScript baseUrl matches precede workspace dependencies" {
+    let modules = ts_modules()
+    assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":"./api.js""#)
+    assert resolution_manifest(mut modules, "app", false, "compilerOptions", r#""compilerOptions":{"baseUrl":"src"}"#)
+    modules.sources.insert("lib/api.ts", 1)
+    assert ts_resolve_path(modules, "app/main.ts", "kit") == .Some(1)
+    modules.sources.insert("app/src/kit.ts", 0)
+    assert ts_resolve_path(modules, "app/main.ts", "kit") == .Some(0)
+}
+
+// Subjects: ts_resolve_path, ts_modules
+test "TypeScript conditional exports choose the first active condition in declaration order" {
+    let modules = ts_modules()
+    assert resolution_manifest(mut modules, "pkg", true, "exports",
+        r#""exports":{"import":"./esm.js","default":"./fallback.js"}"#)
+    modules.sources.insert("pkg/fallback.ts", 2)
+    assert ts_resolve_path(modules, "main.ts", "kit").is_none()
+    modules.sources.insert("pkg/esm.ts", 1)
+    assert ts_resolve_path(modules, "main.ts", "kit") == .Some(1)
+}

@@ -1,0 +1,20 @@
+namespace engine
+
+// Decide the source shown for each symbol. It covers all of the symbol's
+// pieces once the blank gaps are folded into them. False means cancelled.
+priv fn show_symbols(source: [u8], lines: [u32], mut symbols: [FileSymbol], stable_members: bool,
+                     check: () -> bool) -> bool {
+    if symbols.is_empty() { return true }
+    let pieces = Vec.with_capacity<SpanPiece>(symbols.len() * 2)
+    if !plan_pieces(source, lines, symbols, stable_members, check, mut pieces) { return false }
+    if !fold_pieces(source, mut pieces, check) { return false }
+    for i in 0..pieces.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let piece = pieces[i]
+        if piece.symbol == std.u64.MAX { continue }
+        let shown = symbols[piece.symbol].shown
+        symbols[piece.symbol].shown = ModuleSpan { start: std.num.min(shown.start, piece.start),
+                                                   end: std.num.max(shown.end, piece.end) }
+    }
+    true
+}

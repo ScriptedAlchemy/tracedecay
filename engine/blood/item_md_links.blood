@@ -1,0 +1,79 @@
+namespace engine
+
+priv fn md_definition(source: [u8], node: TSNode, mut doc: MdDocument) needs { SyntaxWalkTree } {
+    let label = item_child(node, "link_label")
+    if label.id == 0 { return }
+    let destination = item_child(node, "link_destination")
+    if destination.id == 0 { return }
+    let key = md_title_label(cpp_text(source, label), true)
+    if !key.is_empty() {
+        doc.definitions.insert(move key, md_destination(cpp_text(source, destination)))
+    }
+}
+
+priv fn md_collect_link(source: [u8], node: TSNode, kind: str, mut doc: MdDocument) needs { SyntaxWalkTree } {
+    let owner = doc.owner
+    let line = item_start(node).row
+    if kind == "inline_link" || kind == "image" {
+        let destination = item_child(node, "link_destination")
+        if destination.id != 0 {
+            doc.events.push(.Direct(MdLink { owner, line, text: cpp_text(source, destination) }))
+            return
+        }
+        if kind == "inline_link" { return }
+    }
+
+    let bracketed = kind == "full_reference_link" || kind == "image"
+    let label = item_child(node, if bracketed { "link_label" } else { "link_text" })
+    if bracketed && label.id == 0 {
+        bracketed = false
+        label = item_child(node, "link_text")
+    }
+    if label.id == 0 { return }
+    let key = md_title_label(cpp_text(source, label), bracketed)
+    if !key.is_empty() {
+        doc.pending_refs.push(MdLink { owner, line, text: move key })
+    }
+}
+
+// Reads the links of one block. A block whose inline text cannot be parsed has none.
+priv fn md_inline(source: [u8], node: TSNode, mut g: ItemGraph, mut doc: MdDocument)
+needs { std.Unsafe, HostTree } {
+    let range = TSRange {
+        start_point: item_start(node), end_point: item_end(node),
+        start_byte: cpp_start(node).to_u32(), end_byte: cpp_end(node).to_u32(),
+    }
+    let parsed = parse_fragment(GrammarTable.markdown_inline().raw(), source, range) catch {
+        refusal => {
+            item_error(mut g.facts, refusal_text("markdown inline", refusal))
+            return
+        },
+    }
+    let tree = match move parsed {
+        .Some(inline) => inline,
+        .None => return,
+    }
+    defer close_tree(move tree)
+    let walk = open_walk(tree) catch {
+        refusal => {
+            item_error(mut g.facts, refusal_text("markdown inline", refusal))
+            return
+        },
+    }
+    defer close_walk(move walk)
+    md_links(source, walk.cursor, mut doc)
+}
+
+priv fn md_links(source: [u8], cursor: u64, mut doc: MdDocument) needs { SyntaxWalkTree } {
+    loop {
+        let part = SyntaxWalkTree.current_node(cursor)
+        let kind = complexity_child_kind(part)
+        match kind {
+            "inline_link" | "image" | "full_reference_link" | "collapsed_reference_link" | "shortcut_link" => {
+                md_collect_link(source, part, kind, mut doc)
+            },
+            _ => {},
+        }
+        if !recovery_step(cursor, true) { return }
+    }
+}

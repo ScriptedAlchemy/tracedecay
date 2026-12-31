@@ -1,0 +1,51 @@
+namespace engine
+
+priv fn candidate_symbol(node: u32, name: view str, qualified: view str, kind: u32) -> FileSymbol {
+    let symbol = sample_symbol_row(name, qualified, kind, 0, 1)
+    symbol.node = node
+    symbol
+}
+
+test "file candidates separate simple names, relative paths and Rust cfg variants" {
+    let symbols: Vec<FileSymbol> = [
+        candidate_symbol(0, "run", "lib.rs::one::run", IT_FUNCTION),
+        candidate_symbol(1, "run", "lib.rs::one::run", IT_METHOD),
+        candidate_symbol(2, "run", "lib.rs::two::run", IT_FUNCTION),
+        candidate_symbol(3, "run", "lib.rs::one::run", IT_FUNCTION),
+        candidate_symbol(4, "one::run", "lib.rs::other", IT_FUNCTION),
+    ]
+    let index = file_candidates(true, symbols)
+    assert file_bucket(index, "run") == [0u32, 1, 2, 3]
+    assert file_bucket(index, "one::run") == [0u32, 1, 3]
+    assert file_bucket(index, "other").is_empty() && file_bucket(index, "absent").is_empty()
+    group_symbols(mut symbols)
+    assert symbols[0].group == symbols[3].group && symbols[3].repeat == 1
+    assert symbols[0].group != symbols[1].group && symbols[0].group != symbols[2].group
+}
+
+test "trait aliases share an ordered path by node and yield to a later generic inherent method" {
+    let first = candidate_symbol(0, "run", "lib.rs::inner::<Job as A>::run", IT_METHOD)
+    let second = candidate_symbol(1, "run", "lib.rs::inner::<Job as B>::run", IT_METHOD)
+    let symbols: Vec<FileSymbol> = [first, second, first]
+    let traits = file_candidates(true, symbols)
+    assert file_bucket(traits, "Job::run") == [0u32, 1]
+
+    symbols.push(candidate_symbol(2, "run", "lib.rs::Job<T>::run", IT_METHOD))
+    let index = file_candidates(true, symbols)
+    assert file_bucket(index, "inner::Job::run") == [0u32, 1]
+    assert file_bucket(index, "Job::run") == [3u32]
+    assert file_bucket(index, "Job<T>::run") == [3u32]
+    assert file_bucket(index, "inner::<Job as A>::run") == [0u32, 2]
+}
+
+test "only Rust modules declared at the file root establish project paths" {
+    let symbols = [
+        candidate_symbol(0, "one", "lib.rs::one", IT_MODULE),
+        candidate_symbol(1, "two", "lib.rs::one::two", IT_MODULE),
+        candidate_symbol(2, "three", "three", IT_MODULE),
+        candidate_symbol(3, "four", "lib.rs::four", IT_FUNCTION),
+    ]
+    let rust = file_candidates(true, symbols)
+    assert rust.roots.len() == 1 && rust.roots.contains("one")
+    assert file_candidates(false, symbols).roots.is_empty()
+}

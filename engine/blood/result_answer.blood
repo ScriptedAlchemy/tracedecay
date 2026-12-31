@@ -1,0 +1,78 @@
+namespace engine
+
+// The answers of one sealed generation. A refusal means that the checkpoint
+// answered false.
+
+// Every file that the query names has to be shown, and one file at least. Roots
+// of a limited generation prove no route to a test.
+priv fn query_open(query: CodeQuery, view: SealedView) -> bool {
+    if view_census(view).files == 0 || (query.operation == .Tests && view.limited) { return false }
+    let start = selector_window(query.source, false, view).file
+    let end = if query.target is .Some(target) { selector_window(target, false, view).file } else { ANY_FILE }
+    (start == ANY_FILE || file_shown(view.files, start.to_u64())) && (end == ANY_FILE || file_shown(view.files, end.to_u64()))
+}
+
+priv fn answer_selection(query: CodeQuery, view: SealedView, check: () -> bool) -> Tape fails { Stop } {
+    let out = nothing_picked(query.limit.to_u64())
+    let state = if query.operation == .Status { Answer.Census } else if !query_open(query, view) { Answer.Unavailable }
+        else { run_selection(query, view, mut out, check)? }
+    if !check() { fail .Refused }
+    write_selection(view, state, out)
+}
+
+priv fn answer_reached(query: CodeQuery, view: SealedView, check: () -> bool) -> Tape fails { Stop } {
+    let found = reach(true, query, view, check)?.symbols
+    let tape = new_tape()
+    let out = new_list()
+    for i in 0..found.len() {
+        if i % 256 == 0 && !check() { fail .Refused }
+        let at = view.symbols[found[i].id]
+        Shared.with(view.records[at.file.to_u64()], { file =>
+            let row = file.symbols[at.row.to_u64()]
+            let path = text_cell(mut tape, fact_bytes(file.text, file.path))
+            let name = text_cell(mut tape, fact_bytes(file.text, row.name))
+            let qualified = text_cell(mut tape, fact_bytes(file.text, row.qualified))
+            let kind = text_cell(mut tape, fact_bytes(file.text, row.kind))
+            let visibility = text_cell(mut tape, fact_bytes(file.text, row.visibility))
+            put_record(mut out, SHAPE_REACHED, [path, name, qualified, kind, visibility, number_cell(found[i].hops)])
+        })
+    }
+    let root = list_cell(mut tape, move out)
+    tape.root.push(root)
+    tape
+}
+
+// The declarations whose uses an answer about `query` has to explain, and
+// whether the walk stopped before it had seen them all.
+priv struct Followed {
+    ids: Vec<u64>
+    cut: bool
+}
+
+priv fn follow_names(query: CodeQuery, view: SealedView, check: () -> bool) -> Followed fails { Stop } {
+    let found = reach(false, query, view, check)?
+    let ids = Vec.with_capacity<u64>(found.symbols.len())
+    for visit in found.symbols { ids.push(visit.id) }
+    Followed { ids: move ids, cut: found.cut }
+}
+
+// The answer of a generation that indexed no file. Only a census is complete
+// without one.
+priv fn vacant_tape(ask: ReadAsk) -> Tape {
+    let tape = new_tape()
+    let none = list_cell(mut tape, new_list())
+    match ask {
+        .Facts { resolve: _ } => push_record(mut tape.root, SHAPE_FACTS, [none, none, none, none, none, none]),
+        .Selection(query) => {
+            let state = text_cell(mut tape, state_name(if query.operation == .Status { Answer.Census } else { Answer.Unavailable }))
+            push_record(mut tape.root, SHAPE_SELECTION, [])
+            push_summary(AnswerCensus { nodes: 0, edges: 0, files: 0, pending: 0 }, none, mut tape.root)
+            tape.root.push(state)
+            for _ in 0..6 { tape.root.push(none) }
+            for _ in 0..3 { tape.root.push(flag_cell(false)) }
+            for _ in 0..3 { tape.root.push(CELL_ABSENT) }
+        },
+        .Reached(_) => tape.root.push(none),
+    }
+    tape
+}

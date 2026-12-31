@@ -1,0 +1,444 @@
+load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+config_setting(
+    name = "linux_arm",
+    constraint_values = ["@platforms//os:linux", "@platforms//cpu:arm64"],
+)
+
+alias(
+    name = "toolchain",
+    actual = select({
+        "@platforms//os:macos": "@blood_macos_arm64//:compiler",
+        "@platforms//os:windows": "@blood_windows_x86_64//:compiler",
+        ":linux_arm": "@blood_linux_arm64//:compiler",
+        "@platforms//os:linux": "@blood_linux_x86_64//:compiler",
+    }),
+)
+
+filegroup(
+    name = "production",
+    srcs = glob(["*.blood"], exclude = ["*_tests.blood"]),
+)
+
+filegroup(
+    name = "tests",
+    srcs = glob(["*_tests.blood"]),
+)
+
+filegroup(
+    name = "models",
+    srcs = glob(["models/*.blood"]),
+)
+
+_HOME = """
+    root=$$PWD
+    if command -v clang-18 >/dev/null; then export BLOOD_CC=$$(command -v clang-18); fi
+    set -- $(locations :toolchain)
+    compiler="$$root/$$1"
+    HOME=$$(mktemp -d "$$root/blood.XXXXXXXX")
+    if command -v cygpath >/dev/null; then HOME=$$(cygpath -m "$$HOME"); fi
+    export HOME TMPDIR="$$HOME"
+    trap 'rm -rf "$$HOME"' EXIT
+"""
+
+_STAGE = _HOME + """
+    mkdir -p "$$HOME/src/pkg/verify" "$$HOME/src/pkg/engine"
+    cp $(locations :production) "$$HOME/src/pkg/engine/"
+"""
+
+_VERIFY = _STAGE + """
+    cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
+    cp $(location blood-lint.json) "$$HOME/src/"
+    echo 'Workspace { members: ["pkg/engine", "pkg/verify"] }' > "$$HOME/src/workspace.blood"
+"""
+
+_CHECK = """
+    cd "$$HOME/src/pkg/engine"
+    "$$compiler" check
+    "$$compiler" lint engine
+    "$$compiler" test --release --all-reaching --engine native engine
+"""
+
+# The formal models take longer than the tests beside the code and no archive
+# needs them, so only this target runs them.
+genrule(
+    name = "verified_models",
+    testonly = True,
+    srcs = [":production", ":models", "blood-lint.json", "@blood_verify//:sources"],
+    tools = [":toolchain"],
+    outs = ["models/verified.txt"],
+    cmd = _VERIFY + """
+    cp $(locations :models) "$$HOME/src/pkg/engine/"
+    """ + _CHECK + """
+    echo verified > "$$root/$@"
+    """,
+)
+
+# The compiler's view of the models for //engine/blood:model_subjects_test:
+# the model tests, their sources with the subjects they declare, what each
+# production function, test function and test type references directly, and
+# every definition. The fixture holds models that the check must refuse.
+_MODEL_REACH = {
+    "model_tests.json": "TRACEDECAY_MODEL_TESTS",
+    "model_sources.txt": "TRACEDECAY_MODEL_SOURCES",
+    "test_symbols.json": "TRACEDECAY_TEST_SYMBOLS",
+    "production_functions.txt": "TRACEDECAY_PRODUCTION_FUNCTIONS",
+    "model_callers.json": "TRACEDECAY_MODEL_CALLERS",
+    "model_definitions.json": "TRACEDECAY_MODEL_DEFINITIONS",
+}
+
+genrule(
+    name = "model_reach",
+    testonly = True,
+    srcs = [
+        ":production",
+        ":tests",
+        ":models",
+        "models/fixtures/subjects_model_tests.blood",
+        "blood-lint.json",
+        "@blood_verify//:sources",
+    ],
+    tools = [":toolchain"],
+    outs = ["models/" + name for name in _MODEL_REACH],
+    cmd = _VERIFY + """
+    cp $(locations :tests) $(locations :models) $(location models/fixtures/subjects_model_tests.blood) "$$HOME/src/pkg/engine/"
+    out="$$root/$(RULEDIR)/models"
+    cd "$$HOME/src/pkg/engine"
+    "$$compiler" --json map --kind test --all ./*_model_tests.blood ./*_verified_tests.blood > "$$out/model_tests.json"
+    for file in ./*_model_tests.blood ./*_verified_tests.blood; do echo "@@@ $$file"; cat "$$file"; done > "$$out/model_sources.txt"
+    "$$compiler" --json map --all ./*_tests.blood > "$$out/test_symbols.json"
+    "$$compiler" map --kind fn --names --all $$(ls ./*.blood | grep -v -e '_tests[.]blood$$' -e '/package[.]blood$$') > "$$out/production_functions.txt"
+    "$$compiler" map --kind fn --names --all ./*_tests.blood > "$$HOME/test_functions.txt"
+    "$$compiler" map --kind type --names --all ./*_tests.blood > "$$HOME/test_types.txt"
+    "$$compiler" --json show --callers --kind all $$(cat "$$out/production_functions.txt" "$$HOME/test_functions.txt" "$$HOME/test_types.txt") > "$$out/model_callers.json"
+    "$$compiler" --json show $$(cat "$$out/production_functions.txt" "$$HOME/test_functions.txt") > "$$out/model_definitions.json"
+    """,
+)
+
+js_test(
+    name = "model_subjects_test",
+    data = ["models/" + name for name in _MODEL_REACH],
+    entry_point = "models/subjects_test.cjs",
+    env = {variable: "$(rootpath models/%s)" % name for name, variable in _MODEL_REACH.items()},
+    node_options = ["--test"],
+)
+
+# Both archive formats use the same host compiler checks. Test-only edits
+# rerun verification without invalidating either archive's production inputs.
+genrule(
+    name = "verified_workspace",
+    srcs = [":production", ":tests", "blood-lint.json", "@blood_verify//:sources"],
+    tools = [":toolchain"],
+    outs = ["workspace.blood"],
+    cmd = _VERIFY + """
+    cp $(locations :tests) "$$HOME/src/pkg/engine/"
+    """ + _CHECK + """
+    echo 'Workspace { members: ["pkg/engine"] }' > "$$root/$@"
+    """,
+)
+
+# Blood resolves even test dependencies when loading a workspace. Stage the
+# release package without the test_deps field so neither archive action needs
+# the model checker or its own test suite.
+_SOURCES = [":production", ":verified_workspace"]
+
+_RELEASE = _STAGE + """
+    sed '/^[[:space:]]*test_deps:/d' "$$HOME/src/pkg/engine/package.blood" > "$$HOME/release.blood"
+    mv -f "$$HOME/release.blood" "$$HOME/src/pkg/engine/package.blood"
+    cp $(location :verified_workspace) "$$HOME/src/workspace.blood"
+    cd "$$HOME/src/pkg/engine"
+"""
+
+# Blood 0.0.25 emits library IR for MSVC but has no COFF archive writer.
+# Keep the runtime in the addon by archiving the same shards as its DLL build.
+_WINDOWS_ARCHIVE = """
+    "$$compiler" build engine --release --emit-ir --cdylib --target x86_64-pc-windows-msvc -o "$$HOME/ir"
+    cd "$$HOME/ir"
+    cc=$${BLOOD_CC:-clang}
+    librarian=$$(command -v llvm-lib || command -v llvm-lib-18)
+    read -ra flags <<< "$$(sed -n 's/^cflags: //p' MANIFEST.txt | tr -d '\r')"
+    for shard in ./*.ll; do
+        "$$cc" "$${flags[@]}" -c "$$shard" -o "$${shard%.ll}.obj"
+    done
+    "$$librarian" -out:engine.lib ./*.obj
+    mv engine.lib "$$root/$@"
+"""
+
+_WINDOWS_LIBRARIES = select({
+    "@platforms//os:windows": [
+        "kernel32.lib",
+        "synchronization.lib",
+        "bcrypt.lib",
+        "ws2_32.lib",
+        "legacy_stdio_definitions.lib",
+        "msvcrt.lib",
+        "ucrt.lib",
+        "vcruntime.lib",
+    ],
+    "//conditions:default": [],
+})
+
+alias(
+    name = "archive",
+    actual = select({
+        "@platforms//os:windows": ":windows_archive",
+        "//conditions:default": ":unix_archive",
+    }),
+)
+
+genrule(
+    name = "unix_archive",
+    tags = ["manual"],
+    srcs = _SOURCES,
+    tools = [":toolchain"],
+    outs = ["libengine.a", "engine.h"],
+    cmd = _RELEASE + """
+    "$$compiler" build engine --release --emit staticlib --emit-header "$$root/$(location engine.h)" -o "$$root/$(location libengine.a)"
+    """,
+)
+
+genrule(
+    name = "windows_archive",
+    tags = ["manual"],
+    srcs = _SOURCES,
+    tools = [":toolchain"],
+    outs = ["engine.lib"],
+    cmd = _RELEASE + _WINDOWS_ARCHIVE,
+)
+
+cc_import(
+    name = "native",
+    static_library = select({
+        "@platforms//os:windows": "engine.lib",
+        "//conditions:default": "libengine.a",
+    }),
+)
+
+cc_library(
+    name = "engine",
+    hdrs = select({
+        "@platforms//os:windows": [],
+        "//conditions:default": ["engine.h"],
+    }),
+    deps = [
+        ":native",
+        "//engine/grammars",
+        "//engine/grammars:runtime",
+        "//engine/node/resources",
+    ],
+    linkopts = _WINDOWS_LIBRARIES,
+    visibility = [
+        "//engine/node:__pkg__",
+    ],
+)
+
+# A Blood test ends at its first trap, so this links the indexing lanes with an
+# export that traps. The addon must not contain one.
+_CONTAINMENT_SOURCES = [
+    "containment/containment.blood",
+    "index_tasks.blood",
+    "memory_ledger.blood",
+    "memory_platform.blood",
+    "package.blood",
+    "resident_memory.blood",
+    "shared_handle.blood",
+    "telemetry.blood",
+]
+
+_CONTAINMENT = _HOME + """
+    mkdir -p "$$HOME/engine"
+    cp $(SRCS) "$$HOME/engine/"
+    cd "$$HOME/engine"
+    sed '/^[[:space:]]*test_deps:/d' package.blood > release.blood
+    mv -f release.blood package.blood
+"""
+
+genrule(
+    name = "unix_containment",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _CONTAINMENT_SOURCES,
+    tools = [":toolchain"],
+    outs = ["containment/libengine.a"],
+    cmd = _CONTAINMENT + """
+    "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
+    """,
+)
+
+genrule(
+    name = "windows_containment",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _CONTAINMENT_SOURCES,
+    tools = [":toolchain"],
+    outs = ["containment/engine.lib"],
+    cmd = _CONTAINMENT + _WINDOWS_ARCHIVE,
+)
+
+cc_import(
+    name = "containment_native",
+    testonly = True,
+    static_library = select({
+        "@platforms//os:windows": "containment/engine.lib",
+        "//conditions:default": "containment/libengine.a",
+    }),
+    tags = ["manual"],
+)
+
+cc_test(
+    name = "containment_test",
+    srcs = ["containment/main.c"],
+    linkopts = _WINDOWS_LIBRARIES,
+    deps = [
+        ":containment_native",
+        "//engine/node/resources",
+    ],
+)
+
+# The same for whole jobs, with the engine that the addon links. The test puts
+# faults between Blood and the parser, whose functions are renamed for it.
+cc_test(
+    name = "job_trap_test",
+    srcs = [
+        "containment/jobs.c",
+        "engine.h",
+    ],
+    linkstatic = True,
+    # The Windows archive has no header.
+    target_compatible_with = select({
+        "@platforms//os:windows": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":native",
+        "//engine/grammars",
+        "//engine/grammars:runtime_renamed",
+        "//engine/node/resources",
+    ],
+)
+
+# The extraction tests read one file at a time as JSON. The addon must not
+# contain that export either, so the whole engine is built once more with it.
+_EXTRACTION = _RELEASE + """
+    cp "$$root/$(location extraction/extraction.blood)" .
+"""
+
+genrule(
+    name = "unix_extraction",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _SOURCES + ["extraction/extraction.blood"],
+    tools = [":toolchain"],
+    outs = ["extraction/libengine.a"],
+    cmd = _EXTRACTION + """
+    "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
+    """,
+)
+
+genrule(
+    name = "windows_extraction",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _SOURCES + ["extraction/extraction.blood"],
+    tools = [":toolchain"],
+    outs = ["extraction/engine.lib"],
+    cmd = _EXTRACTION + _WINDOWS_ARCHIVE,
+)
+
+cc_import(
+    name = "extraction_native",
+    testonly = True,
+    static_library = select({
+        "@platforms//os:windows": "extraction/engine.lib",
+        "//conditions:default": "extraction/libengine.a",
+    }),
+    tags = ["manual"],
+)
+
+cc_library(
+    name = "extraction_engine",
+    testonly = True,
+    linkopts = _WINDOWS_LIBRARIES,
+    deps = [
+        ":extraction_native",
+        "//engine/grammars",
+        "//engine/grammars:runtime",
+        "//engine/node/resources",
+    ],
+)
+
+cc_binary(
+    name = "extract",
+    testonly = True,
+    srcs = ["extraction/main.c"],
+    deps = [":extraction_engine"],
+)
+
+# One program reads the files of every test, so all of them run in one process.
+_EXTRACTION_TESTS = glob(["extraction/tests/*.cjs"])
+
+js_test(
+    name = "extraction_test",
+    args = ["$(rootpath %s)" % file for file in _EXTRACTION_TESTS[1:]],
+    data = [
+        "extraction/support.cjs",
+        ":extract",
+        "//tests:fixtures",
+    ] + _EXTRACTION_TESTS[1:],
+    entry_point = _EXTRACTION_TESTS[0],
+    env = {"TRACEDECAY_EXTRACTION": "$(rootpath :extract)"},
+    no_copy_to_bin = ["//tests:fixtures"],
+    node_options = ["--test", "--test-isolation=none"],
+)
+
+genrule(
+    name = "native_refusal_archive",
+    testonly = True,
+    tags = ["manual"],
+    srcs = _SOURCES + ["extraction/extraction.blood", "extraction/native_refusal.blood"],
+    tools = [":toolchain"],
+    outs = ["extraction/libnative_refusal.a"],
+    # Bind only the staged test archive to the fault injectors. Zig does
+    # not support GNU ld's --wrap, which also affects unrelated libraries.
+    cmd = _EXTRACTION + """
+    cp "$$root/$(location extraction/native_refusal.blood)" .
+    sed -i 's/"calloc"/"td_test_calloc"/;s/"realloc"/"td_test_realloc"/' lifecycle.blood
+    sed -i -e 's/"ts_parser_set_language"/"td_test_set_language"/' \
+        -e 's/"malloc"/"td_test_parser_malloc"/;s/"free"/"td_test_parser_free"/' parser.blood
+    sed -i 's/"td_grammar_count"/"td_test_grammar_count"/' grammar_provider.blood
+    "$$compiler" build engine --release --emit staticlib -o "$$root/$@"
+    """,
+)
+
+cc_import(
+    name = "native_refusal_native",
+    testonly = True,
+    static_library = "extraction/libnative_refusal.a",
+    tags = ["manual"],
+)
+
+cc_test(
+    name = "extraction_heap_test",
+    srcs = ["extraction/heap.c"] + select({
+        "@platforms//os:linux": ["extraction/native_refusal.c"],
+        "//conditions:default": [],
+    }),
+    local_defines = select({
+        "@platforms//os:linux": ["TEST_NATIVE_REFUSALS"],
+        "//conditions:default": [],
+    }),
+    linkstatic = True,
+    deps = select({
+        "@platforms//os:linux": [
+            ":native_refusal_native",
+            "//engine/grammars",
+            "//engine/grammars:runtime",
+            "//engine/node/resources",
+        ],
+        "//conditions:default": [":extraction_engine"],
+    }),
+)

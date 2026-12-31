@@ -1,0 +1,274 @@
+namespace engine
+
+// Subjects: component_text, syntax_mask_owner, first_unaccounted, plan_parse, fit_source, cpp_apply, cpp_header_arguments, c_header_line, last_substitution
+
+// Check byte preservation on short rewrites, scanner limits and component
+// fences, and recovery ownership on four points. The models supply spans
+// and tokens directly, so they do not establish parser reachability.
+
+priv fn text_repeat(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+// All pairs up to two scalars include two edits, CRLF, and a change
+// in scalar partition that leaves the total number of bytes unchanged.
+priv fn text_repairs(index: u64, mutant: bool) -> bool {
+    let alphabet = ["x", " ", "\r", "\n", "é", "界", "🌍"]
+    let before = text_short(index, alphabet)
+    for j in 0..57 {
+        let after = text_short(j, alphabet)
+        let last: Option<u64> = .None
+        let same = before.len() == after.len()
+        if same {
+            for at in 0..before.len() {
+                let a = before.byte(at)
+                let b = after.byte(at)
+                if a == b { continue }
+                if a >= 128 || b >= 128 || a == 10 || b == 10 || a == 13 || b == 13 { same = false }
+                if !mutant || last.is_none() { last = .Some(at) }
+            }
+        }
+        let accepted = last_substitution(before, after)
+        if accepted != (if same { last } else { .None }) { return false }
+        if accepted.is_some() {
+            for at in 0..=before.len() {
+                if before.is_char_boundary(at) != after.is_char_boundary(at) ||
+                    text_point(before, at) != text_point(after, at) { return false }
+            }
+        }
+    }
+    true
+}
+
+// Subjects: last_substitution
+test "text repairs preserve every original span on accepted retries" {
+    verify_text(text_repairs, 57, "report the first substitution")
+}
+
+// Two characters cover initial and later digits, punctuation and malformed
+// names. Every prefix tests incomplete delimiters.
+priv fn text_headers(index: u64, mutant: bool) -> bool {
+    let name = text_short(index, ["a", "1", "/", ".", "_", " ", "\\", "é", "界", "🌍"])
+    let valid = !name.is_empty() && !name.contains(" ") && !name.contains("\\") &&
+        !name.contains("é") && !name.contains("界") && !name.contains("🌍")
+    let token = name.replace("/", "_").replace(".", "_")
+    if token.starts_with("1") {
+        let suffix = token[1..]
+        token = "_$suffix"
+    }
+    for ending in ["", "\n", "\r\n", "\r"] {
+        let prefix = "界\n#if HAS_INCLUDE("
+        let full = "$prefix<$name>)"
+        for end in prefix.len()..=full.len() {
+            if !full.is_char_boundary(end) { continue }
+            let head = full[0..end]
+            let input = "$head$ending"
+            let source = std.bytes.of_str(input)
+            let edits = Vec.new<CppEdit>()
+            cpp_header_arguments(source, 7, mut edits)
+            let output = std.bytes.of_str(input)
+            let changed = cpp_apply(source, mut output, edits)
+            let expected = valid && end == full.len()
+            if changed != expected { return false }
+            if !expected {
+                if output != source { return false }
+                continue
+            }
+            if output != std.bytes.of_str("$prefix $token )$ending") { return false }
+            if last_substitution(source, output) != .Some(end - 2) { return false }
+            for edit in edits {
+                let conflicted = std.bytes.of_str(input)
+                conflicted[edit.at] = '!'
+                let old = conflicted.clone()
+                if cpp_apply(source, mut conflicted, edits) || old != conflicted { return false }
+            }
+        }
+        let directive = "#include \"$name\"$ending"
+        let header = c_header_line(directive, 0, 8, 9, 11 + name.len())
+        let ok = name.len() > 0 && !name.contains("\\") && (ending == "\n" || (ending == "\r\n" && !mutant))
+        if header != ok { return false }
+    }
+    true
+}
+
+// Subjects: cpp_apply, cpp_header_arguments, c_header_line, last_substitution
+test "text headers require complete sites and reject overlapping edits atomically" {
+    verify_text(text_headers, 111, "reject CRLF header")
+}
+
+priv fn text_fit(kind: GrammarKind, input: str, expected: str) -> bool {
+    let bytes = std.bytes.of_str(input)
+    let output = std.bytes.of_str(input)
+    let probe = Vec.new<u8>()
+    let changed = input != expected
+    if fit_source(kind, bytes, mut probe) != changed || fit_source(kind, bytes, mut output) != changed ||
+        output != std.bytes.of_str(expected) || output.len() != input.len() { return false }
+    for i in 0..=input.len() {
+        if input.is_char_boundary(i) && !expected.is_char_boundary(i) { return false }
+    }
+    text_point(bytes, input.len()) == text_point(output, output.len()) &&
+        line_starts(bytes) == line_starts(output)
+}
+
+// Supply the actual scanner prefix so one more token crosses the cutoff.
+// Exercise all scalar widths, tail endings and both probe and write passes.
+priv fn text_fitting(index: u64, mutant: bool) -> bool {
+    let scalars = ["a", "é", "界", "🌍"]
+    let endings = ["", "\r", "\n", "\r\n"]
+    let scalar = scalars[index % 4]
+    let eol = endings[(index / 4) % 4]
+    let n = index / 16
+    let excess = n == 2
+    let blank = text_repeat(" ", scalar.len())
+    let ruby = text_repeat(scalar, 254 + n)
+    let op = if excess { "+  " } else { "<<~" }
+    if !text_fit(.Ruby, "<<~$ruby$eol", "$op$ruby$eol") { return false }
+    let markdown = text_repeat(">", 199 + n)
+    let line = "$markdown$scalar"
+    let shown = if excess && !mutant { text_repeat(" ", line.len()) } else { line.clone() }
+    if !text_fit(.Markdown, "$line$eol", "$shown$eol") { return false }
+    let kotlin = text_repeat("$$x", 999 + n)
+    let literal = "$kotlin$scalar"
+    let kept = if excess { text_repeat(" ", literal.len()) } else { literal.clone() }
+    if !text_fit(.Kotlin, "\"$literal\"$eol", "\"$kept\"$eol") { return false }
+    // No alphanumeric triple. Byte 899 ends the target scalar.
+    let dots = text_repeat(".", 900 - scalar.len())
+    let tail = text_repeat(".", n)
+    let cut = if n > 0 { blank.clone() } else { scalar.clone() }
+    if !text_fit(.Perl, "<<X\n$dots$scalar$tail$eol", "<<X\n$dots$cut$tail$eol") { return false }
+    let prefix = ""
+    for i in 0..(378 + n) {
+        prefix.push(text_repeat("\t", i / 8))
+        prefix.push(text_repeat(" ", i % 8))
+        prefix.push("x\n")
+    }
+    let indent = text_repeat("\t", 48)
+    let py = if excess { blank.clone() } else { scalar.clone() }
+    text_fit(.Python, "$prefix$indent$scalar$eol", "$prefix$indent$py$eol")
+}
+
+// Subjects: fit_source
+test "text fitting checks scanner limits and untouched bytes" {
+    verify_text(text_fitting, 48, "leave excessive markdown nesting")
+}
+
+// Every subset of six callables and four terminators, with a definite error
+// at any point or none. The oracle marks strictly interior bytes directly.
+priv fn text_coverage(index: u64, mutant: bool) -> bool {
+    let s = "é\r\n🌍"
+    let offsets = [0u64, 2, 4, 8]
+    let spans = Vec.new<RecoveryCallable>()
+    let covered = [false; 4]
+    let bit = 1u64
+    for i in 0..3 {
+        let a = 2 - i
+        for b in (a + 1)..4 {
+            if index & bit != 0 {
+                spans.push(RecoveryCallable { start: text_point(s, offsets[a]), end: text_point(s, offsets[b]) })
+                for j in (a + 1)..b { covered[j] = true }
+                if mutant { covered[b] = true }
+            }
+            bit = bit << 1
+        }
+    }
+    let sites = RecoverySites { first: .None, terminators: [] }
+    let error = index / 1024
+    let earliest = error
+    for i in 0..4 {
+        let at = offsets[i]
+        let point = text_point(s, at)
+        if i == error { sites.first = .Some(RecoverySite { start: at, point, token: .None }) }
+        if index & (64u64 << i) != 0 {
+            sites.terminators.push(RecoveryTerminator { offset: at, point })
+            if !covered[i] { earliest = std.num.min(earliest, i) }
+        }
+    }
+    let .Some(first) = first_unaccounted(sites, move spans) else { return earliest == 4 }
+    earliest < 4 && first.start == offsets[earliest] && first.token.is_some() == (earliest < error)
+}
+
+// Subjects: first_unaccounted
+test "text coverage accounts only for strictly enclosed terminators" {
+    verify_text(text_coverage, 5120, "allow terminator at callable end")
+}
+
+// Four lines exercise open, body, close and subsequent markup. Prefixes
+// include an unclosed script and a blank first line before an Astro fence.
+priv fn text_components(index: u64, mutant: bool) -> bool {
+    let lines = ["", "é", "界", "🌍", "\t<script>", "</script>", "---"]
+    for lang in ["Svelte", "Astro"] {
+        for eol in ["\n", "\r\n"] {
+            let input = ""
+            let expected = ""
+            let inside = false
+            let rest = index
+            let first = true
+            while rest > 0 {
+                let k = (rest - 1) % 7
+                rest = (rest - 1) / 7
+                let content = lines[k]
+                let open = if lang == "Astro" { first && k == 6 } else { k == 4 }
+                let close = if lang == "Astro" { k == 6 } else { k == 5 }
+                input.push(content)
+                if inside && !close { expected.push(content) }
+                else { expected.push(text_repeat(" ", content.len())) }
+                if inside { inside = !close } else { inside = open && !mutant }
+                if rest > 0 { input.push(eol); expected.push(eol) }
+                first = false
+            }
+            let actual = component_text(lang, input) ?? std.bytes.of_str(input)
+            if actual != std.bytes.of_str(expected) { return false }
+        }
+    }
+    true
+}
+
+// Subjects: component_text
+test "text components retain only script lines in their original positions" {
+    verify_text(text_components, 2801, "ignore opening tags")
+}
+
+// Subjects: component_text
+test "Svelte requires the whole script tag name at both boundaries" {
+    let source = "<scriptx>\nx\n<script module>\ny\n</scriptx>\nz\n</script >\nw"
+    let expected = "         \n \n               \ny\n</scriptx>\nz\n          \n "
+    assert component_text("Svelte", source) == .Some(std.bytes.of_str(expected))
+}
+
+// Subjects: syntax_mask_owner
+test "masking a synthetic depth span can put the literal end inside an original scalar" {
+    // This supplied span does not establish that a grammar selects it.
+    let source = "é"
+    let bytes = std.bytes.of_str(source)
+    assert syntax_mask_owner(mut bytes, 0, 2, true)
+    assert bytes == std.bytes.of_str("0 ") && !source.is_char_boundary(scalar_end(bytes, 0))
+}
+
+// A close before the first open, two live opens and a comment or quoted
+// brace all fit in four tokens. A closed comment resumes on the next token.
+priv fn text_depth(index: u64, mutant: bool) -> bool {
+    let pieces = ["{", "}", "\"{🌍\"", "'{'", "/*界{*/", "//é{\r\n"]
+    let input = ""
+    let code = index
+    let depth = 0u64
+    let peak = 0u64
+    while code != 0 {
+        let pick = (code - 1) % 6
+        code = (code - 1) / 6
+        input.push(pieces[pick])
+        if pick == 0 || (mutant && pick == 2) { depth += 1 }
+        if pick == 1 && depth > 0 { depth -= 1 }
+        peak = std.num.max(peak, depth)
+    }
+    for limit in 0..5 {
+        if plan_parse(.ObjectiveC, input, limit).is_some() != (peak <= limit) { return false }
+    }
+    true
+}
+
+// Subjects: plan_parse
+test "text depth admission ignores braces inside comments and strings" {
+    verify_text(text_depth, 1555, "count brace inside string")
+}

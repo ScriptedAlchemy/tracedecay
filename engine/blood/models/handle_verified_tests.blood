@@ -1,0 +1,151 @@
+namespace engine
+
+// Subjects: wait_for_claim, share_handle, close_ledger
+
+// The shipped claim wait runs against a scripted owner and clock. The owner
+// answers busy for the first `busy` attempts, or forever, and then hands the
+// box over or retires it. The clock starts at `start`, jumps by `jump` at the
+// first pause and otherwise advances by exactly each pause. The expected
+// answer follows from the trace alone: no clock before the spins, pauses
+// within both bounds, a stall only at the deadline and only while busy, and
+// the owner's answer whenever it comes first. Returns the outcomes it saw,
+// or zero for a violation.
+priv const CLAIM_NEVER: u64 = std.u64.MAX
+
+priv fn claim_wait_case(busy: u64, retired: bool, start: u64, jump: u64) -> u64 {
+    // The owner, the clock and the pause each write only their own variables
+    // and share the rest through atomics.
+    let attempts = Atomic.new(0u64)
+    let reads = Atomic.new(0u64)
+    let first = Atomic.new(0u64)
+    let last = Atomic.new(0u64)
+    let clock = Atomic.new(start)
+    let looped = false
+    let early = false
+    let pauses = 0u64
+    let overslept = false
+    let clipped = false
+    let result = wait_for_claim<u64>({ =>
+        let at = attempts.load(.Relaxed) + 1
+        attempts.store(at, .Relaxed)
+        if at > CLAIM_SPINS + CLAIM_WAIT_NS / CLAIM_PAUSE_NS + 8 { looped = true; return .Some(.Ok(0)) }
+        if busy == CLAIM_NEVER || at <= busy { return .None }
+        if retired { .Some(.Err(HANDLE_STALE)) } else { .Some(.Ok(at)) }
+    }, { =>
+        // Spins come first, then each later busy answer reads the clock once.
+        let read = reads.load(.Relaxed)
+        if attempts.load(.Relaxed) != CLAIM_SPINS + 1 + read { early = true }
+        let now = clock.load(.Relaxed)
+        if read == 0 { first.store(now, .Relaxed) }
+        reads.store(read + 1, .Relaxed)
+        last.store(now, .Relaxed)
+        now
+    }, { ns =>
+        let deadline = std.u64.saturating_add(first.load(.Relaxed), CLAIM_WAIT_NS)
+        let at = last.load(.Relaxed)
+        if ns == 0 || ns > CLAIM_PAUSE_NS || reads.load(.Relaxed) != pauses + 1 || at >= deadline || ns > deadline - at {
+            overslept = true
+        }
+        if ns < CLAIM_PAUSE_NS { clipped = true }
+        pauses += 1
+        let next = std.u64.saturating_add(clock.load(.Relaxed), ns)
+        clock.store(if pauses == 1 { std.u64.saturating_add(next, jump) } else { next }, .Relaxed)
+    })
+    if looped || early || overslept { return 0 }
+    let tries = attempts.load(.Relaxed)
+    let read = reads.load(.Relaxed)
+    let expired = read > 0 && last.load(.Relaxed) >= std.u64.saturating_add(first.load(.Relaxed), CLAIM_WAIT_NS)
+    let seen = if clipped { 8u64 } else { 0 }
+    match result {
+        .Ok(at) => if busy == CLAIM_NEVER || retired || at != busy + 1 || tries != busy + 1 || expired { 0 } else { seen | 1 },
+        .Err(code) => {
+            if code == HANDLE_STALE {
+                if !retired || busy == CLAIM_NEVER || tries != busy + 1 || expired { 0 } else { seen | 2 }
+            } else if code == HANDLE_STALLED && expired && read == pauses + 1 &&
+                (busy == CLAIM_NEVER || tries <= busy) && tries == CLAIM_SPINS + read {
+                seen | 4
+            } else { 0 }
+        },
+    }
+}
+
+// Subjects: wait_for_claim
+test "claim waits spin first, pause within the budget and settle every owner schedule" {
+    let seen = 0u64
+    for busy in [0u64, 1, CLAIM_SPINS - 1, CLAIM_SPINS, CLAIM_SPINS + 1, CLAIM_SPINS + 2, 300, CLAIM_NEVER] {
+        for retired in [false, true] {
+            for start in [0u64, 5, std.u64.MAX - 10] {
+                for jump in [0u64, CLAIM_WAIT_NS - 3 * CLAIM_PAUSE_NS / 2, CLAIM_WAIT_NS] {
+                    let outcome = claim_wait_case(busy, retired, start, jump)
+                    assert outcome != 0
+                    seen |= outcome
+                }
+            }
+        }
+    }
+    assert seen == 15
+}
+
+// A reader that shared the ledger keeps it after the owner retires the box,
+// and the owner cannot retire a box that a reader holds between its claim and
+// its return. Unwrapping the reader's copy proves that retirement released the
+// owner's reference exactly once.
+// Subjects: share_handle, close_ledger
+test "a reader keeps a retired ledger and a claimed ledger cannot be retired" {
+    let handle = open_ledger(resident_cell(ResidentHost { physical: 0, configured: 32, hard: 0, reclaim: 0 }))
+    assert handle != 0
+    let .Some(claimed) = std.hot.try_box_take<Shared<Mutex<ProcessLedger>>>(handle) else { assert false; return }
+    assert !close_ledger(handle)
+    std.hot.box_put<Shared<Mutex<ProcessLedger>>>(handle, move claimed)
+    let .Ok(reader) = share_handle<Mutex<ProcessLedger>>(handle) else { assert false; return }
+    let written = reader.with_mutex<ProcessLedger, u64> { mut book =>
+        book.used = 5
+        book.used
+    }
+    assert written == 5 && read_ledger(handle, { book => book.used }) == 5
+    assert close_ledger(handle)
+    assert !close_ledger(handle)
+    match move share_handle<Mutex<ProcessLedger>>(handle) {
+        .Ok(other) => { Shared.release_mutex<ProcessLedger>(move other); assert false },
+        .Err(code) => assert code == HANDLE_STALE,
+    }
+    match move Shared.try_unwrap_mutex<ProcessLedger>(move reader) {
+        .Ok(book) => assert book.used == 5,
+        .Err(shared) => { Shared.release_mutex<ProcessLedger>(move shared); assert false },
+    }
+}
+
+// An operation can still resize and return after removal of the ledger box.
+// Subjects: share_handle, close_ledger
+test "a stalled handle times out while a worker keeps the ledger alive" {
+    let handle = open_ledger(resident_cell(ResidentHost { physical: 0, configured: 32, hard: 0, reclaim: 0 }))
+    let .Ok(scope) = try begin_operation(handle) else { assert false; return }
+    let .Ok(reservation) = try open_reservation(scope.operation) else { end_operation(move scope); assert false; return }
+    assert charge_reservation(mut reservation, 7, .None).is_ok()
+    let .Some(owner) = std.hot.try_box_take<Shared<Mutex<ProcessLedger>>>(handle) else {
+        release_reservation(move reservation)
+        end_operation(move scope)
+        assert false
+        return
+    }
+    let start = std.perf.now_ns()
+    match move share_handle<Mutex<ProcessLedger>>(handle) {
+        .Ok(other) => { Shared.release_mutex<ProcessLedger>(move other); assert false },
+        .Err(code) => assert code == 2,
+    }
+    assert std.perf.now_ns() - start >= 1000000000
+    std.hot.box_put<Shared<Mutex<ProcessLedger>>>(handle, move owner)
+    assert read_ledger(handle, { book => book.used }) == 7
+    assert close_ledger(handle)
+    match move share_handle<Mutex<ProcessLedger>>(handle) {
+        .Ok(other) => { Shared.release_mutex<ProcessLedger>(move other); assert false },
+        .Err(code) => assert code == 4,
+    }
+    assert charge_reservation(mut reservation, 17, .None).is_ok()
+    assert charge_reservation(mut reservation, 33, .None).is_err()
+    assert charge_reservation(mut reservation, 3, .None).is_ok()
+    assert scope.state.with_mutex<ProcessLedger, u64> { mut book => book.used } == 3
+    release_reservation(move reservation)
+    assert scope.state.with_mutex<ProcessLedger, u64> { mut book => book.used } == 0
+    end_operation(move scope)
+}

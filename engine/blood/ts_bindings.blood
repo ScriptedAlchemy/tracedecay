@@ -1,0 +1,125 @@
+namespace engine
+
+// The same file can be exported by both a type-only and a value clause.
+priv struct TsGlob { target: u64, type_only: bool }
+
+// What resolution derives from one TypeScript file. Its rows stay in the file.
+priv struct TsScope {
+    // The project file that each import row names, and by row the one that a
+    // type row requires.
+    targets: Vec<Option<u64>>
+    required: Map<u32, Option<u64>>
+    // Symbols by name, import rows that export a name, and the files that this
+    // one exports whole.
+    names: Vec<u32>
+    exports: Vec<u32>
+    globs: Vec<TsGlob>
+}
+
+@derive(Copy)
+priv struct TsWorld { files: [Shared<StoredFile>], scopes: [TsScope] }
+
+priv fn ts_scope() -> TsScope {
+    TsScope { targets: [], required: Map.new(), names: [], exports: [], globs: [] }
+}
+
+priv fn ts_target_bytes(file: StoredFile) -> u64 {
+    // Vec rounds reservations up to a growth boundary (two imports occupy
+    // three slots). Cover the next doubling before allocating the targets.
+    let targets = binding_bytes(file.imports.len(), 2 * std.mem.size_of<Option<u64>>())
+    add_charge(targets, binding_bytes(file.types.len(), 48))
+}
+
+// Besides the ordinals this covers sorting them and one walk over the exports.
+priv fn ts_scope_bytes(file: StoredFile) -> u64 {
+    add_charge(binding_bytes(file.symbols.len(), 12), binding_bytes(file.imports.len(), 176))
+}
+
+priv fn ts_fill_scope(mut scope: TsScope, file: StoredFile) {
+    scope.names = symbols_by(file, { symbol => symbol.name })
+    for i in 0..file.imports.len() {
+        if !file.imports[i].public { continue }
+        if !file.imports[i].glob { scope.exports.push(i.to_u32()) }
+        else if scope.targets[i] is .Some(target) {
+            scope.globs.push(TsGlob { target, type_only: file.imports[i].space != 0 })
+        }
+    }
+}
+
+priv fn ts_accepts(file: StoredFile, symbol: StoredSymbol, kind: u64) -> bool {
+    relation_mask(stored_word(file, symbol.kind)) & kind != 0
+}
+
+// A constant of the module itself. Its qualified name is the file's path and
+// its own name.
+priv fn ts_constant(file: StoredFile, symbol: StoredSymbol) -> bool {
+    stored_is(file, .Some(symbol.kind), "const") && stored_word(file, symbol.qualified).split("::").len() == 2
+}
+
+// The only import that binds `name` in the file. A call reaches no type.
+priv fn ts_local(file: StoredFile, name: str, kind: u64) -> Option<u64> {
+    unique_import(file, name, { row => !row.public && (kind != RELATION_CALLS || row.space == 0) })
+}
+
+priv fn ts_reference(world: TsWorld, file: u64, ordinal: u64, admit: u64 -> bool) -> BindingAnswer fails { BindingStop } {
+    let answer = BindingAnswer { module: .None, symbol: .None, settled: true }
+    let row = Shared.with(world.files[file], { source => source.references[ordinal] })
+    if row.ambiguous { return answer }
+    let name = Shared.with(world.files[file], { source => stored_word(source, row.name) })
+    let receiver = Shared.with(world.files[file], { source =>
+        ts_only_type(source, row.from, IT_TS_NAMED, row.start, row.end)
+    })
+    // A lexical receiver shadows a same-named import, even on a miss.
+    if row.kind == RELATION_CALLS && receiver is .Some(proof) {
+        answer.symbol = ts_resolve_receiver(world, file, proof, name, admit)?
+        return answer
+    }
+    if name.contains("::") {
+        answer.settled = false
+        return answer
+    }
+    let dot = std.bytes.find(name, 0, name.len(), ".")
+    if dot < name.len() && (row.kind != RELATION_CALLS || !ts_identifier_path(name)) { return answer }
+    let head = name[0..dot].clone()
+    let local = Shared.with(world.files[file], { source => ts_local(source, head, row.kind) })
+    let .Some(slot) = local else { return answer }
+    // The file binds its own names, so an import of itself adds nothing.
+    if ts_resolve_import(world, file, slot, name[dot..name.len()], row.kind, admit)? is .Some(bound) && bound.file != file {
+        answer.symbol = .Some(bound)
+    }
+    answer
+}
+
+priv fn ts_import_answer(world: TsWorld, file: u64, row: u64, admit: u64 -> bool) -> BindingAnswer fails { BindingStop } {
+    let module = world.scopes[file].targets[row].map({ move target => target.to_u32() })
+    BindingAnswer { module, symbol: ts_resolve_import(world, file, row, "", RELATION_USES, admit)?, settled: true }
+}
+
+priv fn typescript_bindings(files: [Shared<StoredFile>], imports: bool, admit: u64 -> bool) -> Option<BindingTable> {
+    let .Some(table) = binding_table(files, imports, typescript_family, admit) else { return .None }
+    if table.rows.is_empty() { return .Some(move table) }
+    let base = binding_table_bytes(files.len(), table.rows.len())
+    let .Some(scopes) = ts_module_scopes(files, imports, base, admit) else { return .None }
+    // A forward import can reach the last file, so every scope is complete
+    // before any row resolves.
+    let held = add_charge(base, binding_bytes(files.len(), std.mem.size_of<TsScope>()))
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        let covered = Shared.with(files[i], { file => typescript_family(stored_word(file, file.language)) })
+        if !covered { continue }
+        held = add_charge(held, Shared.with(files[i], { file => add_charge(ts_target_bytes(file), ts_scope_bytes(file)) }))
+        if !admit(held) { return .None }
+        Shared.with(files[i], { file => ts_fill_scope(mut scopes[i], file) })
+    }
+    let world = TsWorld { files, scopes }
+    for file in 0..files.len() {
+        for at in table.first[file]..table.first[file + 1] {
+            if at % 64 == 0 && !admit(0) { return .None }
+            let row = at - table.first[file]
+            table.rows[at] = try {
+                if imports { ts_import_answer(world, file, row, admit)? } else { ts_reference(world, file, row, admit)? }
+            } catch { BindingStop.Interrupted => return .None }
+        }
+    }
+    .Some(move table)
+}

@@ -8,7 +8,7 @@ import * as Schema from 'effect/Schema';
 import { queryResultBytes } from './core/queryFrame.ts';
 import { HostedEngineCodeResult } from './core/projectCode.ts';
 import {
-  activeWorkspace, registeredWorkspace, repositoryChoice, repositoryRoot, selectableWorkspace, selectRepository,
+  activeWorkspace, heldCheckout, registeredWorkspace, repositoryChoice, selectableWorkspace, selectRepository,
 } from './workspaceScope.ts';
 import { readCodeSource } from './codeSourceDefinition.ts';
 import { HostedSourceResult, matchesSource } from './core/hostedSource.ts';
@@ -41,7 +41,7 @@ export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDec
   if (!read) return yield* unavailable();
   const value = yield* read;
   const after = yield* readWorkspace;
-  if (!activeWorkspace(after, scope, before) || repositoryRoot(after, selected) !== checkout)
+  if (!heldCheckout(before, after, scope, selected))
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   if (isQueryFailure(value)) return yield* Effect.fail(value);
   const result = yield* decodeResult(value).pipe(Effect.mapError(unavailable));
@@ -66,7 +66,7 @@ export const codeRepositories = implementFeatureOperation(readRepositories, Effe
     if (!worktrees.length && offset < listing.worktrees.length) return yield* unavailable();
     const next = offset + worktrees.length;
     const { partial, truncated, observedAt } = listing;
-    return { partial, truncated, observedAt, repositories: [], worktrees, nextOffset: next < listing.worktrees.length ? next : null };
+    return { partial, truncated, observedAt, worktrees, nextOffset: next < listing.worktrees.length ? next : null };
   }
   const evidence = yield* FeatureEvidence;
   const workspace = yield* registeredWorkspace(evidence);
@@ -94,8 +94,7 @@ export const codeSource = implementFeatureOperation(readCodeSource, Effect.fn('T
   const value = yield* queryProjectWorker('project', 'engine', { codeSource: source }, selected)
     .pipe(Effect.mapError(unavailable));
   const after = yield* workspace;
-  if (!activeWorkspace(after, scope, before) || before.revision !== after.revision ||
-      repositoryRoot(after, selected) !== checkout)
+  if (!heldCheckout(before, after, scope, selected))
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   if (isQueryFailure(value)) return yield* Effect.fail(value);
   const result = yield* decodeSource(value).pipe(Effect.mapError(unavailable));

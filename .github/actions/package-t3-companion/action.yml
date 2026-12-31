@@ -33,7 +33,7 @@ runs:
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
         test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
         test -f plugin/t3/build.mjs
-        test -f crates/tracedecay-engine-node/BUILD.bazel
+        test -f engine/node/BUILD.bazel
         echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA on $QUALIFY_TARGET"
 
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -64,7 +64,7 @@ runs:
 
     - name: Verify the native engine contract
       shell: bash
-      run: bash .github/tools/remote-canary/node-test.sh crates/tracedecay-engine-node/tests/*.cjs
+      run: bash .github/tools/remote-canary/node-test.sh engine/node/tests/*.cjs
 
     - uses: ./.github/actions/setup-pnpm
 

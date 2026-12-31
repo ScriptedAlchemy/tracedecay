@@ -1,0 +1,85 @@
+namespace engine
+
+// One file as text, whoever read its bytes. `data` marks bytes that held a
+// NUL: data, or source with a stray one. Its lines cannot be counted.
+priv struct CheckoutText {
+    text: str
+    data: bool
+}
+
+// The text behind a UTF-16 byte order mark.
+priv fn wide_source(bytes: [u8]) -> Option<str> {
+    if bytes.len() < 2 { return .None }
+    let little = bytes[0] == 0xff && bytes[1] == 0xfe
+    if !little && !(bytes[0] == 0xfe && bytes[1] == 0xff) { return .None }
+    let units = Vec.new<u16>()
+    for i in 1..(bytes.len() / 2) {
+        units.push(if little { std.bytes.load_u16_le(bytes, i * 2) } else { std.bytes.load_u16_be(bytes, i * 2) })
+    }
+    .Some(std.utf16.utf16_to_utf8_lossy(units))
+}
+
+// Bytes that are not text come back. A byte order mark settles the encoding
+// before a NUL can mean data. An old encoding spoils a comment, not the names
+// around it.
+priv fn source_text(move bytes: std.bytes.Bytes) -> Result<str, std.bytes.Bytes> {
+    if wide_source(bytes) is .Some(text) { return .Ok(text) }
+    if std.bytes.find_byte_opt(bytes, 0).is_some() { return .Err(move bytes) }
+    .Ok(std.bytes.Bytes.into_str_lossy(move bytes))
+}
+
+priv fn checkout_text(move bytes: std.bytes.Bytes) -> CheckoutText {
+    match move source_text(move bytes) {
+        .Ok(text) => CheckoutText { text, data: false },
+        // UTF-16 without a mark, or source with a stray NUL.
+        .Err(data) => {
+            let kept = std.bytes.Bytes.with_capacity(data.len())
+            for byte in data.view_of() {
+                if byte != 0 { kept.push_byte(byte) }
+            }
+            CheckoutText { text: std.bytes.Bytes.into_str_lossy(move kept), data: true }
+        },
+    }
+}
+
+// Windows refuses these names instead of not finding them, and std reports
+// both as missing.
+priv fn windows_refuses(path: str) -> bool {
+    for byte in std.bytes.of_str(path) {
+        if byte < 32 || byte == '"' || byte == '*' || byte == '<' || byte == '>' || byte == '?' || byte == '|' {
+            return true
+        }
+    }
+    false
+}
+
+priv fn checkout_path(flavor: std.path.PathFlavor, root: str, path: str) -> str {
+    match flavor {
+        .Posix => std.path.join_in(flavor, root, path),
+        // A verbatim root takes no other separator.
+        .Windows => std.path.join_in(flavor, root, path.replace("/", "\\")),
+    }
+}
+
+priv fn read_open_file(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.bytes.Bytes.new()
+    while std.sys.Fs.read_some(fd, mut bytes)? != 0 {}
+    bytes
+}
+
+// The listing names files, so outside Windows this never follows a link or waits
+// on a pipe. A file that is gone is empty. `.None` is one that is there and
+// cannot be read.
+priv fn read_checkout_file(root: str, path: str) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let windows = flavor == .Windows
+    let how: std.sys.OpenHow = if windows { .Read } else { .ReadNonBlockNoFollow }
+    let fd = std.sys.Fs.open(checkout_path(flavor, root, path), how) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != .NotFound || (windows && windows_refuses(path)) { return .None }
+            return .Some(std.bytes.Bytes.new())
+        },
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    (try read_open_file(fd)).ok()
+}

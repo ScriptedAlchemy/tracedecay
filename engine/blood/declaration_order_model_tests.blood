@@ -1,0 +1,34 @@
+namespace engine
+
+// Subjects: order_declarations
+
+// Three rows in permuted id order. Nine bits independently give each row's
+// rank, start and offset a zero/one value, covering all 512 orderings.
+priv fn correct_declarations(state: u64) -> bool {
+    let rows = Vec.new<Positioned>()
+    for id in [2u64, 0, 1] {
+        let fields = (state >> (id * 3)) & 7
+        let rank = (fields >> 2).to_u32()
+        let start = ((fields >> 1) & 1).to_u32()
+        let row = Declaration { id: id.to_u32(), file: 7, start, span: 5 }
+        rows.push(Positioned { row, rank, offset: fields & 1 })
+    }
+    order_declarations(mut rows)
+    let previous = 0u64
+    for i in 0..3 {
+        let entry = rows[i]
+        let id = entry.row.id.to_u64()
+        if id > 2 || entry.row.file != 7 || entry.row.span != 5 { return false }
+        let fields = (state >> (id * 3)) & 7
+        if entry.rank.to_u64() != fields >> 2 || entry.row.start.to_u64() != (fields >> 1) & 1 ||
+            entry.offset != fields & 1 { return false }
+        let key = fields * 3 + id
+        if i > 0 && key <= previous { return false }
+        previous = key
+    }
+    true
+}
+
+test "all declaration orderings preserve packed keys and original rows" {
+    assert first_broken(512, { state => correct_declarations(state) }) == 512
+}

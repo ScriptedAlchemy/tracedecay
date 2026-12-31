@@ -262,7 +262,7 @@ test('a missing or broken code engine says how to get it, not to check the path 
   await symlink(effect, join(application, 'node_modules/effect'), 'junction');
   await stageContracts(join(application, 'plugin/t3'));
   await symlink(join(source, 'dashboard'), join(application, 'dashboard'), 'junction');
-  const engine = join(application, 'bazel-bin/crates/tracedecay-engine-node');
+  const engine = join(application, 'bazel-bin/engine/node');
   await mkdir(engine, { recursive: true });
   const run = (...args: string[]) => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [join(application, 'plugin/t3/standalone.mjs'), root, ...args],
@@ -277,8 +277,8 @@ test('a missing or broken code engine says how to get it, not to check the path 
       assert.equal(status, 1);
       assert.deepEqual(value, { state: 'unavailable', diagnostic: { checkoutPath: root, query: request,
         recovery: 'The code engine could not be loaded, so the request was not checked. If you installed TraceDecay, reinstall it on ' +
-          'this machine. In a source checkout, run `bazel build //crates/tracedecay-engine-node:addon`, which writes ' +
-          'bazel-bin/crates/tracedecay-engine-node/tracedecay_engine_node.node.' } });
+          'this machine. In a source checkout, run `bazel build //engine/node:addon`, which writes ' +
+          'bazel-bin/engine/node/tracedecay_engine_node.node.' } });
     }
   };
   check();

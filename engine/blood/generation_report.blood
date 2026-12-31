@@ -1,0 +1,81 @@
+namespace engine
+
+priv const FILE_OMITTED: u32 = 1
+priv const FILE_COMPLETE: u32 = 3
+priv const FILE_PARTIAL: u32 = 4
+
+// What one job says about its listed files. It holds copies only, so an answer
+// can read it without the generation. An outline has an empty ID.
+priv struct GenerationReport {
+    id: Vec<u8>
+    provider: str
+    listed: u32
+    indexed: u32
+    unsupported: u32
+    abstentions: u32
+    limited: bool
+    // The omitted files and why, row by row.
+    paths: Vec<Vec<u8>>
+    reasons: Vec<Vec<u8>>
+    partial: Vec<Vec<u8>>
+}
+
+// The listed files that have no record: unread ones, then those that no parser
+// reads.
+priv fn roster_report(id: [u8], provider: str, sources: [Shared<SourceFile>], unread: [UnreadSource]) -> GenerationReport {
+    let report = GenerationReport { id: std.slice.to_vec(id), provider: provider.clone(),
+        listed: (unread.len() + sources.len()).to_u32(), indexed: 0, unsupported: 0, abstentions: 0,
+        limited: false, paths: [], reasons: [], partial: [] }
+    for row in unread {
+        report.paths.push(row.path.clone())
+        report.reasons.push(std.bytes.of_str(row.reason))
+    }
+    for source in sources {
+        if Shared.with(source, { file => file.language.is_empty() }) { report.unsupported += 1 }
+    }
+    report
+}
+
+// Every listed file counts once: as unread, as one that no parser reads, or by
+// the outcome of its record. Omissions keep that order. Partial files sort by
+// path, because extraction order depends on the repository identity and
+// differs between hosts.
+priv fn collect_report(id: [u8], provider: str, abstentions: u64, limited: bool, sources: [Shared<SourceFile>],
+                       unread: [UnreadSource], records: [Shared<StoredFile>]) -> GenerationReport {
+    let report = roster_report(id, provider, sources, unread)
+    report.abstentions = abstentions.to_u32()
+    report.limited = limited
+    for record in records { Shared.with(record, { file => report_file(file, mut report) }) }
+    report.partial.sort_by { a, b => std.bytes.cmp(a, b) }
+    report
+}
+
+// A generation in which no file could be read is named by its omissions.
+priv fn unread_report(content: [u8], sources: [Shared<SourceFile>], unread: [UnreadSource]) -> GenerationReport {
+    let report = roster_report([], "unavailable", sources, unread)
+    let c = canonical()
+    report.id = std.slice.to_vec(unread_generation_id(mut c, content, report.paths, report.reasons))
+    report
+}
+
+priv fn report_file(file: StoredFile, mut report: GenerationReport) {
+    let path = std.slice.to_vec(fact_bytes(file.text, file.path))
+    if file.outcome == FILE_OMITTED {
+        report.paths.push(move path)
+        report.reasons.push(std.slice.to_vec(fact_bytes(file.text, file.reason)))
+        return
+    }
+    report.indexed += 1
+    if file.outcome == FILE_PARTIAL { report.partial.push(move path) }
+}
+
+// How far a reader can trust the tests: `partial` when any source or relation
+// evidence is missing.
+priv fn test_provider(generation: StoredGeneration, sources: [Shared<SourceFile>]) -> str {
+    let unsupported = std.slice.any(sources, { source => Shared.with(source, { file => file.language.is_empty() }) })
+    if unsupported || incomplete_generation(generation) { "partial" } else { "supported_completed_complete" }
+}
+
+priv fn drop_report(handle: u64) {
+    if handle != 0 { std.hot.box_drop<GenerationReport>(handle) }
+}

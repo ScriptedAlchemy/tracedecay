@@ -1,0 +1,192 @@
+namespace engine
+
+priv struct CrossHop {
+    origin: u64
+    scope: u64
+    name: str
+    member: str
+    qualified: str
+    imported: Option<str>
+    public_target: bool
+}
+
+@derive(Eq, Hash)
+priv struct CrossExport { scope: u64, name: str }
+
+priv struct CrossTrace {
+    access: u64
+    member: str
+    active: Set<CrossExport>
+    hops: Vec<CrossHop>
+}
+
+priv fn cross_trace(access: u64, member: str) -> CrossTrace {
+    CrossTrace { access, member: member.clone(), active: Set.new(), hops: Vec.new() }
+}
+
+priv fn cross_scope_name(module: str, name: str) -> str {
+    rs_join(module.replace("/", "::"), name)
+}
+
+// Whether the re-export in `scope` is visible from `access`.
+priv fn cross_reexport_visible(index: CrossIndex, file: StoredFile, row: StoredImport,
+                               access: u64, scope: u64) -> bool {
+    if row.public { return true }
+    if row.restriction == 0 || index.files[access].root != index.files[scope].root { return false }
+    if row.restriction == 2 { return true }
+    let .Some(from) = index.files[access].module else { return false }
+    let .Some(module) = index.files[scope].module else { return false }
+    let container = match row.restriction {
+        3 => module_parent(module),
+        4 => module.clone(),
+        5 => stored_word(file, row.scope),
+        _ => return false,
+    }
+    path_within(container, from)
+}
+
+priv fn cross_export_path(index: CrossIndex, file: u64, qualified: str) -> Option<CrossExport> {
+    let start = after_last(qualified, "::")
+    let module = if start == 0 { "" } else { qualified[0..start - 2].clone().replace("::", "/") }
+    let .Some(scope) = cross_module(index, file, module) else { return .None }
+    .Some(CrossExport { scope, name: qualified[start..].clone() })
+}
+
+// Follow `specifier::name` as written in `file`, where the first segment is a
+// workspace crate or a module next to the file.
+priv fn cross_bare_chain(index: CrossIndex, files: [Shared<StoredFile>], file: u64, specifier: str,
+                         name: str, mut seen: Set<CrossExport>, mut trace: CrossTrace) {
+    let end = std.bytes.find(specifier, 0, specifier.len(), "::")
+    let .Some(origin) = cross_crate(index, specifier[0..end]) else {
+        let .Some(qualified) = cross_import_path(index, "self::$specifier", name, file) else { return }
+        let .Some(next) = cross_export_path(index, file, qualified) else { return }
+        cross_exports(index, files, next.scope, next.scope, next.name, false, mut seen, mut trace)
+        return
+    }
+    let scope = origin
+    if specifier.len() - end > 2 {
+        let module = specifier[end + 2..].clone().replace("::", "/")
+        let .Some(next) = cross_module(index, origin, module) else { return }
+        scope = next
+    }
+
+    // Each workspace entry gets a fresh module walk. A cycle across crates
+    // must still stop when it reaches an export already on the call stack.
+    let entry = CrossExport { scope, name: name.clone() }
+    if !trace.active.insert(entry.clone()) { return }
+    let nested = Set.new<CrossExport>()
+    cross_exports(index, files, origin, scope, name, true, mut nested, mut trace)
+    let _ = trace.active.remove(entry)
+}
+
+priv fn cross_exports(index: CrossIndex, files: [Shared<StoredFile>], origin: u64, scope: u64,
+                      name: str, public_target: bool, mut seen: Set<CrossExport>, mut trace: CrossTrace) {
+    if !seen.insert(CrossExport { scope, name: name.clone() }) { return }
+    let .Some(module) = index.files[scope].module else { return }
+    let qualified = cross_scope_name(module, name)
+    trace.hops.push(CrossHop {
+        origin, scope, name: name.clone(), member: trace.member.clone(),
+        qualified: "$qualified${trace.member}", imported: .None, public_target,
+    })
+    Shared.with(files[scope], { file =>
+        cross_forwards(index, files, file, origin, scope, name, public_target, mut seen, mut trace)
+    })
+}
+
+// A named re-export hides the declarations and globs of its module.
+priv fn cross_forwards(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, origin: u64, scope: u64,
+                       name: str, public_target: bool, mut seen: Set<CrossExport>, mut trace: CrossTrace) {
+    let access = trace.access
+    let named = named_import(file, name, { row => cross_reexport_visible(index, file, row, access, scope) })
+    if named is .Ambiguous { return }
+    if named is .Unique(slot) {
+        let row = file.imports[slot]
+        let .Some(key) = row.imported else { return }
+        let imported = stored_word(file, key)
+        let specifier = stored_word(file, row.specifier)
+        if !row.relative {
+            cross_bare_chain(index, files, scope, specifier, imported, mut seen, mut trace)
+            return
+        }
+        let .Some(path) = cross_import_path(index, specifier, imported, scope) else { return }
+        let last = trace.hops.len() - 1
+        trace.hops[last].imported = .Some("$path${trace.member}")
+        let .Some(next) = cross_export_path(index, scope, path) else { return }
+        cross_exports(index, files, origin, next.scope, next.name, public_target, mut seen, mut trace)
+        return
+    }
+    for symbol in index.files[scope].symbols {
+        if symbol.path.len == name.len() && stored_is(file, .Some(symbol.path), name) { return }
+    }
+    for row in file.imports {
+        if !row.glob || !cross_reexport_visible(index, file, row, access, scope) { continue }
+        let specifier = stored_word(file, row.specifier)
+        if !row.relative {
+            cross_bare_chain(index, files, scope, specifier, name, mut seen, mut trace)
+            continue
+        }
+        let .Some(relative) = cross_relative_module(index, specifier, scope) else { continue }
+        let .Some(next) = cross_module(index, scope, relative) else { continue }
+        cross_exports(index, files, origin, next, name, public_target, mut seen, mut trace)
+    }
+}
+
+priv fn cross_chain(index: CrossIndex, files: [Shared<StoredFile>], origin: u64, scope: u64,
+                    access: u64, name: str, member: str, public_target: bool) -> Vec<CrossHop> {
+    let trace = cross_trace(access, member)
+    let seen = Set.new<CrossExport>()
+    cross_exports(index, files, origin, scope, name, public_target, mut seen, mut trace)
+    std.mem.take(mut trace.hops)
+}
+
+priv fn cross_chain_matches(index: CrossIndex, files: [Shared<StoredFile>], chain: [CrossHop],
+                            target: CrossTarget) -> bool {
+    let visible = index.files[target.file].symbols[target.symbol].visible
+    for hop in chain {
+        if hop.public_target && !visible { return false }
+        if target.file == hop.scope && cross_crate_matches(index, files, hop.qualified, hop.origin, target) {
+            return true
+        }
+        if cross_method(index, files, hop, target) { return true }
+        if hop.imported is .Some(imported) && cross_crate_matches(index, files, imported, hop.origin, target) {
+            return true
+        }
+    }
+    false
+}
+
+// Whether an import whose path starts at a crate or a neighbouring module,
+// read in `scope`, leads to the target as seen from `access`.
+priv fn cross_bare_matches(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, access: u64, scope: u64,
+                           row: StoredImport, target: CrossTarget) -> bool {
+    let .Some(imported) = row.imported else { return false }
+    let hops = cross_bare_hops(index, files, access, scope, stored_word(file, row.specifier),
+                               stored_word(file, imported))
+    cross_chain_matches(index, files, hops, target)
+}
+
+priv fn cross_bare_hops(index: CrossIndex, files: [Shared<StoredFile>], access: u64, scope: u64,
+                        specifier: str, name: str) -> Vec<CrossHop> {
+    let trace = cross_trace(access, "")
+    let seen = Set.new<CrossExport>()
+    cross_bare_chain(index, files, scope, specifier, name, mut seen, mut trace)
+    std.mem.take(mut trace.hops)
+}
+
+// The re-exports behind the qualified path of a project import read in `scope`.
+priv fn cross_project_hops(index: CrossIndex, files: [Shared<StoredFile>], origin: u64, scope: u64,
+                           qualified: str) -> Vec<CrossHop> {
+    let .Some(next) = cross_export_path(index, scope, qualified) else { return [] }
+    cross_chain(index, files, origin, next.scope, scope, next.name, "", false)
+}
+
+// The same for an import that starts with `crate`, `self` or `super`, in the
+// file `scope`, whose record is `file`.
+priv fn cross_project_matches(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, origin: u64,
+                              scope: u64, row: StoredImport, target: CrossTarget) -> bool {
+    let .Some(imported) = row.imported else { return false }
+    let .Some(qualified) = cross_import_path(index, stored_word(file, row.specifier), stored_word(file, imported),
+                                             scope) else { return false }
+    if cross_crate_matches(index, files, qualified, origin, target) { return true }
+    cross_chain_matches(index, files, cross_project_hops(index, files, origin, scope, qualified), target)
+}

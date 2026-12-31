@@ -1,0 +1,41 @@
+namespace engine
+
+// Replace the first indentation byte after the last LF. Reading the
+// original bytes keeps every decision independent of earlier repairs.
+priv fn separate(source: [u8], mut output: [u8], previous: TSNode, following: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let end = cpp_start(following)
+    let indent = end
+    for at in cpp_end(previous)..end {
+        let byte = source[at]
+        if byte == '\n' {
+            indent = at + 1
+        } else if !(byte is ' ' | '\t' | '\r') {
+            return false
+        }
+    }
+    if indent == end || !(source[indent] is ' ' | '\t') { return false }
+    output[indent] = ';'
+    true
+}
+
+priv fn separate_overloads(source: [u8], mut output: [u8], missing: TSNode, damaged: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let changed = separate(source, mut output, missing, damaged)
+
+    // Later signatures can be siblings in the first return type's error.
+    // Collect all of them before the single retry, stopping at the real brace.
+    let rest = cpp_child(cpp_child(damaged, 2), 1)
+    if !cpp_error(rest) { return changed }
+    for index in 0..cpp_count(rest) {
+        let params = cpp_child(rest, index)
+        if recovery_kind(params, "}") { break }
+        if !recovery_kind(params, "type_parameters") { continue }
+        let previous = cpp_prev(params)
+        let args = cpp_next(params)
+        if previous.id == 0 || !recovery_kind(args, "formal_parameters") ||
+           !recovery_kind(cpp_next(args), ":") { continue }
+        if separate(source, mut output, previous, params) { changed = true }
+    }
+    changed
+}

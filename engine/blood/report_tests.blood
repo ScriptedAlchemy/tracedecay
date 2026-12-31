@@ -1,0 +1,75 @@
+namespace engine
+
+priv fn outcome_file(path: str, outcome: u32, reason: str) -> StoredFile {
+    let file = sample_file(path, "rust")
+    file.outcome = outcome
+    file.reason = fact_text(mut file.text, reason)
+    file
+}
+
+// Extraction order is not path order.
+priv fn covered_sample() -> Sample {
+    let sample = sample_generation([outcome_file("c.rs", FILE_PARTIAL, "cut"), outcome_file("d.rs", FILE_OMITTED, "deep"),
+        outcome_file("ab.rs", FILE_PARTIAL, "cut"), outcome_file("a.rs", FILE_COMPLETE, "")], [])
+    sample.sources.push_linear(Shared.new(sample_source("e.txt", "", "omitted:e.txt", [])))
+    sample
+}
+
+test "a report counts each listed file once, keeps omissions in order and sorts partial paths" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let unread = [UnreadSource { path: b"z.rs", reason: "too large" }]
+    let report = collect_report(b"generation:1", "partial", 7, true, sample.sources.view_linear(), unread,
+        sample.generation.files.view_linear())
+    assert report.listed == 6 && report.indexed == 3 && report.unsupported == 1 && report.abstentions == 7 && report.limited
+    assert report.paths.len() == 2 && report.reasons.len() == 2 && report.paths[0].view_of() == b"z.rs"
+    assert report.reasons[0].view_of() == b"too large" && report.reasons[1].view_of() == b"deep"
+    assert report.partial.len() == 2 && report.partial[0].view_of() == b"ab.rs" && report.partial[1].view_of() == b"c.rs"
+    assert test_provider(sample.generation, sample.sources.view_linear()) == "partial"
+}
+
+test "an empty report has no files" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let report = collect_report([], "unavailable", 0, false, sample.sources.view_linear()[0..0], [],
+        sample.generation.files.view_linear()[0..0])
+    assert report.id.is_empty() && report.listed == 0 && report.paths.is_empty() && report.partial.is_empty()
+}
+
+test "an indexed answer is one whole value with its coverage and an optional commit" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let report = collect_report(b"generation:1", "partial", 0, false, sample.sources.view_linear(), [],
+        sample.generation.files.view_linear())
+    for commit in [false, true] {
+        let tape = indexed_tape(report, if commit { "head" } else { "" })
+        assert tape_sound(tape) && tape.root[0] == CELL_RECORD | (SHAPE_INDEXED << 3)
+        assert cell_text(tape.text, tape.root[1]) == b"generation:1"
+        let last = tape.root[tape.root.len() - 1]
+        assert if commit { cell_text(tape.text, last) == b"head" } else { last == CELL_ABSENT }
+    }
+}
+
+test "a stored report is released once" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let report = collect_report(b"g", "partial", 0, false, sample.sources.view_linear(), [],
+        sample.generation.files.view_linear())
+    let handle = std.hot.box_new_shared<GenerationReport>(move report)
+    drop_report(handle)
+    assert !(std.hot.try_with_box<GenerationReport, bool>(handle, { _ => true }) ?? false)
+}
+
+test "an unread generation is named by its content and omissions, not by unsupported files" {
+    let sample = covered_sample()
+    defer release_sample(move sample)
+    let unsupported = sample.sources.view_linear()[4..5]
+    let empty = b"sha256:09d062b60df9f9f0f7f31c4e53a4a5d7e9056c44ecc45ab92d00c997bb717752"
+    let content = content_digest(b"abc")
+    let bare = unread_report(content, unsupported[0..0], [])
+    assert bare.id.view_of() == empty && bare.listed == 0 && bare.provider == "unavailable"
+    let listed = unread_report(content, unsupported, [])
+    assert listed.id.view_of() == empty && listed.listed == 1 && listed.unsupported == 1
+    let omitted = unread_report(content, unsupported, [UnreadSource { path: b"", reason: "" }])
+    assert omitted.id.view_of() != empty && omitted.listed == 2 && omitted.paths.len() == 1
+}

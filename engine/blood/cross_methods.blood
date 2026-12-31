@@ -1,0 +1,160 @@
+namespace engine
+
+// Files of one crate see each other's declarations by path. Every file below
+// `bin` is a crate of its own, and so are `lib.rs` and `main.rs`, the only two
+// files that can share the root module.
+priv fn cross_same_crate(index: CrossIndex, source: u64, target: u64) -> bool {
+    let from = index.files[source]
+    let to = index.files[target]
+    let .Some(root) = from.root else { return false }
+    if to.root != .Some(root) || from.binary || to.binary || to.module.is_none() { return false }
+    source == target || !(from.module == .Some("") && to.module == .Some(""))
+}
+
+priv fn cross_declares_module(index: CrossIndex, file: StoredFile, id: u64, path: str) -> bool {
+    for i in 0..file.symbols.len() {
+        if stored_is(file, .Some(file.symbols[i].kind), "module") &&
+           stored_is(file, .Some(index.files[id].symbols[i].path), path) {
+            return true
+        }
+    }
+    false
+}
+
+// The module of a declaration: that of its file, then the inline modules that
+// its path starts with.
+priv fn cross_declaring_module(index: CrossIndex, file: StoredFile, id: u64, module: str, path: str) -> str {
+    let parts = path.split("::")
+    let inside = module.clone()
+    let prefix = ""
+    for i in 0..parts.len() - 1 {
+        if i > 0 { prefix.push("::") }
+        prefix.push(parts[i])
+        if !cross_declares_module(index, file, id, prefix) { break }
+        if !inside.is_empty() { inside.push("/") }
+        inside.push(parts[i])
+    }
+    inside
+}
+
+// A private Rust item is visible only inside the module that declares it. A
+// member of a trait implementation is as visible as its trait.
+priv fn cross_accessible(index: CrossIndex, files: [Shared<StoredFile>], access: u64, target: CrossTarget) -> bool {
+    if target.file == access { return true }
+    Shared.with(files[target.file], { file =>
+        if !stored_is(file, .Some(file.symbols[target.symbol].visibility), "private") { return true }
+        let path = stored_word(file, index.files[target.file].symbols[target.symbol].path)
+        if path.starts_with("<") || path.contains("::<") { return true }
+        let .Some(from) = index.files[access].module else { return false }
+        let .Some(module) = index.files[target.file].module else { return false }
+        path_within(cross_declaring_module(index, file, target.file, module, path), from)
+    })
+}
+
+// Whether `reference` spells `path`, with or without the module in front.
+priv fn cross_spells(reference: [u8], prefix: str, path: [u8]) -> bool {
+    if path.len() == 0 || !std.bytes.ends_with(reference, path) { return false }
+    let rest = reference.len() - path.len()
+    rest == 0 || std.bytes.eq(reference[0..rest], prefix)
+}
+
+priv fn cross_path_is(index: CrossIndex, files: [Shared<StoredFile>], target: CrossTarget, path: str) -> bool {
+    let own = index.files[target.file].symbols[target.symbol].path
+    own.len == path.len() && Shared.with(files[target.file], { file => stored_is(file, .Some(own), path) })
+}
+
+priv fn cross_crate_matches(index: CrossIndex, files: [Shared<StoredFile>], reference: str,
+                            source: u64, target: CrossTarget) -> bool {
+    if !cross_same_crate(index, source, target.file) { return false }
+    let home = index.files[target.file]
+    let symbol = home.symbols[target.symbol]
+    if symbol.path.len == 0 { return false }
+    if Shared.with(files[target.file], { file =>
+        cross_spells(reference, home.prefix, fact_bytes(file.text, symbol.path))
+    }) { return true }
+    let alias = fact_bytes(index.text, symbol.alias)
+    if cross_spells(reference, home.prefix, alias) { return true }
+    // An inline module in front of the type may be left out.
+    let .Some(method) = std.bytes.rfind(alias, "::") else { return false }
+    let .Some(stem) = std.bytes.rfind(alias[0..method], "::") else { return false }
+    cross_spells(reference, home.prefix, alias[stem + 2..alias.len()])
+}
+
+// Where the part after the last `mark` starts, or 0 without one.
+priv fn after_last(text: [u8], mark: [u8]) -> u64 {
+    if std.bytes.rfind(text, mark) is .Some(at) { at + mark.len() } else { 0 }
+}
+
+// Outside Rust a qualified name starts with the file name of its declaration.
+priv fn cross_file_matches(reference: str, path: str, declared: [u8]) -> bool {
+    let dot = std.text.rfind(path, ".") catch { std.NotFound { .. } => return false, }
+    let start = after_last(path, "/")
+    dot >= start && reference.len() > declared.len() && cross_spells(reference, "${path[start..dot]}::", declared)
+}
+
+priv fn cross_scope_type(index: CrossIndex, files: [Shared<StoredFile>], hop: CrossHop) -> Option<CrossTarget> {
+    let type_path = hop.qualified[0..hop.qualified.len() - hop.member.len()].clone()
+    for symbol in 0..index.files[hop.scope].symbols.len() {
+        let target = CrossTarget { file: hop.scope, symbol }
+        if index.files[hop.scope].symbols[symbol].mask & RELATION_TYPE_OF != 0 &&
+           cross_crate_matches(index, files, type_path, hop.origin, target) { return .Some(target) }
+    }
+    .None
+}
+
+// The method must carry the member's name in an impl block of the hop's type.
+priv fn cross_member(index: CrossIndex, files: [Shared<StoredFile>], hop: CrossHop, target: CrossTarget) -> bool {
+    let path = index.files[target.file].symbols[target.symbol].path
+    if path.len <= hop.member.len() { return false }
+    Shared.with(files[target.file], { file =>
+        let own = fact_bytes(file.text, path)
+        let split = std.bytes.rfind(own, "::") ?? own.len()
+        std.bytes.eq(own[split..own.len()], hop.member)
+    })
+}
+
+priv fn cross_method(index: CrossIndex, files: [Shared<StoredFile>], hop: CrossHop, target: CrossTarget) -> bool {
+    let owner = fact_bytes(index.text, index.files[target.file].symbols[target.symbol].owner)
+    if hop.member.is_empty() || owner.len() == 0 { return false }
+    let start = after_last(owner, "::")
+    if !std.bytes.eq(owner[start..owner.len()], hop.name) || !cross_member(index, files, hop, target) ||
+       !cross_same_crate(index, hop.origin, target.file) { return false }
+    Shared.with(files[target.file], { file =>
+        // A local type shadows the imported owner even if its method has the same name.
+        !cross_declares_type(index, file, target.file, hop.name) &&
+            cross_method_owner(index, files, file, hop, target, if start > 0 { std.text.from_utf8_lossy(owner) } else { "" })
+    })
+}
+
+priv fn cross_declares_type(index: CrossIndex, file: StoredFile, id: u64, name: str) -> bool {
+    for i in 0..file.symbols.len() {
+        if index.files[id].symbols[i].mask & RELATION_TYPE_OF != 0 && stored_is(file, .Some(file.symbols[i].name), name) {
+            return true
+        }
+    }
+    false
+}
+
+// `owner` is the type's path if the impl block spells one, and empty for a
+// bare name, which the file declares, imports or takes from a glob.
+priv fn cross_method_owner(index: CrossIndex, files: [Shared<StoredFile>], file: StoredFile, hop: CrossHop,
+                           target: CrossTarget, owner: str) -> bool {
+    let .Some(definition) = cross_scope_type(index, files, hop) else { return false }
+    if !owner.is_empty() {
+        let walk = cross_walk(index, files, target.file, owner)
+        return cross_walk_matches(index, files, walk, definition)
+    }
+    if target.file == hop.scope { return true }
+    if named_import(file, hop.name, { _ => true }) is .Unique(slot) {
+        let row = file.imports[slot]
+        return row.relative && cross_project_matches(index, files, file, hop.origin, target.file, row, definition)
+    }
+    for row in file.imports {
+        if !row.relative || !row.glob { continue }
+        let .Some(module) = cross_relative_module(index, stored_word(file, row.specifier), target.file) else { continue }
+        let .Some(home) = cross_module(index, target.file, module) else { continue }
+        let chain = cross_chain(index, files, hop.origin, home, target.file, hop.name, "", false)
+        if cross_chain_matches(index, files, chain, definition) { return true }
+    }
+    false
+}

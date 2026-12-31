@@ -1,0 +1,120 @@
+namespace engine
+
+// How a file spells its references, by the extension of its path.
+priv const PATH_RUST: u32 = 1
+priv const PATH_SWIFT: u32 = 2
+priv const PATH_PYTHON: u32 = 3
+priv const PATH_PACKAGES: u32 = 4
+priv const PATH_TYPESCRIPT: u32 = 5
+
+priv fn file_path_kind(path: [u8]) -> u32 {
+    let extension = path_extension(path)
+    let dotted = extension.len() < path.len()
+    match extension {
+        "rs" if dotted => PATH_RUST,
+        "swift" if dotted => PATH_SWIFT,
+        "py" if dotted => PATH_PYTHON,
+        "py" | "go" | "java" | "rb" => PATH_PACKAGES,
+        "ts" | "tsx" | "js" | "jsx" | "astro" | "svelte" => PATH_TYPESCRIPT,
+        _ => 0,
+    }
+}
+
+// Whether the last part of a dotted name at the same place is this name.
+priv fn dotted_sibling(siblings: [FileRef], reference: FileRef) -> bool {
+    for other in siblings {
+        if other.caller != reference.caller { continue }
+        let dot = std.text.rfind(other.name, ".") catch { std.NotFound { .. } => continue, }
+        let simple: view str = other.name[dot + 1..]
+        if simple == reference.name { return true }
+    }
+    false
+}
+
+priv fn reference_blocked(name: str) -> bool {
+    match name {
+        "Result" | "Option" | "String" | "Vec" | "Box" | "Arc" | "Rc" | "Ok" | "Err" | "Some" | "None" |
+        "fmt" | "format" | "display" | "to_string" | "clone" | "clone_from" | "default" | "from" |
+        "into" | "try_from" | "try_into" | "new" | "build" | "builder" | "parse" | "from_str" | "eq" |
+        "ne" | "cmp" | "partial_cmp" | "hash" | "next" | "iter" | "into_iter" | "drop" | "deref" |
+        "deref_mut" | "as_ref" | "as_mut" | "borrow" | "borrow_mut" | "read" | "write" | "flush" |
+        "close" | "len" | "is_empty" | "contains" | "push" | "pop" | "insert" | "remove" | "get" |
+        "unwrap" | "expect" | "map" | "and_then" | "or_else" | "unwrap_or" | "assert" | "assert_eq" |
+        "assert_ne" | "debug_assert" | "run" | "start" | "stop" | "init" | "setup" | "status" |
+        "modified" | "output" | "exists" | "join" | "to_owned" | "collect" | "filter" | "find" | "take" |
+        "skip" | "count" | "sum" | "max" | "min" | "sort" | "extend" | "chain" | "zip" | "enumerate" |
+        "flatten" | "open" | "create" | "metadata" | "canonicalize" | "spawn" | "wait" | "send" | "recv" |
+        "lock" | "try_lock" => true,
+        _ => false,
+    }
+}
+
+priv fn ts_identifier_path(name: str) -> bool {
+    let first = true
+    for ch in std.text.chars(name) {
+        if ch == 46 {
+            if first { return false }
+            first = true
+            continue
+        }
+        if first && ch >= 48 && ch <= 57 { return false }
+        if ch != 95 && ch != 36 && !std.text.is_alphanumeric(ch) { return false }
+        first = false
+    }
+    !first
+}
+
+priv fn file_project_path(name: str, roots: Set<str>) -> bool {
+    let split = std.bytes.find(name, 0, name.len(), "::")
+    if split == name.len() { return false }
+    let head: view str = name[0..split]
+    cross_relative_head(head) || roots.contains(head)
+}
+
+priv fn file_name_allowed(name: str, rust: bool, roots: Set<str>) -> bool {
+    let split = std.text.rfind(name, "::") catch {
+        std.NotFound { .. } => return !name.is_empty() && !reference_blocked(name),
+    }
+    let owner = cross_selection_tail(name[0..split].clone())
+    if split + 2 == name.len() || owner.is_empty() || owner == "Self" { return false }
+    !reference_blocked(owner) || (rust && file_project_path(name, roots))
+}
+
+// A reference that the file leaves open. `member` is the length of the name
+// that ends a computed TypeScript callee, or 0.
+@derive(Copy)
+priv struct FileGap {
+    reference: u64
+    span: ModuleSpan
+    member: u64
+    ambiguous: bool
+}
+
+// Whether a reference without a local target can still name one in another
+// file. `at` is its row in the file's references.
+priv fn file_retain(path: u32, reference: FileRef, at: u64, caller: FileSymbol, exact: Option<ModuleSpan>,
+                    ambiguous: bool, imports: FileImports, roots: Set<str>) -> Option<FileGap> {
+    let module_import = path == PATH_PYTHON || path == PATH_PACKAGES
+    let member = 0u64
+    let dot = std.text.rfind(reference.name, ".") catch { std.NotFound { .. } => reference.name.len(), }
+    if dot < reference.name.len() {
+        if reference.kind != RELATION_CALLS || !(path == PATH_RUST || module_import || path == PATH_TYPESCRIPT) {
+            return .None
+        }
+        if path == PATH_TYPESCRIPT && !ts_identifier_path(reference.name) {
+            let suffix: view str = reference.name[dot + 1..]
+            if !ts_identifier_path(suffix) { return .None }
+            member = suffix.len()
+        }
+    } else if !file_name_allowed(reference.name, path == PATH_RUST, roots) &&
+              !((path == PATH_TYPESCRIPT || module_import) && imports.names.contains_str(reference.name)) {
+        return .None
+    }
+
+    let span = ModuleSpan { start: caller.start, end: caller.end }
+    if exact is .Some(site) {
+        if member == 0 { span = site }
+        else if !reference.name.starts_with("…") { span = ModuleSpan { start: site.end - member, end: site.end } }
+    }
+    .Some(FileGap { reference: at, span, member, ambiguous })
+}

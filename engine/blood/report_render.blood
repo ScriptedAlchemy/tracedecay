@@ -1,0 +1,35 @@
+namespace engine
+
+// One coverage record. `cut` says that a list of the answer reached its limit.
+priv fn push_coverage(report: GenerationReport, cut: bool, mut tape: Tape, mut out: Vec<u64>) {
+    let unread = new_list()
+    for i in 0..report.paths.len() {
+        let path = text_cell(mut tape, report.paths[i])
+        let reason = text_cell(mut tape, report.reasons[i])
+        put_record(mut unread, SHAPE_NOT_READ, [path, reason])
+    }
+    push_record(mut out, SHAPE_COVERAGE, [
+        list_cell(mut tape, move unread), text_cell(mut tape, "partial"), text_cell(mut tape, "supplied_files"),
+        text_cell(mut tape, "static_candidates"), number_cell(report.listed), number_cell(report.indexed),
+        number_cell(report.partial.len().to_u32()), number_cell(report.unsupported), number_cell(report.abstentions),
+        text_cell(mut tape, report.provider), flag_cell(report.limited), flag_cell(cut),
+    ])
+}
+
+priv fn partial_list(report: GenerationReport, mut tape: Tape) -> u64 {
+    let out = new_list()
+    for path in report.partial { put_cell(mut out, text_cell(mut tape, path)) }
+    list_cell(mut tape, move out)
+}
+
+// What an index job answers. An empty commit is one that the caller did not name.
+priv fn indexed_tape(report: GenerationReport, commit: [u8]) -> Tape {
+    let tape = new_tape()
+    let id = text_cell(mut tape, report.id)
+    let head = if commit.is_empty() { CELL_ABSENT } else { text_cell(mut tape, commit) }
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_INDEXED << 3), id, partial_list(report, mut tape)]
+    push_coverage(report, false, mut tape, mut root)
+    root.push(head)
+    tape.root = move root
+    tape
+}

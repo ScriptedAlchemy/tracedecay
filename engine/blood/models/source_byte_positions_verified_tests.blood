@@ -1,0 +1,150 @@
+namespace engine
+
+// Subjects: text_point, line_starts, file_spans, syntax_mask_owner, char_boundary, snap_down, text_units
+
+// Check row and byte conversions and every mask interval on strings of
+// up to four scalars, including CRLF and all UTF-8 widths. These synchronous
+// models start from valid text and do not run the parser.
+
+// Each root action runs one case to completion. Its index replays a failure.
+// Each test passes its own case, so the compiler sees which engine code it
+// checks.
+priv struct TextCases { study: fn(u64, bool) -> bool, count: u64, mutant: bool }
+
+impl verify.Model<u64, u64> for TextCases {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(m: Self, state: u64, mut out: Vec<u64>) {
+        if state == 0 { for i in 0..m.count { out.push(i) } }
+    }
+    fn step(m: Self, _state: u64, i: u64) -> Option<u64> {
+        let study = m.study
+        .Some(if study(i, m.mutant) { i + 1 } else { std.u64.MAX - i })
+    }
+    fn check(m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
+        if state > m.count {
+            broken.push(verify.FailureId.invariant("text", .Custom("production result disagrees with oracle at input ${std.u64.MAX - state}")))
+        }
+    }
+}
+
+priv fn verify_text(study: fn(u64, bool) -> bool, count: u64, fault: str) needs { std.test.Asserts } {
+    let m = TextCases { study, count, mutant: false }
+    let space = verify.spec<TextCases, u64, u64>(move m).explore(.{ max_states: .Some(count + 1) })
+    assert space.is_exhausted() && space.states_len() == count + 1 && space.generated_edges() == count
+    let bad = verify.spec<TextCases, u64, u64>(TextCases { study, count, mutant: true }).try_explore(.{ max_states: .Some(count + 1) })
+    verify.breaks(fault, bad.verdict, op: .Some("text")).assert_caught()
+}
+
+priv fn text_short(index: u64, alphabet: [str]) -> str {
+    let code = index
+    let word = ""
+    while code > 0 {
+        word.push(alphabet[(code - 1) % alphabet.len()])
+        code = (code - 1) / alphabet.len()
+    }
+    word
+}
+
+priv fn text_reference(line: u32, column: u32) -> FileRef {
+    FileRef { caller: 0, name: "x", kind: RELATION_CALLS, line, column, arguments: .None, unmodeled: 0 }
+}
+
+// Four characters suffice for a scalar on either side of CRLF, adjacent
+// newlines and an unterminated tail. Extend the alphabet by UTF-8 width.
+priv fn text_positions(index: u64, mutant: bool) -> bool {
+    let s = text_short(index, ["x", " ", "\r", "\n", "é", "界", "🌍"])
+    let bytes = std.bytes.of_str(s)
+    let lines = line_starts(bytes)
+    let row = 0u32
+    let col = 0u32
+    let skip = 0u64
+    let blank = true
+    let units = 0u64
+    for c in s.chars() { units += if c > 65535 { 2u64 } else { 1u64 } }
+    if text_units(bytes) != units { return false }
+    for at in 0..=s.len() {
+        if row >= lines.len() || lines[row.to_u64()] + col != at { return false }
+        let point = text_point(bytes, at)
+        if point.row != row || point.column != col { return false }
+        if symbol_offset(lines, s.len(), row, col) != at { return false }
+        let boundary = s.is_char_boundary(at)
+        if char_boundary(bytes, at) != boundary || snap_down(bytes, at) != s.floor_char_boundary(at) { return false }
+        let ref = text_reference(row, col)
+        let expected: Option<u64> = if boundary { .Some(at) } else { .None }
+        if file_reference_start(bytes, lines, ref) != expected { return false }
+        if at == s.len() { break }
+        if boundary {
+            let end = at + 1
+            while !s.is_char_boundary(end) { end += 1 }
+            if scalar_end(bytes, at) != end { return false }
+        }
+        let b = bytes[at]
+        if b == '\n' || (mutant && b == '\r') {
+            row += 1
+            col = 0
+            if blank { skip = at + 1 }
+        } else {
+            if b != ' ' && b != '\r' { blank = false }
+            col += 1
+        }
+    }
+    if lines.len() != row.to_u64() + 1 { return false }
+    // The tree may omit trailing trivia. Its covered row and the remaining
+    // bytes together must give the same final line for every cut.
+    let final_row = if s.ends_with("\n") { row - 1 } else { row }
+    for end in 0..=s.len() {
+        if last_line(bytes, end, text_point(bytes, end).row) != .Some(final_row) { return false }
+    }
+    if file_reference_start(bytes, lines, text_reference(0, std.u32.MAX)).is_some() { return false }
+    let .Some(plan) = plan_parse(.Elixir, bytes, 1) else { return false }
+    if plan.fuel != 4096 + s.len() / 2 { return false }
+    let .Some(range) = plan.range else { return skip == 0 }
+    skip != 0 && range.start_byte == skip && range.end_byte == s.len() &&
+        range.start_point.column == 0 && lines[range.start_point.row.to_u64()] == skip &&
+        range.end_point.row == row && range.end_point.column == col
+}
+
+// Subjects: text_point, line_starts, char_boundary, snap_down, text_units
+test "text positions round trip every byte and reject split scalars" {
+    verify_text(text_positions, 2801, "lone CR starts a row")
+}
+
+// A masked scalar may become several spaces. Only boundaries that existed
+// in the original are valid inputs for the extractor, even after masking.
+priv fn text_masks(index: u64, mutant: bool) -> bool {
+    let s = text_short(index, ["x", "\r", "\n", "é", "界", "🌍"])
+    for a in 0..=s.len() + 1 {
+        if a <= s.len() && !s.is_char_boundary(a) { continue }
+        for b in 0..=s.len() + 1 {
+            if b <= s.len() && !s.is_char_boundary(b) { continue }
+            for replace in [false, true] {
+                let bytes = std.bytes.of_str(s)
+                let valid = a <= b && b <= s.len()
+                if syntax_mask_owner(mut bytes, a, b, replace) != valid { return false }
+                for i in 0..s.len() {
+                    let original = s.byte(i)
+                    let keep = !valid || i < a || i >= b || original == '\n' || original == '\r'
+                    let expected = if keep { original } else if i == a && replace && !mutant { 48u8 } else { 32u8 }
+                    if bytes[i] != expected { return false }
+                }
+                if (try std.text.from_utf8_slice(bytes)).is_err() { return false }
+            }
+        }
+    }
+    true
+}
+
+// Subjects: syntax_mask_owner
+test "text masks preserve every outside byte and both line endings" {
+    verify_text(text_masks, 1555, "lose the replacement literal")
+}
+
+// Subjects: text_point, line_starts, file_spans
+test "a malformed column past the line end cannot match a token on the next line" {
+    // Requires a malformed parser fact. The Node selector exposes no column.
+    let source = "\nx"
+    let spans = file_spans(source, line_starts(source), 0, [text_reference(0, 1), text_reference(1, 0)])
+    assert spans[0].exact.is_none()
+    let .Some(span) = spans[1].exact else { assert false; return }
+    assert span.start == 1 && span.end == 2 && text_point(source, span.start).row == 1
+}

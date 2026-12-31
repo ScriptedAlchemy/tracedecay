@@ -1,0 +1,79 @@
+namespace engine
+
+priv fn ts_extensions(sources: Map<str, u64>, stem: str, extensions: [str]) -> Option<u64> {
+    for extension in extensions {
+        if sources.lookup_str("${stem}.${extension}") is .Some(id) { return .Some(id) }
+    }
+    .None
+}
+
+priv fn ts_probe(modules: TsModules, candidate: str) -> Option<u64> {
+    for suffix in [".js", ".jsx", ".mjs", ".cjs"] {
+        if !candidate.ends_with(suffix) { continue }
+        let stem: view str = candidate[0..candidate.len() - suffix.len()]
+        if !stem.ends_with("/") {
+            let extensions = match suffix {
+                ".mjs" => ts_extensions(modules.sources, stem, ["mts", "d.mts"]),
+                ".cjs" => ts_extensions(modules.sources, stem, ["cts", "d.cts"]),
+                _ => ts_extensions(modules.sources, stem, ["ts", "tsx", "d.ts"]),
+            }
+            if extensions.is_some() { return extensions }
+        }
+        return modules.sources.lookup_str(candidate)
+    }
+    if modules.sources.lookup_str(candidate) is .Some(id) { return .Some(id) }
+    let extensions = ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "d.ts"]
+    if ts_extensions(modules.sources, candidate, extensions) is .Some(id) { return .Some(id) }
+    let end = candidate.len()
+    while end > 0 && candidate.byte(end - 1) == '/' { end -= 1 }
+    let stem = if end == 0 { "index" } else { "${candidate[0..end]}/index" }
+    ts_extensions(modules.sources, stem, extensions)
+}
+
+priv fn ts_package_boundary(modules: TsModules, path: str) -> u64 {
+    let boundary = 0u64
+    for pkg in modules.packages {
+        if pkg.dir.len() > boundary && path_within(pkg.dir, path) { boundary = pkg.dir.len() }
+    }
+    boundary
+}
+
+priv fn ts_declared_source(modules: TsModules, published: str) -> Option<u64> {
+    if modules.mappings.is_empty() { return .None }
+    // A compile mapping can only connect paths owned by the same package.
+    let boundary = ts_package_boundary(modules, published)
+    let owner: view str = published[0..boundary]
+    for mapping in modules.mappings {
+        if !path_within(mapping.output, published) || !path_within(owner, mapping.dir) ||
+           ts_package_boundary(modules, mapping.dir) != boundary {
+            continue
+        }
+        let source = module_join(mapping.source, published[mapping.output.len()..].clone())
+        if source != published && path_within(owner, source) &&
+           ts_package_boundary(modules, source) == boundary && ts_probe(modules, source) is .Some(id) {
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+priv fn ts_package_probe(modules: TsModules, dir: str, candidate: str) -> Option<u64> {
+    if !path_within(dir, candidate) { return .None }
+    ts_probe(modules, candidate)
+}
+
+priv fn ts_package_path(modules: TsModules, dir: str, entry: str) -> Option<u64> {
+    let candidate = module_join(dir, entry)
+    if !path_within(dir, candidate) { return .None }
+    if ts_probe(modules, candidate) is .Some(id) { return .Some(id) }
+    if ts_declared_source(modules, candidate) is .Some(id) { return .Some(id) }
+    let start: u64 = 0
+    while entry[start..entry.len()].starts_with("./") { start += 2 }
+    let slash = std.bytes.find_byte(entry, start, entry.len(), '/')
+    if slash == entry.len() { return .None }
+    match entry[start..slash] {
+        "dist" | "lib" | "build" | "out" | "es" | "esm" | "cjs" =>
+            ts_package_probe(modules, dir, module_join(dir, "src/${entry[slash + 1..]}")),
+        _ => .None,
+    }
+}

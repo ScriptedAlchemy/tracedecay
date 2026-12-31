@@ -125,7 +125,7 @@ export function plant(git, root, project) {
 }
 
 // The suffixes plugin/t3/engine.mjs gives its native index. Only these make a graph.
-const sourceSuffixes = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c cc cpp cxx h hh hpp hxx rb cs swift scala php sh vue svelte'.split(' '));
+const sourceSuffixes = new Set('rs ts tsx js jsx cjs mjs cts mts py go java kt c cc cpp cxx h hh hpp hxx rb cs swift scala php sh vue svelte proto sql gw bas'.split(' '));
 
 /** Whether any planted file at or under a street's addresses is source. Names alone never decide. */
 export function hasSource(paths, street) {

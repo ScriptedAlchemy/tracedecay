@@ -1,0 +1,124 @@
+namespace engine
+
+// One sealed import as a graph sees it. `statement` is the offset of the
+// statement around it. An import in a function has none, which is distinct
+// from byte zero.
+@derive(Copy)
+priv struct ImportFact {
+    source: u32
+    file: Option<u32>
+    symbol: Option<u32>
+    statement: Option<u64>
+    public_binding: bool
+    type_only: bool
+    // Whether its own name and that of its module can be displayed.
+    named: bool
+    module_named: bool
+}
+
+@derive(Copy, Eq, Hash)
+priv struct FileUse { file: u64, target: u64 }
+
+// One import edge between node keys, with the ordinal of its sealed row. A
+// module edge starts at the statement, which can precede its bindings.
+@derive(Copy, Eq)
+priv struct ImportLink {
+    source: u64
+    target: u64
+    ordinal: u64
+    start: u64
+    forwards: bool
+    named: bool
+}
+
+// Files that a module edge may lead to: those with a declaration, and those
+// that import something for themselves.
+priv fn active_files(rows: [ImportFact], anchors: [Anchor], check: () -> bool) -> Option<Set<u32>> {
+    let active = Set.new<u32>()
+    for i in 0..anchors.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        active.insert(anchors[i].file)
+    }
+    for row in rows {
+        if !row.public_binding { active.insert(row.source) }
+    }
+    .Some(move active)
+}
+
+// Every binding keeps its own edge. A statement gives its module one edge.
+priv fn import_links(rows: [ImportFact], anchors: [Anchor], modules: bool,
+                     check: () -> bool) -> Option<Vec<ImportLink>> {
+    let active = if modules { active_files(rows, anchors, check)? } else { Set.new<u32>() }
+    let seen = Set.new<FileUse>()
+    let links = Vec.new<ImportLink>()
+    for i in 0..rows.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let row = rows[i]
+        let source = row.source.to_u64() * 2 + 1
+        if row.symbol is .Some(symbol) && row.named {
+            links.push(ImportLink { source, target: symbol.to_u64() * 2, ordinal: i, start: 0,
+                forwards: row.public_binding || row.type_only, named: true })
+        }
+        if !modules { continue }
+        let .Some(start) = row.statement else { continue }
+        if !seen.insert(FileUse { file: source, target: start }) { continue }
+        let .Some(file) = row.file else { continue }
+        if file == row.source || !active.contains(file) { continue }
+        links.push(ImportLink { source, target: file.to_u64() * 2 + 1, ordinal: i, start,
+            forwards: false, named: row.module_named })
+    }
+    .Some(move links)
+}
+
+@derive(Copy)
+priv struct Dependency {
+    source: u64
+    target: u64
+    module: bool
+    forwards: bool
+}
+
+// Graph keys encode files as odd and symbols as even. Keep that distinction
+// when a file and its first declaration have the same ordinal.
+priv fn file_key(node: u64, anchors: [Anchor]) -> u64 {
+    if node & 1 != 0 { node } else { anchors[node >> 1].file.to_u64() * 2 + 1 }
+}
+
+// The walk reaches each target before its incoming edges. A use within a
+// declaration suppresses propagation to importers of the whole module. Only
+// the kept evidence stays in `ids`. False is an interruption.
+priv fn dependency_order(seed: u64, rows: [Dependency], anchors: [Anchor], mut ids: Vec<u64>,
+                         check: () -> bool) -> bool
+requires ids.len() == rows.len()
+{
+    let local = Set.new<FileUse>()
+    for i in 0..rows.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let row = rows[i]
+        if row.source & 1 == 0 {
+            local.insert(FileUse { file: file_key(row.source, anchors), target: row.target })
+        }
+    }
+    let kept = Set.new<u64>()
+    let opened = Set.new<u64>()
+    let later = Vec.new<u64>()
+    kept.insert(seed)
+    let count = 0u64
+    for i in 0..rows.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let row = rows[i]
+        if !kept.contains(row.target) || (row.module && !opened.contains(row.target)) { continue }
+        kept.insert(row.source)
+        if row.source & 1 != 0 && row.source != file_key(row.target, anchors) && !row.forwards &&
+            (row.module || !local.contains(FileUse { file: row.source, target: row.target })) {
+            opened.insert(row.source)
+        }
+        if row.module { later.push(ids[i]) } else {
+            ids[count] = ids[i]
+            count += 1
+        }
+    }
+    ids.truncate(count)
+    for id in later { ids.push(id) }
+    true
+}

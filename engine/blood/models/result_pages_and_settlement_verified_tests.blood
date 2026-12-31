@@ -1,0 +1,171 @@
+namespace engine
+
+// Subjects: put_cell, list_value, settle_job, publish_tape, settles, tape_value
+
+// Check scope balance at every element failure around the 256-row page
+// boundary and all job statuses with absent, failed and successful answers.
+// Callbacks observe handle operations without running Node.
+
+priv struct TextPage {
+    size: u64
+    stop: u64
+    opens: u64
+    closes: u64
+    attempted: u64
+}
+
+extern service TextPageApi {
+    @c_symbol("td_text_list") priv fn list() -> std.ffi.CFn<fn(u64, u64, mut u64) -> i32>;
+    @c_symbol("td_text_open") priv fn open() -> std.ffi.CFn<fn(u64, mut u64) -> i32>;
+    @c_symbol("td_text_close") priv fn close() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("td_text_element") priv fn element() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> i32>;
+    @c_symbol("td_text_failure") priv fn failure() -> std.ffi.CFn<fn(u64, [u8], [u8], mut u64) -> i32>;
+    @c_symbol("td_text_flag") priv fn flag() -> std.ffi.CFn<fn(u64, bool, mut u64) -> i32>;
+    @c_symbol("td_text_words") priv fn words() -> std.ffi.CFn<fn(u64, [u32], bool, mut u64) -> i32>;
+}
+
+@c_fn("td_text_list")
+pub fn text_list(env: u64, count: u64, mut out: u64) -> i32 {
+    out = count + 1
+    std.hot.with_box<TextPage, i32>(env, { page => if count == page.size { 0 } else { 1 } })
+}
+
+@c_fn("td_text_open")
+pub fn text_open(env: u64, mut out: u64) -> i32 {
+    out = std.hot.with_box_mut<TextPage, u64>(env, { mut page =>
+        page.opens += 1
+        page.opens
+    })
+    0
+}
+
+@c_fn("td_text_close")
+pub fn text_close(env: u64, scope: u64) -> i32 {
+    std.hot.with_box_mut<TextPage, i32>(env, { mut page =>
+        page.closes += 1
+        if page.opens != scope || page.closes != scope { 1 }
+        else if page.attempted > page.stop { 12 } else { 0 }
+    })
+}
+
+@c_fn("td_text_element")
+pub fn text_element(env: u64, list: u64, index: u64, value: u64) -> i32 {
+    std.hot.with_box_mut<TextPage, i32>(env, { mut page =>
+        if list != page.size + 1 || index != page.attempted || value != index + 1 ||
+            page.opens != index / 256 + 1 || page.closes + 1 != page.opens { return 2 }
+        page.attempted += 1
+        if index == page.stop { 11 } else { 0 }
+    })
+}
+
+@c_fn("td_text_failure")
+pub fn text_failure(_env: u64, code: [u8], message: [u8], mut out: u64) -> i32 {
+    if std.bytes.eq(code, "Cancelled") && std.bytes.eq(message, "code engine job was cancelled") { out = 20 }
+    else if std.bytes.eq(code, "InvalidArg") && std.bytes.eq(message, "é🌍") { out = 40 }
+    else if std.bytes.eq(code, "GenericFailure") && !message.is_empty() { out = 50 }
+    else { return 1 }
+    0
+}
+
+@c_fn("td_text_flag")
+pub fn text_flag(_env: u64, flag: bool, mut out: u64) -> i32 {
+    out = if flag { 8 } else { 9 }
+    0
+}
+
+@c_fn("td_text_words")
+pub fn text_words_observed(_env: u64, data: [u32], wide: bool, mut out: u64) -> i32 {
+    if !wide || data.len() != 3 || data[0] != 0 || data[1] != 1 || data[2] != std.u32.MAX { return 1 }
+    out = 10
+    0
+}
+
+priv fn text_full_api() -> AnswerValues needs { TextPageApi, TextObserver } {
+    AnswerValues { list: TextPageApi.list().raw(), open: TextPageApi.open().raw(),
+        close: TextPageApi.close().raw(), element: TextPageApi.element().raw(),
+        failure: TextPageApi.failure().raw(), words: TextPageApi.words().raw(),
+        flag: TextPageApi.flag().raw(), ..text_api() }
+}
+
+// Subjects: put_cell, list_value
+test "text pages close every scope on success and every possible failed element" {
+    // Failure on the final element of one page and the first of the next
+    // distinguish local and global indices. A simultaneous close error loses.
+    provide { std.Unsafe } {
+        provide { TextPageApi, TextObserver, AnswerApi } {
+            let api = text_full_api()
+            for n in [0u64, 1, 255, 256, 257] {
+                let list = new_list()
+                for i in 0..n { put_cell(mut list, number_cell(i.to_u32())) }
+                for stop in 0..=n {
+                    let page = TextPage { size: n, stop, opens: 0, closes: 0, attempted: 0 }
+                    let .Ok(env) = std.hot.try_box_new_shared<TextPage>(move page) else { assert false; return }
+                    let result = try list_value(api, env, [], new_tape(), list)
+                    let .Some(done) = std.hot.try_box_take<TextPage>(env) else { assert false; return }
+                    let calls = std.num.min(n, stop + 1)
+                    assert done.attempted == calls && done.opens == (calls + 255) / 256 && done.closes == done.opens
+                    if stop == n { assert result is .Ok(value) && value == n + 1 }
+                    else { assert result is .Err(e) && e.status == 11 }
+                }
+            }
+        }
+    }
+}
+
+// Subjects: settle_job, publish_tape
+test "text settlement consumes only matching tapes and returns typed values" {
+    provide { std.Unsafe } {
+        provide { TextPageApi, TextObserver } {
+            let api = text_full_api()
+            for kind in 0..5 {
+                let tape = new_tape()
+                if kind == 1 { tape = failure_tape("InvalidArg", "é🌍") }
+                if kind == 2 || kind == 3 { tape.root.push(flag_cell(kind == 2)) }
+                if kind == 4 {
+                    let cell = words_cell(mut tape, [0, 1, std.u32.MAX])
+                    tape.root.push(cell)
+                }
+                let handle = if kind == 0 { 0u64 } else { publish_tape(move tape) }
+                assert kind == 0 || handle != 0
+                for status in [0u32, 1, 2, 3, 4, 5, 6, 7, std.u32.MAX] {
+                    let rejected = false
+                    let out = 0u64
+                    assert settle_job(api, 1, status, handle, mut rejected, mut out) == 0
+                    let success = status == 1 && kind >= 2
+                    assert rejected != success
+                    let expected = if success { kind + 6 } else if status == 2 { 20 }
+                        else if kind == 1 && status == 4 { 40 } else { 50 }
+                    assert out == expected
+                }
+                release_answer(handle)
+                if handle != 0 { assert !std.hot.try_box_drop<Tape>(handle) }
+            }
+        }
+    }
+}
+
+// Subjects: settles, tape_value
+test "the status check accepts cut internal records and the decoder ignores trailing cells" {
+    // The converter assumes complete records. Check cut records only at
+    // admission, where no read can run past their last cell.
+    for shape in 0..24 {
+        let count = text_keys(shape).len()
+        for kept in 0..=count {
+            let cut = new_tape()
+            push_record(mut cut.root, shape, Vec.filled(count, number_cell(0)))
+            cut.root.truncate(kept)
+            assert settles(1, cut)
+        }
+    }
+    provide { std.Unsafe } {
+        provide { TextPageApi, TextObserver, AnswerApi } {
+            let tape = new_tape()
+            tape.root = [number_cell(0), number_cell(1)]
+            let out = 0u64
+            let rejected = true
+            assert tape_value(text_full_api(), 1, tape, mut rejected, mut out) == 0 && out == 1 && !rejected
+            tape.root = [CELL_FAILURE]
+            assert tape_value(text_full_api(), 1, tape, mut rejected, mut out) == -1
+        }
+    }
+}

@@ -1,0 +1,33 @@
+namespace engine
+
+// Subjects: name_prefix
+
+// Three name lengths (0..2), four split points into two files (0..3),
+// overhead (0..1), and budget (0..9).
+priv fn correct_discovery(state: u64) -> bool {
+    let lengths = [state % 3, (state / 3) % 3, (state / 9) % 3]
+    let split = (state / 27) % 4
+    let overhead = (state / 108) % 2
+    let budget = (state / 216) % 10
+    let second = 3 - split
+    let best_first = 0u64
+    let best_second = 0u64
+    for first in 0..(split + 1) {
+        for tail in 0..(second + 1) {
+            let cost = 0u64
+            for j in 0..first { cost += lengths[j] + overhead }
+            for j in 0..tail { cost += lengths[split + j] + overhead }
+            if cost <= budget {
+                best_first = first
+                best_second = tail
+            }
+        }
+    }
+    let remaining = budget
+    name_prefix(lengths[0..split], overhead, mut remaining) == best_first &&
+        name_prefix(lengths[split..3], overhead, mut remaining) == best_second
+}
+
+test "discovery limits match lexicographically maximal feasible prefixes" {
+    assert first_broken(2160, { state => correct_discovery(state) }) == 2160
+}

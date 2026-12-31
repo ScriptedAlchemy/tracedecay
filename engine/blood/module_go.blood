@@ -1,0 +1,90 @@
+namespace engine
+
+priv struct GoModuleRoot { path: str, dir: str }
+
+priv struct GoPackageIndex {
+    modules: Vec<GoModuleRoot>
+    dirs: Map<str, Vec<u64>>
+}
+
+// The Go packages of the project: where each go.mod roots its module path, and
+// the files of every directory.
+priv fn go_package_index(files: [Shared<StoredFile>], admit: u64 -> bool) -> Option<GoPackageIndex> {
+    let index = GoPackageIndex { modules: Vec.new(), dirs: Map.new() }
+    for i in 0..files.len() {
+        if i % 64 == 0 && !admit(0) { return .None }
+        Shared.with(files[i], { file =>
+            if !stored_is(file, .Some(file.language), "go") { return }
+            let path = stored_word(file, file.path)
+            let dir = module_parent(path)
+            if path != "go.mod" && !path.ends_with("/go.mod") {
+                index.dirs.push_entry(move dir, i)
+                return
+            }
+            for symbol in file.symbols {
+                if !stored_is(file, .Some(symbol.kind), "module") { continue }
+                index.modules.push(GoModuleRoot { path: stored_word(file, symbol.name), dir: move dir })
+                return
+            }
+        })
+    }
+    index.modules.sort_by { a, b =>
+        if a.path.len() != b.path.len() { b.path.len().cmp(a.path.len()) }
+        else if a.path != b.path { a.path.cmp(b.path) }
+        else { a.dir.cmp(b.dir) }
+    }
+    .Some(move index)
+}
+
+// The project directory that an import path names, if it holds Go files.
+priv fn go_import_dir(index: GoPackageIndex, specifier: str) -> Option<str> {
+    for module in index.modules {
+        if !path_within(module.path, specifier) { continue }
+        let dir = module_join(module.dir, specifier[module.path.len()..].clone())
+        return if index.dirs.contains(dir) { .Some(move dir) } else { .None }
+    }
+    .None
+}
+
+// The name in the package clause of a Go or Java file.
+priv fn module_package(world: ModuleWorld, file: u64) -> Option<str> {
+    let .Some(row) = world.scopes[file].package else { return .None }
+    .Some(module_text(world, file, module_symbol(world, FileRow { file: file.to_u32(), row }).name))
+}
+
+// A name that several files of the package declare is missing, not absent.
+priv fn go_package_function(index: GoPackageIndex, world: ModuleWorld, dir: str,
+                            package: Option<str>, name: str) -> Option<ModuleTarget> {
+    let .Some(sources) = index.dirs.get_view_str(dir) else { return .None }
+    let found: Option<ModuleTarget> = .None
+    for source in sources {
+        if package.is_some() && module_package(world, source) != package { continue }
+        let member = module_member(world, source, world.scopes[source].path, name, .None)
+        let .Some(.Symbol(bound)) = member else { continue }
+        if module_kind(world, bound) != "function" { continue }
+        // Imported packages, including dot imports, expose only exported names.
+        if package.is_none() && module_private(world, bound) { continue }
+        if found.is_some() { return .Some(.Missing) }
+        found = .Some(.Symbol(bound))
+    }
+    found
+}
+
+priv fn go_module_call(index: GoPackageIndex, world: ModuleWorld, file: u64, segments: [str]) -> Option<ModuleTarget> {
+    if segments.len() == 1 {
+        let found = go_package_function(index, world, world.scopes[file].dir, module_package(world, file), segments[0])
+        for row in world.scopes[file].globs {
+            let specifier = module_text(world, file, module_import(world, file, row.to_u64()).specifier)
+            let .Some(dir) = go_import_dir(index, specifier) else { continue }
+            let .Some(target) = go_package_function(index, world, dir, .None, segments[0]) else { continue }
+            if found.is_some() { return .None }
+            found = .Some(move target)
+        }
+        return found
+    }
+    if segments.len() != 2 { return .None }
+    let .Unique(row) = module_named(world, file, segments[0]) else { return .None }
+    let specifier = module_text(world, file, module_import(world, file, row).specifier)
+    let .Some(dir) = go_import_dir(index, specifier) else { return .None }
+    go_package_function(index, world, dir, .None, segments[1])
+}

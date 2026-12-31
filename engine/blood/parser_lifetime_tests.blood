@@ -1,0 +1,33 @@
+namespace engine
+
+test "a dry parser read returns no bytes and leaves its allocated feed exhausted" {
+    provide { std.Unsafe } {
+        provide { TreeSitter } {
+            let feed = open_feed(ParseFeed { length: 12, fuel: 1 })?
+            defer TreeSitter.release(feed.raw())
+            let address = TreeSitter.allocate(std.mem.size_of<u32>())
+            assert address != 0
+            defer TreeSitter.release(address)
+            let count = std.ffi.MutPtr.from_raw<u32>(address)
+            count.write(12)
+
+            assert td_parse_read(feed, 0, TSPoint { row: 0, column: 0 }, count) == 0
+            assert count.read() == 0
+            let after = feed.read()
+            assert after.fuel == 0 && after.length == 12 && !after.refused
+        }
+    }
+}
+
+test "a live source roster alone cannot authorize syntax" {
+    let ledger = open_ledger(resident_budget(1024 * 1024 * 1024))
+    let held = published(ledger)
+    assert held.roster != 0 && held.sealed != 0
+    assert shows(held, "a.rs")
+
+    let roster_only = Generation { roster: held.roster, sealed: 0, report: 0 }
+    assert !shows(roster_only, "a.rs")
+
+    drop_generation(held)
+    assert close_ledger(ledger)
+}

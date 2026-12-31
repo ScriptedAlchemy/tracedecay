@@ -1,0 +1,38 @@
+namespace engine
+
+// Subjects: translate_words
+
+// The smallest evidence bits that a stream holds for an id, or 8.
+priv fn least_evidence(words: [u32], id: u32) -> u8 {
+    let found = 8u8
+    for word in words {
+        if word >> 3 == id { found = std.num.min(found, (word & 7).to_u8()) }
+    }
+    found
+}
+
+// Three vocabulary ids and two evidence values in each of four places give
+// 6^4 streams.
+test "all four-word streams sort packed encodings and preserve evidence" {
+    for state in 0..1296u32 {
+        let original = Vec.new<u32>()
+        let rest = state
+        for _ in 0..4 {
+            original.push(rest % 6 / 2 << 3 | (rest % 6 % 2))
+            rest /= 6
+        }
+        let sorted = original.clone()
+        assert translate_words([0u32, 1, 2], mut sorted)
+        assert sorted.len() == 4 && sorted[0] <= sorted[1] && sorted[1] <= sorted[2] && sorted[2] <= sorted[3]
+        for word in original {
+            let before = 0u64
+            let after = 0u64
+            for i in 0..4 {
+                if original[i] == word { before += 1 }
+                if sorted[i] == word { after += 1 }
+            }
+            assert before == after
+        }
+        for id in 0..4u32 { assert word_evidence(4, { i => sorted[i] }, id) == least_evidence(original, id) }
+    }
+}

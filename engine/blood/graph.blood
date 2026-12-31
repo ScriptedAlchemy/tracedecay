@@ -1,0 +1,133 @@
+namespace engine
+
+// Each key's position is its evidence ID. Scatter backwards to preserve
+// insertion order while turning cumulative ends into row starts. `offsets`
+// arrives zeroed.
+priv fn construct(keys: [u64], base: u64, mut offsets: [u64], mut ids: [u64],
+                  check: () -> bool) -> bool {
+    if offsets.len() == 0 || keys.len() != ids.len() { return false }
+    for i in 0..keys.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let key = keys[i]
+        if key < base || key - base >= offsets.len() - 1 { return false }
+        offsets[key - base + 1] += 1
+    }
+    for row in 1..offsets.len() {
+        if row % 1024 == 0 && !check() { return false }
+        offsets[row] += offsets[row - 1]
+    }
+    let i = keys.len()
+    while i > 0 {
+        i -= 1
+        if i % 1024 == 0 && !check() { return false }
+        let end = keys[i] - base + 1
+        offsets[end] -= 1
+        ids[offsets[end]] = i
+    }
+    for row in 1..offsets.len() {
+        if row % 1024 == 0 && !check() { return false }
+        offsets[row - 1] = offsets[row]
+    }
+    offsets[offsets.len() - 1] = ids.len()
+    true
+}
+
+priv struct Adjacency {
+    base: u64
+    offsets: Vec<u64>
+    ids: Vec<u64>
+}
+
+// Only the row directory and its permutation of the original evidence IDs
+// survive across walks.
+priv fn index_rows(keys: [u64], check: () -> bool) -> Option<Adjacency> {
+    let count = keys.len()
+    let base = if count == 0 { 0u64 } else { keys[0] }
+    let last = base
+    for i in 0..count {
+        if i % 1024 == 0 && !check() { return .None }
+        base = std.num.min(base, keys[i])
+        last = std.num.max(last, keys[i])
+    }
+    if last - base > std.u64.MAX / 8 - 2 { return .None }
+    let size = if count == 0 { 1u64 } else { last - base + 2 }
+    let offsets = Vec.filled(size, 0u64)
+    let ids = Vec.filled(count, 0u64)
+    if !construct(keys, base, mut offsets, mut ids, check) { return .None }
+    .Some(Adjacency { base, offsets: move offsets, ids: move ids })
+}
+
+@derive(Copy)
+priv struct RowSpan { start: u64, end: u64 }
+
+// A node outside the directory has no evidence.
+priv fn row_span(rows: Adjacency, node: u64) -> RowSpan {
+    if node < rows.base || node - rows.base >= rows.offsets.len() - 1 { return RowSpan { start: 0, end: 0 } }
+    RowSpan { start: rows.offsets[node - rows.base], end: rows.offsets[node - rows.base + 1] }
+}
+
+@derive(Copy)
+priv struct Discovery {
+    parent: u64
+    edge: u64
+    hops: u32
+}
+
+// The evidence from the seed to a node, in order. The seed's own route is
+// empty. Each parent must be exactly one layer earlier, so a corrupt chain
+// cannot loop or emit a partial path.
+priv fn route_to(seen: Map<u64, Discovery>, node: u64) -> Vec<u64> fails { Stop } {
+    let .Some(step) = seen.lookup(node) else { fail .Refused }
+    let remaining = step.hops.to_u64()
+    let steps = Vec.filled(remaining, 0u64)
+    while remaining > 0 {
+        remaining -= 1
+        steps[remaining] = step.edge
+        let .Some(parent) = seen.lookup(step.parent) else { fail .Refused }
+        if parent.hops.to_u64() != remaining { fail .Refused }
+        step = parent
+    }
+    steps
+}
+
+// What a walk discovered, and whether its budget cut it short.
+priv struct Walked { seen: Map<u64, Discovery>, cut: bool }
+
+// Breadth first over the evidence of `rows`. `order` settles a row when the
+// walk first reaches it, and `leads` names the node that one piece of evidence
+// leads to, or none to pass over it. Reaching `stop` ends the walk.
+priv fn traverse(seeds: [u64], depth: u32, budget: u64, stop: u64, mut rows: Adjacency,
+                 order: (mut [u64], () -> bool) -> bool, leads: u64 -> Option<u64>,
+                 check: () -> bool) -> Walked fails { Stop } {
+    // Map insertion order doubles as the breadth-first queue.
+    let seen = Map.new<u64, Discovery>()
+    for i in 0..seeds.len() {
+        if i % 1024 == 0 && !check() { fail .Refused }
+        let seed = seeds[i]
+        if !seen.contains(seed) { seen.insert(seed, Discovery { parent: seed, edge: std.u64.MAX, hops: 0 }) }
+    }
+    if seen.contains(stop) { return Walked { seen: move seen, cut: false } }
+    let start: u64 = 0
+    for layer in 0..depth.to_u64() {
+        let end = seen.len()
+        if start == end { break }
+        for i in start..end {
+            if i % 1024 == 0 && !check() { fail .Refused }
+            let near = seen.keys_view()[i]
+            let row = row_span(rows, near)
+            if !order(mut rows.ids[row.start..row.end], check) { fail .Refused }
+            for position in row.start..row.end {
+                if position > row.start && (position - row.start) % 1024 == 0 && !check() { fail .Refused }
+                let edge = rows.ids[position]
+                let .Some(node) = leads(edge) else { continue }
+                if seen.contains(node) { continue }
+                if seen.len() >= budget { return Walked { seen: move seen, cut: true } }
+                seen.insert(node, Discovery { parent: near, edge, hops: layer.to_u32() + 1 })
+                if node == stop { return Walked { seen: move seen, cut: false } }
+            }
+            if row.start != row.end && !check() { fail .Refused }
+        }
+        start = end
+    }
+    Walked { seen: move seen, cut: false }
+}

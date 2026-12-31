@@ -73,9 +73,9 @@ not a license scan or a claim that all components have been legally reviewed.
 
 ### Unsafe code
 
-Unsafe Rust and FFI exist in several owners, including tree-sitter grammar
-bindings (`crates/tracedecay-code-extraction/src/ts_provider.rs`) and process
-memory readings (`crates/tracedecay-process-resources`). This is not an exhaustive inventory. Review the relevant
+Unsafe code and FFI exist in several owners, including the Tree-sitter calls of
+the Blood engine (`engine/blood/parser.blood`) and process
+memory readings (`engine/node/resources`). This is not an exhaustive inventory. Review the relevant
 platform implementation and its invariants when changing those boundaries;
 an old count of unsafe sites is not a security guarantee.
 

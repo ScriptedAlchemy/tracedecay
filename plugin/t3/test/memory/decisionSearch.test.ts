@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -205,10 +206,11 @@ test('paired reads list project decisions in revision order without a worker or 
 });
 
 test('with checkout access each citation is compared with the checkout it names, as impact compares it', async () => {
-  const [api, web] = ['a', 'd'].map(letter => letter.repeat(64));
-  const matching = saved(1);
+  // The engine names each repository's checkout by its root.
+  const [api, web] = ['api', 'web'].map(id => createHash('sha256').update(`/plain-folder/${id}`).digest('hex'));
+  const matching = saved(1, { worktree: api });
   const foreign = saved(2, { worktree: 'c'.repeat(64) });
-  const missing = saved(3, { path: 'src/gone.ts' });
+  const missing = saved(3, { path: 'src/gone.ts', worktree: api });
   const repositories = ['api', 'web'].map(id => ({ id, name: id, root: `/plain-folder/${id}` }));
   const access = Effect.succeed({ ...workspace, cwd: '/plain-folder', worktreePath: '/plain-folder', repositories });
   let apiDigest = 'b'.repeat(64);
@@ -223,7 +225,8 @@ test('with checkout access each citation is compared with the checkout it names,
     records: [matching, foreign, missing], queryProjectWorker, readWorkspaceWithRepositories: access,
   })).decisions.map(row => [row.revision, row.source]);
   assert.deepEqual(await sources(), [[3, 'unavailable'], [2, 'other-worktree'], [1, 'matching']]);
-  assert.deepEqual(asked, [['api', ['src/gone.ts', path]], ['web', ['src/gone.ts', path]]]);
+  // Each citation is checked only in the checkout it names. One that names no listed checkout goes to the thread's own.
+  assert.deepEqual(asked, [['api', ['src/gone.ts', path]], [undefined, [path]]]);
   apiDigest = 'f'.repeat(64);
   assert.deepEqual(await sources(), [[3, 'unavailable'], [2, 'other-worktree'], [1, 'changed']]);
 });

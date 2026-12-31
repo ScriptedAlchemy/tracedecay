@@ -1,0 +1,67 @@
+namespace engine
+
+@derive(Copy, Eq)
+priv enum GoExpansionState { Unseen, Visiting, Done }
+
+priv struct GoExpansion {
+    methods: Vec<u64>
+    known: bool
+}
+
+priv struct GoExpansionFrame {
+    index: u64
+    next: u64
+    methods: Set<u64>
+}
+
+priv fn go_expansion_frame(world: GoWorld, index: u64) -> GoExpansionFrame {
+    let methods = Set.new<u64>()
+    for method in world.interfaces[index].methods { methods.insert(method) }
+    GoExpansionFrame { index, next: 0, methods: move methods }
+}
+
+// A name with several declarations does not say which interface it embeds.
+priv fn go_embedded_interface(world: GoWorld, embed: GoEmbed) -> Option<u64> {
+    let .Owner(owner) = embed else { return .None }
+    if world.owners[owner].interfaces.len() != 1 { return .None }
+    .Some(world.owners[owner].interfaces[0])
+}
+
+// An empty interface is a known method set. A generic interface or an
+// embedding we cannot resolve leaves the whole method set undecided.
+priv fn go_expand(world: GoWorld) -> Vec<GoExpansion> {
+    let count = world.interfaces.len()
+    let expanded = Vec.filled(count, GoExpansion { methods: [], known: false })
+    let state = Vec.filled<GoExpansionState>(count, .Unseen)
+    let stack = Vec.new<GoExpansionFrame>()
+    for root in 0..count {
+        if state[root] == .Done { continue }
+        stack.push(go_expansion_frame(world, root))
+        state[root] = .Visiting
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let index = stack[top].index
+            let next = stack[top].next
+            if !world.interfaces[index].generic {
+                if next == world.interfaces[index].embeds.len() {
+                    expanded[index] = GoExpansion { methods: stack[top].methods.items(), known: true }
+                } else if go_embedded_interface(world, world.interfaces[index].embeds[next]) is .Some(target) {
+                    if state[target] == .Unseen {
+                        stack.push(go_expansion_frame(world, target))
+                        state[target] = .Visiting
+                        continue
+                    }
+                    // A back edge contributes no methods, even if its target has direct methods.
+                    if state[target] == .Visiting || expanded[target].known {
+                        for method in expanded[target].methods { stack[top].methods.insert(method) }
+                        stack[top].next += 1
+                        continue
+                    }
+                }
+            }
+            state[index] = .Done
+            stack.truncate(top)
+        }
+    }
+    expanded
+}

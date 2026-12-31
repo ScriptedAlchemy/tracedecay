@@ -132,7 +132,7 @@ const trials = Number(process.env.TD_SURFACE_TRIALS ?? 5);
 const saves = trials * 2;
 const idleMs = Number(process.env.TD_SURFACE_IDLE_MS ?? 5000);
 const providerDelays = [0, 250, 2000];
-const fixture = resolve(import.meta.dirname, '../../../../crates/tracedecay-code-extraction/fixtures/typescript-monorepo');
+const fixture = resolve(import.meta.dirname, '../../../../tests/fixtures/typescript-monorepo');
 const target = checked(Target, json(process.env.TD_SURFACE_TARGET ?? 'null') ?? {
   path: 'apps/web/src/report.helpers.ts', symbol: 'buildReport',
   testPath: 'apps/web/test/report.helpers.test.ts', other: 'packages/shared/src/math.ts',

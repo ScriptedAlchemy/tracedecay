@@ -1,0 +1,45 @@
+namespace engine
+
+test "syntax time runs out at its deadline and a refused job outranks it" {
+    assert syntax_clock(true, 4, 5) == .Running
+    assert syntax_clock(true, 5, 5) == .Expired
+    assert syntax_clock(false, 4, 5) == .Refused && syntax_clock(false, 5, 5) == .Refused
+}
+
+test "a stopped syntax read names its stop and an unexplained one is an error" {
+    assert syntax_stop(.Running) == .Failed
+    assert syntax_stop(.Expired) == .TimedOut
+    assert syntax_stop(.Refused) == .Interrupted
+}
+
+test "a refused job withholds finished syntax while an expired clock keeps it" {
+    assert settle_syntax(.Rows, .Refused) == .Interrupted
+    assert settle_syntax(.TooLarge, .Refused) == .Interrupted
+    assert settle_syntax(.Failed, .Refused) == .Failed
+    assert settle_syntax(.Rows, .Expired) == .Rows
+    assert settle_syntax(.TooLarge, .Expired) == .TooLarge
+    assert settle_syntax(.TimedOut, .Expired) == .TimedOut
+}
+
+priv fn syntax_state_of(outcome: SyntaxOutcome) -> Result<str, ParseRefusal> {
+    let table = syntax_table()
+    table.words.push(7)
+    let read = syntax_answer(outcome, move table) catch { refusal => return .Err(refusal) }
+    assert read.nodes.len() == if outcome == .Rows { 1 } else { 0 }
+    .Ok(read.state.clone())
+}
+
+test "syntax states keep their published spellings and only rows carry a table" {
+    assert syntax_unread("not-indexed").nodes.is_empty()
+    assert syntax_state_of(.Rows) == .Ok("rows")
+    assert syntax_state_of(.TooLarge) == .Ok("too-large")
+    assert syntax_state_of(.TimedOut) == .Ok("timed-out")
+    assert syntax_state_of(.Interrupted) == .Err(.Stopped)
+    assert syntax_state_of(.Failed) == .Err(.ReadFailed)
+}
+
+test "only C sharp reads syntax under another grammar key" {
+    assert syntax_grammar("csharp") == "c_sharp"
+    assert syntax_grammar("python") == "python"
+    assert syntax_grammar("") == ""
+}

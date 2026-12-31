@@ -1,0 +1,27 @@
+namespace engine
+
+// Subjects: next_mention
+
+// Digits, underscores and letters continue a word. A letter before the name
+// may also end an escape.
+test "mentions exhaust every left and right boundary combination" {
+    let left = ["", " ", "7", "_", "a", "$$", "\\a"]
+    let right = ["", " ", "7", "_", "a", "$$"]
+    for i in 0..7 {
+        for j in 0..6 {
+            let text = std.bytes.of_str("${left[i]}x${right[j]}")
+            let whole = !(i >= 2 && i <= 4) && !(j >= 2 && j <= 4)
+            assert next_mention(text, b"x", 0) == if whole { left[i].len() } else { text.len() }
+        }
+    }
+}
+
+test "accented UTF-8 neighbors are word characters on both sides" {
+    let name = [120u8]
+    let before = [195u8, 169u8, 120u8]
+    assert next_mention(before, name, 0) == before.len()
+    let after = [120u8, 195u8, 169u8]
+    assert next_mention(after, name, 0) == after.len()
+    let escaped = [92u8, 195u8, 169u8, 120u8]
+    assert next_mention(escaped, name, 0) == escaped.len()
+}

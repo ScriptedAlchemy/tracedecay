@@ -1,0 +1,21 @@
+namespace engine
+
+// Scratch covers syntax trees, extraction rows, chunks and edges. Retained
+// source snapshots and the rest of the process need separate headroom.
+priv const WORKER_SCRATCH_BYTES: u64 = 128 * 1024 * 1024
+priv const WORKER_HEADROOM_FLOOR: u64 = 512 * 1024 * 1024
+
+priv fn memory_safe_worker_count(available_bytes: u64) -> u64 {
+    let headroom = std.num.max(WORKER_HEADROOM_FLOOR, available_bytes / 4)
+    available_bytes.saturating_sub(headroom) / WORKER_SCRATCH_BYTES
+}
+
+// How many of the workers that the engine grants a job fit the memory, or why
+// not even one does.
+priv fn index_width(granted: u64, available_bytes: u64) -> u64 fails { JobStop } {
+    let capacity = memory_safe_worker_count(available_bytes)
+    if capacity == 0 {
+        fail .Failed("code-index worker admission needs $WORKER_SCRATCH_BYTES scratch bytes after non-worker headroom, but only $available_bytes total bytes are available")
+    }
+    std.num.min(granted, capacity)
+}

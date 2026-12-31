@@ -1,0 +1,62 @@
+namespace engine
+
+@derive(Copy)
+priv struct CppEdit { at: u64, byte: u8 }
+
+priv fn cpp_blank(node: TSNode, mut edits: Vec<CppEdit>) needs { SyntaxWalkTree } {
+    for at in cpp_start(node)..cpp_end(node) {
+        edits.push(CppEdit { at, byte: ' ' })
+    }
+}
+
+// An earlier error can leave a branch parsed as an unknown directive.
+// Only whitespace between the hash and the exact branch name is allowed.
+priv fn cpp_orphan_branch(text: [u8]) -> bool {
+    if text.len() == 0 || text[0] != '#' { return false }
+    let start = token_trim_start(text, 1, text.len())
+    token_word(text, TokenSpan { start, end: text.len() }) is "if" | "elif"
+}
+
+priv fn cpp_collect(source: [u8], node: TSNode, mut edits: Vec<CppEdit>)
+needs { SyntaxWalkTree } {
+    match complexity_child_kind(node) {
+        "#if" | "#elif" => cpp_header_arguments(source, cpp_end(node), mut edits),
+        "preproc_call" => {
+            let directive = cpp_child(node, 0)
+            if recovery_kind(directive, "preproc_directive") && cpp_orphan_branch(cpp_text(source, directive)) {
+                cpp_header_arguments(source, cpp_end(directive), mut edits)
+            }
+        },
+        "using_declaration" => cpp_using(source, node, mut edits),
+        "expression_statement" => cpp_keywords(source, node, mut edits),
+        "init_declarator" => cpp_deleted(node, mut edits),
+        "ERROR" => {
+            cpp_negated(source, node, mut edits)
+            if edits.is_empty() { cpp_statement(source, node, mut edits) }
+        },
+        _ => (),
+    }
+}
+
+// A wrapper or an earlier repair touching any byte takes precedence over
+// the entire site. Validate every substitution before writing the first.
+priv fn cpp_apply(source: [u8], mut output: [u8], edits: [CppEdit]) -> bool {
+    if edits.len() == 0 { return false }
+    for edit in edits {
+        if edit.at >= source.len() || output[edit.at] != source[edit.at] { return false }
+    }
+    for edit in edits { output[edit.at] = edit.byte }
+    true
+}
+
+priv fn repair_cpp(cursor: u64, source: [u8], mut output: [u8]) -> bool needs { SyntaxWalkTree } {
+    let changed = cpp_wrappers(source, mut output, cursor)
+    let edits = Vec.new<CppEdit>()
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        edits.clear()
+        cpp_collect(source, node, mut edits)
+        if cpp_apply(source, mut output, edits) { changed = true }
+        if !recovery_step(cursor, cpp_damaged(node)) { return changed }
+    }
+}

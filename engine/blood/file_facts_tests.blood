@@ -1,0 +1,67 @@
+namespace engine
+
+test "file IDs use the target path and declaration IDs distinguish same-line columns" {
+    assert fact_id("src/é.rs", IT_FUNCTION, "f", 3, ITEM_ABSENT) == "function:9504273920d836edee949f91880f119d"
+    assert fact_id("src/é.rs", IT_FUNCTION, "f", 3, 9) == "function:b42ee0608abc506ecd6caf14c75435be"
+    assert fact_id("a.md", IT_FILE_ROOT, "other.md", 0, ITEM_ABSENT) == "file:31bf8bee9b3d1e726557b7f87d2db2ea"
+}
+
+test "canonical order preserves ordinals and removes relations to empty names" {
+    let f = file_facts()
+    let node = ItemNode { kind: IT_FUNCTION, id_line: 3, line: 3, attrs: 3, end: 4 }
+    item_record_node(mut f, "file.rs", node, "late", "file.rs::late", "")
+    item_record_node(mut f, "file.rs", node, "", "file.rs::", "")
+    node.line = 1
+    item_record_node(mut f, "file.rs", node, "early", "file.rs::early", "")
+    for target in [1u32, 0] {
+        f.edges.push(EdgeFact { external: FactText { at: 0, len: 0 }, owner: 2, target, kind: IT_USES, line: 1 })
+    }
+    order_facts(mut f)
+    assert f.order.len() == 2 && f.order[0] == 2 && f.order[1] == 0
+    assert f.edges.len() == 1 && f.edges[0].target == 0
+    assert f.errors.len() == 1
+    assert std.bytes.eq(fact_bytes(f.text, f.errors[0]), "stripped 1 node(s) with empty names")
+}
+
+test "an incomplete Rust call is reported once and only as the first error" {
+    let first = file_facts()
+    item_error(mut first, "a refused macro body")
+    incomplete_rust_call(mut first)
+    assert first.errors.len() == 1
+
+    let last = file_facts()
+    incomplete_rust_call(mut last)
+    incomplete_rust_call(mut last)
+    item_error(mut last, "a refused macro body")
+    assert last.errors.len() == 2
+    assert std.bytes.eq(fact_bytes(last.text, last.errors[0]), "incomplete Rust call target")
+    assert std.bytes.eq(fact_bytes(last.text, last.errors[1]), "a refused macro body")
+}
+
+test "a declaration without a name takes its references with it" {
+    let f = file_facts()
+    budget_node(mut f, "function:aaa", 1, 0)
+    budget_node(mut f, "function:bbb", 1, 0)
+    f.declarations[1].name = FactText { at: 0, len: 0 }
+    budget_edge(mut f, 0, 0, IT_CALL, 0)
+    budget_edge(mut f, 1, 0, IT_CALL, 0)
+    budget_call(mut f, 1, "something", 1, 0)
+    order_facts(mut f)
+    assert kept_ids(f) == "function:aaa " && f.errors.len() == 1 && f.references.is_empty()
+    assert f.edges.len() == 1 && f.edges[0].owner == 0
+
+    let clean = file_facts()
+    budget_node(mut clean, "function:abc", 1, 0)
+    order_facts(mut clean)
+    assert kept_ids(clean) == "function:abc " && clean.errors.is_empty()
+}
+
+test "references at one site are ordered by name and then by kind" {
+    let f = file_facts()
+    budget_node(mut f, "function:0", 0, 0)
+    for name in ["x.run", "short", "x.run"] { budget_call(mut f, 0, name, 0, 0) }
+    f.references[0].kind = IT_USES
+    order_facts(mut f)
+    assert call_names(f) == "shortx.runx.run"
+    assert f.references[1].kind == IT_CALL && f.references[2].kind == IT_USES
+}

@@ -1,0 +1,128 @@
+namespace engine
+
+// Adds a manifest as the extractor records it, with one source text per pair.
+priv fn declare_manifest(mut modules: TsModules, dir: str, package: bool, pairs: [str]) {
+    let manifest = ts_add_manifest(mut modules, dir, package)
+    for pair in pairs {
+        let quote = std.bytes.find(pair, 1, pair.len(), "\"")
+        assert ts_manifest_pair(mut modules, manifest, dir, pair[1..quote].clone(), pair, { _ => true })
+    }
+}
+
+test "TypeScript selects the longest unique package prefix and keeps duplicate names ambiguous" {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "outer", true, [r#""name": "pkg""#])
+    modules.sources.insert("outer/ui/button.ts", 0)
+    modules.sources.insert("outer/ui/missing.ts", 1)
+    modules.sources.insert("inner/button.ts", 2)
+    let name = [r#""name": "pkg/ui""#]
+    declare_manifest(mut modules, "inner", true, name)
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == .Some(2)
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/missing") == .None
+    assert ts_resolve_path(modules, "app.ts", "pkg-extra") == .None
+    declare_manifest(mut modules, "another", true, name)
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == .Some(0)
+    declare_manifest(mut modules, "second", true, [r#""name": "pkg""#])
+    declare_manifest(mut modules, "third", true, [r#""name": "pkg""#])
+    assert ts_resolve_path(modules, "app.ts", "pkg/ui/button") == .None
+}
+
+test "TypeScript exports control the package entry even when main and indexes exist" {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "lib", true, [
+        r#""name": "@local/lib""#,
+        r#""exports": ["./absent.js", { "node": { "import": "./dist/entry.js" } }]"#,
+        r#""main": "./main.js""#,
+    ])
+    modules.sources.insert("lib/src/index.ts", 0)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib").is_none()
+    modules.sources.insert("lib/index.ts", 1)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/").is_none()
+    modules.sources.insert("lib/main.ts", 2)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib").is_none()
+    modules.sources.insert("lib/src/entry.ts", 3)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(3)
+    modules.sources.insert("lib/dist/entry.js", 4)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib") == .Some(4)
+}
+
+test "TypeScript package exports expand exact and wildcard targets and hide other subpaths" {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "lib", true, [
+        r#""name": "@local/lib""#,
+        r#""exports": { "./ui/*.js": ["./missing/*.js", "./dist/*/render-*.js"],
+                       "./api": ["./missing.js", "./public*.js", "./alternate.js"],
+                       "./ui/private.js": null, "./escape": "./../outside.js" }"#,
+    ])
+    modules.sources.insert("lib/api.ts", 0)
+    modules.sources.insert("lib/alternate.ts", 2)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/api") == .Some(2)
+    modules.sources.insert("lib/public*.ts", 1)
+    modules.sources.insert("lib/src/café/render-café.ts", 3)
+    modules.sources.insert("lib/src/util.ts", 4)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib//api") == .Some(1)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café.js") == .Some(3)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/café") == .None
+    modules.sources.insert("lib/util.ts", 5)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/util").is_none()
+    modules.sources.insert("lib/src/private/render-private.ts", 6)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/ui/private.js").is_none()
+    modules.sources.insert("outside.ts", 7)
+    assert ts_resolve_path(modules, "app.ts", "@local/lib/escape").is_none()
+}
+
+test "TypeScript honors Babel output from unnamed packages and their nested package boundaries" {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "app", true, [r#""scripts": { "build": "babel src -d ." }"#])
+    modules.sources.insert("app/src/util.ts", 0)
+    modules.sources.insert("app/src/nested/util.ts", 1)
+    assert ts_resolve_path(modules, "app/main.ts", "./util.js") == .Some(0)
+    assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == .Some(1)
+    declare_manifest(mut modules, "app/nested", true, [])
+    assert ts_resolve_path(modules, "app/main.ts", "./nested/util.js") == .None
+}
+
+// Shows the entries, subpath rules and compile mappings of one package.
+priv fn shown_package(pairs: [str]) -> str {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "", true, pairs)
+    let shown = std.text.join(modules.packages[0].entries, ",")
+    for rule in modules.packages[0].exports {
+        let targets = std.text.join(rule.targets, ",")
+        shown.push(";${rule.pattern}=$targets")
+    }
+    for mapping in modules.mappings { shown.push(";${mapping.output}<${mapping.source}") }
+    shown
+}
+
+test "a subpath table keeps patterns, their fallbacks and the entry points" {
+    assert shown_package([
+        r#""name": "pkg""#,
+        r#""exports": { ".": { "import": "./index.js" }, "./hidden": null,
+                       "./é/*": { "types": "./types/*.d.ts", "default": [false, "./dist/*.js"] },
+                       "node": "./ignored.js", ".odd": "./ignored.js" }"#,
+        r#""main": { "nested": "./ignored.js" }"#,
+        r#""types": "index.d.ts""#,
+        r#""scripts": { "build": "babel src -d dist", "odd": { "deep": "babel lib -d ignored" } }"#,
+    ]) == "index.d.ts;.=./index.js;./hidden=;./é/*=./types/*.d.ts,./dist/*.js;dist<src"
+}
+
+test "conditional exports without a subpath are entry points in the order of their keys" {
+    assert shown_package([r#""exports": { "node": { "import": "./a.js" }, "default": "./b.js" }"#]) == ";.=./a.js"
+    assert shown_package([r#""exports": { "default": "./b.js", "import": "./a.js" }"#]) == ";.=./b.js"
+    assert shown_package([r#""exports": "./only.js""#, r#""main": ["./ignored.js"]"#]) == ";.=./only.js"
+}
+
+test "missing generated types allow the runtime export to reach workspace source" {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "lib", true, [
+        r#""name": "kit""#,
+        r#""exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "default": "./other.js" } }"#,
+    ])
+    modules.sources.insert("lib/other.ts", 0)
+    assert ts_resolve_path(modules, "app.ts", "kit").is_none()
+    modules.sources.insert("lib/src/index.ts", 1)
+    assert ts_resolve_path(modules, "app.ts", "kit") == .Some(1)
+    modules.sources.insert("lib/dist/index.d.ts", 2)
+    assert ts_resolve_path(modules, "app.ts", "kit") == .Some(2)
+}

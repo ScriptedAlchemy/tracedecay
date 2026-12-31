@@ -1,0 +1,193 @@
+namespace engine
+
+// A view holds one pin for each listed file, or zero for a file without words.
+// The host keeps the pinned blocks alive while a query reads them.
+@repr(C) @derive(Copy)
+priv struct WordBlock {
+    address: u64
+    count: u64
+}
+
+priv fn rank_pin(pin: u64, marks: [WordMark], count: u64, filter_only: bool) -> Option<WordRank>
+needs { std.Unsafe }
+{
+    let block = std.ffi.Ptr.from_raw<WordBlock>(pin).read()
+    let words = std.ffi.Ptr.from_raw<u32>(block.address)
+    rank_words(block.count, { i => words.read_at(i) }, marks, count, filter_only)
+}
+
+// One object of a result. Its first value lists files and each other one holds a byte for each of them.
+priv fn word_record(api: AnswerValues, env: u64, keys: [u64], files: [u32], columns: [Vec<u8>]) -> u64
+needs { AnswerApi } fails { NodeRefusal } {
+    let values = Vec.new<u64>()
+    let value = 0u64
+    accept(AnswerApi.words(api.words, env, files, true, mut value))?
+    values.push(value)
+    for column in columns {
+        accept(AnswerApi.bytes(api.words, env, column, false, mut value))?
+        values.push(value)
+    }
+    accept(AnswerApi.record(api.record, env, keys, values, mut value))?
+    value
+}
+
+// Collect only matching rows. A parts query needs just their file numbers.
+priv fn rank_files(api: AnswerValues, env: u64, pins: [u64], marks: [WordMark], count: u64, filter: bool) -> u64
+needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
+    let files = Vec.new<u32>()
+    let scores = Vec.new<u8>()
+    let declared = Vec.new<u8>()
+    let every = Vec.new<u8>()
+    for i in 0..pins.len() {
+        if pins[i] == 0 { continue }
+        let .Some(hit) = rank_pin(pins[i], marks, count, filter) else { fail NodeRefusal { status: -1 } }
+        if filter {
+            if hit.every != 0 { files.push(i.to_u32()) }
+        } else if hit.best != 0 {
+            files.push(i.to_u32())
+            scores.push(hit.best)
+            declared.push(hit.declared)
+            every.push(hit.every)
+        }
+    }
+    if filter {
+        let list = 0u64
+        accept(AnswerApi.words(api.words, env, files, true, mut list))?
+        return list
+    }
+    let keys = key_handles(api, env, ["files", "scores", "declared", "every"])?
+    word_record(api, env, keys, files, [move scores, move declared, move every])?
+}
+
+priv struct WordHolders {
+    files: Vec<u32>
+    evidence: Vec<u8>
+}
+
+priv fn no_holders() -> WordHolders {
+    WordHolders { files: Vec.new(), evidence: Vec.new() }
+}
+
+// Looks up each known id once per file, however often it was asked for, and
+// then answers in the order of `ids`, up to the first failed status. An id
+// without room is held nowhere.
+priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (WordHolders) -> i32) -> i32 {
+    let places = Map.new<u32, u64>()
+    // The first row answers for every id without room.
+    let found = Vec.new<WordHolders>()
+    found.push(no_holders())
+    for id in ids {
+        if id.to_u64() >= ID_LIMIT || places.contains(id) { continue }
+        places.insert(id, found.len())
+        found.push(no_holders())
+    }
+    // Insertion order pairs each key with its row after the empty first row.
+    let wanted = places.keys_view()
+    if wanted.len() != 0 {
+        for file in 0..files {
+            for i in 0..wanted.len() {
+                let hit = evidence(file, wanted[i])
+                if hit == 8 { continue }
+                found[i + 1].files.push(file.to_u32())
+                found[i + 1].evidence.push(hit)
+            }
+        }
+    }
+    for id in ids {
+        let status = answer(found[places.lookup(id) ?? 0])
+        if status != 0 { return status }
+    }
+    0
+}
+
+// Each repeated name gets its own mutable JavaScript arrays.
+priv fn word_holders(api: AnswerValues, env: u64, pins: [u64], ids: [u32]) -> u64
+needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
+    let keys = key_handles(api, env, ["files", "evidence"])?
+    let list = 0u64
+    accept(AnswerApi.list(api.list, env, ids.len(), mut list))?
+    let index = 0u64
+    let status = hold_words(pins.len(), ids, { file, id =>
+        if pins[file] == 0 { 8 } else {
+            let block = std.ffi.Ptr.from_raw<WordBlock>(pins[file]).read()
+            let words = std.ffi.Ptr.from_raw<u32>(block.address)
+            word_evidence(block.count, { i => words.read_at(i) }, id)
+        }
+    }, { row =>
+        let place = index
+        index += 1
+        match try word_record(api, env, keys, row.files, [row.evidence.clone()]) {
+            .Ok(value) => AnswerApi.element(api.element, env, list, place, value),
+            .Err(refusal) => refusal.status,
+        }
+    })
+    accept(status)?
+    list
+}
+
+// Resolve spellings against the immutable prefix of this view, releasing
+// the vocabulary lock before reading pinned rows or entering JavaScript.
+priv fn query_value(api: AnswerValues, env: u64, pins: [u64], handle: u64, count: u64, mode: u32, phrase: [u8],
+                    ends: [u64]) -> u64 needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
+    if mode == 2 {
+        let .Some(ids) = word_ids(handle, count, phrase, ends) else { fail NodeRefusal { status: -1 } }
+        return word_holders(api, env, pins, ids)?
+    }
+    let filter = mode == 1
+    let .Some(marks) = mark_vocabulary(handle, count, phrase, ends, filter) else { fail NodeRefusal { status: -1 } }
+    rank_files(api, env, pins, marks, ends.len(), filter)?
+}
+
+@export("td_word_query")
+pub fn word_query(api: AnswerValues, env: u64, pins: [u64], handle: u64, count: u64,
+                  mode: u32, phrase: [u8], ends: [u64], mut out: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { AnswerApi } {
+            out = query_value(api, env, pins, handle, count, mode, phrase, ends) catch {
+                NodeRefusal { status } => return status,
+            }
+            0
+        }
+    }
+}
+
+test "holders look up each known word once per file and answer in request order" {
+    let missing = ID_LIMIT.to_u32()
+    let looked = 0u64
+    let files = Vec.new<u64>()
+    let evidence = Vec.new<u64>()
+    let status = hold_words(3, [missing, 5u32, missing, 6, 5, missing], { file, id =>
+        looked += 1
+        if id == 5 && file != 1 { file.to_u8() } else if id == 6 && file == 1 { 4 } else { 8 }
+    }, { row =>
+        let held = 0u64
+        let seen = 0u64
+        for i in 0..row.files.len() {
+            held = held * 10 + row.files[i].to_u64() + 1
+            seen = seen * 10 + row.evidence[i].to_u64() + 1
+        }
+        files.push(held)
+        evidence.push(seen)
+        0
+    })
+    assert status == 0
+    // Two known words in three files, whatever else was asked for.
+    assert looked == 6
+    assert files.len() == 6 && files[0] == 0 && files[1] == 13 && files[2] == 0
+    assert files[3] == 2 && files[4] == 13 && files[5] == 0
+    assert evidence[1] == 13 && evidence[3] == 5 && evidence[4] == 13
+}
+
+test "missing words read no file, and a refused answer ends the reply" {
+    let missing = ID_LIMIT.to_u32()
+    let looked = 0u64
+    let answers = 0u64
+    let status = hold_words(3, [missing, missing, missing], { _file, _id =>
+        looked += 1
+        0
+    }, { _row =>
+        answers += 1
+        if answers < 2 { 0 } else { 9 }
+    })
+    assert status == 9 && looked == 0 && answers == 2
+}

@@ -1,0 +1,159 @@
+namespace engine
+
+// Blood owns the lifecycle and its engine allocation. Node-API serializes
+// transitions on the JS thread; workers only borrow the engine and cell.
+priv const LIFECYCLE_OPEN: u64 = 0
+priv const LIFECYCLE_CLOSED: u64 = 1
+priv const LIFECYCLE_FINALIZED: u64 = 2
+
+// Signal 0 stops the running job and nothing else.
+priv const SIGNAL_CLOSE: u32 = 1
+priv const SIGNAL_FINALIZE: u32 = 2
+
+extern service IndexMemory {
+    priv fn zeroed(count: u64, size: u64) -> u64 = "calloc";
+    priv fn resize(address: u64, bytes: u64) -> u64 = "realloc";
+    priv fn release(address: u64) = "free";
+}
+
+@repr(C) @derive(Copy)
+priv struct Lifecycle {
+    priv current: u64
+    priv closed: u64
+    priv engine: u64
+}
+
+priv fn valid_lifecycle(slot: Lifecycle) -> bool {
+    slot.closed <= LIFECYCLE_FINALIZED &&
+        (slot.closed != LIFECYCLE_OPEN || slot.engine != 0)
+}
+
+// Copies one text of a scope behind the engine block.
+priv fn place_text(engine: u64, text: [u8], mut at: u64) -> ReportText needs { std.Unsafe } {
+    let placed = ReportText { address: engine + at, length: text.len() }
+    write_items(placed.address, text)
+    at += text.len()
+    placed
+}
+
+// The engine keeps its own copy of the texts that name what it indexes.
+@export("td_open_engine")
+pub fn open_engine(project: [u8], worktree: [u8], mut handle: u64) -> bool {
+    let c = canonical()
+    let repository = repository_identity(mut c, project)
+    let at = scope_address(0) + std.mem.size_of<EngineScope>()
+    provide { std.Unsafe, IndexMemory } {
+        let lifecycle = IndexMemory.zeroed(1, std.mem.size_of<Lifecycle>())
+        if lifecycle == 0 { return false }
+        let texts = project.len() + repository.len() + worktree.len()
+        let engine = IndexMemory.zeroed(1, at + texts)
+        if engine == 0 {
+            IndexMemory.release(lifecycle)
+            return false
+        }
+        std.ffi.MutPtr.from_raw<EngineScope>(scope_address(engine)).write(EngineScope {
+            project: place_text(engine, project, mut at),
+            repository: place_text(engine, repository, mut at),
+            worktree: place_text(engine, worktree, mut at),
+        })
+        std.ffi.MutPtr.from_raw<Lifecycle>(lifecycle).write(Lifecycle { current: 0, closed: LIFECYCLE_OPEN, engine })
+        handle = lifecycle
+        true
+    }
+}
+
+// Detach before invoking destructors. Repeated close and retirement cannot
+// release the same generation or scope twice.
+priv fn detach_closed(mut slot: Lifecycle) -> u64
+ensures { address => address == 0 || (slot.engine == 0 && slot.current == 0 && slot.closed != 0) }
+{
+    if slot.closed == 0 || slot.current != 0 { return 0 }
+    let address = slot.engine
+    slot.engine = 0
+    address
+}
+
+priv fn release_lifecycle(slot: Lifecycle) -> bool {
+    slot.closed == LIFECYCLE_FINALIZED && slot.current == 0
+}
+
+priv fn settle_lifecycle(mut slot: Lifecycle, handle: u64) needs { std.Unsafe, IndexMemory } {
+    let engine = detach_closed(mut slot)
+    if engine != 0 { release_engine(engine) }
+    if release_lifecycle(slot) {
+        IndexMemory.release(handle)
+    } else {
+        std.ffi.MutPtr.from_raw<Lifecycle>(handle).write(slot)
+    }
+}
+
+// 1 admits, 2 is busy, 3 is closed and 4 could not allocate a control cell.
+priv fn admit_job(mut slot: Lifecycle, sample: bool, allocate: () -> u64) -> u32 {
+    // Samples require an idle generation even while a closing worker unwinds.
+    if sample && slot.current != 0 { return 2 }
+    if slot.closed != 0 { return 3 }
+    if slot.current != 0 { return 2 }
+    if sample { return 1 }
+    slot.current = allocate()
+    if slot.current == 0 { 4 } else { 1 }
+}
+
+// A sample gets no control cell.
+@export("td_admit_job")
+pub fn start_job(handle: u64, sample: bool, mut engine: u64, mut control: u64) -> u32 {
+    if handle == 0 { return 0 }
+    provide { std.Unsafe, IndexMemory } {
+        let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+        if !valid_lifecycle(slot) { return 0 }
+        let status = admit_job(mut slot, sample, { => new_job_control() })
+        if status == 1 {
+            engine = slot.engine
+            control = slot.current
+        }
+        std.ffi.MutPtr.from_raw<Lifecycle>(handle).write(slot)
+        status
+    }
+}
+
+priv fn signal_job(mut slot: Lifecycle, action: u32, stop: (u64) -> u32) -> u32 {
+    if action == SIGNAL_FINALIZE {
+        // Finalization closes ownership without cancelling an active worker;
+        // retirement reaps that worker after it finishes.
+        slot.closed = LIFECYCLE_FINALIZED
+        return 2
+    }
+    if action == SIGNAL_CLOSE && slot.closed == LIFECYCLE_OPEN {
+        slot.closed = LIFECYCLE_CLOSED
+    }
+    if slot.current == 0 { return 2 }
+    stop(slot.current)
+}
+
+@export("td_signal_job")
+pub fn interrupt_job(handle: u64, action: u32) -> u32 {
+    if handle == 0 || action > SIGNAL_FINALIZE { return 0 }
+    provide { std.Unsafe, JobCell, IndexMemory } {
+        let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+        if !valid_lifecycle(slot) { return 0 }
+        let result = signal_job(mut slot, action, { address => cancel_job(address) })
+        settle_lifecycle(mut slot, handle)
+        result
+    }
+}
+
+priv fn retire_job(mut slot: Lifecycle, release: (u64) -> ()) {
+    let address = slot.current
+    slot.current = 0
+    if address != 0 { release(address) }
+}
+
+@export("td_retire_job")
+pub fn finish_job(handle: u64) {
+    if handle == 0 { return }
+    provide { std.Unsafe, IndexMemory } {
+        let slot = std.ffi.Ptr.from_raw<Lifecycle>(handle).read()
+        if !valid_lifecycle(slot) { return }
+        retire_job(mut slot, { address => IndexMemory.release(address) })
+        settle_lifecycle(mut slot, handle)
+    }
+}

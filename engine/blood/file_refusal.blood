@@ -1,0 +1,63 @@
+namespace engine
+
+// The first rule that a file's parser rows break. A partial file is evidence,
+// not a refusal.
+@derive(Copy, Eq)
+priv enum FileRefusal {
+    ImportOrder
+    ImportSpecifier
+    ImportSpan
+    ImportName
+    ImportAuthority
+    ImportNamespace
+    ImportExtent
+    Graph
+    ReferenceName
+    ReferenceSpan
+}
+
+priv fn refusal_word(refusal: FileRefusal) -> str {
+    match refusal {
+        .ImportOrder => "import_unordered",
+        .ImportSpecifier => "import_empty_path_or_specifier",
+        .ImportSpan => "import_empty_source_span",
+        .ImportName => "import_empty_binding_name",
+        .ImportAuthority => "import_authority_mismatch",
+        .ImportNamespace => "import_namespace_mismatch",
+        .ImportExtent => "import_exceeds_file_extent",
+        .Graph => "file_graph_not_canonical",
+        .ReferenceName => "unresolved_reference_empty_name",
+        .ReferenceSpan => "unresolved_reference_empty_span",
+    }
+}
+
+// `extent` is how much of the source the parser read.
+priv fn judge_import(text: [u8], row: StoredImport, extent: u64) fails { FileRefusal } {
+    if row.specifier.len == 0 { fail .ImportSpecifier }
+    if row.start >= row.end { fail .ImportSpan }
+    if row.imported is .Some(name) && name.len == 0 { fail .ImportName }
+    if row.local is .Some(name) && name.len == 0 { fail .ImportName }
+    if row.public && row.restriction != 0 { fail .ImportAuthority }
+    let bound = if row.space == 2 {
+        !row.glob && row.imported.is_none() && row.local.is_none()
+    } else if row.glob {
+        row.imported is .Some(name) && std.bytes.eq(fact_bytes(text, name), "*") && row.local.is_none()
+    } else {
+        row.imported.is_some() && row.local.is_some()
+    }
+    if !bound { fail .ImportNamespace }
+    if row.end > extent { fail .ImportExtent }
+}
+
+// The tables are ordered. Everything else holds by construction.
+priv fn judge_file(file: StoredFile, extent: u64) fails { FileRefusal } {
+    let text = file.text.view_of()
+    for i in 1..file.imports.len() {
+        if import_order(text, file.imports[i - 1], file.imports[i]) == .Equal { fail .ImportOrder }
+    }
+    for row in file.imports { judge_import(text, row, extent)? }
+    for row in file.references {
+        if row.name.len == 0 { fail .ReferenceName }
+        if row.start >= row.end { fail .ReferenceSpan }
+    }
+}

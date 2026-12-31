@@ -1,0 +1,36 @@
+namespace engine
+
+test "impact selection covers both named states and boundary counts" {
+    for count in [0u64, 1, 2, std.u64.MAX] {
+        let unnamed = decide_impact(false, count)
+        assert unnamed == if count == 0 { ImpactSelection.EmptyFile } else { ImpactSelection.File }
+        let named = decide_impact(true, count)
+        assert named == if count == 0 { ImpactSelection.Missing }
+            else if count == 1 { ImpactSelection.Unique }
+            else { ImpactSelection.Ambiguous }
+    }
+}
+
+priv fn bare_row(id: u64) -> DisplayRow { DisplayRow { id, file: 0, line: 0 } }
+
+test "impact rows match direct membership over every four-row stream of three keys" {
+    for stream in 0..81 {
+        let digits = stream
+        let present = [false; 4]
+        let listed = no_rows()
+        for _ in 0..4 {
+            let id = 1 + digits % 3
+            present[id] = true
+            digits /= 3
+            list_display(mut listed, bare_row(id), 2, { a, b => a.id.cmp(b.id) })
+        }
+        let expected = 0u64
+        for id in 1..4 {
+            if present[id] {
+                if expected < 2 { assert listed.rows[expected].id == id }
+                expected += 1
+            }
+        }
+        assert listed.rows.len() == std.num.min(expected, 2) && listed.limited == (expected > 2)
+    }
+}

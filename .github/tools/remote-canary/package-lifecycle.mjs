@@ -23,7 +23,7 @@ try {
   const schema = 'plugin/t3/src/schema.ts';
   const omit = new Set([resolve(schema), resolve('plugin/t3/node_modules'), resolve('plugin/t3/test'), dist]);
   for (const path of [
-    'LICENSE', 'NOTICE', 'crates/tracedecay-engine-node/Cargo.toml',
+    'LICENSE', 'NOTICE', 'engine/node/BUILD.bazel',
     'dashboard/src', 'dashboard/scripts/bramblewick-index', 'plugin/t3',
     'scripts/publish-npm-packages.mjs',
   ]) {

@@ -1,0 +1,64 @@
+namespace engine
+
+priv fn c_skip_horizontal(source: [u8], from: u64) -> u64 {
+    let at = from
+    while at < source.len() && (source[at] == ' ' || source[at] == '\t') { at += 1 }
+    at
+}
+
+priv fn c_continued_line(source: [u8], start: u64) -> bool {
+    if start == 0 { return false }
+    let end = start - 1
+    while end > 0 {
+        let byte = source[end - 1]
+        if byte != ' ' && byte != '\t' && byte != '\r' { break }
+        end -= 1
+    }
+    (end > 0 && source[end - 1] == '\\') ||
+        (end >= 3 && token_starts(source, end - 3, end, "??/"))
+}
+
+priv fn c_header_line(source: [u8], start: u64, end: u64,
+                      quote: u64, after: u64) -> bool {
+    if start == end || source[start] != '#' { return false }
+    let word = c_skip_horizontal(source, start + 1)
+    if word + 7 != end || !token_starts(source, word, end, "include") { return false }
+    if c_skip_horizontal(source, end) != quote || after < quote + 3 ||
+       source[quote] != '"' || source[after - 1] != '"' { return false }
+    for i in (quote + 1)..(after - 1) {
+        let byte = source[i]
+        if byte < 32 || byte == 127 || byte == '\\' || byte == '"' { return false }
+    }
+    let suffix = c_skip_horizontal(source, after)
+    if grammar_at(source, suffix) != '\n' &&
+       !(grammar_at(source, suffix) == '\r' && grammar_at(source, suffix + 1) == '\n') {
+        return false
+    }
+    let line = recovery_line_start(source, start)
+    c_skip_horizontal(source, line) == start && !c_continued_line(source, line)
+}
+
+// The header literal already belongs to the initializer. Mask just the
+// directive token so the literal and all surrounding spans survive.
+priv fn c_initializer_include(node: TSNode, source: [u8], mut output: [u8]) -> bool
+needs { SyntaxWalkTree } {
+    if !recovery_kind(cpp_parent(node), "initializer_list") || cpp_count(node) != 1 ||
+       !recovery_kind(cpp_child(node, 0), "#include") { return false }
+    let literal = cpp_next(node)
+    if !recovery_kind(literal, "string_literal") { return false }
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    if !c_header_line(source, start, end, cpp_start(literal), cpp_end(literal)) { return false }
+    grammar_blank(mut output, start, end)
+    true
+}
+
+priv fn repair_c(cursor: u64, source: [u8], mut output: [u8]) -> bool needs { SyntaxWalkTree } {
+    let changed = false
+    loop {
+        let node = SyntaxWalkTree.current_node(cursor)
+        let error = cpp_error(node)
+        if error && c_initializer_include(node, source, mut output) { changed = true }
+        if !recovery_step(cursor, !error && cpp_damaged(node)) { return changed }
+    }
+}

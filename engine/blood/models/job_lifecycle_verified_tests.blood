@@ -1,0 +1,338 @@
+namespace engine
+
+// Subjects: admit_job, signal_job, retire_job, close_engine, detach_closed, settles, claim_with, cancel_with
+
+// One JS owner and up to two successive workers race cancellation, close,
+// collection and publication with both generation slots occupied. Every
+// admission must settle once and retire. The Node queue, the entry call and
+// JobCell atomics are modeled, with a distinct bit for each generation.
+@derive(Copy, Eq, Hash)
+priv enum JobsPc {
+    Idle, Setup, Queued, Dispatch, Clock, Check, Grant, Entry, TrapReport, Return, Load,
+    Cas, Deadline, Publish, Dispose, WorkerReturn, Callback, Convert, Settle,
+    AnswerFree, InputsFree, Retire, Reap, Free
+}
+@derive(Copy, Eq, Hash)
+priv enum JobsJs { Ready, Load, Cas, Reap }
+@derive(Copy, Eq, Hash)
+priv enum JobsEvent {
+    Start, NoCell, QueueFail, QueueDrop, Read, Cancel, Close, Finalize,
+    Signal, Tick, Success, Failure, Trap, Advance, Idle
+}
+@derive(Copy, Eq)
+priv enum JobsFault { None, EarlyFree, DoubleSettle, IgnoreCancel, LeakAnswer, LostCallback, SkipGrant }
+@derive(Copy)
+priv struct JobsHost { priv fault: JobsFault = .None }
+@derive(Copy, Eq, Hash)
+priv struct JobsState {
+    priv pc: JobsPc = .Idle, priv js: JobsJs = .Ready,
+    priv engine: u64 = 1, priv handle: bool = true, priv closed: u64 = 0,
+    priv current: u64 = 0, priv cell: u32 = 0, priv admitted: u64 = 0, priv settled: u64 = 0,
+    priv signal: u64 = 0, priv observed: u32 = 0, priv claim: u32 = 0,
+    priv index: bool = false, priv expired: bool = false, priv late: bool = false,
+    priv success: bool = false, priv answer: bool = false, priv status: u32 = 0,
+    priv grant: bool = false, priv snapshot: u64 = 0, priv cancelled: bool = false,
+    priv active: u64 = 1, priv retained: u64 = 2, priv live: u64 = 3,
+    priv expected: u64 = 1, priv dispose: u64 = 0, priv bad: bool = false
+}
+
+priv fn jobs_slot(s: JobsState) -> Lifecycle {
+    Lifecycle { current: s.current, engine: s.engine, closed: s.closed }
+}
+
+// Detachment must consume every live allocation, including retained navigation.
+priv fn jobs_reap(mut n: JobsState) {
+    let slot = jobs_slot(n)
+    if detach_closed(mut slot) != 0 {
+        let header = Engine { active: n.active, retained: n.retained, worked: 0 }
+        let remaining = n.live
+        let bad = false
+        close_engine(mut header, { address =>
+            if remaining & address == 0 { bad = true } else { remaining -= address }
+        })
+        n.bad = n.bad || bad || remaining != 0
+        n.live = remaining
+        n.active = header.active
+        n.retained = header.retained
+    }
+    n.engine = slot.engine
+    if release_lifecycle(slot) { n.handle = false }
+}
+
+// JobCell.exchange must compare against the byte observed by JobCell.state
+// even when another thread has won since that load.
+priv fn jobs_exchange(mut cell: u32, expected: u32, desired: u32) -> u32 {
+    if cell != expected { return 0 }
+    cell = desired
+    1
+}
+
+// A finalizer never calls stop.
+// The JS thread cannot start another signal or a completion during this call.
+priv fn jobs_signal(mut n: JobsState, a: JobsEvent) {
+    if a is .Signal {
+        match n.js {
+            .Load => {
+                n.observed = n.cell
+                n.js = .Cas
+            },
+            .Cas => {
+                let byte = n.cell
+                let seen = n.observed
+                let result = cancel_with({ => seen }, { from, to => jobs_exchange(mut byte, from, to) })
+                if (result == 1) != (n.cell == 0) { n.bad = true }
+                if result == 1 { n.cancelled = true }
+                n.cell = byte
+                n.js = .Reap
+            },
+            .Reap => {
+                jobs_reap(mut n)
+                n.js = .Ready
+                n.signal = 0
+            },
+            .Ready => n.bad = true,
+        }
+        return
+    }
+    let slot = jobs_slot(n)
+    let target = 0u64
+    let action = if a is .Finalize { 2u32 } else if a is .Close { 1 } else { 0 }
+    let _ = signal_job(mut slot, action, { p => target = p; 2 })
+    let expected = if action == 2 { 2u64 } else if action == 1 { 1 } else { n.closed }
+    if slot.closed != expected || target != (if action == 2 { 0u64 } else { n.current }) { n.bad = true }
+    n.closed = slot.closed
+    n.signal = target
+    n.js = if target == 0 { .Reap } else { .Load }
+}
+
+// Replay execute against the scheduled work and final clock sample.
+// Neither JS nor another worker may modify the saved source in the interim.
+priv fn jobs_publish(mut n: JobsState, fault: JobsFault) {
+    let header = Engine { active: n.active, retained: n.retained, worked: 0 }
+    let candidate = 2u64 << n.admitted
+    let op = if n.index { INDEX } else { READ }
+    let ok = n.success
+    let source = n.snapshot
+    let dest = if n.index { candidate } else { 0u64 }
+    let invalid = false
+    let result = n.status
+    let Settlement { status, retired } = execute(mut header, op, 2, { => candidate },
+        { src, dst, _ =>
+            invalid = src != source || dst != dest
+            ok
+        }, { succeeded => if succeeded == ok { result } else { 0 } })
+    let address = match move retired {
+        .Absent => 0u64,
+        .Storage(p) => { if ok { invalid = true }; p },
+        .Ready(p) => { if !ok { invalid = true }; p },
+    }
+    let want = if n.cancelled { 2u32 } else if n.late { 3 } else if !ok { 4 } else { 1 }
+    let replace = want == 1 && n.index
+    if invalid || status != want || address != (if replace { source } else { dest }) { n.bad = true }
+    if replace { n.expected = candidate }
+    n.active = if fault is .IgnoreCancel && n.cancelled && n.index { candidate } else { header.active }
+    n.retained = header.retained
+    n.dispose = address
+}
+
+// The owning Node environment remains able to settle its deferred.
+priv fn jobs_advance(m: JobsHost, mut n: JobsState, a: JobsEvent) {
+    match n.pc {
+        .Idle => (),
+        // Setup failure throws synchronously and retires without a worker.
+        .Setup => if a is .QueueFail { n.settled += 1; n.pc = .AnswerFree } else { n.pc = .Queued },
+        // A completion without a run still converts the zeroed request.
+        .Queued => n.pc = if a is .QueueDrop { .Convert } else { .Dispatch },
+        .Dispatch => {
+            n.snapshot = n.active
+            if n.index { n.live |= 2u64 << n.admitted }
+            n.pc = .Clock
+        },
+        // job_checkpoint samples the clock before loading the control byte.
+        .Clock => { n.late = n.expired; n.pc = .Check },
+        .Check => {
+            let byte = n.cell
+            let go = checkpoint_with({ => byte }, n.late) == 1
+            if go != (!n.cancelled && !n.late) { n.bad = true }
+            n.pc = if go { .Grant } else { .Load }
+        },
+        // dispatch lends the grant to the entry until it returns.
+        .Grant => { n.grant = !(m.fault is .SkipGrant); n.pc = .Entry },
+        .Entry => {
+            n.success = a is .Success
+            n.answer = !(a is .Trap)
+            n.pc = if a is .Trap { .TrapReport } else { .Return }
+        },
+        // enter tries to publish a failure tape after a trap. Allocation
+        // can fail, in which case settlement makes the error itself.
+        .TrapReport => { n.answer = a is .Success; n.pc = .Return },
+        .Return => { n.grant = false; n.pc = .Load },
+        // Completion can lose to a cancellation after its load.
+        .Load => { n.claim = n.cell; n.pc = .Cas },
+        .Cas => {
+            let byte = n.cell
+            let seen = n.claim
+            n.claim = claim_with({ => seen }, { from, to => jobs_exchange(mut byte, from, to) })
+            n.cell = byte
+            if n.claim != (if n.cancelled { 2u32 } else { 1 }) || byte == 0 { n.bad = true }
+            n.pc = .Deadline
+        },
+        .Deadline => {
+            n.late = n.expired
+            n.status = complete(n.claim, if n.late { 30000 } else { 29999 }, n.success)
+            n.pc = .Publish
+        },
+        .Publish => { jobs_publish(mut n, m.fault); n.pc = .Dispose },
+        .Dispose => {
+            if n.dispose != 0 && n.live & n.dispose == 0 { n.bad = true } else { n.live -= n.dispose }
+            n.dispose = 0
+            n.pc = .WorkerReturn
+        },
+        .WorkerReturn => n.pc = .Callback,
+        .Callback => n.pc = .Convert,
+        // Cancellation and expiry must override any tape the entry left.
+        .Convert => {
+            if n.status == 1 && !n.answer { n.bad = true }
+            let success = settles(n.status, new_tape())
+            let failure = settles(n.status, failure_tape("x", "y"))
+            if success != (n.status == 1) || failure != (n.status == 4) { n.bad = true }
+            if n.answer && (success || failure) && n.success != success { n.bad = true }
+            if !(n.answer && (success || failure)) && !failed(settlement_failure(n.status)) { n.bad = true }
+            n.pc = .Settle
+        },
+        .Settle => { n.settled += if m.fault is .DoubleSettle { 2 } else { 1 }; n.pc = .AnswerFree },
+        // Retirement releases the answer and inputs before the control cell.
+        .AnswerFree => { if !(m.fault is .LeakAnswer) { n.answer = false }; n.pc = .InputsFree },
+        .InputsFree => n.pc = .Retire,
+        .Retire => {
+            let slot = jobs_slot(n)
+            let released = 0u64
+            retire_job(mut slot, { address => released += address })
+            if released != n.admitted || slot.current != 0 { n.bad = true }
+            n.current = slot.current
+            n.pc = .Reap
+        },
+        .Reap => { jobs_reap(mut n); n.pc = .Free },
+        .Free => {
+            if n.answer || n.settled != n.admitted { n.bad = true }
+            n = JobsState { engine: n.engine, handle: n.handle, closed: n.closed, admitted: n.admitted,
+                settled: n.settled, active: n.active, retained: n.retained, expected: n.expected, live: n.live, bad: n.bad }
+        },
+    }
+}
+
+priv fn jobs_js_busy(pc: JobsPc) -> bool {
+    pc is .Convert | .Settle | .AnswerFree | .InputsFree | .Retire | .Reap | .Free
+}
+
+priv fn jobs_step(m: JobsHost, s: JobsState, a: JobsEvent) -> Option<JobsState> {
+    let n = s
+    match a {
+        // Refusals have no grant.
+        .Start | .Read | .NoCell => {
+            let slot = jobs_slot(s)
+            let id = if a is .NoCell { 0u64 } else { s.admitted + 1 }
+            let result = admit_job(mut slot, false, { => id })
+            let expected = if s.closed != 0 { 3u32 } else if !(s.pc is .Idle) { 2 }
+                           else if id == 0 { 4 } else { 1 }
+            if result != expected || slot.current != (if expected == 1 { id } else { s.current }) { n.bad = true }
+            if result == 1 { n.current = slot.current; n.admitted += 1; n.index = a is .Start; n.pc = .Setup }
+        },
+        .Close | .Finalize | .Cancel | .Signal => {
+            jobs_signal(mut n, a)
+            if a is .Close && m.fault is .EarlyFree { n.engine = 0 }
+        },
+        .Tick => n.expired = true,
+        .Idle => (),
+        _ => jobs_advance(m, mut n, a),
+    }
+    .Some(n)
+}
+
+impl verify.Model<JobsState, JobsEvent> for JobsHost {
+    fn init(_m: Self, mut out: Vec<JobsState>) { out.push(JobsState {}) }
+    fn actions(m: Self, s: JobsState, mut out: Vec<JobsEvent>) {
+        out.push(.Idle)
+        if !(s.js is .Ready) { out.push(.Signal) }
+        else if s.closed != 2 && !jobs_js_busy(s.pc) {
+            // Getters can run after admission. The receiver stays live during setup.
+            if !(s.pc is .Setup) { out.push(.Finalize) }
+            // Signals on a terminal byte repeat without changing its value.
+            if s.closed == 0 { out.push(.Close) }
+            if s.current != 0 && s.cell == 0 { out.push(.Cancel) }
+            if s.admitted < 2 || !(s.pc is .Idle) { out.push(.Start) }
+            if s.pc is .Idle && s.closed == 0 && s.admitted < 2 {
+                out.push(.Read)
+                out.push(.NoCell)
+            }
+        }
+        if s.pc is .Idle { return }
+        if !s.expired { out.push(.Tick) }
+        if (s.pc is .Setup | .Callback || jobs_js_busy(s.pc)) && !(s.js is .Ready) { return }
+        if s.pc is .Setup { out.push(.QueueFail) }
+        if s.pc is .Queued && s.js is .Ready { out.push(.QueueDrop) }
+        if s.pc is .Entry { out.push(.Success); out.push(.Failure); out.push(.Trap) }
+        else if s.pc is .TrapReport { out.push(.Success); out.push(.Failure) }
+        else if !(s.pc is .Callback && m.fault is .LostCallback) { out.push(.Advance) }
+    }
+    fn step(m: Self, s: JobsState, a: JobsEvent) -> Option<JobsState> { jobs_step(m, s, a) }
+    fn check(_m: Self, s: JobsState, mut broken: Vec<verify.FailureId>) {
+        let borrowed = !(s.pc is .Idle | .Reap | .Free)
+        let holding = s.pc is .Entry | .TrapReport | .Return
+        let released = s.pc is .AnswerFree | .InputsFree | .Retire | .Reap | .Free | .Idle
+        if s.bad || s.settled + (if released { 0u64 } else { 1 }) != s.admitted ||
+           s.current != (if borrowed { s.admitted } else { 0u64 }) ||
+           (borrowed && (!s.handle || s.engine == 0)) || (!s.handle && (s.closed != 2 || s.engine != 0)) ||
+           (s.signal != 0 && s.signal != s.current) || s.grant != holding ||
+           (s.cancelled != (s.cell == 1)) || (s.engine != 0 && (s.active != s.expected || s.retained != 2 ||
+            s.active & s.live == 0 || s.live & 2 == 0)) ||
+           (s.snapshot != 0 && s.status == 0 && s.snapshot != s.active) ||
+           (s.pc is .Idle && s.js is .Ready && s.closed != 0 && (s.engine != 0 || s.live != 0)) {
+            broken.push(verify.FailureId.invariant("job", .Custom("ownership, publication or settlement")))
+        }
+    }
+}
+
+// After at most two starts the only unbounded actions are stutters (including
+// rejected calls). Weak fairness of useful steps includes eventual collection,
+// return from native work and delivery of the single Node completion callback.
+impl verify.Temporal<JobsState, JobsEvent, u64, u64> for JobsHost {
+    fn holds(_m: Self, _p: u64, s: JobsState) -> bool {
+        !s.handle && s.pc is .Idle && s.js is .Ready && s.live == 0 && s.admitted == s.settled
+    }
+    fn law(_m: Self, a: JobsEvent) -> Option<u64> {
+        if a is .Idle | .Start | .NoCell | .Read { .None } else { .Some(1) }
+    }
+    fn properties(_m: Self, mut props: Vec<verify.Property<u64>>, mut fair: Vec<verify.Fairness<u64>>) {
+        props.push(.Eventually { pred: 1 })
+        fair.push(.Weak { law: 1 })
+    }
+}
+
+// Subjects: admit_job, signal_job, retire_job, close_engine, detach_closed, settles, claim_with, cancel_with
+test "jobs serialize replacements through GC cancellation and the Node callback" {
+    let spec = verify.spec<JobsHost, JobsState, JobsEvent>(JobsHost {})
+    let space = spec.explore(.{})
+    let seen = 0u64
+    for i in 0..space.states_len() {
+        let .Some(s) = space.get_cloned(i) else { assert false; return }
+        if s.pc is .TrapReport && s.cancelled { seen |= 128 }
+        if s.closed == 2 && s.grant { seen |= 1 }
+        if s.pc is .Cas && s.claim == 0 && s.cancelled { seen |= 2 }
+        if s.js is .Cas && s.observed == 0 && s.cell == 2 { seen |= 4 }
+        if s.pc is .Convert && s.status == 3 && s.success { seen |= 8 }
+        if s.active == 8 && s.snapshot == 4 { seen |= 16 }
+        if !s.index && s.snapshot == 4 { seen |= 32 }
+        if s.pc is .Convert && s.status == 4 && !s.answer { seen |= 64 }
+    }
+    assert seen == 255
+    assert space.is_exhausted()
+    spec.liveness(space, .{})
+    for fault in [JobsFault.EarlyFree, .DoubleSettle, .IgnoreCancel, .LeakAnswer, .SkipGrant] {
+        let bad = verify.spec<JobsHost, JobsState, JobsEvent>(JobsHost { fault }).try_explore(.{})
+        verify.breaks("worker or JS fault", bad.verdict, op: .Some("job")).assert_caught()
+    }
+    let lost = verify.spec<JobsHost, JobsState, JobsEvent>(JobsHost { fault: .LostCallback })
+    let stalled = lost.explore(.{})
+    verify.breaks("lost Node callback", lost.try_liveness(stalled, .{}), kind: .Some(.Liveness)).assert_caught()
+}

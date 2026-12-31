@@ -12,7 +12,7 @@ inputs:
     description: Bazel job limit.
     default: auto
   test:
-    description: Bazel test required to qualify this cache entry.
+    description: Bazel tests required to qualify this cache entry, separated by spaces.
     default: ""
   setup-bazel-key:
     description: Disk-cache name for setup-bazel. Leave empty if the caller has already set up Bazel.
@@ -84,12 +84,12 @@ runs:
           ci | ci-windows) flags=(--config="$PROFILE") ;;
           *) echo "Unknown engine profile: $PROFILE" >&2; exit 1 ;;
         esac
-        bazel build "${flags[@]}" --jobs="$BAZEL_JOBS" //crates/tracedecay-engine-node:addon
+        bazel build "${flags[@]}" --jobs="$BAZEL_JOBS" //engine/node:addon
         bin=$(bazel info "${flags[@]}" bazel-bin | tr -d '\r')
         if [[ "$PROFILE" == dist ]]; then [[ "$bin" == *-opt[/\\]bin ]]; fi
         if [[ "$RUNNER_OS" == Windows ]]; then bin=$(cygpath -m "$bin"); fi
         mkdir -p "$RUNNER_TEMP/tracedecay-engine"
-        cp -L "$bin/crates/tracedecay-engine-node/tracedecay_engine_node.node" "$RUNNER_TEMP/tracedecay-engine/"
+        cp -L "$bin/engine/node/tracedecay_engine_node.node" "$RUNNER_TEMP/tracedecay-engine/"
         git rev-parse HEAD > "$RUNNER_TEMP/tracedecay-engine/compiled-from"
 
     - name: Report the engine
@@ -114,8 +114,11 @@ runs:
       if: steps.cache.outputs.cache-matched-key == '' && inputs.test != ''
       shell: bash
       env:
+        CONFIG: ${{ inputs.profile == 'ci-windows' && 'ci-windows' || 'ci' }}
         TEST: ${{ inputs.test }}
-      run: bazel test --config=ci --test_output=errors "$TEST"
+      run: |
+        read -ra tests <<< "$TEST"
+        bazel test --config="$CONFIG" --test_output=errors "${tests[@]}"
 
     - name: Save the engine for later runs
       if: steps.cache.outputs.cache-matched-key == ''

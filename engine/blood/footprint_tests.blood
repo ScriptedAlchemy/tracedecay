@@ -1,0 +1,7 @@
+namespace engine
+
+test "a sum that does not fit stays at the largest charge" {
+    let max = std.u64.MAX
+    assert add_charge(5, 24) == 29
+    assert add_charge(max - 1, 2) == max && add_charge(max, max) == max
+}

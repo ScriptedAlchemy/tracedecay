@@ -1,0 +1,8 @@
+namespace engine
+
+// Sums saturate, so a charge that cannot be stated is refused and never wraps.
+priv fn add_charge(retained: u64, bytes: u64) -> u64
+ensures { total => total >= retained }
+{
+    retained.saturating_add(bytes)
+}

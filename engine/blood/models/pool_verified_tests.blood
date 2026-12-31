@@ -1,0 +1,136 @@
+namespace engine
+
+// Subjects: insert_pool, share_words
+
+// Pool sharing, trimming, accounting and pin ownership over 19,531 six-step
+// histories of one to three words against the real 128 MiB word budget.
+// Exhaustive and checked against an independent live-set oracle.
+// Not covered: large payload allocations, hash collisions or real threads.
+
+// A permanently live reserved row holds all but three words. Its count differs
+// from every probe so lookup_pool never dereferences its payload.
+@derive(Copy, Eq)
+priv enum WordsPoolBug { None, Leak, Double, Steal }
+
+@derive(Copy)
+priv struct WordsHeld { pin: u64, size: u64 }
+
+priv fn words_counts(pool: WordPool, held: Vec<WordsHeld>, created: Vec<u64>) -> bool needs { std.Unsafe } {
+    let charge = 0u64
+    for row in pool.rows { charge += row.count }
+    if charge != pool.used || charge * 4 > 134217728 { return false }
+    for pin in created {
+        let block = std.ffi.Ptr.from_raw<WordsPin>(pin).read()
+        let owners = 0u64
+        for row in pool.rows { if row.pin == pin { owners += 1 } }
+        if owners > 1 { return false }
+        for view in held {
+            if view.pin == pin {
+                owners += 1
+                if block.owners == 0 || block.count != view.size { return false }
+                let data = std.ffi.Ptr.from_raw<u32>(block.address)
+                for j in 0..view.size { if data.read_at(j) != view.size.to_u32() { return false } }
+            }
+        }
+        if block.invalid != 0 || owners != block.owners { return false }
+    }
+    true
+}
+
+priv fn words_pressure(code: u64, host: RefreshHost, bug: WordsPoolBug) -> bool
+needs { std.Unsafe, IndexMemory, WordPins, PoolPins } {
+    let pool = empty_pool()
+    let held = Vec.new<WordsHeld>()
+    let created = Vec.new<u64>()
+    let ballast = PoolPins.create(host.create, 0, WORD_LIMIT - 3)
+    let _ = WordPins.retain(host.retain, ballast)
+    insert_pool(mut pool, PoolRow { address: 0, count: WORD_LIMIT - 3, hash: 0, next: 0, pin: ballast })
+    let ok = true
+    let n = code
+    let actions = Vec.new<u64>()
+    while n != 0 { actions.push((n - 1) % 5); n = (n - 1) / 5 }
+    actions.reverse()
+    for a in actions {
+        if a < 3 {
+            let size = a + 1
+            // Oracle rebuilds the minimum live set from the clients,
+            // independently of the pool's eviction and accounting.
+            let needed = size
+            let present = [false; 4]
+            present[size] = true
+            for v in held {
+                if !present[v.size] { needed += v.size; present[v.size] = true }
+            }
+            let payload = Vec.filled(size, size.to_u32())
+            let .Some(pin) = share_words(mut pool, payload, host) else { ok = false; break }
+            if (pin != 0) != (needed <= 3) { ok = false }
+            if pin != 0 {
+                if !created.contains(pin) { created.push(pin) }
+                for v in held { if (v.size == size) != (v.pin == pin) { ok = false } }
+                let _ = WordPins.retain(host.retain, pin)
+                held.push(WordsHeld { pin, size })
+                if bug == .Steal { WordPins.release(host.release, pin) }
+            }
+        } else if !held.is_empty() {
+            let index = if a == 3 { 0u64 } else { held.len() - 1 }
+            let pin = held[index].pin
+            if bug != .Leak { WordPins.release(host.release, pin) }
+            if bug == .Double { WordPins.release(host.release, pin) }
+            if index == 0 { held.reverse() }
+            held.truncate(held.len() - 1)
+            if index == 0 { held.reverse() }
+        }
+        if !words_counts(pool, held, created) { ok = false; break }
+    }
+    // Drop the storage before its last readers.
+    for row in pool.rows { WordPins.release(host.release, row.pin) }
+    pool = empty_pool()
+    if !words_counts(pool, held, created) { ok = false }
+    for v in held { WordPins.release(host.release, v.pin) }
+    held.clear()
+    if !words_counts(pool, held, created) { ok = false }
+    for pin in created {
+        IndexMemory.release(std.ffi.Ptr.from_raw<WordsPin>(pin).read().address)
+        IndexMemory.release(pin)
+    }
+    WordPins.release(host.release, ballast)
+    let pad = std.ffi.Ptr.from_raw<WordsPin>(ballast).read()
+    IndexMemory.release(ballast)
+    ok && pad.owners == 0 && pad.invalid == 0
+}
+
+// Six steps cover a shared row, dropping both pins, a trim and
+// reinterning, in either release order. Each history drains its clients.
+priv struct WordsPressure { valid: Vec<bool> }
+
+impl verify.Model<u64, u64> for WordsPressure {
+    fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
+    fn actions(_m: Self, s: u64, mut out: Vec<u64>) {
+        if s < 3906 { for i in 1..6 { out.push(i) } }
+    }
+    fn step(_m: Self, s: u64, a: u64) -> Option<u64> { .Some(5 * s + a) }
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        if !m.valid[s] { broken.push(verify.FailureId.invariant("pool", .Custom("owners or budget"))) }
+    }
+}
+
+// Subjects: insert_pool, share_words
+test "words pool charges unique live payloads and drains each pin exactly once" {
+    provide { std.Unsafe } {
+        provide { IndexMemory, WordsCallbacks, WordPins, PoolPins } {
+            let host = words_host()
+            for bug in [WordsPoolBug.None, .Leak, .Double, .Steal] {
+                let valid = Vec.filled(19531, true)
+                for i in 0..valid.len() {
+                    valid[i] = words_pressure(i, host, bug)
+                    if !valid[i] { break }
+                }
+                let run = verify.spec<WordsPressure, u64, u64>(WordsPressure { valid }).try_explore(.{})
+                if bug == .None {
+                    run.verdict.assert_proved()
+                    assert run.space.states_len() == 19531
+                } else { verify.breaks("pin", run.verdict, op: .Some("pool")).assert_caught() }
+            }
+        }
+    }
+}

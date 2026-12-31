@@ -1,0 +1,321 @@
+namespace engine
+
+// Subjects: store_facts, identify_source, canonical, file_occurrence_id, parent_record, store_admitted, stored_is, content_digest
+
+// Check reuse and identity over pairs of 16 sources and 32 declaration
+// layouts, storage over 32,256 fact combinations and six retained requests.
+// These are finite equality checks over extracted facts, excluding parsing.
+priv struct IncrementsCases {
+    count: u64
+    property: fn(u64, bool) -> bool
+    mutant: bool
+}
+
+impl verify.Model<u64, u64> for IncrementsCases {
+    fn init(m: Self, mut out: Vec<u64>) { for s in 0..m.count { out.push(s) } }
+    fn actions(_m: Self, _s: u64, mut _out: Vec<u64>) {}
+    fn step(_m: Self, _s: u64, _v: u64) -> Option<u64> { .None }
+    fn check(m: Self, s: u64, mut broken: Vec<verify.FailureId>) {
+        let property = m.property
+        if !property(s, m.mutant) { broken.push(verify.FailureId.invariant("record", .Custom("case $s"))) }
+    }
+}
+
+priv fn increments_verify(n: u64, property: fn(u64, bool) -> bool, mutant: str) needs { std.test.Asserts } {
+    let space = verify.spec<IncrementsCases, u64, u64>(.{ count: n, property, mutant: false }).explore(.{})
+    assert space.is_exhausted() && space.states_len() == n
+    let bad = verify.spec<IncrementsCases, u64, u64>(.{ count: n, property, mutant: true }).try_explore(.{})
+    assert verify.breaks(mutant, bad.verdict, op: .Some("record")) is .Caught { .. }
+}
+
+// Two choices for each independent input to reuse. The production catalog
+// normally fixes language by path. Vary it separately at the planner seam
+// because file occurrences of two supported languages can be identical.
+priv fn increments_source(s: u64) -> SourceFile {
+    let c = canonical()
+    identify_source(mut c, if s & 1 == 0 { "one" } else { "two" },
+        std.bytes.of_str(if s & 2 == 0 { "leaf.ts" } else { "other.ts" }),
+        std.bytes.of_str(if s & 4 == 0 { INCREMENTS_BASE } else { INCREMENTS_EDIT }),
+        if s & 8 == 0 { "typescript" } else { "python" }, [])
+}
+
+priv fn increments_planner(s: u64, ignore_language: bool) -> bool {
+    let old = s / 16
+    let new = s % 16
+    let source = increments_source(old)
+    let f = increments_facts(std.text.from_utf8_lossy(source.path), std.text.from_utf8_lossy(source.text))
+    let .Ok(file) = increments_record(source, if old & 1 == 0 { "one" } else { "two" }, true, move f) else { return false }
+    let parent = Vec.new_linear<Shared<StoredFile>>()
+    parent.push_linear(Shared.new(move file))
+    let shared = parent_record(parent.view_linear(), increments_source(new))
+    if ignore_language && old % 8 == new % 8 { shared = .Some(0) }
+    release_files(move parent)
+    shared.is_none() || (shared == .Some(0) && old == new)
+}
+
+// Subjects: identify_source, canonical, parent_record, store_admitted
+test "increments never reuse a record across repository path bytes or language" {
+    increments_verify(256, increments_planner, "ignore language")
+}
+
+// Source order determines repeats.
+// Three repeats separated by a different kind and another qualified name
+// distinguish a true count from one bit or an adjacent-run count. A second
+// layout shifts them and interleaves the unrelated declarations differently.
+priv fn increments_identity_file(s: u64) -> Option<StoredFile> {
+    let repo = if s & 1 == 0 { "one" } else { "two" }
+    let path = if s & 2 == 0 { "a.ts" } else { "b.ts" }
+    let text = if s & 4 == 0 { "aaa bbb ccc ddd eee" } else { " bbb aaa ddd ccc eee" }
+    let c = canonical()
+    let digest = content_digest(text)
+    let occurrence = file_occurrence_id(mut c, repo, path, digest)
+    let from = FileSource { repository: repo, path, occurrence, digest, language: "typescript", source: text, stable_members: true }
+    let facts = file_facts()
+    let starts = if s & 4 == 0 { [0u64, 4, 8, 12, 16] } else { [5u64, 1, 13, 9, 17] }
+    for i in 0..5 {
+        let k = if s & 8 == 0 { i } else { 4 - i }
+        let kind = if k == 1 { IT_CLASS } else { IT_FUNCTION }
+        let qualified = if k == 3 { "m::work" } else { "n::work" }
+        increments_decl(mut facts, "work", qualified, kind, starts[k], starts[k] + 3,
+            if s & 16 == 0 { "" } else { "other signature" })
+        facts.declarations[i].async_fn = s & 16 != 0
+    }
+    order_facts(mut facts)
+    let admitted = AdmittedFacts { facts: move facts, outcome: FILE_COMPLETE, reason: "", parsed: text.len() }
+    (try store_facts(move admitted, from, { => true })).ok()
+}
+
+// Compare equality classes, without constructing any IDs in the oracle.
+// Logical key = repository, path, qualified name, kind and repeat.
+// Physical key additionally distinguishes the source bytes.
+priv fn increments_classes(s: u64, use_physical: bool) -> bool {
+    let a = s / 32
+    let b = s % 32
+    let .Some(left) = increments_identity_file(a) else { return false }
+    let .Some(right) = increments_identity_file(b) else { return false }
+    if left.symbols.len() != 5 || right.symbols.len() != 5 { return false }
+    for i in 0..5 {
+        for j in 0..i {
+            if left.symbols[i].start / 4 == left.symbols[j].start / 4 { return false }
+        }
+    }
+    let shifted = [1u64, 0, 3, 2, 4]
+    for x in left.symbols {
+        let i = if a & 4 == 0 { x.start / 4 } else { shifted[x.start / 4] }
+        for y in right.symbols {
+            let j = if b & 4 == 0 { y.start / 4 } else { shifted[y.start / 4] }
+            let logical = stored_word(left, if use_physical { x.occurrence } else { x.identity }) ==
+                stored_word(right, if use_physical { y.occurrence } else { y.identity })
+            let physical = stored_word(left, x.occurrence) == stored_word(right, y.occurrence)
+            if logical != (i == j && a % 4 == b % 4) || physical != (i == j && a % 8 == b % 8) { return false }
+        }
+    }
+    true
+}
+
+// Subjects: store_facts, canonical, file_occurrence_id, content_digest
+test "increments logical and physical identities have exactly the documented inputs" {
+    increments_verify(1024, increments_classes, "substitute occurrence for logical identity")
+}
+
+// Mixing Go and TypeScript evidence exercises the optional tables together.
+// No local target exists. A receiver survives exactly when its call does.
+// Parser-only fields such as the import line have no stored column.
+priv const INCREMENTS_TEXT: str = "function main(){work();}"
+
+priv fn increments_binding(mut f: FileFacts, form: u64, flags: u64) {
+    if form == 0 { return }
+    let glob = form == 4 || form == 5
+    let side = form == 1
+    let space = if side { 2u32 } else if form == 3 || form == 5 { 1u32 } else { 0u32 }
+    let restricted = flags & 1 != 0
+    f.imports.push(ItemImportFact {
+        module: fact_text(mut f.text, "./source"),
+        imported: fact_text(mut f.text, if glob || side || form == 6 { "*" } else { "origin" }),
+        local: fact_text(mut f.text, if glob || side { "" } else { "alias" }),
+        scope: fact_text(mut f.text, if restricted { "crate::inner" } else { "" }),
+        start: 2, end: 8, line: 0, column: 2, space, relative: true,
+        public: !restricted, restriction: if restricted { 5 } else { 0 }, glob,
+    })
+}
+
+priv fn increments_check_binding(file: StoredFile, form: u64, flags: u64) -> bool {
+    if form == 0 { return file.imports.is_empty() }
+    if file.imports.len() != 1 { return false }
+    let row = file.imports[0]
+    if !stored_is(file, .Some(row.specifier), "./source") || row.start != 2 || row.end != 8 || !row.relative { return false }
+    if flags & 1 == 0 {
+        if !row.public || row.restriction != 0 || row.scope.len != 0 { return false }
+    } else if row.public || row.restriction != 5 || stored_word(file, row.scope) != "crate::inner" { return false }
+    match form {
+        1 => row.space == 2 && !row.glob && row.imported.is_none() && row.local.is_none(),
+        2 | 3 => row.space.to_u64() == form - 2 && !row.glob &&
+            stored_is(file, row.imported, "origin") && stored_is(file, row.local, "alias"),
+        4 | 5 => row.space.to_u64() == form - 4 && row.glob && stored_is(file, row.imported, "*") && row.local.is_none(),
+        _ => row.space == 0 && !row.glob && stored_is(file, row.imported, "*") && stored_is(file, row.local, "alias"),
+    }
+}
+
+priv fn increments_evidence(mut f: FileFacts, flags: u64) {
+    if flags & 2 != 0 {
+        f.types.push(TypeFact { name: fact_text(mut f.text, "Response"), imported: FactText { at: 0, len: 0 },
+            owner: 0, kind: IT_TS_RETURN, flag: true, start: 0, end: 0 })
+    }
+    if flags & 4 != 0 {
+        f.types.push(TypeFact { name: fact_text(mut f.text, "./module"), imported: fact_text(mut f.text, "execute"),
+            owner: 0, kind: IT_TS_MODULE, flag: false, start: 16, end: 20 })
+    }
+    if flags & 8 != 0 {
+        f.tokens = [1, 0, 3, 0, 0, 3]
+        f.methods.push(FileMethod { name: fact_text(mut f.text, "Run"), receiver: fact_text(mut f.text, "Worker"),
+            text: fact_text(mut f.text, "int"), first: 0, limit: 6, owner: 0, kind: IT_GO_METHOD, generic: true, parameters: 1 })
+    }
+    if flags & 16 != 0 {
+        f.edges.push(EdgeFact { owner: 0, target: ITEM_ABSENT, external: fact_text(mut f.text, "external"),
+            kind: IT_USES, line: 0 })
+    }
+}
+
+priv fn increments_check_evidence(file: StoredFile, flags: u64, call: bool) -> bool {
+    let n = 0u64
+    if flags & 2 != 0 {
+        let .Some(row) = file.types.get_view(0) else { return false }
+        if row.kind != IT_TS_RETURN || !row.flag || row.symbol != 0 || row.start != 0 || row.end != 0 ||
+           row.imported.len != 0 || stored_word(file, row.name) != "Response" { return false }
+        n += 1
+    }
+    if flags & 4 != 0 && call {
+        let .Some(row) = file.types.get_view(n) else { return false }
+        if row.kind != IT_TS_MODULE || row.flag || row.symbol != 0 || row.start != 16 || row.end != 20 ||
+           stored_word(file, row.name) != "./module" || stored_word(file, row.imported) != "execute" { return false }
+        n += 1
+    }
+    if file.types.len() != n { return false }
+    if flags & 8 == 0 {
+        if !file.methods.is_empty() || !file.tokens.is_empty() { return false }
+    } else {
+        if file.methods.len() != 1 || file.tokens != [1u32, 0, 3, 0, 0, 3] { return false }
+        let row = file.methods[0]
+        if row.symbol != 0 || row.start != 0 || row.end != INCREMENTS_TEXT.len() ||
+           row.kind != IT_GO_METHOD || !row.generic || row.parameters != 1 || row.first != 0 || row.limit != 6 ||
+           stored_word(file, row.name) != "Run" || stored_word(file, row.receiver) != "Worker" ||
+           stored_word(file, row.signature) != "int" { return false }
+    }
+    if flags & 16 == 0 { return file.abstentions.is_empty() }
+    if file.abstentions.len() != 1 { return false }
+    let row = file.abstentions[0]
+    row.kind == IT_USES && !row.unsupported && stored_word(file, row.source) == "node.0" &&
+        stored_word(file, row.target) == "external"
+}
+
+priv fn increments_record_case(s: u64, collapse: bool) -> bool {
+    let form = s % 7
+    let signature = s / 7 % 3
+    let call = s / 21 % 4
+    let arity = s / 84 % 3
+    let flags = s / 252
+    let f = file_facts()
+    increments_decl(mut f, "main", "src::main", IT_FUNCTION, 0, INCREMENTS_TEXT.len(),
+        if signature == 2 { "main(λ)" } else { "" })
+    if signature == 1 { f.declarations[0].signed = true }
+    f.declarations[0].async_fn = flags & 32 != 0
+    if call > 0 {
+        increments_call(mut f, 16)
+        if call == 1 { f.references[0].arguments = .None }
+        if call == 3 { f.references[0].arguments = .Some(2) }
+    }
+    if arity > 0 {
+        f.arities.push(ArityFact { owner: 0, parameters: if arity == 1 { 0 } else { 2 },
+            variadic: arity == 2 })
+    }
+    increments_binding(mut f, form, flags)
+    increments_evidence(mut f, flags)
+    order_facts(mut f)
+    let partial = flags & 64 != 0
+    let source = INCREMENTS_TEXT.clone()
+    if partial { source.push("unparsed") }
+    let outcome = if partial { FILE_PARTIAL } else { FILE_COMPLETE }
+    let reason = if partial { "cut" } else { "" }
+    let from = FileSource { repository: INCREMENTS_REPO, path: "src.ts", occurrence: "occurrence", digest: "digest",
+        language: "typescript", source, stable_members: true }
+    let admitted = AdmittedFacts { facts: move f, outcome, reason: reason.clone(), parsed: INCREMENTS_TEXT.len() }
+    let stored: Option<StoredFile> = try store_facts(move admitted, from, { => true })
+    let .Some(file) = move stored else { return false }
+    if collapse && file.symbols.len() == 1 && file.symbols[0].signature is .Some(key) && key.len == 0 {
+        file.symbols[0].signature = .None
+    }
+    if stored_word(file, file.path) != "src.ts" || stored_word(file, file.digest) != "digest" ||
+       stored_word(file, file.occurrence) != "occurrence" || stored_word(file, file.language) != "typescript" ||
+       file.truncated != partial || file.outcome != outcome || !stored_is(file, .Some(file.reason), reason) ||
+       file.symbols.len() != 1 || !file.edges.is_empty() { return false }
+    let sym = file.symbols[0]
+    if stored_word(file, sym.name) != "main" || stored_word(file, sym.qualified) != "src::main" ||
+       stored_word(file, sym.kind) != "function" || stored_word(file, sym.visibility) != "public" ||
+       sym.async_fn != (flags & 32 != 0) || sym.start != 0 || sym.end != INCREMENTS_TEXT.len() ||
+       sym.start_line != 0 || sym.line_span != 1 || sym.signature.is_none() != (signature == 0) { return false }
+    if signature != 0 && !stored_is(file, sym.signature, if signature == 1 { "" } else { "main(λ)" }) { return false }
+    if arity == 0 {
+        if !file.arities.is_empty() { return false }
+    } else if file.arities.len() != 1 || file.arities[0].symbol != 0 ||
+              file.arities[0].parameters != (if arity == 1 { 0u32 } else { 2u32 }) ||
+              file.arities[0].variadic != (arity == 2) { return false }
+    if call == 0 {
+        if !file.references.is_empty() { return false }
+    } else {
+        if file.references.len() != 1 { return false }
+        let row = file.references[0]
+        let expected: Option<u32> = match call { 1 => .None, 2 => .Some(0), _ => .Some(2) }
+        if row.arguments != expected || row.from != 0 || row.kind != RELATION_CALLS || row.unmodeled != 0 ||
+           stored_word(file, row.name) != "work" || row.start != 16 || row.end != 20 || row.ambiguous { return false }
+    }
+    increments_check_binding(file, form, flags) && increments_check_evidence(file, flags, call > 0)
+}
+
+// Subjects: store_facts, stored_is
+test "increments storage preserves optional values and every retained evidence row" {
+    // Import shape x signature x call/count x arity x seven independent flags.
+    increments_verify(7 * 3 * 4 * 3 * 128, increments_record_case, "discard present empty signatures")
+}
+
+// The caller may supply only a retained path and digest. First share a
+// valid prefix, then try an absent, renamed, changed or unchanged leaf.
+// A refusal must release the prefix as well. This is the synchronous
+// capture boundary, before a worker can take ownership.
+priv fn increments_retained(s: u64, substitute: bool) -> bool {
+    let .Some(catalog) = language_catalog([5u32]) else { return false }
+    let c = canonical()
+    let old = empty_roster()
+    old.files.push_linear(Shared.new(identify_source(mut c, INCREMENTS_REPO, b"app.ts", b"main", "typescript", [])))
+    let present = s / 2 % 3
+    let changed = s % 2 != 0
+    if present > 0 {
+        old.files.push_linear(Shared.new(identify_source(mut c, INCREMENTS_REPO,
+            std.bytes.of_str(if present == 1 { "leaf.ts" } else { "moved.ts" }), b"original", "typescript", [])))
+    }
+    let digest = content_digest(if changed && !substitute { "changed" } else { "original" })
+    let files: Vec<SourceInput> = [
+        SourceInput { path: b"app.ts", text: std.slice.to_vec(content_digest("main")), kind: .Retained, rank: .None },
+        SourceInput { path: b"leaf.ts", text: std.slice.to_vec(digest), kind: .Retained, rank: .None },
+    ]
+    let inputs = SourceInputs { files: move files, remaining: ROSTER_BYTES, row: 0 }
+    let result = try capture_with(move inputs, old.files.view_linear(), INCREMENTS_REPO, catalog,
+        { _, _, _ => .Err("unexpected parse") }, { => true })
+    let allowed = present == 1 && !changed
+    let valid = match move result {
+        .Err(reason) => !allowed && reason == .Stale,
+        .Ok(roster) => {
+            let correct = allowed && roster.files.len_linear() == 2 &&
+                Shared.with(roster.files.view_linear()[1], { leaf => std.bytes.eq(leaf.text, "original") })
+            release_roster(move roster)
+            correct
+        },
+    }
+    for file in old.files.view_linear() { if file.strong_count() != 1 { valid = false } }
+    release_roster(move old)
+    valid
+}
+
+// Subjects: identify_source, canonical, content_digest
+test "increments reject stale retained sources and release earlier shares" {
+    increments_verify(6, increments_retained, "substitute current digest for the requested one")
+}

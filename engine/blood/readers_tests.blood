@@ -1,0 +1,28 @@
+namespace engine
+
+test "small checkouts need one reader and wide ones stay bounded" {
+    assert width(0, 8, 32) == 1 && width(32, 8, 32) == 1 && width(33, 8, 32) == 2
+    assert width(4096, 4, 32) == 4 && width(4096, 64, 32) == 8
+}
+
+test "stopping a reader preserves the exact completed prefix and failures remain failures" {
+    let next = Atomic.new(0u64)
+    let end = 0u64
+    let stopped = consume(next, 65, 32, { => if next.load(.Relaxed) == 32 { 2 } else { 1 } },
+        { first, last =>
+            assert first == end
+            end = last
+            1
+        })
+    assert stopped == .Stopped && next.load(.Relaxed) == 32 && end == 32
+    let done = consume(next, 65, 32, { => 1 }, { first, last =>
+        assert first == end
+        end = last
+        1
+    })
+    assert done == .Complete && end == 65
+    let denied = Atomic.new(0u64)
+    assert consume(denied, 8, 1, { => 0 }, { _, _ => 1 }) == .Failed
+    assert denied.load(.Relaxed) == 0
+    assert consume(denied, 8, 1, { => 1 }, { _, _ => 0 }) == .Failed
+}

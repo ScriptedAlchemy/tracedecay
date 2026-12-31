@@ -1,0 +1,42 @@
+namespace engine
+
+// A shared value sits behind its reference count, and its handle in a box.
+priv const SHARED_OVERHEAD: u64 = 16
+
+priv fn add_rows<T: ?Discard>(bytes: u64, rows: u64) -> u64 { add_charge(bytes, binding_bytes(rows, std.mem.size_of<T>())) }
+
+// What one stored file retains. Its tables are allocated to their length.
+priv fn stored_file_bytes(file: StoredFile) -> u64 {
+    let bytes = add_charge(SHARED_OVERHEAD + std.mem.size_of<StoredFile>(), file.text.len())
+    bytes = add_rows<StoredSymbol>(bytes, file.symbols.len())
+    bytes = add_rows<StoredEdge>(bytes, file.edges.len())
+    bytes = add_rows<StoredAbstention>(bytes, file.abstentions.len())
+    bytes = add_rows<StoredImport>(bytes, file.imports.len())
+    bytes = add_rows<StoredReference>(bytes, file.references.len())
+    bytes = add_rows<StoredArity>(bytes, file.arities.len())
+    bytes = add_rows<StoredMethod>(bytes, file.methods.len())
+    bytes = add_rows<u32>(bytes, file.tokens.len())
+    add_rows<StoredType>(bytes, file.types.len())
+}
+
+// What a generation retains beside its files, which other generations may
+// share and `stored_file_bytes` measures.
+priv fn stored_generation_bytes(generation: StoredGeneration) -> u64 {
+    let bytes = add_charge(SHARED_OVERHEAD + std.mem.size_of<StoredGeneration>(), generation.id.len())
+    bytes = add_rows<Shared<StoredFile>>(bytes, generation.files.len_linear())
+    bytes = add_rows<FileRow>(bytes, generation.symbols.len())
+    bytes = add_rows<StoredEdge>(bytes, generation.edges.len())
+    add_rows<FileRow>(bytes, generation.imports.len())
+}
+
+priv fn release_files(move files: Vec<Shared<StoredFile>>) {
+    std.Vec.drain_with(move files, { move file => Shared.release<StoredFile>(move file) })
+}
+
+priv fn edge_row_order(a: StoredEdge, b: StoredEdge) -> Ordering {
+    if a.from != b.from { return a.from.cmp(b.from) }
+    if a.to != b.to { return a.to.cmp(b.to) }
+    if a.kind != b.kind { return a.kind.cmp(b.kind) }
+    if a.start != b.start { return a.start.cmp(b.start) }
+    a.end.cmp(b.end)
+}

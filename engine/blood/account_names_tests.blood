@@ -1,0 +1,106 @@
+namespace engine
+
+priv fn account_names_correct(mask: u64) -> bool {
+    let ranks = [1u64, 0u64, 1u64]
+    let files = [1u64, 2u64, 2u64]
+    let input = Vec.new<u64>()
+    let samples: Vec<StoredFile> = [sample_file("a.rs", "rust"), sample_file("b.rs", "rust")]
+    for i in 0..3 {
+        if present(mask, i) { input.push(i) }
+        add_symbol(mut samples[files[i] - 1], if ranks[i] == 1 { "b" } else { "a" },
+            if present(mask, i + 3) { "method" } else { "field" }, 0, 1)
+    }
+    let sample = sample_generation(move samples, [])
+    let index = empty_index()
+    for file in files { index.anchors.push(sample_anchor(file.to_u32() - 1)) }
+    let grouped = group_accounts(input, sealed_view(sample.generation, index))
+    release_sample(move sample)
+    let .Some(table) = grouped else { return false }
+
+    let expected_ranks = Vec.new<u64>()
+    for rank in 0..2 {
+        let any = false
+        for j in 0..3 {
+            if present(mask, j) && ranks[j] == rank { any = true }
+        }
+        if any { expected_ranks.push(rank) }
+    }
+    if table.names.len() != expected_ranks.len() || table.groups.len() != input.len() { return false }
+    if table.words.len() != table.names.len() || table.ends.len() != table.names.len() { return false }
+
+    for i in 0..table.names.len() {
+        if table.words[i].to_u64() != 97 + expected_ranks[i] || table.ends[i] != i + 1 { return false }
+        let expected_callable = true
+        let has = false
+        for j in 0..3 {
+            if present(mask, j) && ranks[j] == expected_ranks[i] {
+                has = true
+                if !present(mask, j + 3) { expected_callable = false }
+            }
+        }
+        if !has || table.names[i].callable != expected_callable { return false }
+    }
+
+    for j in 0..3 {
+        if present(mask, j) {
+            let expected_group = 0u64
+            for k in 0..expected_ranks.len() {
+                if expected_ranks[k] == ranks[j] { expected_group = k + 1 }
+            }
+            if (table.groups.lookup(j) ?? 0) != expected_group { return false }
+        }
+    }
+
+    for file in 0..3 {
+        set_account_homes(mut table.names, table.homes, file, true)
+        for i in 0..table.names.len() {
+            let expected_home = false
+            for j in 0..3 {
+                if present(mask, j) && ranks[j] == expected_ranks[i] && files[j] == file {
+                    expected_home = true
+                }
+            }
+            if table.names[i].home != expected_home { return false }
+        }
+        set_account_homes(mut table.names, table.homes, file, false)
+        for i in 0..table.names.len() {
+            if table.names[i].home { return false }
+        }
+    }
+    true
+}
+
+test "account names group by rank, intersect callability, map one-based groups and track file homes across all masks" {
+    for mask in 0..64 { assert account_names_correct(mask) }
+}
+
+test "accounting rejects a repeated declaration and sorts a prefix before the longer spelling" {
+    let file = sample_file("a.rs", "rust")
+    for name in ["ab", "a"] { add_symbol(mut file, name, "function", 0, 1) }
+    let sample = sample_generation([move file], [])
+    defer release_sample(move sample)
+    let index = empty_index()
+    index.anchors = Vec.filled(2, sample_anchor(0))
+    let view = sealed_view(sample.generation, index)
+    let .Some(table) = group_accounts([0u64, 1], view) else {
+        assert false
+        return
+    }
+    assert table.groups.lookup(1) == .Some(1) && table.ends[0] == 1 && table.ends[1] == 3
+    assert group_accounts([0u64, 0], view).is_none()
+}
+
+test "source accounting accepts only searchable spellings and classifies composite kinds" {
+    assert account_searchable("$9x") && account_searchable("_")
+    assert !account_searchable("9x") && !account_searchable("été") && !account_searchable("")
+    assert account_callable("async_function") && account_callable("method_definition")
+    assert !account_callable("property") && !account_callable("metho")
+}
+
+test "a spelling finds only its exact group" {
+    let words = std.bytes.of_str("abbbc")
+    let ends = [1u64, 3u64, 5u64]
+    let expected = [1u64, 0, 2, 0, 3]
+    for i in 0..5 { assert account_group(words, ends, ["a", "ab", "bb", "b", "bc"][i]) == expected[i] }
+    assert account_group(words, [], "a") == 0
+}

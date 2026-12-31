@@ -1,6 +1,6 @@
 # Agent Notes
 
-TraceDecay is an Effect v4 application with a Rust code-intelligence engine.
+TraceDecay is an Effect v4 application with a native Blood and C code-intelligence engine.
 It serves T3, a standalone CLI, MCP, hooks, LSP, a TypeScript SDK and an
 optional npm dashboard package.
 
@@ -33,6 +33,11 @@ unauthorized external action after completing independent, authorized work.
 - Keep commands and maintained instructions repo-relative. Put machine-local
   build caches and host settings in local configuration, not mandatory
   repository guidance.
+- Never run whole-disk searches, including `find /`, or recursively scan
+  home directories, mounted volumes or unrelated checkouts. Start with
+  `git ls-files` or `rg --files` in the checkout. For external tools, use
+  `command -v` or the tool's configuration to locate the specific directory
+  to search. Pass these limits to every delegated agent.
 - Multiple agents may work concurrently in a checkout; preserve peer edits and
   stage only the paths owned by the current task.
 
@@ -65,13 +70,14 @@ pedestrian routes, recorded execution and agent activity distinct.
 
 ## Layout
 
-- The repository root is a **virtual workspace**. It has no package of its
-  own. Every crate lives under `crates/`.
+- The Cargo workspace at the repository root has no members. Only an agent
+  evaluation and a script test still compile Rust, through Bazel.
 - `plugin/t3/` owns the shared Effect application, hosted integration and
   standalone entry point. See `plugin/t3/OWNERSHIP.md` for data boundaries.
-- `crates/tracedecay-engine-node/` produces the Node-API addon. Other members
-  supply the native engine and its tests. Check each suite's required
-  features in its crate's `Cargo.toml`.
+- `engine/node/` builds the Node-API addon, `//engine/node:addon`, from the
+  Blood engine in `engine/blood/` and the parsers in `engine/grammars/`.
+  `//engine/blood:extraction_test` tests the extraction and `engine/node/tests`
+  the addon.
 - `dashboard/` builds the optional npm package `@tracedecay/dashboard`
   (`//dashboard:npm_package`). See `docs/dashboard.md` for installation.
   T3 also consumes React components from this tree.
@@ -79,8 +85,7 @@ pedestrian routes, recorded execution and agent activity distinct.
   declarations in `src/standalone.d.ts`.
 - `plugin/`, host bundles (Claude, Codex, Cursor, Kimi, opencode).
 - `tests/`, shared fixtures, distribution suites, and shell/Python gates that
-  no single crate owns; crate-level integration suites and criterion benches
-  live under that crate's own `tests/` and `benches/`.
+  no single package owns.
 - `benchmark_data/`, engine benchmark fixtures and provenance.
 - `evals/agent_adoption/`, installed MCP comparisons.
 - `docs/`, architecture decisions and guides.
@@ -93,25 +98,14 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
 ## Build & test
 
 - Bazel is the sole workspace build, test, check, run, benchmark, and
-  code-generation authority. Run `bazel build //...`,
-  `bazel test //... --test_output=errors`, `bazel run //crates/...`, and
-  `bazel test //crates/<crate>:<benchmark> --test_arg=--bench` for an explicit
-  benchmark target. Benchmarks with Cargo `test = false` remain compiled by
-  default builds but run only when selected explicitly. Edition 2024,
-  resolver 3, and the toolchain pinned in `rust-toolchain.toml` remain
-  canonical inputs. Never invoke `cargo` directly; route every build, test,
-  check, run, bench, and codegen through Bazel.
+  code-generation authority. Run `bazel build //...` and
+  `bazel test //... --test_output=errors`. Never invoke `cargo` directly; route
+  every build, test, check, run, bench, and codegen through Bazel.
 - For remote-brain retirement and unused tool context, run `bazel test` on
   `//scripts:remote_brain_retirement_check_test` and
   `//scripts:unused_tool_context_measure_test`.
 - pnpm (pinned by `packageManager`) manages JavaScript packages only. Run
-  `pnpm install` after cloning and after `pnpm-lock.yaml` changes. Bazel
-  resolves Rust dependencies from the workspace manifests and `Cargo.lock`.
-- After changing Rust dependencies, run
-  `bazel fetch --repo_env=CARGO_BAZEL_REPIN=workspace --repo=@c`.
-  Then run `bazel run //scripts:gen_builds`.
-  Use `CARGO_BAZEL_REPIN=<crate>` for a targeted dependency update. Check
-  `git diff` and commit the refreshed lockfile and generated targets together.
+  `pnpm install` after cloning and after `pnpm-lock.yaml` changes.
 - Regenerate SDK declarations with
   `pnpm --dir dashboard run contracts:generate`.
   Verify with `pnpm --dir dashboard run contracts:check`.
@@ -126,7 +120,7 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
 - Before pushing Rust changes, confirm `git config core.hooksPath` points to
   `.githooks` for staged formatting. Set it up with `scripts/install-git-hooks.sh`
   if needed. Run `bazel build //:rustfmt_check` and
-  `bazel build --config=clippy //crates/<crate>/...` for each affected crate.
+  `bazel build --config=clippy //...`.
 - The standalone CLI runs without the dashboard. Verify dashboard consumers
   with the standalone package and `//dashboard:npm_package` installed
   together in a disposable directory. Never point a test at the operator's
@@ -142,7 +136,7 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
 ## Verify installed fixes
 
 - For releases, confirm the published artifact contains the fix. For local
-  changes, build `//crates/tracedecay-engine-node:addon` with Bazel
+  changes, build `//engine/node:addon` with Bazel
   and pack the application using the instructions in
   `plugin/t3/STANDALONE.md`. Exercise the installed package offline.
 - Confirm the installed command exposes the intended operation with
@@ -176,14 +170,15 @@ If the `fleet` command is installed, run test suites, builds, lint and typecheck
   checks, and production-behavior tests. Do not block work when it is absent
   or stale.
 - Limits are symptoms, not knobs. For a deadline, admission, memory, or backoff
-  failure, measure the operation (the workspace's `tracing` spans are the
+  failure, measure the operation (the native engine's Blood spans are the
   instrumentation surface, and `TRACEDECAY_SPAN_TIMINGS=1` logs their close
   timings) and fix mis-sized work
   such as N+1 queries, unbatched writes, or accidental serialization. Change a
   budget only when measurement shows the cost is irreducible, in its own
   commit with the evidence. Remove investigative overrides before merge.
-  `tracing` events are the always-compiled operator log surface, `tracing`
-  spans are the measurement surface, and `eprintln!` scaffolds never merge.
+  Native steps run inside `timed`, and `log_state` and `log_error` write
+  operator events (`engine/blood/telemetry.blood`).
+  Errors are always logged. Remove temporary logging before merging.
 - Reuse canonical TraceDecay authorities and maintained libraries first.
   Custom parsers, cursors, caches, retries, transports, registries, schedulers,
   crypto/auth/policy stores, or filesystem durability layers require a concrete
@@ -254,6 +249,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 | Committed Bazel BUILD files match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Repository gates check fails a PR that commits stale ones. |
 | A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
 | Nothing records a companion release by hand. Its identity comes from the tested packages, and the previous release from npm's attestations. | `scripts/companion-publication.mjs` derives both, and `scripts/release-draft.py attach` refuses a different `t3-companion.json`. |
+| Every Blood model test (`*_model_tests.blood`, `engine/blood/models/`) calls the shipped engine code it models and keeps its own independent expected answer. Each model file names that code in a `// Subjects:` line, and in a file with several subjects each test names its own above it. A copy of production logic is not a subject, even beside an unrelated production call or another subject of its file. | `//engine/blood:model_subjects_test` reads the Blood compiler's call graph. Each test must reach every subject it names through test code alone, every file subject must be a production function that some test names, and no test function may repeat a production body. Its fixture proves that a copy, a copy beside a fixture call or beside another subject, an uncalled helper and an unnamed test are refused. |
 | A panel mount, reconnect or unmount resolves after React commits the change. | `createPanelRenderer` in `plugin/t3/test/hostSurface.mjs` owns both the panel and project navigation roots. `panelOperatorPresence.test.ts` checks that withdrawing a session removes its marker before the mount resolves. |
 
 ## Learned Workspace Facts

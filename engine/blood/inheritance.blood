@@ -1,0 +1,47 @@
+namespace engine
+
+@derive(Copy)
+priv struct TypeLink {
+    owner: u64
+    target: u64
+}
+
+// A call through a base declaration may dispatch to a followed override.
+// Owners seed the same cycle-safe walk used for ordinary project queries.
+priv fn inherited_members(owners: [u64], bases: [TypeLink], candidates: [TypeLink],
+                          check: () -> bool) -> Option<Vec<u64>> {
+    let result = Vec.new<u64>()
+    if owners.len() == 0 || candidates.len() == 0 { return .Some(move result) }
+    let keys = [base.owner for base in bases]
+    let .Some(rows) = index_rows(keys, check) else { return .None }
+    let walk = traverse(owners, std.u32.MAX, std.u64.MAX, std.u64.MAX, mut rows, { mut _row, _ => true },
+        { id => .Some(bases[id].target) }, check) catch { Stop.Refused => return .None }
+    for i in 0..candidates.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        if walk.seen.contains(candidates[i].owner) { result.push(candidates[i].target) }
+    }
+    .Some(move result)
+}
+
+// The sealed relations of public walks also supply the owner and base graph.
+priv fn select_inherited(edges: [StoredEdge], classify: u64 -> u32, check: () -> bool) -> Option<Vec<u64>> {
+    let owners = Vec.new<u64>()
+    let bases = Vec.new<TypeLink>()
+    let candidates = Vec.new<TypeLink>()
+    for i in 0..edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let class = edge_class(edges[i])
+        if class & (BASE_LINK | MEMBER_LINK) == 0 { continue }
+        let link = TypeLink { owner: edges[i].from.to_u64(), target: edges[i].to.to_u64() }
+        if class & BASE_LINK != 0 {
+            bases.push(link)
+        } else {
+            match classify(link.target) {
+                1 => owners.push(link.owner),
+                2 => candidates.push(link),
+                _ => {},
+            }
+        }
+    }
+    inherited_members(owners, bases, candidates, check)
+}

@@ -1,0 +1,30 @@
+namespace engine
+
+priv fn grammar_at(source: [u8], at: u64) -> u8 {
+    if at < source.len() { source[at] } else { 0 }
+}
+
+priv fn grammar_line_end(source: [u8], from: u64) -> u64 {
+    if from >= source.len() { return source.len() }
+    std.bytes.find_byte(source, from, source.len(), '\n')
+}
+
+// Past the `*/` that ends a comment, or the end of the source.
+priv fn grammar_comment_end(source: [u8], from: u64) -> u64
+requires from <= source.len()
+{
+    std.num.min(std.bytes.find(source, from, source.len(), "*/") + 2, source.len())
+}
+
+priv fn grammar_blank(mut output: [u8], start: u64, end: u64) {
+    if output.len() == 0 { return }
+    for at in start..end {
+        if output[at] != '\r' && output[at] != '\n' { output[at] = ' ' }
+    }
+}
+
+priv fn utf8_tail(byte: u8) -> bool { (byte & 0xc0) == 0x80 }
+
+test "grammar bytes follow ASCII whitespace, alphanumeric and UTF-8 boundaries" {
+    assert !utf8_tail(127) && utf8_tail(128) && utf8_tail(191) && !utf8_tail(192)
+}

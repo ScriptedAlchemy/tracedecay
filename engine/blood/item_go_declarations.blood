@@ -1,0 +1,109 @@
+namespace engine
+
+priv fn go_promote(s: ItemSink, source: [u8], node: TSNode, field: bool) -> bool
+needs { SyntaxWalkTree } {
+    let ty = cpp_field(node, "type")
+    if recovery_kind(ty, "generic_type") { ty = cpp_field(ty, "type") }
+    if !recovery_kind(ty, "type_identifier") && !recovery_kind(ty, "qualified_type") { return true }
+    let .Some(tokens) = go_tokens(s, source, ty, Vec.new<str>()) else { return go_type_limit(s, node) }
+    if field {
+        let ok = match tokens[0] {
+            .Text(_) => true,
+            .Local(name) | .Qualified(_, name) => item_emit(s, node, IT_GO_FIELD, 0, name, "", ""),
+        }
+        if !ok { return false }
+    }
+    go_embedding(s, node, IT_GO_PROMOTES, move tokens)
+}
+
+priv fn go_struct_field(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    for child in item_children(s, node) {
+        if recovery_kind(child, "field_identifier") &&
+           !item_emit(s, child, IT_GO_FIELD, 0, cpp_text(source, child), "", "") { return false }
+    }
+    let first = cpp_field(node, "name")
+    if first.id == 0 && !go_promote(s, source, node, true) { return false }
+    let name = item_name(source, first)
+    let flags = IT_SIGNATURE | go_visibility(name)
+    if !item_emit(s, node, IT_FIELD, flags, name, item_text(source, node), "") {
+        return false
+    }
+    let tag = item_find_child(s, node, ["raw_string_literal"])
+    tag.id == 0 || item_emit(s, tag, IT_STRUCT_TAG, IT_AUX | IT_SIGNATURE | IT_PRIVATE,
+                             "${name}:tag", cpp_text(source, tag), "")
+}
+
+priv fn go_interface(s: ItemSink, source: [u8], spec: TSNode, body: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let generic = cpp_field(spec, "type_parameters").id != 0
+    if generic && !item_emit(s, spec, IT_GO_GENERIC, 0, "", "", "") { return false }
+    let empty = true
+    for child in item_children(s, body) {
+        match complexity_child_kind(child) {
+            "type_elem" => {
+                empty = false
+                let id = item_find_child(s, child, ["type_identifier"])
+                if id.id != 0 && !item_emit(s, child, IT_EXTENDS, IT_PARENT, cpp_text(source, id), "", "") {
+                    return false
+                }
+                if !generic {
+                    let .Some(tokens) = go_tokens(s, source, child, Vec.new<str>()) else { return go_type_limit(s, child) }
+                    if !go_embedding(s, child, IT_GO_EMBEDS, move tokens) { return false }
+                }
+            },
+            "method_elem" => {
+                empty = false
+                if !generic && !go_signature(s, source, child, "", Vec.new<str>()) { return false }
+                let name = cpp_text(source, cpp_field(child, "name"))
+                let flags = IT_SIGNATURE | go_visibility(name)
+                let signature = item_text(source, child)
+                if !item_emit(s, child, IT_ABSTRACT_METHOD, flags, name, signature, "") { return false }
+            },
+            _ => {},
+        }
+    }
+    generic || !empty || item_emit(s, spec, IT_GO_EMPTY, 0, "", "", "")
+}
+
+priv fn go_declarations(s: ItemSink, source: [u8], node: TSNode,
+                        mut structs: Map<str, TSNode>) -> bool
+needs { SyntaxWalkTree } {
+    let start = cpp_start(node)
+    let end = cpp_end(node)
+    let brace = std.bytes.find_byte(source, start, end, '{')
+    for spec in item_children(s, node) {
+        let alias = recovery_kind(spec, "type_alias")
+        if !alias && !recovery_kind(spec, "type_spec") { continue }
+        let name = item_name(source, item_find_child(s, spec, ["type_identifier"]))
+        let body = cpp_field(spec, "type")
+        let kind = if alias { IT_ALIAS }
+                   else if recovery_kind(body, "struct_type") { IT_STRUCT }
+                   else if recovery_kind(body, "interface_type") { IT_INTERFACE_TYPE }
+                   else { IT_ALIAS }
+        let flags = IT_SCOPE | go_visibility(name)
+        let signature = ""
+        if kind == IT_ALIAS || brace < end {
+            flags |= IT_SIGNATURE
+            let stop = if kind == IT_ALIAS { end } else { brace }
+            signature = item_trim(source[start..stop])
+        }
+        if !item_emit(s, node, kind, flags, name, signature, "") { return false }
+        if kind == IT_INTERFACE_TYPE {
+            if !go_interface(s, source, spec, body) { return false }
+        } else {
+            if !item_emit(s, spec, IT_GO_NAMED, 0, "", "", "") { return false }
+            if alias && !go_promote(s, source, spec, false) { return false }
+            if kind == IT_STRUCT {
+                if structs.lookup_str(name).is_none() { structs.insert(name.clone(), node) }
+                let fields = item_find_child(s, body, ["field_declaration_list"])
+                for field in item_children(s, fields) {
+                    if recovery_kind(field, "field_declaration") &&
+                       !go_struct_field(s, source, field) { return false }
+                }
+            }
+        }
+        if !item_close(s, node) { return false }
+    }
+    true
+}

@@ -1,0 +1,59 @@
+namespace engine
+
+priv struct BasicLine {
+    node: TSNode
+    number: u32
+    kind: str
+    comment: str
+}
+
+priv fn basic_statement(s: ItemSink, node: TSNode) -> TSNode needs { SyntaxWalkTree } {
+    let list = item_find_child(s, node, ["statement_list"])
+    item_find_child(s, list, ["statement"])
+}
+
+priv fn basic_declaration(s: ItemSink, source: [u8], node: TSNode, ident: TSNode, kind: u32) -> bool
+needs { SyntaxWalkTree } {
+    if ident.id == 0 { return true }
+    item_emit(s, node, kind, IT_SIGNATURE, qbasic_name(source, ident), item_text(source, node), "")
+}
+
+priv fn basic_line(s: ItemSink, source: [u8], node: TSNode, mut lines: Vec<BasicLine>) -> bool
+needs { SyntaxWalkTree } {
+    if !recovery_kind(node, "line") { return true }
+    let label = item_find_child(s, node, ["line_number"])
+    if label.id == 0 { return true }
+    let statement = basic_statement(s, node)
+    if statement.id == 0 { return true }
+    let number = std.num.parse_u32(item_text(source, label)) ?? 0
+    let first = cpp_child(statement, 0)
+    let kind = complexity_child_kind(first)
+    let comment = ""
+    if kind == "comment" {
+        let start = cpp_start(first)
+        let end = cpp_end(first)
+        if end >= start + 3 && std.bytes.eq_ignore_ascii_case(source, start, start + 3, "rem") { start += 3 }
+        comment = item_trim(source[start..end])
+    } else if s.dialect == 41 && kind == "def_fn_statement" {
+        let ident = item_find_child(s, first, ["user_function"])
+        if !basic_declaration(s, source, node, ident, IT_FUNCTION) { return false }
+    }
+    lines.push(BasicLine { node, number, kind: move kind, comment: move comment })
+    true
+}
+
+priv fn basic_constant(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let assignment = cpp_child(basic_statement(s, node), 0)
+    let variable = item_find_child(s, assignment, ["variable"])
+    let ident = item_find_child(s, variable, ["identifier"])
+    basic_declaration(s, source, node, ident, IT_CONST)
+}
+
+priv fn basic_calls(s: ItemSink, source: [u8], node: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    item_walk(s, node, [], { site, kind =>
+        (kind != "gosub_statement" && kind != "goto_statement") ||
+            item_emit(s, site, IT_CALL, IT_PARENT, cpp_text(source, item_child(site, "line_number")), "", "")
+    })
+}

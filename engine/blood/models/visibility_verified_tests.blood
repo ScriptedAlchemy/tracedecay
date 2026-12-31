@@ -1,0 +1,81 @@
+namespace engine
+
+// Subjects: cross_dependency, module_bindings
+
+// Check Rust named and star re-exports for five visibility scopes from
+// a descendant, a sibling, a module with a shared prefix and another crate.
+// These are stored declarations. Compiler diagnostics are outside the model.
+priv fn resolution_visibility(code: u64, mutant: u64) -> bool {
+    let from = code % 4
+    let scope = code / 4 % 5 + 1
+    let glob = code >= 20
+    let paths = ["pkg/src/outer/inner/child.rs", "pkg/src/outer/sibling.rs",
+                 "pkg/src/outermost.rs", "client/src/lib.rs"]
+    let caller = resolution_file(paths[from], "rust")
+    let prefix = if from == 3 { "pkg" } else { "crate" }
+    resolution_import(mut caller, "$prefix::outer::inner", "paint", "render", false)
+    let barrel = resolution_file("pkg/src/outer/inner.rs", "rust")
+    resolution_import(mut barrel, "crate::leaf", if glob { "" } else { "render" },
+        if glob { "*" } else { "render" }, scope == 1)
+    if scope != 1 { barrel.imports[0].restriction = scope.to_u32() }
+    if scope == 5 { barrel.imports[0].scope = fact_text(mut barrel.text, "outer") }
+    let leaf = resolution_file("pkg/src/leaf.rs", "rust")
+    let _ = resolution_symbol(mut leaf, "render", "function", "public")
+    let files = resolution_share([move caller, move barrel, move leaf, resolution_file("pkg/src/lib.rs", "rust")])
+    defer release_files(move files)
+    let shared = files.view_linear()
+    let .Some(index) = cross_index(shared, [CROSS_RUST; 4], { _ => true }) else { return false }
+    let visible = match scope {
+        1 => true,
+        2 => from != 3 || mutant == 1,
+        4 => from == 0,
+        _ => from < 2 || (mutant == 2 && from == 2),
+    }
+    let .Some(hit) = cross_dependency(index, shared, 0, 0, { _ => true }) else { return false }
+    if visible { hit is .Some(target) && target.file == 2 } else { hit.is_none() }
+}
+
+// Subjects: cross_dependency
+test "resolution Rust restricted re-exports respect module boundaries and crate identity" {
+    verify_resolution(40, resolution_visibility, ["pub(crate) leaks", "text prefix counts as ancestor"])
+}
+
+// Subjects: cross_dependency
+test "resolution excludes private Rust siblings reached by crate path" {
+    let a = resolution_file("src/a.rs", "rust")
+    let _ = resolution_symbol(mut a, "render", "function", "private")
+    let b = resolution_file("src/b.rs", "rust")
+    resolution_import(mut b, "crate::a", "render", "render", false)
+    let files = resolution_share([move a, move b])
+    defer release_files(move files)
+    let shared = files.view_linear()
+    let .Some(index) = cross_index(shared, [CROSS_RUST; 2], { _ => true }) else { assert false; return }
+    assert cross_dependency(index, shared, 1, 0, { _ => true }) is .Some(.None)
+}
+
+// Subjects: module_bindings
+test "resolution package lookups exclude private Go functions and Java methods across packages" {
+    let manifest = resolution_file("go.mod", "go")
+    let _ = resolution_symbol(mut manifest, "example.org/app", "module", "public")
+    let app = resolution_file("main.go", "go")
+    let _ = resolution_symbol(mut app, "main", "go_package", "public")
+    resolution_import(mut app, "example.org/app/util", "util", "*", false)
+    resolution_call(mut app, "util.hidden")
+    let util = resolution_file("util/tool.go", "go")
+    let _ = resolution_symbol(mut util, "util", "go_package", "public")
+    let _ = resolution_symbol(mut util, "hidden", "function", "private")
+    let java = resolution_file("app/App.java", "java")
+    let _ = resolution_symbol(mut java, "app", "package", "public")
+    resolution_import(mut java, "tools", "Tool", "Tool", false)
+    java.imports[0].space = 1
+    resolution_call(mut java, "Tool.hidden")
+    let tool = resolution_file("tools/Tool.java", "java")
+    let _ = resolution_symbol(mut tool, "tools", "package", "public")
+    let _ = resolution_symbol(mut tool, "Tool", "class", "public")
+    let method = resolution_symbol(mut tool, "hidden", "method", "private")
+    tool.symbols[method.to_u64()].qualified = fact_text(mut tool.text, "tools/Tool.java::Tool::hidden")
+    let files = resolution_share([move manifest, move app, move util, move java, move tool])
+    defer release_files(move files)
+    let .Some(table) = module_bindings(files.view_linear(), false, { _ => true }) else { assert false; return }
+    assert table.rows.len() == 2 && table.rows[0].symbol.is_none() && table.rows[1].symbol.is_none()
+}

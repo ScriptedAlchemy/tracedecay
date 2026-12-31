@@ -1,17 +1,16 @@
 # Verifying parser support
 
-The shipped Node-API engine requests `lite`, `medium` and `full` together.
-The parser feature declarations live in
-[code extraction](../crates/tracedecay-code-extraction/Cargo.toml). The
-[engine manifest](../crates/tracedecay-engine-node/Cargo.toml) selects the
-combination used by both standalone and hosted analysis.
+The shipped Node-API engine links [every grammar](../engine/grammars/BUILD.bazel),
+for standalone and hosted analysis alike.
 
-After changing a grammar, run the extraction and index suites and build the
-actual engine.
+After changing a grammar, run the extraction suite, build the actual engine and
+run its tests.
 
 ```sh
-bazel test //crates/tracedecay-code-extraction/... //crates/tracedecay-code-index/... --test_output=errors
-bazel build //crates/tracedecay-engine-node:addon
+bazel test //engine/blood:extraction_test --test_output=errors
+bazel build //engine/node:addon
+TRACEDECAY_ENGINE_ADDON=bazel-bin/engine/node/tracedecay_engine_node.node \
+  node --test engine/node/tests/*.cjs
 ```
 
 For a release, exercise the installed application on each advertised

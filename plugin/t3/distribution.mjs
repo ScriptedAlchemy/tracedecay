@@ -159,13 +159,12 @@ export function nativeTarget(bytes) {
   throw new Error('The addon is not a supported 64-bit Darwin or Linux arm64/x64, or Windows x64, library.');
 }
 
-// Node-API level the addon is compiled against, from its napi crate feature.
+// Node-API level the addon is compiled against, from the define of its C host.
 export async function addonNapiLevel() {
-  const manifest = await readFile(new URL('../../crates/tracedecay-engine-node/Cargo.toml', import.meta.url), 'utf8');
-  const features = /^napi\s*=\s*\{[^}]*features\s*=\s*\[([^\]]*)\]/m.exec(manifest)?.[1] ?? '';
-  const levels = [...features.matchAll(/"napi(\d+)"/g)].map(match => Number(match[1]));
-  if (!levels.length) throw new Error('The addon declares no Node-API level.');
-  return Math.max(...levels);
+  const build = await readFile(new URL('../../engine/node/BUILD.bazel', import.meta.url), 'utf8');
+  const levels = [...build.matchAll(/"NAPI_VERSION=(\d+)"/g)].map(match => Number(match[1]));
+  if (levels.length !== 1) throw new Error('The addon declares no single Node-API level.');
+  return levels[0];
 }
 
 // The release descriptor for a build's resources, before installation fills in

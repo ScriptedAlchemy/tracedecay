@@ -1,0 +1,106 @@
+namespace engine
+
+priv const GROUP_FILE: str = "/proc/self/cgroup"
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+test "a cpu controller names the group before the unified hierarchy does" {
+    let hybrid = "12:cpuset:/set\n4:cpu,cpuacct:/docker/a:b\n1:name=systemd:/init\n0::/user.slice\n"
+    assert cpu_group(hybrid) == .Some(CpuGroup { path: "docker/a:b", unified: false })
+    assert cpu_group("0::/first\n3:cpu:/second\n") == .Some(CpuGroup { path: "second", unified: false })
+    assert cpu_group("0::/system.slice/run.service\n") == .Some(CpuGroup { path: "system.slice/run.service", unified: true })
+    assert cpu_group("0::/\n") == .Some(CpuGroup { path: "", unified: true })
+    assert cpu_group("5:cpuset:/a\n6:cpuacct:/b\n").is_none()
+    assert cpu_group("").is_none() && cpu_group("0:cpu\n").is_none()
+}
+
+test "a quota is its whole processors, rounded down" {
+    assert cpu_share("250000", "100000") == 2 && cpu_share("300000", "100000") == 3
+    assert cpu_share("299999", "100000") == 2 && cpu_share("50000", "100000") == 0
+    assert cpu_share("1000", "1000000") == 0 && cpu_share("6400000", "50000") == 128
+    assert cpu_share("max", "100000") == NO_CPU_QUOTA && cpu_share("-1", "100000") == NO_CPU_QUOTA
+    assert cpu_share("100000", "0") == NO_CPU_QUOTA && cpu_share("100000", "") == NO_CPU_QUOTA
+    assert cpu_share("18446744073709551616", "1") == NO_CPU_QUOTA
+    assert unified_share("250000 100000\n") == .Some(2)
+    assert unified_share("max 100000\n") == .Some(NO_CPU_QUOTA)
+    assert unified_share("250000\n").is_none() && unified_share("").is_none()
+}
+
+test "the smaller of the processors and the quota counts, and never less than one" {
+    assert usable_processors(24, NO_CPU_QUOTA) == 24 && usable_processors(24, 2) == 2
+    assert usable_processors(2, 8) == 2 && usable_processors(24, 0) == 1
+    assert usable_processors(0, NO_CPU_QUOTA) == 0 && usable_processors(0, 4) == 0
+    assert usable_processors(std.u32.MAX, NO_CPU_QUOTA) == std.u32.MAX
+}
+
+test "the tightest unified quota above the group counts" {
+    provide { std.sys.MemFs() } {
+        put(GROUP_FILE, "0::/app.slice/job.service/worker\n")?
+        assert cpu_quota() == NO_CPU_QUOTA
+        put("/sys/fs/cgroup/app.slice/job.service/worker/cgroup.controllers", "cpu memory\n")?
+        put("/sys/fs/cgroup/app.slice/job.service/worker/cpu.max", "max 100000\n")?
+        assert cpu_quota() == NO_CPU_QUOTA
+        put("/sys/fs/cgroup/app.slice/job.service/cpu.max", "650000 100000\n")?
+        assert cpu_quota() == 6
+        put("/sys/fs/cgroup/app.slice/cpu.max", "390000 100000\n")?
+        assert cpu_quota() == 3
+        put("/sys/fs/cgroup/app.slice/job.service/worker/cpu.max", "400000 100000\n")?
+        assert cpu_quota() == 3
+        put("/sys/fs/cgroup/cpu.max", "50000 100000\n")?
+        assert cpu_quota() == 0
+        put("/sys/fs/cgroup/app.slice/job.service/cpu.max", "\n")?
+        assert cpu_quota() == 4
+    }
+}
+
+test "a container sees its own quota at the unified mount" {
+    provide { std.sys.MemFs() } {
+        put(GROUP_FILE, "0::/\n")?
+        put("/sys/fs/cgroup/cgroup.controllers", "cpu\n")?
+        put("/sys/fs/cgroup/cpu.max", "150000 100000\n")?
+        assert cpu_quota() == 1
+    }
+}
+
+test "the usual mounts of the cpu controller are read up to their root" {
+    for mount in ["cpu", "cpu,cpuacct"] {
+        provide { std.sys.MemFs() } {
+            put(GROUP_FILE, "4:cpu,cpuacct:/docker/box\n0::/ignored\n")?
+            put("/sys/fs/cgroup/$mount/docker/box/cpu.cfs_quota_us", "-1\n")?
+            put("/sys/fs/cgroup/$mount/docker/box/cpu.cfs_period_us", "100000\n")?
+            assert cpu_quota() == NO_CPU_QUOTA
+            put("/sys/fs/cgroup/$mount/docker/cpu.cfs_quota_us", "720000\n")?
+            assert cpu_quota() == NO_CPU_QUOTA
+            put("/sys/fs/cgroup/$mount/docker/cpu.cfs_period_us", "100000\n")?
+            assert cpu_quota() == 7
+            put("/sys/fs/cgroup/$mount/cpu.cfs_quota_us", "200000\n")?
+            put("/sys/fs/cgroup/$mount/cpu.cfs_period_us", "100000\n")?
+            assert cpu_quota() == 2
+        }
+    }
+}
+
+test "a cpu controller mounted elsewhere is found, also through a bind mount" {
+    let other = "25 30 0:23 / /sys/fs/cgroup/cpuset rw - cgroup cgroup rw,cpuset\n30 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
+    let line = "31 30 0:26 / /cg rw,nosuid shared:11 - cgroup cgroup rw,cpu,cpuacct\n"
+    let bound = "32 30 0:26 /docker/box /own rw - cgroup cgroup rw,cpu\n"
+    assert find_cpu_mount(other, "docker/box").is_none()
+    assert find_cpu_mount("$other$line", "docker/box") == .Some(CpuMount { point: "/cg", group: "docker/box" })
+    assert find_cpu_mount("$bound$line", "docker/box") == .Some(CpuMount { point: "/own", group: "" })
+    assert find_cpu_mount(bound, "docker/box/inner/leaf") == .Some(CpuMount { point: "/own", group: "inner/leaf" })
+    // Another group is not inside the bound one, even with the same start.
+    assert find_cpu_mount("$bound$line", "docker/boxes") == .Some(CpuMount { point: "/cg", group: "docker/boxes" })
+    assert find_cpu_mount("31 30 0:26 / /cg rw\n$line", "docker").is_none()
+
+    provide { std.sys.MemFs() } {
+        put(GROUP_FILE, "4:cpu:/docker/box\n")?
+        put("/proc/self/mountinfo", "$other$bound")?
+        assert cpu_quota() == NO_CPU_QUOTA
+        put("/own/cpu.cfs_quota_us", "330000\n")?
+        put("/own/cpu.cfs_period_us", "100000\n")?
+        assert cpu_quota() == 3
+    }
+}

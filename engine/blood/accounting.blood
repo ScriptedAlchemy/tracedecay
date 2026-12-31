@@ -1,0 +1,94 @@
+namespace engine
+
+@derive(Copy)
+priv struct Mention {
+    start: u64
+    end: u64
+    name: u64
+    role: u8
+    module_path: bool
+    renamed: bool
+    home: bool
+    callable: bool
+    scoped: bool
+    original: bool
+    default_export: bool
+    top: bool
+    related_call: bool
+    related_use: bool
+    unrelated: bool
+    resolved: bool
+    other: bool
+    declared_here: bool
+}
+
+@derive(Copy, Eq)
+priv enum Explanation { Open, Module, Relation, Binding, Syntax }
+
+priv fn explain(m: Mention, calls: bool) -> Explanation {
+    // Broken files have no trustworthy syntax or local binding information.
+    if m.role == 9 {
+        if m.related_call || (!calls && m.related_use) { return .Relation }
+        if m.resolved && (calls || !m.home) { return .Binding }
+        return .Open
+    }
+    if m.module_path { return .Module }
+    if m.role == 0 || m.renamed { return .Open }
+    // A reference to the target as a value does not prove it was called.
+    if m.unrelated || m.related_call || (!calls && m.related_use) { return .Relation }
+    let covered = match m.role {
+        1 => !m.default_export || (m.top && !m.home),
+        2 => m.scoped,
+        3 => true,
+        4 => !m.original && (m.home || m.resolved),
+        5 => calls && m.callable && m.scoped,
+        6 => !m.home && (m.declared_here || (m.resolved && m.other)),
+        7 => m.resolved && (m.other || calls || !m.home),
+        _ => false,
+    }
+    if !covered { return .Open }
+    if m.role == 4 || m.role == 6 || m.role == 7 { return .Binding }
+    .Syntax
+}
+
+@derive(Copy)
+priv struct OpenSite {
+    start: u64
+    name: u64
+    line: u32
+    form: u8
+}
+
+// Keep only the earliest positions across names. Strict comparison preserves
+// the input order of aliases with identical offsets, even at the cutoff.
+priv fn retain_place(mut sites: [OpenSite], count: u64, site: OpenSite)
+requires count <= sites.len()
+{
+    let at = count
+    while at > 0 && sites[at - 1].start > site.start {
+        if at < sites.len() { sites[at] = sites[at - 1] }
+        at -= 1
+    }
+    if at < sites.len() { sites[at] = site }
+}
+
+priv fn locate_places(sites_count: u64, text: [u8], data: bool, mut sites: [OpenSite], check: () -> bool) -> bool {
+    if sites_count > sites.len() { return false }
+    let seen = 0u64
+    let line = 1u32
+    for i in 0..sites_count {
+        let start = sites[i].start
+        if start > text.len() || start < seen { return false }
+        if data { sites[i].line = 0; continue }
+        while seen < start {
+            if seen != 0 && seen % 1024 == 0 && !check() { return false }
+            if text[seen] == 10 {
+                if line == std.u32.MAX { return false }
+                line += 1
+            }
+            seen += 1
+        }
+        sites[i].line = line
+    }
+    true
+}

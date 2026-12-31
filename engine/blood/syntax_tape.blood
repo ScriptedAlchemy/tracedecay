@@ -1,0 +1,59 @@
+namespace engine
+
+// The answer of `syntax()`. Only a complete tree has rows, and its spans refer
+// to the source with `digest`.
+priv fn syntax_tape(move read: SyntaxRead, digest: [u8]) -> Tape {
+    let tape = new_tape()
+    let names = new_list()
+    let start = 0u64
+    for end in read.ends {
+        put_cell(mut names, text_cell(mut tape, read.names[start..end]))
+        start = end
+    }
+    let state = text_cell(mut tape, read.state)
+    let spelled = list_cell(mut tape, move names)
+    let complete = !read.nodes.is_empty()
+    let nodes = words_cell(mut tape, move read.nodes)
+    let source = if complete { text_cell(mut tape, digest) } else { CELL_ABSENT }
+    push_record(mut tape.root, SHAPE_SYNTAX, [state, spelled, nodes, source])
+    tape
+}
+
+// The syntax of a captured file, or why its parse was refused.
+priv fn source_syntax(source: SourceFile, job: u64) -> Result<Tape, str>
+needs { std.Unsafe, GrammarTable, ParseHost } {
+    let language = std.text.from_utf8_slice(source.language) ?? ""
+    let read = read_syntax(language, source.text, job) catch {
+        refusal => return .Err(refusal_text(language, refusal)),
+    }
+    .Ok(syntax_tape(move read, source.digest))
+}
+
+// The source at `path`, if the index may show it. The parse holds a reference
+// of its own, so a trap in it leaves no box of the generation claimed.
+priv fn shown_source(row: Generation, path: [u8]) -> Option<Shared<SourceFile>> {
+    let found = std.hot.with_box<SourceRoster, Option<u64>>(row.roster, { held => source_ordinal(held.files.view_linear(), path) })
+    let .Some(file) = found else { return .None }
+    if row.sealed == 0 { return .None }
+    if !(with_sealed<bool>(row.sealed, { view => file_shown(view.files, file) }) ?? false) { return .None }
+    .Some(std.hot.with_box<SourceRoster, Shared<SourceFile>>(row.roster, { held => held.files.view_linear()[file].share() }))
+}
+
+priv fn path_syntax(row: Generation, path: [u8], job: u64) -> Result<Tape, str> needs { std.Unsafe, HostTree } {
+    let .Some(source) = shown_source(row, path) else { return .Ok(syntax_tape(syntax_unread("not-indexed"), [])) }
+    let read = Shared.with(source, { file => source_syntax(file, job) })
+    Shared.release(move source)
+    read
+}
+
+@export("td_job_syntax")
+pub fn job_syntax(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { HostTree } {
+            match move path_syntax(read_header(grant.source), copy_report_span(request.source.path), grant.control) {
+                .Ok(tape) => leave_answer(.Some(move tape), "", grant.control, mut answer),
+                .Err(reason) => leave_answer(.None, reason, grant.control, mut answer),
+            }
+        }
+    }
+}

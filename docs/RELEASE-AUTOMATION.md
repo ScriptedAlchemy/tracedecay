@@ -16,12 +16,12 @@ release PR merged
 
 1. `Release Please` runs on pushes to `master` and proposes the next **beta
    prerelease** (`release-please-config.json`, versioning `prerelease`).
-   - Opens or updates a draft release PR, then marks it ready once the
-     lockfile matches the bumped manifests.
-   - Bumps `.release-please-manifest.json`, `version.txt`, `Cargo.toml`,
-     the T3 companion's `plugin/t3/src/schema.ts`, `Cargo.lock` and the native
-     engine's `BUILD.bazel` in one commit; updates `CHANGELOG.md`.
-     A second commit follows only if the generators still change something.
+   - Opens a draft release PR or updates the open one, removes issue-closing
+     keywords from its body, then marks it ready.
+   - Bumps `version.txt`, `.release-please-manifest.json` and the T3
+     companion's `plugin/t3/src/schema.ts`, and updates `CHANGELOG.md`, in one
+     commit. `version.txt` is the home of the release version: builds,
+     packages and the version drift check read it there.
    - Merging the PR creates the `vX.Y.Z-beta.N` tag and a draft GitHub
      prerelease.
    - To propose a **stable** release, dispatch `Release Please` with
@@ -146,7 +146,6 @@ it has expired. npm does not check these fields when you save them. A mistake
 shows up as `ENEEDAUTH` or 404 when the job publishes.
 
 Release PRs may modify only `.release-please-manifest.json`, `CHANGELOG.md`,
-`Cargo.lock`, `Cargo.toml`, `crates/tracedecay-engine-node/BUILD.bazel`,
 `plugin/t3/src/schema.ts`, and `version.txt`. The
 read-only `Release PR integrity` workflow loads its guard from the trusted base
 commit, not from the proposed release branch. If a reviewed release PR must
@@ -176,16 +175,14 @@ initializes MCP and lists the four read-only tools.
 
 Each target's SPDX inventory names the archive, the MCPB and the package
 inside them. It lists every package member with SHA-1 and SHA-256, the SPDX
-verification code, the Rust closure of `//crates/tracedecay-engine-node`, the
-bundled `node_modules` and the npm packages inlined into the two entry
-points. Generation and verification refuse an archive and MCPB with different
-members, and `node_modules` the manifest does not declare. A source-tree
-inventory or a release-PR path policy is not acceptance.
-
-Rust workspace crates remain unpublished. There is no packaged-crate
-reconstruction or downstream Cargo consumer acceptance path. Bazel builds
-and tests the supported feature graph directly; source-package publication
-requires a separate product decision with a real consumer.
+verification code, the bundled `node_modules` and the npm packages inlined
+into the two entry points. It lists what `//engine/node:addon` is built from:
+its packages in this repository, Blood, the Tree-sitter runtime, each grammar
+archive and the Node-API headers, with their declared licenses and the
+SHA-256 of their license texts. Generation and verification refuse an
+archive and MCPB with different members, and `node_modules` the manifest does
+not declare. A source-tree inventory or a release-PR path policy is not
+acceptance.
 
 Archive and MCPB verification stays attached to the exact release assets;
 SDK conformance stays attached to the npm tarball.
