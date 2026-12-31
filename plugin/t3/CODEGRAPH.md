@@ -513,46 +513,64 @@ underscores. Both kinds of hint need more evidence than that:
 
 - **A private function**, or an explicitly private Java method, has no other
   whole-word match in any text that Git shows, including untracked files.
-- **An export** can have namesakes. Each file that spells the name must be
-  source of the same language that was read completely, and nothing in it may
-  lead to the module: no import, alias, barrel or namespace. The review covers
-  functions, classes, types and top-level constants of JavaScript, TypeScript,
-  Python, Go and Rust. It leaves out methods, fields, `pub(crate)` items and
-  whatever a `.d.ts` file declares.
+- **An export** is reported only when the review understands every way to reach
+  its module. It covers functions, classes, types and top-level constants of
+  JavaScript, TypeScript, Python, Go and Rust. It leaves out methods, fields,
+  `pub(crate)` items and whatever a `.d.ts` file declares.
 
-When evidence is missing, the review keeps a declaration out of the answer:
+An export stays out of the answer unless all of this holds:
 
-- Nothing imports a page, a command or a setting. The answer names such files
-  and does not review their exports. A test does not count as an importer.
-- A package can offer an export to code outside. That holds for its index file,
-  for the files that a `package.json` without `"private": true` names, and for
-  everything that `export *`, `pub mod` or `from module import *` passes on in a
-  file that nothing imports.
-- Code that takes a whole module as one value can use every member, as in
-  `Object.values(all)`.
-- A default export can get any name from a file that imports the module.
-- A name that stands in a page, a setting, another language or a file with
-  syntax errors is withheld. So is an export whose module is named in a source
-  that is too large to read. The answer lists such exports.
-- Decorated Python functions, C and C++ constructor and destructor attributes,
-  Java methods with annotations, native code or serialization hooks, and
-  exports with a decorator or an attribute that can register them are skipped.
-  So are tests, `main`, `init`, names starting with `test_` and names wrapped in
-  double underscores.
+- **Every import of the module spells what it takes**, like `import { a }`,
+  `export { a } from`, `const { a } = require('./m')`, `(await import('./m')).a`
+  or `from m import a`. `import * as`, a whole `require` or `import()`, a default
+  import of a module without a default export, `import m` in Python and a module
+  path in a string can use any member, so they keep all of them. An `export *` is
+  followed to the files that import it.
+- **No file that spells the name can reach the module.** Namesakes are allowed
+  for JavaScript, TypeScript and Rust only. In Python and Go another file with
+  the name keeps the export. So does a script with an import that nobody can
+  place.
+- **Each import can be placed.** It leads to a listed file, or to a package from
+  outside. `$lib`, `#db`, `~/shop` and `@store` are aliases and are not followed.
+  Any other name is a package from outside, unless a settings file spells it, a
+  base folder has it or a manifest gives it to a package of this checkout. An
+  import that nobody can place and that does not spell what it takes keeps the
+  modules with its last name, or else everything below its nearest manifest. The
+  answer lists such imports with how many files they keep.
+- **Something that is no test or story imports the file.** Nothing imports a page,
+  a command or a setting. The answer names such files.
+- **No package offers it.** What the entries of a `package.json` without
+  `"private": true` name counts, also as a built file, and so does what those
+  files pass on. An entry that nobody can place keeps the whole package. In Rust
+  a `pub use` or a chain of `pub mod` gives a module away. Go and Python have no
+  such check, so an exported name of a public library can be reported.
+- **No page or notebook names the module.** Vue, Svelte, Astro, MDX, HTML and
+  notebook files can import one in ways that the review does not parse.
+- **No framework reads the name**, like `metadata` in Next or `loader` in Remix. A
+  default export, a decorator or an attribute that can register code also keeps
+  an export. So do the rules for private functions: tests, `main`, `init`,
+  `test_*` and names wrapped in double underscores are skipped, and so are C and
+  C++ constructor attributes and Java methods with annotations, native code or
+  serialization hooks.
 
-Generated files and copies of other projects are read as possible users and
-are not reviewed. Notes in `coverage.limitations` say how many files were
-reviewed, skipped or not read completely. In T3 one question can end before
-every file is read. The answer then covers what was read. Ask again to include
-the rest. What was read stays for the next request, which only reads files that
-changed.
+A name in a setting, a page or a file with syntax errors keeps an export, and the
+answer lists it. A name that another source language spells drops it without a
+note. Generated files are read as possible users and are not reviewed. Copies of
+other projects are only searched for names.
+
+Until every file is read, the answer has no exports. In T3 one question can end
+before that. Ask again to go on. One scan stops at 32,768 files or 128 MiB, and
+asking again does not go past that. Results are kept for 15 minutes, for one
+checkout at a time, and the next request only reads files that changed. Notes in
+`coverage.limitations` count the files that were reviewed, skipped or not read,
+and the tracked files and submodules that the checkout does not hold.
 
 Comments, strings, namesakes and functions that call themselves can hide unused
-code. Reflection, modules that are found by a pattern or a computed path,
-classes that register themselves through their base, and edits during the
-request can still cause mistakes. Escaped JavaScript identifiers are checked
-only in files with a hint. An empty answer cannot establish that everything is
-used. If a scan fails, the query is unavailable.
+code. Reflection, a path that code computes in full, an alias that no settings
+file spells, classes that register themselves through their base, and edits
+during the request can still cause mistakes. Escaped JavaScript identifiers are
+checked only in files with a hint. An empty answer cannot establish that
+everything is used. If a scan fails, the query is unavailable.
 
 On the map, **Code warnings** reviews only private functions, up to 200 of them
 across the sampled files. Read `coverage.limitations` for the review scope and
