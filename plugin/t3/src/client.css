@@ -257,5 +257,12 @@
     min-inline-size: 44px;
   }
 
+  /* Keep the street tall enough to clear the gate notices on short phones. */
+  .td-project-navigation-controls,
+  .td-world-toolbar { padding-block: 2px; }
+
+  :is(.td-project-navigation-controls :is(button, select), .td-world-toolbar > button,
+      .td-world-tools > summary):focus-visible { outline-offset: 0; }
+
   .td-world-tools > summary { align-content: center; }
 }
