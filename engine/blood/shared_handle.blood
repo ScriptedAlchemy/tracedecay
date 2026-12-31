@@ -23,27 +23,34 @@ priv const CLAIM_PAUSE_NS: u64 = 100_000
 
 priv fn share_handle<T: ?Discard + std.Portable + std.Shareable>(handle: u64) -> Result<Shared<T>, u32> {
     let pause = std.sync.WaitFlag.new()
-    let spins = 0u64
-    let deadline = 0u64
-    loop {
+    wait_for_claim<Shared<T>>({ =>
         match std.hot.try_box_claim<Shared<T>>(handle) {
             .Claimed(owner) => {
                 let shared = owner.share()
                 std.hot.box_put<Shared<T>>(handle, move owner)
-                return .Ok(move shared)
+                .Some(.Ok(move shared))
             },
-            .Invalid => return .Err(HANDLE_STALE),
-            .Busy => {
-                if spins < CLAIM_SPINS {
-                    spins += 1
-                    continue
-                }
-                let now = std.perf.now_ns()
-                if deadline == 0 { deadline = std.u64.saturating_add(now, CLAIM_WAIT_NS) }
-                if now >= deadline { return .Err(HANDLE_STALLED) }
-                let left = deadline - now
-                let _ = pause.wait_timeout(if left < CLAIM_PAUSE_NS { left } else { CLAIM_PAUSE_NS })
-            },
+            .Invalid => .Some(.Err(HANDLE_STALE)),
+            .Busy => .None,
         }
+    }, { => std.perf.now_ns() }, { ns => let _ = pause.wait_timeout(ns) })
+}
+
+// Retries a claim while `attempt` finds the box busy. `now` reads a monotonic
+// clock in nanoseconds and `pause` waits at most the given time.
+priv fn wait_for_claim<R: ?Discard>(attempt: () -> Option<Result<R, u32>>, now: () -> u64, pause: u64 -> ()) -> Result<R, u32> {
+    let spins = 0u64
+    let deadline = 0u64
+    loop {
+        if move attempt() is .Some(result) { return move result }
+        if spins < CLAIM_SPINS {
+            spins += 1
+            continue
+        }
+        let at = now()
+        if deadline == 0 { deadline = std.u64.saturating_add(at, CLAIM_WAIT_NS) }
+        if at >= deadline { return .Err(HANDLE_STALLED) }
+        let left = deadline - at
+        pause(if left < CLAIM_PAUSE_NS { left } else { CLAIM_PAUSE_NS })
     }
 }

@@ -1,0 +1,68 @@
+namespace engine
+
+// Subjects: name_prefix, budget_references
+
+// Models that the subject check must refuse and two it must accept. Only
+// //engine/blood:model_reach stages this file.
+
+// A copy of name_prefix. Checking it proves nothing about discovery.
+priv fn copied_prefix(lengths: [u64], overhead: u64, mut remaining: u64) -> u64 {
+    for i in 0..lengths.len() {
+        if overhead > remaining || lengths[i] > remaining - overhead { return i }
+        remaining -= lengths[i] + overhead
+    }
+    lengths.len()
+}
+
+// Subjects: name_prefix
+test "a copy of production code checked against its oracle has no subject" {
+    let remaining = 2u64
+    assert copied_prefix([1u64, 1, 1], 0, mut remaining) == 2
+}
+
+// Subjects: name_prefix
+test "a copied decision beside an unrelated production call has no subject" {
+    let text = Vec.new<u8>()
+    let _ = fact_text(mut text, b"name")
+    let remaining = text.len()
+    assert copied_prefix([1u64, 1, 1], 0, mut remaining) == 3
+}
+
+// The reference budget is a real subject of this file, but not the decision
+// that this test checks.
+// Subjects: name_prefix
+test "a copied decision beside another subject of its file has no subject" {
+    let remaining = budgeted(2, [0u64, 2]).references.len()
+    assert copied_prefix([1u64, 1, 1], 0, mut remaining) == 2
+}
+
+// Nothing calls this, so it lends no test a subject.
+priv fn uncalled_subject(lengths: [u64]) -> u64 {
+    let remaining = 2u64
+    name_prefix(lengths, 0, mut remaining)
+}
+
+// Subjects: name_prefix
+test "production code in a helper that nothing calls lends no subject" {
+    let remaining = 1u64
+    assert copied_prefix([1u64, 1], 0, mut remaining) == 1
+}
+
+priv fn fitting_names(lengths: [u64], budget: u64) -> u64 {
+    let remaining = budget
+    name_prefix(lengths, 0, mut remaining)
+}
+
+test "a test of a file with several subjects must name its own" {
+    assert fitting_names([1u64, 1, 1], 2) == 2
+}
+
+// Subjects: name_prefix
+test "production code reached through a test helper is the subject" {
+    assert fitting_names([1u64, 1, 1], 2) == 2
+}
+
+// Subjects: budget_references
+test "each subject of a file is named by a test that reaches it" {
+    assert budgeted(1, [0u64, 2]).references == [0u64]
+}

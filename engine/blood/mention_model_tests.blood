@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: next_mention
+
 // Digits, underscores and letters continue a word. A letter before the name
 // may also end an escape.
 test "mentions exhaust every left and right boundary combination" {

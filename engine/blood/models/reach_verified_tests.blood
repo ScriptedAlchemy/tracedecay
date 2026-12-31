@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: answer_impact, impact_tape, traverse, test_roots
+
 // Check caller and test lists on every three-node call graph and test subset.
 // Check depth and budget cuts on four nodes with every non-self edge choice.
 // The distance matrix ignores visit order. The model excludes import edges
@@ -90,6 +92,7 @@ priv fn resolution_impact(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: answer_impact, test_roots
 test "resolution impact callers are direct and attributed tests are transitive before display cuts" {
     verify_resolution(512 * 8, resolution_impact, ["cut exact fit", "report indirect callers", "drop transitive tests"])
 }
@@ -153,6 +156,7 @@ priv fn resolution_walk(code: u64, mutant: u64) -> bool {
     true
 }
 
+// Subjects: traverse
 test "resolution walks cut exactly the oversubscribed frontier in either direction" {
     verify_resolution(4096, resolution_walk, ["cut on equality", "miscount hops", "stop at immediate base"])
 }
@@ -202,6 +206,7 @@ priv fn resolution_wire(code: u64, mutant: u64) -> bool {
         tape.lists[tape.root[6] >> 3].count == (if limited { 0u64 } else { shown })
 }
 
+// Subjects: impact_tape, test_roots
 test "resolution impact wire separates attribution exhaustion and display truncation" {
     verify_resolution(6, resolution_wire, ["conflate coverage and display"])
 }

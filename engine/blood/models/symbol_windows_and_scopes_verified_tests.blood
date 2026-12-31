@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: emit_windows, nest_symbols, show_symbols, site_apply_scopes, signature_end
+
 // Check every nested or disjoint triple over three atoms, every subset
 // of six scopes, and all four UTF-8 alignments at the window limit.
 // Symbol endpoints are nonblank and come in source order.
@@ -101,8 +103,9 @@ priv fn text_symbols(index: u64, mutant: bool) -> bool {
     seen == 50
 }
 
+// Subjects: nest_symbols, show_symbols
 test "text symbols assign outside whitespace once and never absorb comments" {
-    verify_text(.Symbols, 125, "first symbol swallows suffix")
+    verify_text(text_symbols, 125, "first symbol swallows suffix")
 }
 
 // Cross every possible phase of a four-byte character at the window,
@@ -137,8 +140,9 @@ priv fn text_windows(index: u64, mutant: bool) -> bool {
     pieces[pieces.len() - 1].end == size
 }
 
+// Subjects: emit_windows, signature_end
 test "text windows round down and stop at every cancellation point" {
-    verify_text(.Windows, 12, "omit window overlap")
+    verify_text(text_windows, 12, "omit window overlap")
 }
 
 // Every subset of the six nonempty intervals on four boundaries. Uses at
@@ -176,6 +180,7 @@ priv fn text_scopes(mask: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: site_apply_scopes
 test "text scopes hide matching uses in half open ranges" {
-    verify_text(.Scopes, 64, "include scope end")
+    verify_text(text_scopes, 64, "include scope end")
 }

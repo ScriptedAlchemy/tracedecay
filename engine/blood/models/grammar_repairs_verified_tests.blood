@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: component_text, syntax_mask_owner, first_unaccounted, plan_parse, fit_source, cpp_apply, cpp_header_arguments, c_header_line, last_substitution
+
 // Check byte preservation on short rewrites, scanner limits and component
 // fences, and recovery ownership on four points. The models supply spans
 // and tokens directly, so they do not establish parser reachability.
@@ -40,8 +42,9 @@ priv fn text_repairs(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: last_substitution
 test "text repairs preserve every original span on accepted retries" {
-    verify_text(.Repairs, 57, "report the first substitution")
+    verify_text(text_repairs, 57, "report the first substitution")
 }
 
 // Two characters cover initial and later digits, punctuation and malformed
@@ -90,8 +93,9 @@ priv fn text_headers(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: cpp_apply, cpp_header_arguments, c_header_line, last_substitution
 test "text headers require complete sites and reject overlapping edits atomically" {
-    verify_text(.Headers, 111, "reject CRLF header")
+    verify_text(text_headers, 111, "reject CRLF header")
 }
 
 priv fn text_fit(kind: GrammarKind, input: str, expected: str) -> bool {
@@ -145,8 +149,9 @@ priv fn text_fitting(index: u64, mutant: bool) -> bool {
     text_fit(.Python, "$prefix$indent$scalar$eol", "$prefix$indent$py$eol")
 }
 
+// Subjects: fit_source
 test "text fitting checks scanner limits and untouched bytes" {
-    verify_text(.Fitting, 48, "leave excessive markdown nesting")
+    verify_text(text_fitting, 48, "leave excessive markdown nesting")
 }
 
 // Every subset of six callables and four terminators, with a definite error
@@ -184,8 +189,9 @@ priv fn text_coverage(index: u64, mutant: bool) -> bool {
     earliest < 4 && first.start == offsets[earliest] && first.token.is_some() == (earliest < error)
 }
 
+// Subjects: first_unaccounted
 test "text coverage accounts only for strictly enclosed terminators" {
-    verify_text(.Coverage, 5120, "allow terminator at callable end")
+    verify_text(text_coverage, 5120, "allow terminator at callable end")
 }
 
 // Four lines exercise open, body, close and subsequent markup. Prefixes
@@ -219,16 +225,19 @@ priv fn text_components(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: component_text
 test "text components retain only script lines in their original positions" {
-    verify_text(.Components, 2801, "ignore opening tags")
+    verify_text(text_components, 2801, "ignore opening tags")
 }
 
+// Subjects: component_text
 test "Svelte requires the whole script tag name at both boundaries" {
     let source = "<scriptx>\nx\n<script module>\ny\n</scriptx>\nz\n</script >\nw"
     let expected = "         \n \n               \ny\n</scriptx>\nz\n          \n "
     assert component_text("Svelte", source) == .Some(std.bytes.of_str(expected))
 }
 
+// Subjects: syntax_mask_owner
 test "masking a synthetic depth span can put the literal end inside an original scalar" {
     // This supplied span does not establish that a grammar selects it.
     let source = "é"
@@ -259,6 +268,7 @@ priv fn text_depth(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: plan_parse
 test "text depth admission ignores braces inside comments and strings" {
-    verify_text(.Depth, 1555, "count brace inside string")
+    verify_text(text_depth, 1555, "count brace inside string")
 }
