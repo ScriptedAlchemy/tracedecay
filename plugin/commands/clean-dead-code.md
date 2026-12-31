@@ -14,8 +14,10 @@ Interpret `$ARGUMENTS` as a file or directory. If absent, review the whole check
    file after another with its `filePath`.
 2. Read `coverage.limitations` for the files whose exports were not reviewed and
    the imports that kept exports out of the answer.
-3. Before removing anything, grep for the name and check dynamic loading, generated
-   code, configuration and public exports. An empty caller list is not enough.
+3. The name of a hint stands nowhere else in the checkout, so a search for it finds
+   only the declaration. Check what can use it without the name: dynamic loading,
+   generated code, configuration and code outside of the checkout. A name that stands
+   twice is not reported, so an answer without hints does not prove that all is used.
 4. Remove the confirmed code, then run the project's build and relevant tests.
 
 Report what you removed, the hints you rejected and why, and the checks that ran.

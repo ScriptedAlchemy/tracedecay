@@ -462,7 +462,7 @@ File-only, search and branch pages omit that field.
   `heuristic-candidate` cannot establish test reachability.
 - `--project-code` operation `dead-code` returns review hints about private
   functions and exports that nothing uses, for the whole checkout or one
-  `filePath`. Notes count the hints that did not fit and say what keeps an export
+  `filePath`. The name of each hint stands once in all text. Notes count the hints that did not fit and say what keeps an export
   that nothing uses by name. Removing a constant or class also removes what its value does when
   the module loads. Check the coverage and source digests before acting. See
   [Review unused code](CODEGRAPH.md#review-unused-code).

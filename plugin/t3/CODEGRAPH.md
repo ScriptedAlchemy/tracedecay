@@ -508,115 +508,89 @@ functions. An answer holds 64 KiB. When there are more hints than it or the
 `limit` allows, `coverage.resultLimitReached` is set and a note counts the others
 and names the files with most of them. Ask for one of those with `filePath`.
 
-A hint is a declaration that its own file spells once. Names must start with an
-ASCII letter or underscore and contain at most 128 ASCII letters, digits or
-underscores. Both kinds of hint need more evidence than that:
+A hint is a declaration whose name stands once as a whole word in all text of the
+checkout: where it is declared. Comments, strings, documentation and untracked files
+count. So do submodules that are checked out, other repositories inside of this one,
+files that a sparse checkout leaves out and sources with a NUL byte. Another worktree
+of the same repository does not. Names must start with an ASCII letter or underscore
+and contain at most 128 ASCII letters, digits or underscores.
 
-- **A private function**, or an explicitly private Java method, has no other
-  whole-word match in any text that Git shows, including untracked files.
-- **An export** is reported only when the review understands every way to reach
-  its module. It covers functions, classes, types and top-level constants of
-  JavaScript, TypeScript, Python, Go and Rust. It leaves out methods, fields,
-  `pub(crate)` items and whatever a `.d.ts` file declares.
+That is all that a **private function** needs, or an explicitly private Java method. An
+**export** is a function, class, type or top-level constant of JavaScript, TypeScript,
+Python, Go or Rust. Methods, fields, `pub(crate)` items and whatever a `.d.ts` file
+declares are left out. As nothing spells its name, only code that takes its module as a
+whole can use it. So an export also needs all of this:
 
-An export stays out of the answer unless all of this holds:
+- **Something that is no test or story imports the file.** Nothing imports a page, a
+  command or a setting. The answer names such files.
+- **Nothing takes the module as a whole.** That is `import * as m` when the file does
+  more than write `m.a`, a `require` or `import()` whose members are not spelled, a
+  default import of a module without a default export, `import m` in Python and
+  `export *` out of a file that something takes whole.
+- **No whole import can lead there that has no certain place.** A relative path, a
+  package of the checkout and an alias in a JSON setting such as `tsconfig.json` have
+  one. A package that a manifest declares, a module of Node and a file such as
+  `/logo.svg` come from outside and keep nothing. Any other whole import keeps the
+  modules with its last name and those in a folder of that name. If it can be an alias,
+  it keeps its whole project, up to the nearest `package.json`. That is so when no
+  package can have such a name, as in `@/store` or `#db`, when a setting names it,
+  and when a script that has the word `alias` does. A script never says for certain
+  where an alias leads, so its paths only count besides. A test, a fixture and Python
+  keep only what they name. The answer lists such imports with how many files they keep
+  at least.
+- **No code can load it by a path that it computes.** What a template or a
+  `path.join` spells is a pattern, like `` import(`./parts/${name}`) ``. When nothing is
+  known about the path, as in `require(file)`, every text of the file counts. One that
+  names a module beside it keeps that. One that names a folder keeps what the other
+  texts name in there, or its files when they name none. In a file that lists folders,
+  with `readdir`, `glob` or the like, it keeps everything below the folder. In Python, a
+  computed name keeps everything below the package that it spells. If it spells none,
+  that is the top folder of the file and every package that the file names.
+- **No text names it.** Pages, notebooks, settings, commands and other files that no
+  parser reads here keep a module whose path they spell from their own folder or one
+  above, a Python module by its dotted name, and what a package offers that they import.
+  In Markdown only a path in quotes counts, because prose tells about files.
+- **No tool finds it.** Keys such as `schema`, `entities`, `migrations`, `plugins` and
+  `routes` keep the files and folders behind them. `documents` keeps files with a query
+  of GraphQL. A framework reads names such as `metadata` in Next, `loader` in Remix or
+  `activate` in an extension of VS Code. The names of request methods count everywhere.
+- **No package offers it.** What the entries, commands and `typesVersions` of a
+  `package.json` without `"private": true` name counts, also as a built file, and so
+  does what those files pass on. In Rust a `pub use` or a chain of `pub mod` gives a
+  module away. In Python only what an `__init__.py` declares or takes with a star counts
+  as public. Go has no such check. So an exported name of a public library can be
+  reported in both.
+- **No mark registers it.** Tests, `main`, `init`, `test_*` and names wrapped in double
+  underscores are skipped. So are default exports, functions with a decorator or an
+  attribute, a Rust type with a derived builder, what stands in a Rust macro call, a Go
+  constant of a block with `iota`, C and C++ constructor attributes, and Java methods
+  with annotations, native code or serialization hooks. A Python module that looks into
+  itself, with `globals()` or `inspect.getmembers`, keeps all of its exports.
 
-- **Every import of the module spells what it takes**, like `import { a }`,
-  `export { a } from`, `const { a } = require('./m')`, `(await import('./m')).a`
-  or `from m import a`. So does `import * as m` in a file that only ever writes
-  `m.a`. Any other use of `m`, a whole `require` or `import()`, a default import of
-  a module without a default export, `import m` in Python, and a string or comment
-  that quotes the path of a module keep all its members. An `export *` is followed
-  to the files that import it. Imports come from the syntax tree, so code in a
-  string or a comment is none, and code in the `${}` of a template is.
-- **No file that spells the name can reach the module.** In Python and Go another
-  file with the name always keeps the export. In JavaScript, TypeScript and Rust a
-  namesake is allowed when the review understands everything in its file:
-  - Each import can be placed.
-  - It loads nothing by a path that is not one whole text, like `require(file)`.
-  - The name does not stand in one of its strings, like `'src/shop.hit'`. The path
-    of an import is no such string.
-  - It is not below a manifest or a setting of Nuxt, Nitro, WXT, `unimport` or
-    `unplugin-auto-import`, with which a file uses names that it does not import.
-- **Each import can be placed.** It leads to a listed file, to a module of the
-  language or of Node by its exact name, or to a package that a manifest of the
-  checkout declares. For any other name the review reads the settings that spell
-  it: JSON, YAML and TOML files, scripts with `conf`, `config`, `alias`, `rc` or the
-  name of a bundler in theirs, build scripts, and scripts in a folder `config`. If a
-  quoted path behind the name leads to a listed file or folder, so does the import.
-  The path has to start at a text, `__dirname`, `import.meta`, `process.cwd()` or a
-  `path.join`, `path.resolve` or `new URL` of those. Behind any other value the import
-  is not placed. The same holds for a name that code compares, as in
-  `case 'store':`, and for the filter of an esbuild plugin. Only a function, a type, a
-  `require` of a package and sharing options such as `{ singleton: true }` name no
-  place. A setting only counts for files below its folder. `baseUrl` and a `"*"`
-  mapping place names below their folder, and `$lib` is `src/lib` without a setting. A
-  link leads to its target. Python packages can have a folder of another name in
-  `package_dir`.
-- **No import that cannot be placed can mean the module.** One that does not spell
-  what it takes keeps the modules with its last name, those in a folder of that name,
-  and `name.part`. It keeps everything below its nearest manifest when it can be an
-  alias and no module has the last name, when a setting names the whole import, and
-  when code completes it, as in `` import(`@/locales/${lang}`) ``. One that can be a
-  package has to spell a folder of the checkout for that. An entry that nobody can
-  place keeps everything below its own package of the checkout. A test or a fixture
-  keeps only what it names, and so does Python: `import redis.asyncio` keeps nothing
-  when no file or folder is called `asyncio`. The answer lists such imports with how
-  many files they keep.
-- **Nothing can load the module by a path or a name that code computes.** The
-  review follows what the code spells, also through variables, loops and calls in the
-  same file. `path.join(__dirname, 'shop')` and `` `./${dir}/shop` `` keep the modules
-  that such a path can mean, and `import.meta.glob` those that its pattern matches. In
-  Python a computed name keeps everything below the package that it spells, or below
-  the top folder of its file when it spells none.
-- **No text names the module for something that loads it.** That is a Python text
-  that is the whole name of a module, like `'config'`, a dotted name of a Python
-  module or the path of any module in a JSON, YAML, TOML, INI, `.env`, Docker or
-  shell file, and what `#[path]` and `include!` name in Rust. A setting also keeps the
-  folders and patterns behind `schema`, `schemas`, `entities`, `migrations`,
-  `subscribers`, `models`, `dirs`, `loaders`, `resolvers`, `commands`, `jobs`, `tasks`,
-  `functions`, `plugins` and `routes`.
-- **The module does not look into itself.** `globals()`, `vars()`,
-  `sys.modules[__name__]` and `inspect.getmembers` in Python can use every export.
-- **Something that is no test or story imports the file.** Nothing imports a page,
-  a command or a setting. The answer names such files. An import that cannot be
-  placed does not count.
-- **No package offers it.** What the entries of a `package.json` without
-  `"private": true` name counts, also as a built file, and so does what those
-  files pass on. `"./src/": "./src/"` in `exports` offers every file below that
-  folder. What `typesVersions` names counts too, but it does not change where an
-  import of this checkout leads. An entry that nobody can place keeps the whole
-  package. In Rust
-  a `pub use` or a chain of `pub mod` gives a module away. In Python only what an
-  `__init__.py` declares or takes with a star counts as public. Go has no such
-  check. So an exported name of a public library can be reported in both.
-- **No page or notebook names the module.** Vue, Svelte, Astro, MDX, HTML and
-  notebook files can import one in ways that the review does not parse. One in or
-  below the folder of an index file keeps all exports of that index file.
-- **No framework reads the name**, like `metadata` in Next or `loader` in Remix.
-  This counts below a `package.json` with a package of the framework and below its
-  settings file. The names of request methods, like `GET`, count everywhere. A
-  default export, a decorator or an attribute that can register code also keeps
-  an export. So do the rules for private functions: tests, `main`, `init`,
-  `test_*` and names wrapped in double underscores are skipped, and so are C and
-  C++ constructor attributes and Java methods with annotations, native code or
-  serialization hooks.
+What this cannot see:
 
-A name in any text that is not followed keeps an export, and the answer lists it
-with the file that holds the text.
-That is documentation, a setting, a page, a vendored copy, a file with syntax errors
-or a string. A file with syntax errors also keeps the modules that it quotes
-outside an import that could be read. A name that another source language spells drops it without a
-note. Generated files, by their name or by a line like `AUTO-GENERATED. DO NOT
-EDIT.` at their start, are read as possible users and are reviewed only when
-`filePath` names one. Copies of other projects are only searched for names.
+- A name that stands twice is never reported, however dead it is. That includes a
+  namesake in another file, a word in a document, and CommonJS code such as
+  `exports.hit = hit`, where the file itself spells the name twice.
+- `import.meta.glob` is followed by its patterns alone. Its `base` option is not read.
+- A Python name that code puts together from parts of other files can load any module.
+- A path that one file computes and another one loads is not connected.
+- A text such as `'@/store'` that code hands to a loader only counts when a JSON
+  setting gives it a place, or in a file with an unknown path.
+- When JSON gives an alias one place and a tool another one that nobody can read, the
+  import goes to the place in the JSON.
+
+Generated files, by their name or by a line like `AUTO-GENERATED. DO NOT EDIT.` at
+their start, are read as possible users and are reviewed only when `filePath` names one.
+Copies of other projects are only searched for names. A file with syntax errors keeps
+the modules that it quotes.
 
 The value of a reported constant or class can do something when its module loads,
 like `export const hit = register(shop)`, a static block or a Go `var`. Removing the
 declaration also removes that.
 
-Two more notes explain an answer. One counts the exports that nothing uses by name
-and that only stay because something takes, loads or offers their whole module, with
+Two more notes explain an answer. One counts the exports whose name stands once and
+that only stay because something takes, loads, names or offers their whole module, with
 the files that do so. Each export counts for the first such file, so another one can
 follow once that is gone. The other names the packages of reported exports that are
 not private and have no `exports`: code outside the checkout can import any of their
@@ -627,15 +601,15 @@ before that. Ask again to go on. The size of the checkout sets no limit. Results
 checkout at a time, and the next request only reads files that changed. Notes in
 `coverage.limitations` count the files that were reviewed, skipped or not read.
 
-Git also searches the files that a sparse checkout leaves out and the submodules
-that are checked out. A name there keeps a hint out, and so does a quoted path of
-the module. A note names the submodules that could not be searched.
+A quoted path of a module in a submodule or in a file that a sparse checkout leaves out
+keeps the module. A note names submodules that are not checked out, whose code can use
+what is reported. When Git could not search a place that is there, nothing is reported.
 
 Comments, strings, namesakes and functions that call themselves can hide unused
 code. Reflection, code that a text holds, a path that another file hands to a loader,
-an alias for a declared dependency, an unquoted path in YAML, classes that register
-themselves through their base, and edits during the request can still cause mistakes. Escaped JavaScript identifiers are
-checked only in files with a hint. An empty answer cannot establish that
+an alias in a script for a declared dependency, classes that register themselves
+through their base, and edits during the request can still cause mistakes. Escaped
+JavaScript identifiers are checked only in files with a hint. An empty answer cannot establish that
 everything is used. If a scan fails, the query is unavailable.
 
 On the map, **Code warnings** reviews only private functions, up to 200 of them
