@@ -88,12 +88,13 @@ for (const hosted of [false, true]) {
     assert.equal((await query(search)).operation, 'search');
 
     const review = { operation: 'dead-code', filePath: 'private.ts' } as const;
-    const withheld = await query(review);
-    assert.equal(withheld.operation, 'dead-code', JSON.stringify(withheld));
-    assert.deepEqual(withheld.nodes, []);
-    assert.equal(withheld.coverage.filesFailed, 1);
-    assert.match(withheld.coverage.limitations.join(' '), /nested.swift was not read/);
-    assert.match(withheld.coverage.limitations.join(' '), /No hints were evaluated/);
+    const first = await query(review);
+    assert.equal(first.operation, 'dead-code', JSON.stringify(first));
+    assert.deepEqual(first.nodes.map(node => node.name), ['orphan']);
+    assert.deepEqual((await query({ operation: 'dead-code' })).nodes.map(node => node.name), ['orphan']);
+    // A file that the engine cannot read can hold a use where it spells the name.
+    await write('nested.swift', '/*'.repeat(5000) + ' orphan');
+    assert.deepEqual((await query(review)).nodes, []);
 
     await write('nested.swift', 'func repaired() {}\n');
     const repaired = await query(review);

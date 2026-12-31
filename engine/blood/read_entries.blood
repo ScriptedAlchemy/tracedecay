@@ -195,6 +195,13 @@ priv fn lent_names(request: EngineRequest) -> Set<Vec<u8>> needs { std.Unsafe } 
     names
 }
 
+// A row that is no path and name hints at nothing.
+priv fn lent_hints(request: EngineRequest) -> Set<Vec<u8>> needs { std.Unsafe } {
+    let hints = Set.new<Vec<u8>>()
+    for row in lent_lists(request) { if row.len() == 2 { let _once = hints.insert(hint_key(row[0], row[1])) } }
+    hints
+}
+
 // The places of listed files. A path outside the sample names none.
 priv fn roster_places(paths: [Vec<u8>], sources: [Shared<SourceFile>]) -> Vec<u64> {
     let places = Vec.new<u64>()
@@ -221,8 +228,8 @@ needs { std.Unsafe, HostTree } {
     let .Some(targets) = view_targets(view, { => job_running(job) }) else { return .Ok(.None) }
     let review: Option<UnusedReview> = .None
     if ask.names is .Some(names) {
-        let .Some(scope) = review_scope(view, targets, report, { => job_running(job) }) else { return .Ok(.None) }
-        match move kept_review(view, sources, targets, scope, ANY_FILE, names, job) {
+        let .Some(gaps) = review_gaps(view, targets, report, { => job_running(job) }) else { return .Ok(.None) }
+        match move kept_review(view, sources, targets, gaps, names, job) {
             .Ok(found) => if move found is .Some(kept) { review = .Some(kept) } else { return .Ok(.None) },
             .Err(reason) => return .Err(move reason),
         }
@@ -237,9 +244,8 @@ needs { std.Unsafe, HostTree } {
     with_sources<Result<Option<Tape>, str>>(source.roster, { sources =>
         with_sealed<Result<Option<Tape>, str>>(source.sealed, { view =>
             if part == .Map { return map_part(view, sources, report, map_ask(request, sources), job) }
-            if part == .Candidates { return .Ok(answer_candidates(view, report, lent_argument(request.source.path), { => job_running(job) })) }
-            answer_unused(view, sources, report, UnusedAsk { path: copy_report_span(request.source.path), names: lent_names(request),
-                limit: request.limit.to_u64(), identity: request.identity, frame: answer_frame(request) }, job)
+            if part == .Candidates { return .Ok(answer_candidates(view, report, { => job_running(job) })) }
+            answer_unused(view, sources, UnusedAsk { hints: lent_hints(request), limit: request.limit.to_u64(), identity: request.identity }, job)
         }) ?? .Ok(.None)
     })
 }

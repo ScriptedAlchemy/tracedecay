@@ -100,6 +100,59 @@ priv fn hold_words(files: u64, ids: [u32], evidence: (u64, u32) -> u8, answer: (
     0
 }
 
+// The names that each word of the vocabulary spells. A word holds the number of
+// its first row or zero, and so does a row for the next one.
+@derive(Copy)
+priv struct SpelledName { name: u32, next: u32 }
+priv struct SpelledNames { first: Vec<u32>, rows: Vec<SpelledName> }
+
+priv fn spell_name(mut s: SpelledNames, word: u64, name: u64) {
+    if word >= s.first.len() { return }
+    s.rows.push(SpelledName { name: name.to_u32(), next: s.first[word] })
+    s.first[word] = s.rows.len().to_u32()
+}
+
+// The files that hold each name, from one walk over the words of each file. For
+// many names that is less work than a search in every file for each of them.
+priv fn walk_words(files: u64, names: u64, spelled: SpelledNames, words: (u64) -> u64, word_at: (u64, u64) -> u32) -> Vec<WordHolders> {
+    let found = Vec.with_capacity<WordHolders>(names)
+    for _ in 0..names { found.push(no_holders()) }
+    for file in 0..files {
+        for i in 0..words(file) {
+            let word = word_at(file, i)
+            let id = (word >> 3).to_u64()
+            let next = if id < spelled.first.len() { spelled.first[id] } else { 0u32 }
+            while next != 0 {
+                let row = spelled.rows[next.to_u64() - 1]
+                next = row.next
+                let held = found[row.name.to_u64()].files.len()
+                // The first entry of a word has its least evidence.
+                if held > 0 && found[row.name.to_u64()].files[held - 1] == file.to_u32() { continue }
+                found[row.name.to_u64()].files.push(file.to_u32())
+                found[row.name.to_u64()].evidence.push((word & 7).to_u8())
+            }
+        }
+    }
+    found
+}
+
+priv fn walk_holders(api: AnswerValues, env: u64, pins: [u64], names: u64, spelled: SpelledNames) -> u64
+needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
+    let keys = key_handles(api, env, ["files", "evidence"])?
+    let list = 0u64
+    accept(AnswerApi.list(api.list, env, names, mut list))?
+    let blocks = [if pin == 0 { WordBlock { address: 0, count: 0 } } else { std.ffi.Ptr.from_raw<WordBlock>(pin).read() } for pin in pins]
+    let found = walk_words(pins.len(), names, spelled, { file => blocks[file].count }, { file, i => std.ffi.Ptr.from_raw<u32>(blocks[file].address).read_at(i) })
+    for i in 0..found.len() {
+        let value = word_record(api, env, keys, found[i].files, [found[i].evidence.clone()])?
+        accept(AnswerApi.element(api.element, env, list, i, value))?
+    }
+    list
+}
+
+// From this many names on, one walk costs less.
+priv const MANY_NAMES: u64 = 64
+
 // Each repeated name gets its own mutable JavaScript arrays.
 priv fn word_holders(api: AnswerValues, env: u64, pins: [u64], ids: [u32]) -> u64
 needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
@@ -125,13 +178,25 @@ needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
     list
 }
 
+// The names that these words spell, each once.
+priv fn spelled_names(count: u64, ids: [u32]) -> SpelledNames {
+    let spelled = SpelledNames { first: Vec.filled(count, 0), rows: [] }
+    for i in 0..ids.len() { spell_name(mut spelled, ids[i].to_u64(), i) }
+    spelled
+}
+
 // Resolve spellings against the immutable prefix of this view, releasing
 // the vocabulary lock before reading pinned rows or entering JavaScript.
 priv fn query_value(api: AnswerValues, env: u64, pins: [u64], handle: u64, count: u64, mode: u32, phrase: [u8],
                     ends: [u64]) -> u64 needs { std.Unsafe, AnswerApi } fails { NodeRefusal } {
     if mode == 2 {
         let .Some(ids) = word_ids(handle, count, phrase, ends) else { fail NodeRefusal { status: -1 } }
+        if ids.len() >= MANY_NAMES { return walk_holders(api, env, pins, ids.len(), spelled_names(count, ids))? }
         return word_holders(api, env, pins, ids)?
+    }
+    if mode == 3 {
+        let .Some(spelled) = mentioned_names(handle, count, phrase, ends) else { fail NodeRefusal { status: -1 } }
+        return walk_holders(api, env, pins, ends.len(), spelled)?
     }
     let filter = mode == 1
     let .Some(marks) = mark_vocabulary(handle, count, phrase, ends, filter) else { fail NodeRefusal { status: -1 } }
@@ -190,4 +255,18 @@ test "missing words read no file, and a refused answer ends the reply" {
         if answers < 2 { 0 } else { 9 }
     })
     assert status == 9 && looked == 0 && answers == 2
+}
+
+test "a walk over the words of each file finds what a search for each name does" {
+    // Three files, with the evidence in the low bits. One holds a word twice.
+    let rows: Vec<Vec<u32>> = [[0u32 << 3 | 1, 2u32 << 3, 2u32 << 3 | 4], [], [1u32 << 3 | 2, 2u32 << 3 | 1]]
+    let ids: Vec<u32> = [2, 0, 2, ID_LIMIT.to_u32(), 1]
+    let found = walk_words(3, ids.len(), spelled_names(3, ids), { file => rows[file].len() }, { file, i => rows[file][i] })
+    let at = 0u64
+    let status = hold_words(3, ids, { file, id => word_evidence(rows[file].len(), { i => rows[file][i] }, id) }, { row =>
+        let same = found[at].files == row.files && found[at].evidence == row.evidence
+        at += 1
+        if same { 0 } else { 1 }
+    })
+    assert status == 0 && at == 5 && found[0].files == [0u32, 2] && found[3].files.is_empty()
 }

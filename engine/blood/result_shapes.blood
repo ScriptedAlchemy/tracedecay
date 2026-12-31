@@ -91,7 +91,7 @@ priv fn shape_keys(shape: u64) -> Vec<str> {
         SHAPE_ACCOUNT => ["truncated", "places", "morePlaces", "unreadable"],
         SHAPE_PLACE => ["path", "line", "name", "form", "column"],
         SHAPE_SYNTAX => ["state", "names", "nodes", "digest"],
-        SHAPE_DISCOVERY => ["path", "names", "partial", "language"],
+        SHAPE_DISCOVERY => ["path", "names", "partial", "language", "functions", "exports", "leads", "test"],
         SHAPE_CATALOG => ["revision", "languages"],
         SHAPE_LANGUAGE => ["name", "extensions"],
         SHAPE_NODE => ["id", "name", "qualifiedName", "kind", "language", "path", "startLine", "endLine",

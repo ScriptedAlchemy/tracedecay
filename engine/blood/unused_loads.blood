@@ -1,0 +1,174 @@
+namespace engine
+
+// The modules that a loader can mean when its path or name is not one whole
+// text. Whatever the code spells of it counts, also through the names that it
+// uses, and a star stands for the rest.
+
+// Keeps what a path of code can mean. A name without a folder in front can be an
+// alias, whose setting says where it starts.
+priv fn add_path(mut r: LeadReader, path: str, name: str) {
+    // The code itself, or an address.
+    if std.slice.any(["data:", "blob:", "http:", "https:"], { scheme => path.starts_with(scheme) }) { return }
+    if path.starts_with(".") || path.starts_with("/") || path.starts_with("*") { r.leads.push(review_lead(.Open, loaded_path(module_parent(r.path), path), name)) }
+    else {
+        let end = std.bytes.find_byte(path, 0, path.len(), '*')
+        r.leads.push(review_lead(.Open, path[0..end].clone(), if end < path.len() { START } else { "" }))
+    }
+}
+
+priv const PATH_DEPTH: u64 = 12
+
+// What each name of a file is assigned.
+priv fn path_values(text: [u8], tree: SyntaxTree) -> Map<str, Vec<TSNode>> needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let walk = open_walk(tree)?
+    defer close_walk(move walk)
+    let v = Map.new<str, Vec<TSNode>>()
+    loop {
+        let node = SyntaxWalkTree.current_node(walk.cursor)
+        match complexity_child_kind(node) {
+            "variable_declarator" => v.push_entry(cpp_text(text, cpp_field(node, "name")), cpp_field(node, "value")),
+            "assignment_expression" | "augmented_assignment_expression" | "assignment" | "augmented_assignment" | "for_in_statement" | "for_statement" => v.push_entry(cpp_text(text, cpp_field(node, "left")), cpp_field(node, "right")),
+            _ => {},
+        }
+        if !recovery_step(walk.cursor, true) { break }
+    }
+    v
+}
+
+// What stands behind a name that gets one value.
+priv fn single_value(v: Map<str, Vec<TSNode>>, name: str) -> Option<TSNode> { if v.get_view(name) is .Some(values) && values.len() == 1 { .Some(values[0]) } else { .None } }
+
+// The path that code puts together, with a star for whatever it computes. A dot
+// stands for the folder of the file.
+priv fn built_path(text: [u8], v: Map<str, Vec<TSNode>>, node: TSNode, depth: u64) -> str needs { SyntaxWalkTree } {
+    if depth == 0 || node.id == 0 { return ANY.clone() }
+    let deep = depth - 1
+    match complexity_child_kind(node) {
+        "string" => literal_text(text, node),
+        "template_string" => {
+            let path = ""
+            for i in 0..cpp_named_count(node) {
+                let part = cpp_named(node, i)
+                path.push(if recovery_kind(part, "string_fragment") { cpp_text(text, part) } else { built_path(text, v, cpp_named(part, 0), deep) })
+            }
+            path
+        },
+        "binary_expression" => if cpp_text(text, cpp_field(node, "operator")) != "+" { ANY.clone() } else { "${built_path(text, v, cpp_field(node, "left"), deep)}${built_path(text, v, cpp_field(node, "right"), deep)}" },
+        "parenthesized_expression" | "as_expression" | "satisfies_expression" | "non_null_expression" | "await_expression" => built_path(text, v, cpp_named(node, 0), deep),
+        "identifier" => {
+            let name = cpp_text(text, node)
+            if name == "__dirname" { return "." }
+            if single_value(v, name) is .Some(value) { built_path(text, v, value, deep) } else { ANY.clone() }
+        },
+        // An address of a path is as good as the path.
+        "member_expression" => if cpp_text(text, cpp_field(node, "property")) == "href" { built_path(text, v, cpp_field(node, "object"), deep) } else { ANY.clone() },
+        "new_expression" | "call_expression" => built_call(text, v, node, deep),
+        _ => ANY.clone(),
+    }
+}
+
+// `path.join(a, b)`, `[a, b].join('/')` and `new URL(path, import.meta.url)`.
+priv fn built_call(text: [u8], v: Map<str, Vec<TSNode>>, node: TSNode, depth: u64) -> str needs { SyntaxWalkTree } {
+    let function = cpp_field(node, "function")
+    let object = cpp_field(function, "object")
+    let given = cpp_field(node, "arguments")
+    if recovery_kind(node, "new_expression") { return built_path(text, v, cpp_named(given, 0), depth) }
+    let name = cpp_text(text, if object.id == 0 { function } else { cpp_field(function, "property") })
+    if name == "pathToFileURL" { return built_path(text, v, cpp_named(given, 0), depth) }
+    if !(name is "join" | "resolve") { return ANY.clone() }
+    let list = if recovery_kind(object, "array") { object } else { given }
+    let parts = [built_path(text, v, cpp_named(list, i), depth) for i in 0..cpp_named_count(list)]
+    std.text.join(parts, "/")
+}
+
+// Whether a path spells more than stars and an ending.
+priv fn spelled_path(path: str) -> bool { path == ".." || path.starts_with("./") || path.starts_with("../") || without_script_ending(path).replace("*", "").replace("/", "").len() > 0 }
+
+// When nothing is known about a path, any text of the file can have come to the
+// loader, see `loaded_texts`.
+priv fn add_script_loads(mut r: LeadReader, text: [u8], tree: SyntaxTree) needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let v = path_values(text, tree)?
+    let open = r.loose
+    for node in std.mem.take(mut r.loads) {
+        // What stands behind the path only makes the module load again.
+        let path = plain_import(built_path(text, v, node, PATH_DEPTH).replace("file://", ""))
+        if spelled_path(path) { add_path(mut r, path, COMPUTED) } else { open = true }
+    }
+    if !open { return }
+    let lists = std.slice.any(["readdir", "opendir", "glob(", "glob.", "globSync", "globby", "Glob(", "walk"], { mark => std.bytes.find(text, 0, text.len(), mark) < text.len() })
+    let words = Vec.new<str>()
+    for name in std.mem.take(mut r.texts).items_view() {
+        if name.contains(" ") || name.starts_with("!") { continue }
+        for path in glob_paths(name) {
+            if !spelled_path(path) { continue }
+            if path.contains("*") { r.leads.push(review_lead(.Open, "$PROJECT$path", COMPUTED)) } else { words.push(path.clone()) }
+        }
+        if !relative_text(name) && name.contains("/") { r.leads.push(review_lead(.Open, name, EXACT)) }
+    }
+    r.leads.push(review_lead(.Open, std.text.join(words, " "), if lists { FOLDERS } else { TEXTS }))
+}
+
+// The dotted name that code puts together, with a star for whatever it computes.
+priv fn built_name(path: str, text: [u8], v: Map<str, Vec<TSNode>>, node: TSNode, depth: u64) -> str needs { SyntaxWalkTree } {
+    if depth == 0 || node.id == 0 { return ANY.clone() }
+    let deep = depth - 1
+    match complexity_child_kind(node) {
+        "string" | "concatenated_string" => {
+            let name = ""
+            for i in 0..cpp_named_count(node) {
+                let part = cpp_named(node, i)
+                match complexity_child_kind(part) {
+                    "string_content" => name.push(cpp_text(text, part)),
+                    "string" => name.push(built_name(path, text, v, part, deep)),
+                    "interpolation" => name.push(built_name(path, text, v, cpp_named(part, 0), deep)),
+                    _ => {},
+                }
+            }
+            name
+        },
+        "parenthesized_expression" => built_name(path, text, v, cpp_named(node, 0), deep),
+        "binary_operator" => {
+            let left = built_name(path, text, v, cpp_field(node, "left"), deep)
+            if cpp_text(text, cpp_field(node, "operator")) == "+" { "$left${built_name(path, text, v, cpp_field(node, "right"), deep)}" } else { "${left[0..std.bytes.find_byte(left, 0, left.len(), '%')]}$ANY" }
+        },
+        // `'a.{}'.format(b)`
+        "call" => if cpp_text(text, cpp_field(cpp_field(node, "function"), "attribute")) != "format" { ANY.clone() } else {
+            let left = built_name(path, text, v, cpp_field(cpp_field(node, "function"), "object"), deep)
+            "${left[0..std.bytes.find_byte(left, 0, left.len(), '{')]}$ANY"
+        },
+        "identifier" => match cpp_text(text, node) {
+            "__package__" => module_parent(path).replace("/", "."),
+            "__name__" => file_modules(path)[0].replace("/", "."),
+            name => if single_value(v, name) is .Some(value) { built_name(path, text, v, value, deep) } else { ANY.clone() },
+        },
+        _ => ANY.clone(),
+    }
+}
+
+// What a loader can mean: everything below the package that it spells, or below
+// the top folder of this file when it spells none.
+priv fn add_python_loads(mut r: LeadReader, text: [u8], tree: SyntaxTree) needs { std.Unsafe, HostTree } fails { ParseRefusal } {
+    let v = path_values(text, tree)?
+    for node in std.mem.take(mut r.loads) {
+        let name = built_name(r.path, text, v, node, PATH_DEPTH)
+        if name.starts_with(".") {
+            let next = SyntaxWalkTree.node_next_named(node)
+            if recovery_kind(next, "keyword_argument") { next = cpp_field(next, "value") }
+            name = "${built_name(r.path, text, v, next, PATH_DEPTH)}$name"
+        }
+        let start = name[0..std.bytes.find_byte(name, 0, name.len(), '*')].clone()
+        let package = start.trim_matches(".").replace(".", "/")
+        if package.is_empty() { r.loose = true; continue }
+        // The rest can be a member of that module.
+        r.leads.push(review_lead(.Open, "$ANY/$package", COMPUTED))
+        if start.len() < name.len() { r.leads.push(review_lead(.Open, "$ANY/$package${if start.ends_with(".") { "/" } else { "" }}$ANY", COMPUTED)) }
+    }
+    if !r.loose { return }
+    r.leads.push(review_lead(.Open, if r.path.contains("/") { "${first_part(r.path)}/$ANY" } else { ANY.clone() }, COMPUTED))
+    // Any package that this file imports or names can hold them.
+    let named = std.mem.take(mut r.texts)
+    for lead in r.leads { if (lead.name.is_empty() || lead.name == EXACT) && !lead.module.is_empty() { let _new = named.insert(lead.module.clone()) } }
+    for module in named.items_view() {
+        r.leads.push(review_lead(.Open, if module.starts_with("./") { "${module[2..module.len()]}/$ANY" } else { "$ANY/$module/$ANY" }, COMPUTED))
+    }
+}

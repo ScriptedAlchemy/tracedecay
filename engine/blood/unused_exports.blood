@@ -1,0 +1,660 @@
+namespace engine
+
+// Which exports nothing can use. The host only asks about a name that stands
+// once in all text, so no code spells it. What is left is code that takes a
+// module as a whole. An import whose name leads to a certain place keeps every
+// export there, and any other one keeps the whole project: a wrong hint costs
+// more than a missing one.
+
+priv struct ModuleGraph {
+    listed: Set<str>
+    folders: Set<str>
+    leads: Map<str, Vec<Lead>>
+    // The files of each module path, and those of each last name of one.
+    modules: Map<str, Vec<str>>
+    names: Map<str, Vec<str>>
+    // The module paths in their order.
+    order: PathOrder
+    // Files with a default export.
+    defaults: Set<str>
+    // The manifests of each package or Go module. A folder and a name stand for
+    // a package that has this name only there.
+    packages: Map<str, Vec<str>>
+    // Files that something other than a test or story imports or a package
+    // offers, the files that pass on all of each file, and files that keep every
+    // export, with the file that does so. That is empty for an import that nobody
+    // can place.
+    imported: Set<str>
+    passed: Map<str, Vec<str>>
+    open: Map<str, str>
+    // What `pub use` names.
+    given: Set<str>
+    // Packages from outside that a manifest names, every start of an import that
+    // is no path, and the aliases by the first part of their names.
+    outside: Set<str>
+    starts: Set<str>
+    aliases: Map<str, Vec<ModuleAlias>>
+    // The folders of Python packages that go by another name.
+    homes: Map<str, Vec<str>>
+    // Files that look like tests and that other code imports by their path.
+    product: Set<str>
+    // Whole imports that nobody can place, with how many files they keep at least.
+    unplaced: Vec<Vec<str>>
+    spans: ReviewSpans
+}
+
+// A package that has this name only in and below `folder`.
+priv fn near_package(folder: str, name: str) -> str { "$folder\n$name" }
+
+// A story is run by its viewer like a test by its runner.
+priv fn runner_file(path: str) -> bool { test_file(path) || base_name(path).contains(".stories.") || base_name(path).contains(".story.") }
+
+priv fn file_modules(path: str) -> Vec<str> {
+    if lead_family(path) == .Script { return own_modules(path) }
+    if path.ends_with(".go") { return [module_parent(path)] }
+    let file = path[0..std.bytes.rfind_byte(path, '.') ?? path.len()].clone()
+    let folder = if path.ends_with(".py") { "__init__" } else { "mod" }
+    [if base_name(file) == folder { module_parent(file) } else { file }]
+}
+
+priv fn files_of(rows: Map<str, Vec<str>>, name: str, from: str) -> Vec<str> {
+    if rows.get_view(name) is .Some(files) { [file.clone() for file in files if same_language(from, file)] } else { [] }
+}
+
+// The files whose module path starts like this, for Python in any folder.
+priv fn files_below(g: ModuleGraph, start: str, from: str) -> Vec<str> {
+    let found = Vec.new<str>()
+    let near = start.starts_with("./")
+    for module in paths_within(g.order, if near { start[2..start.len()].clone() } else { start.clone() }, near || !from.ends_with(".py")) { found.append_move(files_of(g.modules, module, from)) }
+    found
+}
+
+priv fn folder_of(path: str) -> str { path[0..after_last(path, "/")].clone() }
+
+// The files that an entry of a manifest means, or none when nobody can say. A
+// built file goes by the name of its source.
+priv fn entry_files(g: ModuleGraph, manifest: str, entry: str) -> Option<Vec<str>> {
+    let folder = folder_of(manifest)
+    let star = std.bytes.find_byte(entry, 0, entry.len(), '*')
+    let path = joined_path(folder, entry[0..star])
+    let found = Vec.new<str>()
+    if star < entry.len() {
+        found = files_below(g, if path.is_empty() || !entry[0..star].ends_with("/") { path.clone() } else { "$path/" }, "a.ts")
+    } else {
+        if g.listed.contains(path) && !script_file(path) { return .Some([]) }
+        found = files_of(g.modules, without_script_ending(path), "a.ts")
+        if found.is_empty() { found = [file.clone() for file in files_of(g.names, base_name(without_script_ending(path)), "a.ts") if file.starts_with(folder)] }
+    }
+    if found.is_empty() { .None } else { .Some(move found) }
+}
+
+// The files that a package gives for the path `rest`, or for any without one.
+// None when nobody can say what one of its entries means.
+priv fn package_files(g: ModuleGraph, manifest: str, rest: Option<str>) -> Option<Vec<str>> {
+    let found = Vec.new<str>()
+    let named = false
+    let inner = plain_import(rest ?? "")
+    for lead in g.leads.get_view(manifest)? {
+        if lead.kind != .Entry { continue }
+        let part: Option<str> = .Some("*")
+        if rest.is_some() { part = ts_capture(lead.name, if inner.is_empty() { "." } else { "./$inner" }) }
+        let .Some(star) = part else { continue }
+        named = true
+        found.append_move(entry_files(g, manifest, lead.module.replace("*", star))?)
+    }
+    let asset = "${folder_of(manifest)}$inner"
+    if named || (g.listed.contains(asset) && !script_file(asset)) { return .Some(move found) }
+    // Without an entry it is the index file.
+    for path in if inner.is_empty() { "index src/index lib/index".split(" ") } else { Vec.filled(1, inner.clone()) } { found.append_move(files_of(g.modules, without_script_ending("${folder_of(manifest)}$path"), "a.ts")) }
+    if found.is_empty() { .None } else { .Some(move found) }
+}
+
+// Any other path below one of these is a package or an alias.
+priv const NODE_MODULES: str = " assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector inspector/promises module net os path path/posix path/win32 perf_hooks process punycode querystring readline readline/promises repl stream stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls trace_events tty url util util/types v8 vm wasi worker_threads zlib "
+
+// The files that an import means. There are none for a package from outside or a
+// file that is no module, and no answer when nobody can say.
+priv fn script_files(g: ModuleGraph, from: str, given: str) -> Option<Vec<str>> {
+    let text = plain_import(given)
+    let found = Vec.new<str>()
+    // A path from the root of a site is a file in its public folder.
+    if text.starts_with("/") && base_name(text).contains(".") && !script_file(text) { return .Some([]) }
+    let paths: Vec<str> = if text.starts_with("./") { [text[2..text.len()].clone()] } else { alias_paths(g, from, text) }
+    if !paths.is_empty() {
+        for path in paths {
+            found.append_move(files_of(g.modules, without_script_ending(path), from))
+        }
+        // A setting has many uses for a name like `path`.
+        if NODE_MODULES.contains(" $text ") { return .Some(move found) }
+        // A manifest in that folder can name any file.
+        let unknown = std.slice.any(paths, { path => g.listed.contains("$path${if path.is_empty() { "" } else { "/" }}package.json") }) ||
+            (found.is_empty() && !comes_from_outside(g, package_of_import(text), text) && !std.slice.any(paths, { path => g.listed.contains(path) }))
+        return if unknown { .None } else { .Some(move found) }
+    }
+    let package = package_of_import(text)
+    let manifests = local_manifests(g, from, package)
+    if manifests.is_empty() { return if comes_from_outside(g, package, text) { .Some([]) } else { .None } }
+    for manifest in manifests { found.append_move(package_files(g, manifest, .Some(text[std.num.min(package.len() + 1, text.len())..text.len()].clone()))?) }
+    .Some(move found)
+}
+
+// Whether Node or a manifest knows what this imports.
+priv fn comes_from_outside(g: ModuleGraph, package: str, text: str) -> bool {
+    // `https:` is all that is left of an address.
+    if package.contains(":") { return package.ends_with(":") || std.slice.any(["node:", "bun:", "npm:", "jsr:", "cloudflare:"], { outside => package.starts_with(outside) }) }
+    NODE_MODULES.contains(" $text ") || g.outside.contains(package) || g.outside.contains("@types/${if package.starts_with("@") { package[1..package.len()].clone().replace("/", "__") } else { package.clone() }}")
+}
+
+priv fn first_part(text: str) -> str { text[0..std.bytes.find_byte(text, 0, text.len(), '/')].clone() }
+
+// An import without the query or the mark behind its path.
+priv fn plain_import(text: str) -> str {
+    let from = std.num.min(1, text.len())
+    text[0..std.num.min(std.bytes.find_byte(text, from, text.len(), '?'), std.bytes.find_byte(text, from, text.len(), '#'))].clone()
+}
+
+// The files that Python can find by these names of packages.
+priv fn named_modules(g: ModuleGraph, from: str, text: str) -> Vec<str> {
+    let found: Vec<str> = [file.clone() for file in files_of(g.names, base_name(text), from) if "/${file_modules(file)[0]}".ends_with("/$text")]
+    for package in g.homes.keys_view() {
+        if text != package && !text.starts_with("$package/") { continue }
+        for folder in g.homes.get_cloned(package) ?? [] { found.append_move(files_of(g.modules, joined_path(folder, text[package.len()..text.len()]), from)) }
+    }
+    found
+}
+
+// A Python module goes by the names of its folders, whatever folder a program
+// starts in. A name that no file or folder has comes from outside.
+priv fn python_files(g: ModuleGraph, from: str, text: str) -> Option<Vec<str>> {
+    if text.starts_with("./") {
+        let found = files_of(g.modules, text[2..text.len()], from)
+        return if found.is_empty() { .None } else { .Some(move found) }
+    }
+    let found = named_modules(g, from, text)
+    if !found.is_empty() { return .Some(move found) }
+    let top = "${first_part(text)}/"
+    let known = std.slice.any(paths_within(g.order, top, false), { module => !files_of(g.modules, module, from).is_empty() })
+    if known { .None } else { .Some([]) }
+}
+
+priv fn go_files(g: ModuleGraph, from: str, text: str) -> Option<Vec<str>> {
+    let end = text.len()
+    loop {
+        if g.packages.get_view(text[0..end]) is .Some(manifests) {
+            for manifest in manifests { if manifest.ends_with("go.mod") { return .Some(files_of(g.modules, joined_path(module_parent(manifest), text[end..text.len()]), from)) } }
+        }
+        end = std.bytes.rfind_byte(text[0..end], '/')?
+    }
+}
+
+priv fn imported_files(g: ModuleGraph, from: str, text: str) -> Option<Vec<str>> {
+    match lead_family(from) {
+        .Script => script_files(g, from, text),
+        .Python => python_files(g, from, text),
+        .Rust => .Some(files_of(g.modules, text[2..text.len()], from)),
+        _ => go_files(g, from, text),
+    }
+}
+
+// The files whose path matches the pattern. The ending of a glob counts, and a
+// path of code can have that of the built file.
+priv fn matching_files(g: ModuleGraph, pattern: str, from: str, glob: bool) -> Vec<str> {
+    let plain = without_script_ending(pattern)
+    let found = Vec.new<str>()
+    if base_name(plain).contains("*") {
+        for module in paths_like(g.order, pattern) {
+            for file in files_of(g.modules, module, from) {
+                if path_matches(pattern, "$module${file_ending(file)}") || (!(glob && plain != pattern) && path_matches(plain, module)) { found.push(file.clone()) }
+            }
+        }
+        return found
+    }
+    for file in files_of(g.names, base_name(plain), from) {
+        if path_matches(pattern, file) || std.slice.any(file_modules(file), { module => path_matches(plain, module) }) { found.push(file.clone()) }
+    }
+    found
+}
+
+// Whether this file is a test or what one reads, and no code of the project
+// imports it by its path. The project runs without it.
+priv fn test_input(g: ModuleGraph, path: str) -> bool { reads_like_test(path) && !g.product.contains(path) }
+
+priv fn reads_like_test(path: str) -> bool { test_file(path) || std.slice.any(folder_of(path).split("/"), { folder => folder.contains("fixture") || folder == "testdata" }) }
+
+// The manifests of the package of this checkout that an import names.
+priv fn local_manifests(g: ModuleGraph, from: str, package: str) -> Vec<str> {
+    for folder in folders_above(from) {
+        let found = Vec.new<str>()
+        for named in g.packages.get_cloned(near_package(folder, package)) ?? [] { found.append_move(g.packages.get_cloned(named) ?? [named.clone()]) }
+        if !found.is_empty() { return found }
+    }
+    [manifest.clone() for manifest in g.packages.get_cloned(package) ?? [] if manifest.ends_with("package.json")]
+}
+
+// Whether a setting can give this import a place: no package has such a name, or
+// some setting names it.
+priv fn can_be_alias(g: ModuleGraph, text: str) -> bool {
+    let package = package_of_import(text)
+    package.is_empty() || package.contains(":") || package.byte(0) is '$' | '#' | '~' | '/' || package.starts_with("@/") || (package.starts_with("@") && !package.contains("/")) ||
+        std.slice.any(import_aliases(g, text), { alias => !alias.key.is_empty() || std.slice.any(alias.paths, { path => known_path(g, alias_target(path, first_part(text))) }) })
+}
+
+// The files that a whole import can mean that nobody can place: those with its
+// last name, those in a folder of that name, `name.part`, and any other file of
+// its project if it can be an alias. A test or a fixture keeps only what it
+// names, and so does Python. `begun` is an import that code completes, so that it
+// has no last name yet.
+priv fn possible_files(mut g: ModuleGraph, from: str, text: str, begun: bool) -> Vec<u64> {
+    let path = without_script_ending(plain_import(text))
+    if path.ends_with("/index") { path = path[0..path.len() - 6].clone() }
+    if !begun { while path.len() > 1 && path.ends_with("/") { path = path[0..path.len() - 1].clone() } }
+    let last = base_name(path)
+    // A relative path leads to a form of that file or into that folder.
+    if text.starts_with("./") { return [name_span(mut g, last, from), folder_span(mut g, "$path/", from)] }
+    let package = package_of_import(path)
+    let homes = if script_file(from) { [folder_of(manifest) for manifest in local_manifests(g, from, package)] } else { [] }
+    let found = Vec.new<u64>()
+    let alias = can_be_alias(g, plain_import(text))
+    if begun {
+        // An alias can be the scope of a name or all of it.
+        let rests = [path[std.num.min(front.len() + 1, path.len())..path.len()].clone() for front in [first_part(path), package.clone()]]
+        alias = alias || rests[1].is_empty()
+        found.push(within_span(mut g, [rest.clone() for rest in rests if !rest.is_empty()], from))
+    } else {
+        found.push(name_span(mut g, last, from))
+        // `three` alone would keep every folder that is called so, and a package holds its own files.
+        if (path.contains("/") && homes.is_empty()) || from.ends_with(".py") { found.push(within_span(mut g, ["$last/", "$last."], from)) }
+    }
+    if !script_file(from) || test_input(g, from) { return found }
+    if homes.is_empty() && alias {
+        for folder in folders_above(from) { if folder.is_empty() || g.listed.contains("${folder}package.json") { homes.push(folder.clone()); break } }
+    }
+    for home in homes { found.push(folder_span(mut g, "./$home", from)) }
+    found
+}
+
+// The same pattern below the folders of a package that goes by another name.
+priv fn renamed_patterns(g: ModuleGraph, pattern: str) -> Vec<str> {
+    let found = Vec.new<str>()
+    for package in g.homes.keys_view() {
+        let front = "$ANY/$package"
+        if !pattern.starts_with(front) || !(grammar_at(pattern, front.len()) is '/' | '*' | 0) { continue }
+        for folder in g.homes.get_cloned(package) ?? [] { found.push("$folder${pattern[front.len()..pattern.len()]}") }
+    }
+    found
+}
+
+// The files that a pattern means, from each folder where it can start.
+priv fn pattern_spans(mut g: ModuleGraph, from: str, lead: Lead) -> Vec<u64> {
+    let glob = lead.name == PATTERN
+    if !lead.module.starts_with(PROJECT) {
+        let patterns: Vec<str> = [lead.module.clone()]
+        if from.ends_with(".py") { patterns.append_move(renamed_patterns(g, lead.module)) }
+        return [pattern_span(mut g, pattern, from, glob) for pattern in patterns]
+    }
+    // A test that computes what it loads has many texts, and means files near it.
+    if !glob && test_input(g, from) { return [pattern_span(mut g, completed_path(folder_of(from), lead.module[PROJECT.len()..lead.module.len()]), from, glob)] }
+    let homes = [folder.clone() for folder in folders_above(from) if folder.is_empty() || folder == folder_of(from) || g.listed.contains("${folder}package.json")]
+    [pattern_span(mut g, completed_path(home, lead.module[PROJECT.len()..lead.module.len()]), from, glob) for home in homes]
+}
+
+// What a file can load by a path that nobody knows. A text can name a module
+// beside it, or a folder. From a folder the file can load what its other texts
+// name there. It can load everything below when it lists folders, and any file of
+// the folder when no text names one.
+priv fn loaded_texts(mut g: ModuleGraph, from: str, lead: Lead) -> Vec<u64> {
+    let spans = Vec.new<u64>()
+    let folders = Vec.new<str>()
+    let words = [without_script_ending(word) for word in lead.module.split(" ") if !word.is_empty()]
+    for word in words {
+        for folder in folders_above(from) {
+            let path = joined_path(folder, word)
+            if g.folders.contains(path) && !folders.contains(path) { folders.push(path) }
+            // A relative path says where it starts, and a test means what is near it.
+            if relative_text(word) || test_input(g, from) { break }
+        }
+        spans.push(module_span(mut g, joined_path(folder_of(from), word), from))
+        if !relative_text(word) { spans.push(pattern_span(mut g, if word.contains("/") { "$ANY/${joined_path("", word)}" } else { "${folder_of(from)}*/$word" }, from, false)) }
+    }
+    for folder in folders {
+        if lead.name == FOLDERS { spans.push(folder_span(mut g, "./$folder/", from)); continue }
+        let named = [module_span(mut g, joined_path(folder, word), from) for word in words if !relative_text(word)]
+        if empty_spans(g, named) { spans.push(pattern_span(mut g, "$folder/*", from, false)) } else { spans.append_move(named) }
+    }
+    spans
+}
+
+priv fn follow_open(mut g: ModuleGraph, from: str, lead: Lead) {
+    let files = Vec.new<str>()
+    let spans = Vec.new<u64>()
+    let placed = true
+    let computed = lead.name == COMPUTED || lead.name == TEXTS || lead.name == FOLDERS
+    if lead.name == DOCUMENTS {
+        let pattern = Lead { kind: .Open, module: lead.module.clone(), name: PATTERN.clone(), other: "" }
+        for at in pattern_spans(mut g, from, pattern) {
+            for file in g.spans.spans[at].files.items_view().to_vec() { if std.slice.any(g.leads.get_cloned(file) ?? [], { lead => lead.kind == .Given }) { files.push(file.clone()) } }
+        }
+    } else if lead.name == COMPUTED || lead.name == PATTERN {
+        spans = pattern_spans(mut g, from, lead)
+    } else if lead.name == START {
+        let paths = if script_file(from) { alias_paths(g, from, "${lead.module}*") } else { [] }
+        if lead.module.starts_with("./") || from.ends_with(".py") { spans.push(folder_span(mut g, lead.module, from)) }
+        else if !paths.is_empty() { for path in paths { spans.push(pattern_span(mut g, path.replace("*", ANY), from, false)) } }
+        // What a package of this checkout gives for such a path is not known.
+        else if !comes_from_outside(g, package_of_import(lead.module), lead.module) { spans = possible_files(mut g, from, lead.module, true); placed = false }
+    } else if lead.name == TEXTS || lead.name == FOLDERS { spans = loaded_texts(mut g, from, lead)
+    // Most texts name no module, and nobody asks why.
+    } else if lead.name == EXACT && from.ends_with(".py") && !lead.module.starts_with("./") { files = named_modules(g, from, lead.module) }
+    else if imported_files(g, from, lead.module) is .Some(found) { files = found }
+    // Nothing imports a text that leads nowhere.
+    else if lead.name == EXACT { return }
+    else { spans = possible_files(mut g, from, lead.module, false); placed = false }
+    let user: Option<str> = if placed && !computed && !runner_file(from) { .Some(from.clone()) } else { .None }
+    // A module with a default export gives only that.
+    let plain = lead.name == DEFAULT
+    let cause = if placed { from } else { "" }
+    for file in files {
+        if user.is_some() && file != from { let _new = g.imported.insert(file.clone()) }
+        if !(plain && g.defaults.contains(file)) { open_file(mut g, file, cause) }
+    }
+    for at in spans { keep_span(mut g, at, plain, cause, user) }
+    if placed { return }
+    let kept = count_spans(g, spans, plain)
+    if kept > 0 { g.unplaced.push([UNPLACED.clone(), from.clone(), lead.module.clone(), "$kept"]) }
+}
+
+// An import that spells what it takes only shows that something uses the module.
+priv fn follow_import(mut g: ModuleGraph, from: str, lead: Lead) {
+    let .Some(files) = imported_files(g, from, lead.module) else {
+        if lead.kind == .Forward { follow_open(mut g, from, lead) }
+        return
+    }
+    for file in files {
+        if file == from { continue }
+        if !runner_file(from) { let _new = g.imported.insert(file.clone()) }
+        if lead.kind == .Forward { g.passed.push_entry(file.clone(), from.clone()) }
+    }
+}
+
+priv fn add_file(mut g: ModuleGraph, path: str) {
+    let manifest = lead_family(path) == .Manifest || base_name(path) == "go.mod"
+    for lead in g.leads.get_cloned(path) ?? [] {
+        match lead.kind {
+            .Package => g.packages.push_entry(lead.name.clone(), path.clone()),
+            .Module => if manifest { let _new = g.outside.insert(lead.module.clone()) },
+            .Passed => if manifest { g.packages.push_entry(near_package(folder_of(path), lead.name), lead.module.clone()) }
+                else { let _new = g.given.insert(if lead.module == "*" { crate_folder(g, path) } else { lead.module.clone() }) },
+            .Own => { let _new = g.defaults.insert(path.clone()) },
+            _ => {},
+        }
+        if !manifest && lead.kind is .Open | .Module | .Forward && script_file(path) && !lead.module.starts_with("./") { add_starts(mut g, lead.module) }
+    }
+    if manifest { return }
+    // `__init__.py` is what its package offers.
+    if base_name(path) == "__init__.py" { offer_file(mut g, path, OFFERED) }
+    add_modules(mut g, path, path)
+}
+
+priv fn add_starts(mut g: ModuleGraph, import: str) {
+    let text = plain_import(import)
+    for end in 1..=text.len() { if end == text.len() || text.byte(end) == '/' { let _new = g.starts.insert(text[0..end].clone()) } }
+}
+
+// Stands for a package that offers a file, which no path is.
+priv const OFFERED: str = "."
+
+// The first file that keeps a module counts. An import that nobody can place is
+// listed by itself, and what a package offers is kept whatever else there is.
+priv fn open_file(mut g: ModuleGraph, path: str, cause: str) {
+    let known = g.open.lookup(path)
+    if known.is_none() || known == .Some("") || cause == OFFERED { let _ = g.open.insert(path.clone(), cause.clone()) }
+}
+
+priv fn offer_file(mut g: ModuleGraph, path: str, cause: str) {
+    open_file(mut g, path, cause)
+    let _used = g.imported.insert(path.clone())
+}
+
+// `path` is `target` or a link that leads there.
+priv fn add_modules(mut g: ModuleGraph, path: str, target: str) {
+    for module in file_modules(path) {
+        let name = base_name(module)
+        g.modules.push_entry(module.clone(), target.clone())
+        g.names.push_entry(name.clone(), target.clone())
+        if plain_form(name) is .Some(plain) { g.names.push_entry(plain.clone(), target.clone()) }
+    }
+}
+
+priv fn add_folders(mut g: ModuleGraph, path: str) {
+    let folder = module_parent(path)
+    while !folder.is_empty() && g.folders.insert(folder.clone()) { folder = module_parent(folder) }
+}
+
+// A link leads to its target, or out of the checkout when that is empty. An
+// import through one from outside cannot be placed.
+priv fn link_modules(mut g: ModuleGraph, path: str, target: str, files: [str]) {
+    let _was = g.listed.remove(path)
+    if target.is_empty() { return }
+    for file in files {
+        if lead_family(file) == .Manifest || file.len() < target.len() || !file.starts_with(target) || (file != target && file.byte(target.len()) != '/') { continue }
+        let linked = "$path${file[target.len()..file.len()]}"
+        add_modules(mut g, linked, file)
+        add_folders(mut g, linked)
+    }
+}
+
+// `./button` can mean `button.ios.ts`.
+priv fn plain_form(name: str) -> Option<str> {
+    let dot = std.bytes.rfind_byte(name, '.')?
+    if name[dot + 1..name.len()] is "ios" | "android" | "native" | "web" | "macos" | "windows" | "desktop" | "mobile" | "browser" | "node" | "server" | "client" { .Some(name[0..dot].clone()) } else { .None }
+}
+
+priv fn crate_folder(g: ModuleGraph, path: str) -> str {
+    for folder in folders_above(path) { if g.listed.contains("${folder}Cargo.toml") { return "$folder*" } }
+    "*"
+}
+
+// Keeps what a package offers to others, and all of it when nobody can say.
+priv fn offer_package(mut g: ModuleGraph, manifest: str) {
+    let leads = g.leads.get_cloned(manifest) ?? []
+    if !std.slice.any(leads, { lead => lead.kind == .Package && lead.module != "private" }) { return }
+    let offered = Vec.new<str>()
+    let unknown = false
+    if package_files(g, manifest, .None) is .Some(files) { offered = files } else { unknown = std.slice.any(leads, { lead => lead.kind == .Entry }) }
+    for lead in leads {
+        if lead.kind != .Given { continue }
+        if entry_files(g, manifest, lead.module) is .Some(files) { offered.append_cloned(files) } else { unknown = true }
+    }
+    if unknown { offered = files_below(g, folder_of(manifest), "a.ts") }
+    for file in offered { offer_file(mut g, file, OFFERED) }
+}
+
+// None when the job stops.
+priv fn read_graph(rows: [Vec<str>], check: () -> bool) -> Option<ModuleGraph> {
+    let g = ModuleGraph { listed: Set.new(), folders: Set.new(), leads: Map.new(), modules: Map.new(), names: Map.new(), order: path_order([]), defaults: Set.new(), packages: Map.new(),
+        imported: Set.new(), passed: Map.new(), open: Map.new(), given: Set.new(), outside: Set.new(), starts: Set.new(), aliases: Map.new(), homes: Map.new(), product: Set.new(), unplaced: [], spans: new_spans() }
+    for row in rows {
+        if !check() { return .None }
+        if row[0] == "listed" {
+            for path in row[1..row.len()] {
+                let _new = g.listed.insert(path.clone())
+                add_folders(mut g, path)
+            }
+        }
+        if row[0] == "leads" && row.len() == 3 { let _ = g.leads.insert(row[1].clone(), read_leads(row[2])) }
+    }
+    let files = g.leads.keys_view().to_vec()
+    for path in files {
+        if !check() { return .None }
+        add_file(mut g, path)
+    }
+    for row in rows {
+        if row[0] != "link" || row.len() != 3 { continue }
+        if !check() { return .None }
+        link_modules(mut g, row[1], row[2], files)
+    }
+    g.order = path_order(g.modules.keys_view())
+    // The paths of the second round can start at the base folders of the first one.
+    for bases in [true, false] {
+        for row in rows {
+            if !(row[0] == "setting" || (row[0] == "code" && !bases)) || row.len() != 3 { continue }
+            if !check() { return .None }
+            read_setting(mut g, row[1], row[2], bases, row[0] == "code")
+        }
+    }
+    // SvelteKit has this alias without a setting.
+    for path in files { if base_name(path) == "package.json" && g.folders.contains("${folder_of(path)}src/lib") { g.aliases.push_entry("$$lib", ModuleAlias { folder: folder_of(path), key: "$$lib", paths: ["${folder_of(path)}src/lib"], script: false }) } }
+    for path in files {
+        if reads_like_test(path) || !script_file(path) { continue }
+        for lead in g.leads.get_cloned(path) ?? [] {
+            if !check() { return .None }
+            if !lead.module.starts_with("./") || lead.name == START { continue }
+            let module = lead.module[2..lead.module.len()].clone()
+            for file in files_of(g.modules, without_script_ending(module), path) { if reads_like_test(file) { let _new = g.product.insert(file.clone()) } }
+        }
+    }
+    for row in rows {
+        if row[0] != "text" || row.len() != 3 { continue }
+        if !check() { return .None }
+        read_text(mut g, row[1], row[2])
+    }
+    for path in files {
+        if base_name(path) == "package.json" { offer_package(mut g, path) }
+        if lead_family(path) == .Manifest || base_name(path) == "go.mod" { continue }
+        for lead in g.leads.get_cloned(path) ?? [] {
+            if !check() { return .None }
+            if lead.kind == .Open { follow_open(mut g, path, lead) }
+            if lead.kind is .Module | .Forward { follow_import(mut g, path, lead) }
+        }
+    }
+    .Some(move g)
+}
+
+// Every file through which others can take an export of this one: itself, its
+// other forms and whatever passes it on. One of them can keep them all, and
+// `cause` is what made it do so.
+priv struct ExportWays { files: Vec<str>, kept: bool, cause: str }
+
+priv fn ways_to(g: ModuleGraph, path: str) -> ExportWays {
+    let ways: Vec<str> = [path.clone()]
+    let file = file_modules(path)[0].clone()
+    if plain_form(base_name(file)) is .Some(plain) { ways.append_move(files_of(g.modules, "${folder_of(file)}$plain", path)) }
+    let forms = ways.len()
+    let kept = false
+    let cause = ""
+    let at = 0u64
+    while at < ways.len() {
+        let way = ways[at].clone()
+        if g.open.lookup(way) is .Some(from) {
+            kept = true
+            if cause.is_empty() { cause = move from }
+        }
+        // Nobody knows who takes something from a file that nothing imports.
+        if at >= forms && !g.imported.contains(way) { kept = true }
+        if g.passed.get_view(way) is .Some(files) { for file in files { if !ways.contains(file) { ways.push(file.clone()) } } }
+        at += 1
+    }
+    ExportWays { files: move ways, kept, cause }
+}
+
+// What a framework reads from a file by its name. That counts below a manifest
+// with one of its packages, where `@a/` is a whole scope, and below its
+// settings. The name of a request method counts everywhere.
+priv const FRAMEWORKS: [(str, str); 12] = [
+    ("", " GET HEAD POST PUT PATCH DELETE OPTIONS ALL "),
+    (" next next.config ", " metadata generateMetadata viewport generateViewport generateStaticParams generateImageMetadata generateSitemaps dynamic dynamicParams revalidate fetchCache runtime preferredRegion maxDuration experimental_ppr alt size contentType config proxy middleware register onRequestError onRouterTransitionStart reportWebVitals getServerSideProps getStaticProps getStaticPaths useMDXComponents "),
+    (" @remix-run/ @react-router/ remix.config react-router.config ", " loader clientLoader action clientAction middleware clientMiddleware unstable_middleware unstable_clientMiddleware ErrorBoundary CatchBoundary HydrateFallback Component Layout headers handle links meta shouldRevalidate handleError handleDataRequest streamTimeout getLoadContext "),
+    (" @sveltejs/kit svelte.config ", " load actions prerender ssr csr trailingSlash config entries init handle handleFetch handleError handleValidationError reroute transport match fallback "),
+    (" astro astro.config ", " getStaticPaths prerender partial onRequest collections server "),
+    (" storybook @storybook/ .storybook ", " decorators parameters globalTypes initialGlobals argTypes args loaders tags render play beforeEach beforeAll "),
+    (" expo-router ", " unstable_settings ErrorBoundary generateStaticParams "),
+    (" gatsby gatsby-config ", " Head query config getServerData createPages createSchemaCustomization sourceNodes onCreateNode onCreatePage onCreateWebpackConfig onPreInit onPreBuild onPostBuild wrapPageElement wrapRootElement onRenderBody onPreRenderHTML onClientEntry onRouteUpdate shouldUpdateScroll "),
+    (" vscode ", " activate deactivate "),
+    (" @netlify/ netlify.toml @vercel/ vercel.json ", " config "),
+    (" wrangler @cloudflare/ ", " onRequest onRequestGet onRequestHead onRequestPost onRequestPut onRequestPatch onRequestDelete onRequestOptions "),
+    (" @tanstack/react-router @tanstack/react-start @tanstack/solid-router @tanstack/solid-start @solidjs/start ", " Route ServerRoute route getRouter "),
+]
+
+// Whether the manifest or a setting in this folder has one of these signs.
+priv fn brings_in(g: ModuleGraph, folder: str, signs: str) -> bool {
+    let packages = g.leads.get_cloned("${folder}package.json") ?? []
+    std.slice.any(packages, { lead =>
+        let slash = std.bytes.find_byte(lead.module, 0, lead.module.len(), '/')
+        lead.kind == .Module && (signs.contains(" ${lead.module} ") || (slash < lead.module.len() && signs.contains(" ${lead.module[0..slash + 1]} ")))
+    }) || std.slice.any(signs.split(" "), { sign => sign.contains(".") && (g.modules.contains("$folder$sign") || g.listed.contains("$folder$sign") || g.folders.contains("$folder$sign")) })
+}
+
+priv fn framework_reads(g: ModuleGraph, path: str, name: str) -> bool {
+    for (signs, names) in FRAMEWORKS {
+        if names.contains(" $name ") && (signs.is_empty() || std.slice.any(folders_above(path), { folder => brings_in(g, folder, signs) })) { return true }
+    }
+    false
+}
+
+// Whether a `pub use` names this module, its crate or a module around it.
+priv fn given_away(g: ModuleGraph, path: str) -> bool {
+    let home = crate_folder(g, path)
+    if g.given.contains(home) { return true }
+    let folder = home[0..home.len() - 1].clone()
+    let names = "${path[folder.len()..path.len() - 3]}".split("/")
+    if g.leads.get_view("${folder}Cargo.toml") is .Some(leads) { for lead in leads { if lead.kind == .Package { names.push(lead.name.clone()) } } }
+    std.slice.any(names, { name => name != "src" && g.given.contains(name) })
+}
+
+// `unused`, `kept`, `whole` or `alone` for the export `name` of `path`, which others reach
+// through `ways`. Behind `whole` stands what takes its whole module.
+priv fn export_state(g: ModuleGraph, ways: ExportWays, path: str, name: str) -> str {
+    if !g.imported.contains(path) { return "alone" }
+    if ways.kept && ways.cause.is_empty() { return "kept" }
+    let family = lead_family(path)
+    if family == .Script && framework_reads(g, path, name) { return "kept" }
+    if family == .Rust && given_away(g, path) { return "kept" }
+    // Whoever imports a default export names it.
+    if g.leads.get_view(path) is .Some(leads) && std.slice.any(leads.view_of(), { lead => lead.kind == .Own && lead.name == name }) { return "kept" }
+    if ways.kept { WHOLE } else { "unused" }
+}
+
+// Rows that are no export start with an empty path.
+priv const UNPLACED: str = ""
+
+// An export that only a whole import keeps.
+priv const WHOLE: str = "whole"
+
+// Each wanted export as its path, its name and its state. A `whole` one goes on
+// with the file that takes or loads its module, or a dot for a package. An
+// `unused` one goes on with the files through which others can reach it. In front
+// stand the imports that nobody can place, and each reviewed file that is `alone`
+// without a name. None when the job stops.
+priv fn settle_exports(rows: [Vec<str>], check: () -> bool) -> Option<Vec<Vec<str>>> {
+    let g = read_graph(rows, check)?
+    let settled = std.mem.take(mut g.unplaced)
+    let known = Map.new<str, ExportWays>()
+    for row in rows { if row[0] == "reviewed" { for path in row[1..row.len()] { if !g.imported.contains(path) { settled.push([path.clone(), "", "alone"]) } } } }
+    for row in rows {
+        if row[0] != "wanted" || row.len() != 3 { continue }
+        if !check() { return .None }
+        let (path, name) = (row[1].clone(), row[2].clone())
+        if !known.contains(path) { let _ = known.insert(path.clone(), ways_to(g, path)) }
+        let .Some(ways) = known.get_view(path) else { continue }
+        let state = export_state(g, ways, path, name)
+        let done: Vec<str> = [path, name, state.clone()]
+        if state == "unused" { done.append_cloned(ways.files) }
+        if state == WHOLE { done.push(ways.cause.clone()) }
+        settled.push(move done)
+    }
+    .Some(move settled)
+}
+
+@export("td_job_exports")
+pub fn job_exports(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, JobCell } {
+        let rows = [[std.text.from_utf8_lossy(text) for text in list] for list in lent_lists(request) if !list.is_empty()]
+        let .Some(settled) = settle_exports(rows, { => job_running(grant.control) }) else { return leave_answer(.None, QUERY_FAULT, grant.control, mut answer) }
+        let tape = new_tape()
+        let list = new_list()
+        for row in settled { put_cell(mut list, put_paths(mut tape, row)) }
+        let root = list_cell(mut tape, move list)
+        tape.root.push(root)
+        leave_answer(.Some(move tape), QUERY_FAULT, grant.control, mut answer)
+    }
+}

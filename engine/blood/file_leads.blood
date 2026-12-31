@@ -23,10 +23,16 @@ priv enum LeadKind {
     Alias
     // Takes over what stands so many modules above, which `name` counts.
     Outer
-    // What a manifest calls its package.
+    // What a manifest calls its package. In a review `module` says when it is
+    // private.
     Package
+    // A file that a manifest offers to other packages. A star stands for any
+    // name.
+    Entry
     // Spells the name that was asked for.
     Spelled
+    // Can take every export of a module without spelling its name.
+    Open
 }
 
 // A module is the path of its file without an ending behind `./`, or the text
@@ -38,9 +44,9 @@ priv struct Lead {
     other: str = ""
 }
 
-priv const LEAD_KINDS: [(str, LeadKind); 11] = [
+priv const LEAD_KINDS: [(str, LeadKind); 13] = [
     ("module", .Module), ("forward", .Forward), ("passed", .Passed), ("own", .Own), ("given", .Given), ("whole", .Whole),
-    ("loaded", .Loaded), ("alias", .Alias), ("outer", .Outer), ("package", .Package), ("spelled", .Spelled),
+    ("loaded", .Loaded), ("alias", .Alias), ("outer", .Outer), ("package", .Package), ("entry", .Entry), ("spelled", .Spelled), ("open", .Open),
 ]
 
 // Four lines for each lead. No part of one can hold a line end.

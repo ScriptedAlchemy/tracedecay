@@ -76,7 +76,7 @@ export type ProjectCodeInput = {
 } | {
     operation: "freshness";
 } | {
-    filePath: string;
+    filePath?: string | undefined;
     limit?: number | undefined;
     operation: "dead-code";
 } | {

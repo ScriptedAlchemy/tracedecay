@@ -1,0 +1,21 @@
+namespace engine
+
+test "one star stays in its folder and two go anywhere" {
+    for (pattern, path) in [("src/*.ts", "src/a.ts"), ("src/**/a", "src/a"), ("src/**/a", "src/b/c/a"), ("**/a", "a"), ("**/a", "b/a"), ("**", "a/b"), ("a*c*e", "abcde"), ("", "")] {
+        assert path_matches(pattern, path)
+    }
+    for (pattern, path) in [("src/*.ts", "src/b/a.ts"), ("**/a", "ba"), ("src/a", "src/ab"), ("src/ab", "src/a"), ("*", "a/b"), ("", "a")] {
+        assert !path_matches(pattern, path)
+    }
+}
+
+test "a completed path leads nowhere above a star" {
+    assert completed_path("a/b", "./../c") == "a/c" && completed_path("", "**/../c") == "**/c" && completed_path("a", "../../c") == "../c"
+    assert loaded_path("a", "./**") == "a/**" && loaded_path("a", "**/c") == "**/c" && loaded_path("a", "/c") == "**/c"
+}
+
+test "a glob has a path for each choice between its braces" {
+    assert glob_paths("a/{b,c/{d,e}}/*.ts") == ["a/b/*.ts", "a/c/d/*.ts", "a/c/e/*.ts"]
+    assert glob_paths("a/${"{b,c}".repeat(40)}") == ["a/**"]
+    assert glob_paths("a/[bc]?/x") == ["a/**/x"] && glob_paths("a/(b)") == ["a/**"] && glob_paths("a/{b") == ["a/**"] && glob_paths("ä/{ö,ü}/*") == ["ä/ö/*", "ä/ü/*"]
+}

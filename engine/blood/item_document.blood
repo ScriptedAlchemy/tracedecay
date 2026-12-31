@@ -3,12 +3,13 @@ namespace engine
 // The TypeScript walk without calls, for a reader that only wants declarations.
 priv const DIALECT_TS_DECLARATIONS: u32 = 48
 
-// A file's facts, and the line that says what its parse lost.
-priv struct ReadDocument { facts: FileFacts, lost: Option<str> }
+// A file's facts, the line that says what its parse lost, and for a review what
+// it imports.
+priv struct ReadDocument { facts: FileFacts, lost: Option<str>, leads: Vec<Lead> }
 
 // Parses and reads a whole file. `job` is the control cell that can stop the
 // parse, or zero.
-priv fn read_document(language: ParserLanguage, dialect: u32, path: str, source: [u8], job: u64, telemetry: u64) -> ReadDocument
+priv fn read_document(language: ParserLanguage, dialect: u32, path: str, source: [u8], job: u64, telemetry: u64, review: bool = false) -> ReadDocument
 needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     let parsed = parse_file(language.name, path, source, job, telemetry)?
     defer close_file(move parsed)
@@ -17,7 +18,7 @@ needs { std.Unsafe, HostTree } fails { ParseRefusal } {
     // A Go module file is read line by line, so the Go grammar's errors in it lose nothing.
     let lost: Option<str> = if go_manifest_file(language, path) && parsed.cut == .None { .None }
                             else { incomplete_reason(language.id, parsed, facts)? }
-    ReadDocument { facts, lost }
+    ReadDocument { facts, lost, leads: if review { tree_leads(path, text, parsed.tree, lost.is_some() || !facts.errors.is_empty())? } else { [] } }
 }
 
 priv fn go_manifest_file(language: ParserLanguage, path: str) -> bool {
@@ -30,17 +31,21 @@ priv fn declaration_dialect(language: ParserLanguage) -> u32 {
 
 // What a file declares, for choosing which files to read in full. The names
 // carry no positions and no relations.
-priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool }
+priv struct DeclaredNames { language: str, names: Vec<str>, partial: bool, review: Option<FileReview> }
 
 // `.None` when no parser takes the path. A file that cannot be parsed has no
 // names and is partial.
-priv fn declared_names(path: str, source: [u8], telemetry: u64) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
+priv fn declared_names(path: str, source: [u8], review: bool, telemetry: u64) -> Option<DeclaredNames> needs { std.Unsafe, HostTree } {
     let .Some(language) = language_for_path(path) else { return .None }
     let id = language.id.clone()
-    let .Some(read) = (try read_document(language, declaration_dialect(language), path, source, 0, telemetry)).ok() else {
-        return .Some(DeclaredNames { language: id, names: [], partial: true })
+    let .Some(read) = (try read_document(language, declaration_dialect(language), path, source, 0, telemetry, review)).ok() else {
+        return .Some(DeclaredNames { language: id, names: [], partial: true, review: if review { .Some(unread_review(path, source, broken_leads(lead_reader(path), source))) } else { .None } })
     }
-    .Some(DeclaredNames { language: id, names: fact_names(read.facts), partial: !read.facts.errors.is_empty() })
+    // A review also has to know of text that the parser gave up on.
+    let partial = !read.facts.errors.is_empty() || (review && read.lost.is_some())
+    let found: Option<FileReview> = .None
+    if review { found = .Some(if partial { unread_review(path, source, read.leads) } else { review_file(path, id, source, read.facts, read.leads) }) }
+    .Some(DeclaredNames { language: id, names: fact_names(read.facts), partial, review: move found })
 }
 
 priv fn fact_names(f: FileFacts) -> Vec<str> {

@@ -271,17 +271,17 @@ test('file and map reviews explain the identifier and batch limits even with no 
     worldGraph: { ...input, environmentId, reviewUnused },
   }));
   assert.doesNotMatch((await map(false)).coverage.limitations.join(' '), /whole-word match/);
-  async function check(expected: string[], limited: boolean) {
+  async function check(expected: string[], limited: boolean, unlimited = expected) {
     const graph = await map(true);
     const answer = Schema.decodeUnknownSync(ProjectCodeQueryResult)(
       await reader.query(null, { projectCode: { operation: 'dead-code', filePath } }));
     assert.deepEqual(graph.unused?.candidates.map(row => row.name), expected);
-    assert.deepEqual(answer.nodes.map(row => row.name), expected);
+    assert.deepEqual(answer.nodes.map(row => row.name), unlimited);
     assert.equal(graph.unused?.limited, limited);
-    assert.equal(answer.coverage.resultLimitReached, limited);
+    assert.equal(answer.coverage.resultLimitReached, false);
+    assert.match(graph.coverage.limitations.join(' '), /200 private functions/);
     for (const { coverage } of [graph, answer]) {
       const notes = coverage.limitations.join(' ');
-      assert.match(notes, /200 private functions/);
       assert.match(notes, /128 characters/);
       assert.match(notes, /whole-word match/);
     }
@@ -289,10 +289,10 @@ test('file and map reviews explain the identifier and batch limits even with no 
   await check([name], false);
   await writeFile(join(root, 'notes.txt'), name);
   await check([], false);
-  // The first 200 names all have a second mention. The last one is outside the scan.
+  // The first 200 names all have a second mention. The last one is outside the scan of a map, and a request has no such limit.
   const repeated = Array.from({ length: 200 }, (_, i) => `function check${i}() {} // check${i}`);
   await writeFile(join(root, filePath), [...repeated, 'function beyondBatch() {}'].join('\n'));
-  await check([], true);
+  await check([], true, ['beyondBatch']);
 });
 
 test('review withholds unverifiable declarations and excludes incoming and pending uses before projection', async t => {

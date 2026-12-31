@@ -163,6 +163,7 @@ const refusals = {
   limit: 'This file exceeds the size limit.',
   internal: 'TraceDecay failed while checking this file. Report the failure.',
   timeout: 'Checking this file took too long. Try again.',
+  'engine-timeout': 'Checking this file took too long. Try again.',
   missing: 'This file is no longer in the checkout.',
   unreadable: 'This file could not be read. Check its permissions.',
 };

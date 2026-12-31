@@ -65,7 +65,7 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
     }, {
       localId: readCode.localId, access: 'read', operationId: readCode.localId,
       title: 'Query project code',
-      description: 'Search symbols, references, callers, dependencies and tests in this thread’s checkout. For unused private functions and private Java methods use operation dead-code and filePath. Dynamic entrypoints can still be live, and an answer without users does not show that a symbol is unused. Use repository-relative paths. Pass repository or worktreeId from code-repositories. A thread branch alone does not select a checkout. Compare checkoutPath, index.headCommit and index.indexedCommit. Check coverage and freshness before relying on static candidates. Requires filesystem read access.',
+      description: 'Search symbols, references, callers, dependencies and tests in this thread’s checkout. For private functions and exports that nothing uses, use operation dead-code, with filePath for one file or without it for the whole checkout. Dynamic entrypoints can still be live, and an answer without users does not show that a symbol is unused. Use repository-relative paths. Pass repository or worktreeId from code-repositories. A thread branch alone does not select a checkout. Compare checkoutPath, index.headCommit and index.indexedCommit. Check coverage and freshness before relying on static candidates. Requires filesystem read access.',
     }, {
       localId: readCodeSource.localId, access: 'read', operationId: readCodeSource.localId,
       title: 'Read project source',

@@ -15,6 +15,7 @@ spelling for callers that match them.
 | `leftOut()`, `data()`, `links()` | Each returns a Uint32Array of positions for withheld files, binary files or non-file entries respectively. | Result buffers belong to JavaScript. |
 | `rank(parts)` | Lowercase string array. Returns Uint32Array files and Uint8Array scores, declared and every. | Reads the view's original vocabulary prefix. |
 | `holdingParts(parts)` | Validates every string, then matches the first eight. Returns Uint32Array positions. | Reads the same prefix. |
+| `mentions(names)` | Exact string names of ASCII letters, digits and `_`. Returns the same rows as `holders`, also for files with the name between characters beyond ASCII, like `hit` in `überhit`. | Reads the same prefix. |
 | `holders(names)` | Exact string names. Returns files and evidence for each name in request order. | Duplicate names have independent arrays. |
 
 The read-only numbers `changed`, `fromGit`, `pending` and `bytes` describe the

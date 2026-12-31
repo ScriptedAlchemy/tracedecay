@@ -23,8 +23,7 @@ import { sameCheckout } from './src/core/checkoutIdentity.ts';
 import { seekCheckout } from './src/core/seekCheckout.ts';
 import { roundDeadline } from './src/core/walkTime.ts';
 import { drain, generationCensus, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.ts';
-import { argumentBatches, listNames } from './src/core/checkoutListing.ts';
-import { CheckoutExclusionsUnavailable, HostFiles, HostSources, hostReader, submoduleSources } from './src/core/hostFiles.ts';
+import { CheckoutExclusionsUnavailable, HostSources, hostReader, submoduleSources } from './src/core/hostFiles.ts';
 import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.ts';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
@@ -37,6 +36,7 @@ import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git, worktreeList } from './src/core/git.ts';
 import { readFileChange, readProposal } from './src/core/fileChange.ts';
 import { openMentions } from './src/core/mentions.ts';
+import { reviewLimitations, reviewUnused, shownNotes, spelledOnce } from './src/core/unusedCode.ts';
 import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.ts';
 import { CitedPaths } from './src/core/impact.ts';
@@ -102,27 +102,29 @@ const invalidInput = queryFailure('invalid-input');
 const checkoutChanged = queryFailure('stale');
 const tooLarge = queryFailure('limit');
 const timedOut = queryFailure('timeout');
+const engineTimedOut = queryFailure('engine-timeout');
 const missingFile = queryFailure('missing');
 const unreadable = queryFailure('unreadable');
 const errorFields = (error: unknown) => error as { code?: unknown; message?: string; reason?: unknown; stderr?: unknown } | undefined;
 const timedOutError = (error: unknown) => Cause.isTimeoutError(error) || errorFields(error)?.code === 'ETIMEDOUT';
 
-// A room can also run out of time in the queue or in the native engine, which
-// reports its own work budget as a plain failure.
-const slowPlace = (error: unknown) => timedOutError(error) || error instanceof DeadlineExceeded ||
-  /exceeded its \d+ second work budget/.test(errorFields(error)?.message ?? '');
+// The native engine reports its own work budget as a plain failure.
+const overBudget = (error: unknown) => /exceeded its \d+ second work budget/.test(errorFields(error)?.message ?? '');
+// A room can also run out of time in the queue or in the native engine.
+const slowPlace = (error: unknown) => timedOutError(error) || error instanceof DeadlineExceeded || overBudget(error);
 // Worker stdout is framed. Never print exception messages, stacks, paths or arbitrary error codes.
 function internalFailure(operation: string, kind: string) {
   console.error('TraceDecay worker failed', operation, kind);
   return unavailable;
 }
 
-function failedRead(input: ReaderInput, error: unknown) {
+// T3 knows a fixed list of causes and takes any other for a broken plugin, so only a standalone answer says that the engine was slow.
+function failedRead(input: ReaderInput, error: unknown, standalone = false) {
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
   const fields = errorFields(cause);
   const code = fields?.code;
   let failure;
-  if (slowPlace(cause) || slowPlace(error)) failure = timedOut;
+  if (slowPlace(cause) || slowPlace(error)) failure = standalone && (overBudget(cause) || overBudget(error)) ? engineTimedOut : timedOut;
   else if (cause instanceof CheckoutExclusionsUnavailable) failure = unavailable;
   else if (fields?.reason === 'out-of-range' || fields?.reason === 'invalid-input') failure = invalidInput;
   else if (code === 'ESTALE') failure = checkoutChanged;
@@ -1109,13 +1111,14 @@ export function createReader(project: ReaderProject | Pick<ReaderProject, 'proje
 // Names parsed for an answer that a deadline stopped, for one checkout at a
 // time. They outlive the reader, because the standalone server closes a reader
 // that was interrupted. File stamps show which names still hold.
-let progress: { names: Map<string, Hint>; timer?: NodeJS.Timeout; checkoutId?: string } = { names: new Map() };
-function unfinishedNames({ checkoutId }: Checkout) {
+// What a review found out about each file stays here too, so the next review only reads what changed.
+let progress: { names: Map<string, Hint>; reviewed: Map<string, Hint>; timer?: NodeJS.Timeout; checkoutId?: string } = { names: new Map(), reviewed: new Map() };
+function scannedFiles({ checkoutId }: Checkout) {
   clearTimeout(progress.timer);
-  if (progress.checkoutId !== checkoutId) progress = { checkoutId, names: new Map() };
-  const { names } = progress;
-  progress.timer = setTimeout(() => names.clear(), Duration.toMillis(readerIdleTime)).unref();
-  return names;
+  if (progress.checkoutId !== checkoutId) progress = { checkoutId, names: new Map(), reviewed: new Map() };
+  const { names, reviewed } = progress;
+  progress.timer = setTimeout(() => { names.clear(); reviewed.clear(); }, Duration.toMillis(readerIdleTime)).unref();
+  return { names, reviewed };
 }
 
 function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }: ReaderProject,
@@ -1167,7 +1170,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       Boolean(input?.codeSource || input?.projectCode || input?.codeLineage || input?.worldGraph || input?.worldPlaces || input?.survey),
       cause => Effect.sync(() => {
         const error = Cause.squash(cause);
-        return isQueryFailure(error) ? error : failedRead(input, error);
+        return isQueryFailure(error) ? error : failedRead(input, error, standalone);
       })));
   const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath: string | null | undefined, input: ReaderInput, editorDocuments?: EditorDocuments, replans = 8): Effect.fn.Return<unknown, unknown> {
     const graph = input?.worldGraph;
@@ -1258,7 +1261,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
           (worktreePath != null && worktreePath !== workspaceRoot)) return missingFile;
       return yield* localExclusions(projectFolder).pipe(
         Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, request)),
-        Effect.catch(error => Effect.succeed(failedRead(input, error))));
+        Effect.catch(error => Effect.succeed(failedRead(input, error, standalone))));
     }
     yield* engines.releaseWhere(({ current }) => !current || !present(current.checkout as Checkout));
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
@@ -1332,6 +1335,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     const compare = code?.operation === 'freshness';
     const focus = code ? code.filePath ?? code.symbol?.filePath ?? code.from?.filePath ?? code.to?.filePath : input.path;
+    if (code?.operation === 'dead-code') return yield* readUnused(checkout, checkoutPath, code, { asked, own, confirmSample, editorDocuments });
     const inspect = compare || code?.operation === 'status';
     const path = inspect ? retained?.path : focus;
     const other = inspect ? retained?.other : code?.to?.filePath;
@@ -1382,7 +1386,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const subject = code?.symbol ?? code?.to;
     if (walk && code && followed.has(code.operation) && path)
       yield* Effect.all([largerThanSample(root, memo), searchAhead(root, walkNames({ name: subject?.name, path: subject?.filePath ?? path }), wordMs)], { concurrency: 2 });
-    const unfinished = code && unfinishedNames(checkout);
+    const unfinished = code && scannedFiles(checkout).names;
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, allowMissing: inspect, partial: code?.operation === 'search' && input.partial === true, terms,
       api, wordsBy: code && followed.has(code.operation) ? wordsBy : undefined, unfinished,
       withParser: code ? withParser : undefined,
@@ -1537,12 +1541,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       const { limit = 50 } = code;
       const words = code.operation === 'search' ? searchTerms(code.text) : undefined;
       const tiers = words && snapshot.files.map(({ path }) => ({ path, tier: snapshot.tier(path) })).filter(row => row.tier);
-      const once = code.operation === 'dead-code'
-        ? yield* spelledOnce(root, [code.filePath], (yield* native(engine => engine.unusedCandidates(code.filePath))).names) : undefined;
       const readPage = (frame?: ReaderFrame) => native(engine => {
         const shown = { identity: standalone, frame };
         if (words && tiers) return engine.search(words.terms, limit, tiers, shown);
-        if (code.operation === 'dead-code' && once) return engine.unused(code.filePath, once, limit, shown);
         if (code.operation === 'dependencies') return engine.dependencies(code.filePath, code.direction, limit, shown);
         throw new TypeError('Expected a page query');
       });
@@ -1574,6 +1575,40 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const coverage = { ...factsCoverage(impact.coverage, { notRead: leftOut }), ...((outOfTime || walked?.stopped) && { resultLimitReached: true }) };
     return bounded({ state: 'ready', ...found, coverage, ...(importers && { importers }), worktree: digest(checkout.root), digest: snapshot.files[0]!.sha,
       head: snapshot.head ?? null, omitted: snapshot.omitted, reused });
+  });
+
+  // A review leaves the graph of the last question alone.
+  const readUnused = Effect.fn('TraceDecay.readUnused')(function* (checkout: Checkout, checkoutPath: string,
+    { filePath, limit = 50 }: Extract<typeof ProjectCodeQuery.Type, { operation: 'dead-code' }>,
+    { asked, own, confirmSample, editorDocuments }: { asked: number; own: OwnReaderFiles; confirmSample: ConfirmReaderSample; editorDocuments: EditorDocuments | undefined }) {
+    const { root } = checkout;
+    // Only a question from T3 has so little time. The command line has a limit of its own.
+    const uses = yield* openUses(root, filePath ? [filePath] : [], { api, editorDocuments, wordsBy: filePath === undefined || standalone ? undefined : asked + wordMs });
+    const report = { listed: uses.listed.size, head: uses.head, note: uses.note, failed: 0 };
+    if (filePath !== undefined) {
+      if (!uses.listed.has(filePath) || !(yield* own([{ path: filePath }])).length) return missingFile;
+      if (!source(filePath)) return projectReport(checkoutPath, 'dead-code', languages, { ...report, unsupported: [filePath] });
+    }
+    const review = yield* engines.temporary(root, native => reviewUnused({ root, path: filePath, limit, identity: standalone, uses, native,
+      reviewed: scannedFiles(checkout).reviewed, api, editorDocuments, own, asked }));
+    if (!(yield* confirmSample(uses.head, review.files))) return checkoutChanged;
+    const fingerprint = digest(JSON.stringify([root, uses.head, review.files.map(file => [file.path, file.sha])]));
+    const answer = projectReport(checkoutPath, 'dead-code', languages, { ...report, failed: review.failed, fingerprint, relevant: { reviewed: true } }, {
+      checkout, fingerprint, roster: roster(review), generation: (yield* retainedSlot(checkout))?.current?.generation ?? 0, indexedAt: Date.now(),
+      indexedLanguages: review.languages,
+      indexed: { headCommit: uses.head, partialPaths: [], coverage: { filesListed: report.listed, filesIndexed: review.indexed, filesPartial: 0 } },
+    });
+    const always = [...answer.coverage.limitations, ...reviewLimitations];
+    // The last rows give way when the answer is larger than a frame.
+    const { rows } = review, cited = (nodes: typeof rows.nodes) => new Set([...nodes.map(row => row.path), ...filePath === undefined ? [] : [filePath]]);
+    for (let left = rows.nodes.length; ; left--) {
+      const nodes = rows.nodes.slice(0, left), paths = cited(nodes);
+      // The notes that say what is missing come first.
+      answer.coverage.limitations = [...review.notes, ...shownNotes(review, nodes, filePath), ...always].slice(0, mostNotes);
+      const result = withRows(answer, { nodes, files: rows.files.filter(row => paths.has(row.path)), sourceDigests: rows.sourceDigests.filter(row => paths.has(row.path)),
+        resultLimitReached: rows.resultLimitReached || left < rows.nodes.length });
+      if (!left || Buffer.byteLength(JSON.stringify(result)) <= resultBytes) return result;
+    }
   });
 
   // A citation is judged by the bytes of its file. Finding the callers and tests of each one, as impact does,
@@ -2246,7 +2281,7 @@ type ReachedEngine<Rows> = {
 };
 type Relevant = {
   readonly rounds?: readonly { readonly hop: number; readonly matched: number; readonly omitted: number }[] | undefined;
-  readonly alone?: boolean; readonly vendoredFolders?: boolean; readonly omitted?: number; readonly matched?: number;
+  readonly alone?: boolean; readonly reviewed?: boolean; readonly vendoredFolders?: boolean; readonly omitted?: number; readonly matched?: number;
   readonly generated?: number | undefined; readonly vendored?: number | undefined; readonly full?: boolean; readonly named?: boolean;
   readonly seems?: boolean; readonly timedOut?: boolean;
 };
@@ -2415,7 +2450,8 @@ function unavailableGraph(query: GraphQuery, failure: Failure, filesListed = 0, 
   return { checkoutId: query.checkoutId, head: query.head, generation: null, observedAt: Date.now(),
     state, cause: failure.cause, retryable: failure.retryable, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
       ...(noCode && { noCode: true as const }),
-      limitations: [failure === timedOut ? 'Git did not finish reading this checkout in time.' : noCode ? 'These paths hold no code the engine can read.' :
+      limitations: [failure === timedOut ? 'This checkout could not be read in time.' :
+        failure === engineTimedOut ? 'The code engine used up its work budget before this map was ready.' : noCode ? 'These paths hold no code the engine can read.' :
         state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
 }
@@ -2488,7 +2524,8 @@ function projectReport(checkoutPath: string, operation: string,
   }
   const stale = indexed && snapshot.fingerprint !== current.fingerprint;
   const relevant = stale ? current!.relevant : snapshot.relevant;
-  const limitations = snapshot.unsupported ? [`TraceDecay cannot read code in this type of file: ${snapshot.unsupported.join(', ')}.`] : !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] : [
+  const limitations = snapshot.unsupported ? [`TraceDecay cannot read code in this type of file: ${snapshot.unsupported.join(', ')}.`] : !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] :
+    relevant?.reviewed ? ['Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.'] : [
     (relevant?.alone ? 'Only the named file is analyzed. Freshness compares that file and HEAD.' :
       relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
       'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.') +
@@ -2629,6 +2666,7 @@ unread: readonly string[], buildings: readonly Building[]) {
 const unresolvedImports = 'The sample contains unresolved imports. ' +
   'Dependencies inferred from calls can disappear when those calls are removed.';
 
+/** What a map has to say about its review. */
 const unusedLimitations = [
   // The engine picks the candidates by these limits.
   'Checks up to 200 private functions or explicitly private Java methods. ' +
@@ -2640,35 +2678,6 @@ const unusedLimitations = [
     'Dynamic entrypoints and concurrent edits can be missed. Empty results do not prove reachability.',
 ];
 
-// Absence from a sampled graph alone is weak evidence. For this explicit
-// query only, veto candidates mentioned anywhere else in Git-visible text.
-// This includes untracked sources outside the sample and deliberately lets
-// comments suppress suggestions. A failed or over-budget scan fails closed.
-/** Of these names, the ones that all Git-visible text spells once as a whole word. */
-const spelledOnce = Effect.fn('TraceDecay.spelledOnce')(function* (root: string, paths: string[], names: readonly string[]) {
-  const counts = new Map(names.map(name => [name, 0]));
-  if (counts.size) {
-    const grep = (match: readonly string[], patterns: readonly string[], options: readonly string[], paths: readonly string[]) =>
-      git(root, ['--literal-pathspecs', 'grep', '--no-textconv', ...options,
-        '--threads=4', '--no-color', '-I', '-h', '-o', ...match, '-f', '-', '--', ...paths], { patterns });
-    // At each match, Git searches the rest of the file again for every other pattern. One pattern reads a file once.
-    // `-w` would drop a word that begins with another name, so the pattern has its own edges. Candidates are ASCII words.
-    const word = `(?<![A-Za-z0-9_])(?:${[...counts.keys()].join('|')})(?![A-Za-z0-9_])`;
-    const count = (options: readonly string[], paths: readonly string[] = []) => grep(['-P'], [word], options, paths).pipe(
-      // Git can be built without these patterns.
-      Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], [...counts.keys()], options, paths)),
-      Effect.map(output => { for (const name of output.split('\n')) if (counts.has(name)) counts.set(name, counts.get(name)! + 1); }),
-      Effect.catchIf(error => error.code === 1, () => Effect.void));
-    const untracked = ['--untracked', '--exclude-standard'];
-    if (yield* HostFiles) {
-      const { others } = yield* listNames(root, paths);
-      yield* count([]);
-      yield* Effect.forEach(argumentBatches(others), batch => count(untracked, batch), { discard: true });
-    } else yield* count(untracked);
-  }
-  return names.filter(name => counts.get(name) === 1);
-});
-
 /** What the reader has to say about a page of declarations. */
 function pageNotes(operation: string,
   { withheld, unresolvedImports: open }: { readonly withheld?: unknown; readonly unresolvedImports?: unknown },
@@ -2676,7 +2685,6 @@ function pageNotes(operation: string,
   const notes: string[] = [];
   if (withheld) notes.push('No hints were evaluated because complete extraction of the sample could not be verified.');
   if (open) notes.push(unresolvedImports);
-  if (operation === 'dead-code') notes.push(unusedLimitations.join(' '));
   if (operation === 'dependencies') notes.push('Dependencies include resolved imports and cross-file call or use candidates.');
   if (words) {
     notes.push(words.terms.length > 1

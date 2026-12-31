@@ -443,15 +443,29 @@ bitmap then names potential tests, which select no route.
   read the same budget of facts, so a file that does not fit is left out whole.
   A [search](search_answer.blood) scores names in lower case. The
   [neighbors of a file](dependency_answer.blood) come from resolved imports and
-  proven calls and uses. A [review](unused_candidates.blood) names private
-  functions without a use, and [parses](unused_syntax.blood) a file again only
-  where a decorator, an attribute or an escaped spelling could use one.
+  proven calls and uses. The [review](unused_candidates.blood) of a map names private
+  functions without a use in its sample.
   [Rows](answer_rows.blood) carry what a reader sees. Their
   [places](source_places.blood) count UTF-16 units behind the UTF-8 signature.
   A page knows the [size of its JSON](json_size.blood) and is cut until it fits
   the frame that it shares with its host. The models compare sizes with written
   JSON, places with a walk over the characters, scores with a list of rules and
   every small frame with arithmetic.
+- A review of unused code starts without an index. A
+  [listing](unused_listing.blood) keeps what each file spells once, and reads from
+  its syntax tree [what it imports](unused_leads.blood), whether that spells
+  what it takes, and [what a computed path can mean](unused_loads.blood) as a
+  [pattern](unused_paths.blood). The host only asks about names that stand once in
+  all text, so the [rule](unused_exports.blood) looks for code that takes a module
+  whole. It settles each export as unused, kept, kept by the first file that takes its
+  module, or in a file that nothing but a test or a story imports. An import without a
+  certain place keeps its project. [Settings](unused_settings.blood) place an alias and
+  name code that a tool loads, and other [texts](unused_texts.blood) can name a module.
+  One question can mean the whole checkout for each of thousands of imports, so
+  [sorted paths](unused_spans.blood) answer it once. The host indexes only the files with
+  a hint, and the [answer](unused_answer.blood) [parses](unused_syntax.blood) one
+  again only where a Python decorator or an escaped spelling could use the
+  declaration. It reads attributes from the text.
 - A [map](map_answer.blood) shows up to 200 nodes and edges of a sample. Edges
   between files come first, in the order of their digests, and then the files
   take turns with their declarations. A frame takes edges before nodes. A

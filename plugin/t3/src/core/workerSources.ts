@@ -21,14 +21,16 @@ type DiskFile = {
   readonly bytes?: Buffer; readonly editor?: undefined;
 };
 export type CapturedFile = EditorFile | DiskFile;
+/** What a review of unused code knows of a file, see `declarationNames`. */
+type FileReview = { functions?: readonly string[]; exports?: readonly string[]; leads?: string; test?: boolean };
 /** The names that the engine found in a file. The text is not kept. */
 export type Hint = (Omit<EditorFile, 'source'> | Omit<DiskFile, 'source' | 'bytes'>) & {
   names?: readonly string[] | undefined; language?: string | undefined; partial?: boolean | undefined;
-};
+} & FileReview;
 /** Drops the files that stand in another checkout. */
-type Own = <File extends { readonly path: string }>(files: readonly File[]) => Effect.Effect<File[], SourceFailure>;
+export type Own = <File extends { readonly path: string }>(files: readonly File[]) => Effect.Effect<File[], SourceFailure>;
 type Parse = (files: readonly { readonly path: string; readonly source: string | Buffer | undefined }[]) =>
-  Effect.Effect<readonly { readonly path: string; readonly names: readonly string[]; readonly language?: string; readonly partial?: boolean }[], SourceFailure>;
+  Effect.Effect<readonly ({ readonly path: string; readonly names: readonly string[]; readonly language?: string; readonly partial?: boolean } & Readonly<FileReview>)[], SourceFailure>;
 /** What a question is about. Only a search has a `limit` that matters. */
 export type Terms = {
   readonly literals: readonly string[]; readonly identifiers: readonly string[]; readonly search?: boolean; readonly limit?: number;
@@ -237,12 +239,13 @@ export const verified = Effect.fn('TraceDecay.verifySample')(function* <Snapshot
 
 // A name is a discovery hint only. The graph still has to extract the selected
 // file and verify its current bytes before returning a declaration or an edge.
-const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
+export const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
   root: string, paths: readonly string[], previous: ReadonlyMap<string, Hint> | undefined, editorDocuments: EditorDocuments | undefined,
   parse: Parse | undefined, unfinished: Map<string, Hint> | undefined,
   enough: ((window: readonly Hint[], next: string | undefined) => boolean) | undefined, phase: ((path: string) => number) | undefined, own: Own | undefined,
+  most: { readonly files: number; readonly bytes: number } = sample.declarations,
 ) {
-  const files = new Map<string, Hint>();
+  const files = new Map<string, Hint>(), missing: string[] = [];
   let ours: ReadonlySet<string> | undefined, batch: { path: string; source: string | Buffer | undefined }[] = [], window: Hint[] = [], size = 0, failed = 0, bytes = 0, limited = false, stopped = false;
   const flush = Effect.fn(function* (parse: Parse, next?: string) {
     for (const row of batch.length ? yield* parse(batch) : []) {
@@ -269,8 +272,8 @@ const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
       const document = editorDocuments?.get(path);
       const file: EditorFile | DiskFile | Hint | null | undefined = document
         ? { path, source: document.text, sha: document.digest, size: document.size, editor: true } : reads.get(path)?.success;
-      if (!file) { failed++; continue; }
-      if (files.size === sample.declarations.files || bytes + file.size > sample.declarations.bytes) {
+      if (!file) { missingSource(reads.get(path)?.failure) ? missing.push(path) : failed++; continue; }
+      if (files.size === most.files || bytes + file.size > most.bytes) {
         limited = true;
         break;
       }
@@ -284,8 +287,7 @@ const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
       const { source, bytes: _bytes, ...hint }: { source?: string | Buffer; bytes?: Buffer } & Hint = file;
       const prior = previous?.get(file.path) ?? unfinished?.get(file.path);
       if (prior?.sha === file.sha) {
-        const { names, language, partial } = prior;
-        const known: Hint = { ...hint, names, language, partial };
+        const known: Hint = { ...prior, ...hint };
         files.set(file.path, known);
         if (!file.editor) unfinished?.set(file.path, known);
         window.push(known);
@@ -298,7 +300,7 @@ const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
     }
   }
   if (parse && !stopped) yield* flush(parse);
-  return { files, failed, limited, stopped, bytes };
+  return { files, failed, missing, limited, stopped, bytes };
 });
 
 function fingerprint(root: string, head: string | undefined, files: readonly { readonly path: string; readonly sha: string }[]) {
@@ -485,7 +487,7 @@ export const capture = Effect.fn('TraceDecay.sampleSources')(function* (
     } : undefined, score ? phase : undefined));
     if (!found.stopped) unread = false;
     limited = found.limited;
-    unread ||= limited || found.failed > 0;
+    unread ||= limited || found.failed + found.missing.length > 0;
     let remaining = sample.declarations.bytes - found.bytes;
     for (const [path, file] of declarations ?? []) {
       if (found.files.size === sample.declarations.files) break;
@@ -640,7 +642,7 @@ const sorted = new WeakMap<Listing, ReturnType<typeof sortNames>>();
 function sortNames({ cached, others, note, modules, links }: Listing) {
   const plain = (names: readonly string[]) => names.filter(name => logicalPath(name));
   const names = { note, cached: plain(cached), others: plain(others),
-    tracked: new Set(cached).difference(modules).difference(links),
+    tracked: new Set(cached).difference(modules).difference(links), submodules: [...modules],
     // Git lists another repository in this folder as one name.
     nested: others.filter(name => name.endsWith('/')),
     odd: [...cached, ...others].filter(name => !name.endsWith('/') && !logicalPath(name)) };
@@ -683,7 +685,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
     if (!memo.has(key)) memo.set(key, yield* read());
     return memo.get(key) as Value;
   });
-  const { head, cached, others, nested, odd, note, tracked } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
+  const { head, cached, others, nested, odd, note, tracked, submodules } = yield* once('listing', () => listCheckout(root, memo.get('named') ?? starts));
   const listed = new Set([...cached, ...others]), unread = yield* once('unread', () => Effect.succeed(new Set<string>()));
   const missing = yield* once('missing', () => Effect.succeed(new Set<string>()));
   for (const [name, document] of editorDocuments ?? []) document ? listed.add(name) : listed.delete(name);
@@ -718,11 +720,17 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
   });
   // Neither a cached stamp nor raw bytes were asked for, so what was loaded has its text.
   const read = (path: string) => load(path).pipe(Effect.map(file => file?.source as string | undefined));
-  const keep = (path: string) => source(path) && listed.has(path) && tier(path) < 2;
+  // A search asks this about every file that holds a word, for thousands of words.
+  const kept = new Map<string, boolean>();
+  const keep = (path: string) => {
+    let known = kept.get(path);
+    if (known === undefined) kept.set(path, known = source(path) && listed.has(path) && tier(path) < 2);
+    return known;
+  };
   const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy, { tracked, unread }));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = (budget: number | undefined) => once('every word', () => findWords(api, root, [...listed, ...odd], editorDocuments, budget, { tracked, unread }));
-  return { head, note, once, memo, listed, nested, sourceWords, everyWord, keep, read, load, prepare, tier, roots, missing };
+  return { head, note, once, memo, listed, nested, submodules, sourceWords, everyWord, keep, read, load, prepare, tier, roots, missing };
 });
 
 /** Lends an engine for as long as `use` runs. */

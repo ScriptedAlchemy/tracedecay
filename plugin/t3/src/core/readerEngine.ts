@@ -149,13 +149,17 @@ type Places = {
   }[];
 };
 
-type DeclaredNames = { readonly path: string; readonly names: readonly string[]; readonly partial: boolean; readonly language?: string };
+type DeclaredNames = {
+  readonly path: string; readonly names: readonly string[]; readonly partial: boolean; readonly language?: string;
+  readonly functions?: readonly string[]; readonly exports?: readonly string[]; readonly leads?: string; readonly test?: boolean;
+};
 
 export interface ReaderEngine extends CodeEngine, UsesEngine {
   index(...args: Parameters<CodeEngine['index']>): Promise<ReaderIndex>;
   indexRetained(...args: Parameters<CodeEngine['indexRetained']>): Promise<ReaderIndex>;
   outline(...args: Parameters<CodeEngine['outline']>): Promise<ReaderOutline>;
-  declarationNames(files: NativeSources): Promise<readonly DeclaredNames[]>;
+  /** With `review`, each parsed file also has its candidates, its leads and whether it holds tests. */
+  declarationNames(files: NativeSources, review?: boolean): Promise<readonly DeclaredNames[]>;
   selectProjectCodeV1(operation: SelectionOperation, limit: number, depth: number, path?: string, name?: string, filter?: Filter, shown?: Shown): Promise<ReaderSelection>;
   reached(operation: SelectionOperation, limit: number, depth: number, path?: string, name?: string, filter?: Filter, shown?: Shown): Promise<Reached[]>;
   account(operation: SelectionOperation, depth: number, sources: NativeSources, root: string, others: readonly string[],
@@ -163,9 +167,11 @@ export interface ReaderEngine extends CodeEngine, UsesEngine {
   marks(path: string, name: string, line: number): Promise<string[]>;
   search(terms: readonly string[], limit: number, tiers: readonly { readonly path: string; readonly tier: number }[],
     shown?: Shown): Promise<Page<PageRows & Pick<CodeResult, 'matches'>>>;
-  unusedCandidates(path?: string): Promise<{ readonly names: string[]; readonly withheld: boolean }>;
-  unused(path: string, names: readonly string[], limit: number, shown?: Shown): Promise<Page>;
-  dependencies(path: string, direction: Direction, limit: number, shown?: Shown): Promise<Page<PageRows & Pick<CodeResult, 'edges'>>>;
+  unusedCandidates(): Promise<{ readonly names: string[]; readonly withheld: boolean }>;
+  /** The first row names imports that need a setting. Then come imports that nobody can place, and each `wanted` export with its state. */
+  unusedExports(facts: readonly (readonly string[])[]): Promise<string[][]>;
+  unused(hints: readonly (readonly [path: string, name: string])[], limit: number, shown?: Pick<Shown, 'identity'>): Promise<Page>;
+  dependencies(path: string, direction: Direction, limit: number, shown?: Shown): Promise<Page>;
   impact(path: string, symbol?: string): Promise<Impact>;
   map(fingerprint: string, files: readonly string[], streets: readonly string[], names?: readonly string[], shown?: Shown): Promise<MapAnswer>;
   places(path?: string, containing?: string): Promise<Places>;

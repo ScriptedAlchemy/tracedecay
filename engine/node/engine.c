@@ -235,8 +235,9 @@ static bool read_index_retained(Job *job) {
 }
 
 static bool read_names(Job *job) {
+  napi_value review = td_given(&job->call, job->arguments[1]);
   uint32_t fresh;
-  return length(job, 0, &fresh) && begin(job) && sources(job, job->arguments[0], fresh, NULL, 0);
+  return length(job, 0, &fresh) && (!review || td_flag(&job->call, review, NULL, &job->request.resolve)) && begin(job) && sources(job, job->arguments[0], fresh, NULL, 0);
 }
 
 static bool read_outline(Job *job) {
@@ -321,15 +322,9 @@ static bool read_dependencies(Job *job) {
   return page(job, arguments[2], arguments[3], false) && begin(job);
 }
 
-static bool read_candidates(Job *job) {
-  napi_value path = td_given(&job->call, job->arguments[0]);
-  return (!path || subject(job, path)) && begin(job);
-}
-
 static bool read_unused(Job *job) {
   napi_value *arguments = job->arguments;
-  return subject(job, arguments[0]) && other_texts(job, arguments[1]) && page(job, arguments[2], arguments[3], false) &&
-         begin(job);
+  return text_lists(job, arguments[0]) && page(job, arguments[1], arguments[2], false) && begin(job);
 }
 
 static bool read_map(Job *job) {
@@ -545,9 +540,10 @@ static napi_value catalog(napi_env env, napi_callback_info info) {
 
 bool engine_host_register(napi_env env, napi_value exports) {
   static const Method account = {"account", read_account, td_job_account, READ},
-                      candidates = {"unusedCandidates", read_candidates, td_job_candidates, READ},
+                      candidates = {"unusedCandidates", begin, td_job_candidates, READ},
                       dependencies = {"dependencies", read_dependencies, td_job_dependencies, READ},
                       names = {"declarationNames", read_names, td_job_names, DISCOVER},
+                      unused_exports = {"unusedExports", read_users, td_job_exports, DISCOVER},
                       facts = {"facts", read_facts, td_job_facts, READ},
                       impact = {"impact", read_impact, td_job_impact, READ},
                       index = {"index", read_index, td_job_index, INDEX},
@@ -575,7 +571,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
       PROPERTY("close", interrupt, CLOSE), JOB(names), JOB(dependencies), PROPERTY("endSample", sample, 0),
       JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(leads), JOB(loaders), JOB(map),
       JOB(marks), JOB(outline), JOB(places), JOB(program), JOB(reached), JOB(room_program), JOB(search), JOB(select), JOB(shapes),
-      JOB(syntax), JOB(unused), JOB(candidates), JOB(users),
+      JOB(syntax), JOB(unused), JOB(candidates), JOB(unused_exports), JOB(users),
   };
 #undef JOB
 #undef PROPERTY

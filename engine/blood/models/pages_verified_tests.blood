@@ -271,7 +271,7 @@ priv fn pages_review(code: u64, mutant: u64) -> bool {
     let names = ["spare", "main", "test_x", "__h__", "9x", "é", "_ok"]
     let name = names[code % 7]
     let flags = code / 7
-    let on = [flags >> at & 1 == 1 for at in 0..9u64]
+    let on = [flags >> at & 1 == 1 for at in 0..8u64]
     let file = resolution_file("a.ts", "typescript")
     let kind = if on[0] { "class" } else { "function" }
     let _own = resolution_symbol(mut file, name, kind, if on[1] { "public" } else { "private" })
@@ -286,8 +286,7 @@ priv fn pages_review(code: u64, mutant: u64) -> bool {
     let partial = Set.new<u64>()
     if on[6] { let _cut = partial.insert(0) }
     let gaps = ReviewGaps { unread: on[7], partial: move partial }
-    let whole = on[8]
-    let review = review_candidates(view, [], if whole { ANY_FILE } else { 0 }, gaps, { => true })
+    let review = review_candidates(view, [], gaps, { => true })
     let withheld = on[6] || on[7]
     let plain = name == "spare" || name == "_ok"
     let unused = plain && !on[0] && !on[1] && !on[2] && (!on[4] || mutant == 1) && !on[5]
@@ -300,7 +299,7 @@ priv fn pages_review(code: u64, mutant: u64) -> bool {
 
 // Subjects: review_candidates
 test "a candidate is private, plainly named, unused and read completely" {
-    verify_resolution(7 * 512, pages_review, ["a guessed use is no use"])
+    verify_resolution(7 * 256, pages_review, ["a guessed use is no use"])
 }
 
 // The size of a page is linear in its matches, and every match is shown twice.

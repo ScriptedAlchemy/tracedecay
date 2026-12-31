@@ -1,0 +1,20 @@
+namespace engine
+
+test "a name is spelled once only when the whole text has it once" {
+    assert spelled_once("one two$$two onetwo two_ // one2", ["one", "two", "none", "two_"]) == ["one", "two_"]
+}
+
+test "exports are reviewed where a review can follow imports" {
+    for path in ["a.ts", "a.vue", "a.mjs", "a.py", "a.go", "a.rs"] { assert follows_imports(path) }
+    for path in ["A.java", "a.c", "a.rb", "a"] { assert !follows_imports(path) }
+    assert declaration_file("a.d.ts") && declaration_file("a.D.MTS") && !declaration_file("d.ts")
+}
+
+test "no text of a page or a setting stops a review" {
+    for path in ["a.md", "b/c.ipynb", "Makefile", "vite.config.ts", "package.json"] {
+        for text in [".ts", "/.js", "'.'", "'..'", "./", "#/", "~", "@/", "$", "a:b", "-m", "from '", "import('@'", "...", "/", "[", "}/a.ts", "/^(", "'/^a", "alias: {", "('a',", "find:", "{ a }"] {
+            let rows: Vec<Vec<str>> = [["listed", path.clone(), "a.ts", "a/index.ts"], ["leads", "a.ts", lead_text([review_lead(.Open, "a", ""), review_lead(.Open, "@/a", "")])], ["text", path.clone(), text.clone()], ["setting", path.clone(), text.clone()], ["code", path.clone(), text.clone()], ["wanted", "a.ts", "hit"]]
+            assert settle_exports(rows, { => true }).is_some()
+        }
+    }
+}

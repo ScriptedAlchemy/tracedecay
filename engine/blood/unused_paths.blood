@@ -1,0 +1,91 @@
+namespace engine
+
+// Paths that a pattern or a value completes. `*` stands for any text without a
+// slash, and `**` for any text.
+
+priv const ANY: str = "**"
+// Matching tries every length of each star.
+priv const MOST_STARS: u64 = 8
+// The choices of each pair of braces multiply.
+priv const MOST_BRACES: u64 = 3
+priv const MOST_CHOICES: u64 = 16
+
+priv fn path_matches(pattern: [u8], path: [u8]) -> bool {
+    let at = 0u64
+    while at < pattern.len() && pattern[at] != '*' {
+        if at >= path.len() || path[at] != pattern[at] { return false }
+        at += 1
+    }
+    if at == pattern.len() { return at == path.len() }
+    let deep = grammar_at(pattern, at + 1) == '*'
+    let rest = pattern[at + (if deep { 2u64 } else { 1 })..]
+    let left = path[at..]
+    // `a/**/b` means `a/b` too.
+    if deep && grammar_at(rest, 0) == '/' && path_matches(rest[1..], left) { return true }
+    for taken in 0..=left.len() {
+        if path_matches(rest, left[taken..]) { return true }
+        if !deep && taken < left.len() && left[taken] == '/' { return false }
+    }
+    false
+}
+
+// `path` below `folder` without `.` and `..`. A star can lead anywhere, so `..`
+// behind one stays where it is.
+priv fn completed_path(folder: str, path: str) -> str {
+    let parts = Vec.new<str>()
+    let stars = 0u64
+    for part in "$folder/$path".split("/") {
+        if part.is_empty() || part == "." { continue }
+        let last = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+        if part == ".." && last.contains("*") { continue }
+        if part == ".." && !last.is_empty() && last != ".." { parts.truncate(parts.len() - 1); continue }
+        if part == ANY && last == ANY { continue }
+        if part.contains("*") { stars += 1 }
+        parts.push(if stars > MOST_STARS { ANY.clone() } else { part.clone() })
+        if stars > MOST_STARS { break }
+    }
+    std.text.join(parts, "/")
+}
+
+// A glob with only stars in it. A set of letters is one of them.
+priv fn plain_glob(glob: str) -> str {
+    let out = ""
+    let at = 0u64
+    while at < glob.len() {
+        let mark = glob.byte(at)
+        let last = if mark == '[' { std.bytes.find_byte(glob, at, glob.len(), ']') } else if mark == '(' { std.bytes.find_byte(glob, at, glob.len(), ')') } else { at }
+        if last == glob.len() { return "$out$ANY" }
+        let end = scalar_end(glob, last)
+        if mark is '[' | '?' { out.push("*") } else if mark == '(' { out.push(ANY) } else { out.push(glob[at..end]) }
+        at = end
+    }
+    out
+}
+
+// The paths of a glob, one for each choice between its braces.
+priv fn glob_paths(glob: str) -> Vec<str> {
+    let open = std.bytes.find_byte(glob, 0, glob.len(), '{')
+    if open == glob.len() { return [plain_glob(glob)] }
+    let head = glob[0..open].clone()
+    if glob.split("{").len() > MOST_BRACES + 1 { return [plain_glob("$head$ANY")] }
+    let choices = Vec.new<str>()
+    let depth = 0u64
+    let start = open + 1
+    for at in open..glob.len() {
+        let mark = glob.byte(at)
+        if mark == '{' { depth += 1 }
+        if (mark == ',' && depth == 1) || (mark == '}' && depth == 1) { choices.push(glob[start..at].clone()); start = at + 1 }
+        if mark == '}' { depth -= 1 }
+        if depth == 0 { break }
+    }
+    let found = Vec.new<str>()
+    if depth == 0 && choices.len() <= MOST_CHOICES { for choice in choices { found.append_move(glob_paths("$head$choice${glob[start..glob.len()]}")) } }
+    if found.is_empty() { [plain_glob("$head$ANY")] } else { found }
+}
+
+// Where a path leads that code in `folder` completes. Only a relative one says
+// where it starts.
+priv fn loaded_path(folder: str, path: str) -> str {
+    if path.starts_with("/") { return completed_path("", "$ANY$path") }
+    completed_path(if path.starts_with(".") { folder } else { "" }, path)
+}

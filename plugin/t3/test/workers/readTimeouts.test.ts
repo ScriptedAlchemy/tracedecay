@@ -88,7 +88,7 @@ test.skipIf(process.platform === 'win32')('a slow Git listing is reported as a t
         assert.deepEqual(yield* held(places(input)), timedOut, JSON.stringify(input));
       const graph = yield* held(reader.worldGraph({ head, paths: ['alpha.ts'] })).pipe(Effect.flatMap(Schema.decodeUnknownEffect(RepositoryGraph)));
       assert.equal(graph.state, 'unavailable');
-      assert.deepEqual(graph.coverage.limitations, ['Git did not finish reading this checkout in time.']);
+      assert.deepEqual(graph.coverage.limitations, ['This checkout could not be read in time.']);
 
       const read = yield* places(span);
       assert.equal(read.state, 'source');

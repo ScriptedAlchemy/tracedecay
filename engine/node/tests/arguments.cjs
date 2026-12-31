@@ -42,7 +42,7 @@ test('the module and its class keep their names, order and property attributes',
     'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'dependencies', 'endSample', 'facts', 'impact', 'index',
     'indexRetained', 'leads', 'loaders', 'map', 'marks', 'outline', 'places', 'program', 'reached', 'roomProgram', 'search',
     'selectProjectCodeV1', 'shapes',
-    'syntax', 'unused', 'unusedCandidates', 'users',
+    'syntax', 'unused', 'unusedCandidates', 'unusedExports', 'users',
   ];
   assert.deepEqual(Object.getOwnPropertyNames(CodeEngine.prototype), [...methods, 'constructor']);
   for (const name of methods) {
@@ -103,8 +103,11 @@ test('converted arguments fail before the engine, and texts fail after its admis
     ['map', ['f', ['a.rs'], 7], length],
     ['map', ['f', ['a.rs'], [], undefined, { omitted: 1 }], ['InvalidArg',
       "Object property 'omitted' type mismatch. Expect value to be Option<Boolean>, but received Number"]],
-    ['unusedCandidates', ['a/../b.rs'], ['InvalidArg', 'snapshot logical path is not canonical']],
-    ['unused', ['a.rs', 'b', 1], length],
+    ['unused', [7, 1], length],
+    ['unused', [[['a.rs', 7]], 1], ['StringExpected', 'Failed to convert JavaScript value `Number 7 ` into rust type `String`']],
+    ['unused', [[['a.rs', 'b']], 201], ['InvalidArg', 'invalid bounded page']],
+    ['unusedExports', [{}], length],
+    ['declarationNames', [[], 1], flag],
     ['places', ['../a.rs'], ['InvalidArg', 'snapshot logical path is not canonical']],
     ['places', [undefined, 'x'.repeat(1537)], ['InvalidArg', 'string exceeds its UTF-8 byte limit']],
     ['users', [{}], length],

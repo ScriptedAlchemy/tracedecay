@@ -181,10 +181,12 @@ test('hosted and T3 decode shared operations with one worker dispatch and exact 
 });
 
 test('the hosted decoder preserves checkout restrictions and rejects excess fields', () => {
+  // T3's own schema still wants a path. Ours reviews the whole checkout without one.
+  assert.throws(() => decodeT3Query({ operation: 'dead-code' }), Schema.isSchemaError);
+  assert.deepEqual(decodeHostedQuery({ operation: 'dead-code' }), { operation: 'dead-code' });
   for (const query of [
     { operation: 'symbols' },
     { operation: 'status', checkoutPath: '/private' },
-    { operation: 'dead-code' },
     { operation: 'callers', symbol: { ...symbol, repository: 'nested' } },
     { operation: 'search', text: 'greet', limit: 201 },
     { operation: 'affected', filePath: symbol.filePath, lineRanges: Array.from({ length: 201 }, () => ({ start: 1, end: 1 })) },

@@ -1,16 +1,15 @@
 namespace engine
 
-// The review of unused functions in one file. The engine names the candidates,
-// the host counts what the checkout spells, and the engine shows those that
-// are mentioned once.
+// The review of unused code. For a map the engine names the candidates of the
+// sample, and the host counts what the checkout spells. For a request the host
+// has weighed the whole checkout and indexes only the files with a hint. Then
+// the engine drops the hints that a test, a mark or a hidden spelling explains.
 
 priv struct UnusedAsk {
-    path: Vec<u8>
-    // The names with a single mention.
-    names: Set<Vec<u8>>
+    // Each path and name, with a line end between them.
+    hints: Set<Vec<u8>>
     limit: u64
     identity: bool
-    frame: Option<AnswerFrame>
 }
 
 // The names that the host has to count, in the order of the candidates.
@@ -27,58 +26,16 @@ priv fn mentioned_once(view: SealedView, names: Set<Vec<u8>>, mut review: Unused
     review.ids.retain { id => names.contains(symbol_name(view, id)) }
 }
 
-priv fn unused_rows(view: SealedView, sources: [Shared<SourceFile>], subject: u64, review: UnusedReview, limit: u64,
-                    identity: bool) -> (Tape, Vec<u64>) {
-    let out = new_page(limit)
-    out.cut = review.limited
-    let _subject = out.files.insert(subject)
-    let form = NodeForm { identity, signature: .Whole }
-    for row in view.declarations {
-        if review.ids.contains(row.id.to_u64()) { let _fits = page_symbol(view, sources, row.id.to_u64(), form, mut out) }
-    }
-    page_rows(view, move out, .None)
-}
-
-priv fn fit_unused(view: SealedView, sources: [Shared<SourceFile>], subject: u64, review: UnusedReview, ask: UnusedAsk) -> (Tape, Vec<u64>) {
-    let limit = ask.limit
-    while limit > 0 {
-        let (tape, rows) = unused_rows(view, sources, subject, review, limit, ask.identity)
-        let .Some(frame) = ask.frame else { return (move tape, move rows) }
-        let size = framed_size(frame, tape, rows)
-        if size <= frame.bytes { return (move tape, move rows) }
-        limit = limit * frame.bytes / size
-    }
-    (new_tape(), [])
-}
-
-// What a review of one sample needs besides the generation.
-priv struct ReviewScope {
-    listed: PageFiles
-    gaps: ReviewGaps
-}
-
-priv fn review_scope(view: SealedView, targets: [ImportTarget], report: GenerationReport, check: () -> bool) -> Option<ReviewScope> {
-    let listed = page_files(view, targets, check)?
-    let gaps = review_gaps(view, report, listed)
-    .Some(ReviewScope { listed: move listed, gaps: move gaps })
-}
-
-// The names to count for one file, or for the whole sample without a path.
-priv fn answer_candidates(view: SealedView, report: GenerationReport, path: Option<Vec<u8>>, check: () -> bool) -> Option<Tape> {
+priv fn answer_candidates(view: SealedView, report: GenerationReport, check: () -> bool) -> Option<Tape> {
     let targets = view_targets(view, check)?
-    let scope = review_scope(view, targets, report, check)?
-    let subject: Option<u32> = .Some(ANY_FILE)
-    if path is .Some(name) { subject = shown_file(view, name) }
-    let review = if subject is .Some(place) { review_candidates(view, targets, place, scope.gaps, check)? } else { withheld_review() }
-    .Some(candidates_tape(view, review))
+    let gaps = review_gaps(view, targets, report, check)?
+    .Some(candidates_tape(view, review_candidates(view, targets, gaps, check)?))
 }
 
-// The candidates that stay after the host counted their names. `subject` is
-// ANY_FILE for the whole sample.
-priv fn kept_review(view: SealedView, sources: [Shared<SourceFile>], targets: [ImportTarget], scope: ReviewScope, subject: u32,
+priv fn kept_review(view: SealedView, sources: [Shared<SourceFile>], targets: [ImportTarget], gaps: ReviewGaps,
                     names: Set<Vec<u8>>, job: u64) -> Result<Option<UnusedReview>, str>
 needs { std.Unsafe, JobCell, GrammarTable, ParseHost } {
-    let .Some(review) = review_candidates(view, targets, subject, scope.gaps, { => job_running(job) }) else { return .Ok(.None) }
+    let .Some(review) = review_candidates(view, targets, gaps, { => job_running(job) }) else { return .Ok(.None) }
     mentioned_once(view, names, mut review)
     match move explicit_review(view, sources, move review, job) {
         .Ok(kept) => .Ok(.Some(kept)),
@@ -86,19 +43,43 @@ needs { std.Unsafe, JobCell, GrammarTable, ParseHost } {
     }
 }
 
-priv fn answer_unused(view: SealedView, sources: [Shared<SourceFile>], report: GenerationReport, ask: UnusedAsk, job: u64) -> Result<Option<Tape>, str>
+priv fn hint_key(path: [u8], name: [u8]) -> Vec<u8> {
+    let key = std.slice.to_vec(path)
+    key.push('\n')
+    key.push_bytes(name)
+    key
+}
+
+// The declarations of these hints. A partly read file has none, and neither
+// has a test, what a test reaches and what the indexed files use.
+priv fn hinted(view: SealedView, targets: [ImportTarget], hints: Set<Vec<u8>>, check: () -> bool) -> Option<UnusedReview> {
+    let used = used_symbols(view, targets, check)?
+    let review = UnusedReview { ids: [], limited: false, withheld: false }
+    for i in 0..view.symbols.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        if attributed(view.tests, i * 2) || used.contains(i.to_u32()) { continue }
+        let at = view.symbols[i]
+        let kept = Shared.with(view.records[at.file.to_u64()], { held =>
+            held.outcome != FILE_PARTIAL && hints.contains(hint_key(fact_bytes(held.text, held.path), fact_bytes(held.text, held.symbols[at.row.to_u64()].name)))
+        })
+        if kept { review.ids.push(i) }
+    }
+    .Some(move review)
+}
+
+priv fn answer_unused(view: SealedView, sources: [Shared<SourceFile>], ask: UnusedAsk, job: u64) -> Result<Option<Tape>, str>
 needs { std.Unsafe, JobCell, GrammarTable, ParseHost } {
     let .Some(targets) = view_targets(view, { => job_running(job) }) else { return .Ok(.None) }
-    let .Some(scope) = review_scope(view, targets, report, { => job_running(job) }) else { return .Ok(.None) }
-    let open = open_import(view, targets, scope.listed)
-    let subject = shown_file(view, ask.path) ?? ANY_FILE
-    if subject == ANY_FILE || !scope.listed.admitted[subject.to_u64()] {
-        return .Ok(.Some(page_tape(view, scope.listed.left, PageNotes { open_import: open, withheld: false }, new_tape(), [])))
-    }
-    let review = match move kept_review(view, sources, targets, scope, subject, ask.names, job) {
-        .Ok(found) => if move found is .Some(kept) { kept } else { return .Ok(.None) },
+    let .Some(found) = hinted(view, targets, ask.hints, { => job_running(job) }) else { return .Ok(.None) }
+    let review = match move explicit_review(view, sources, move found, job) {
+        .Ok(kept) => kept,
         .Err(reason) => return .Err(move reason),
     }
-    let (tape, rows) = fit_unused(view, sources, subject.to_u64(), review, ask)
-    .Ok(.Some(page_tape(view, scope.listed.left, PageNotes { open_import: open, withheld: review.withheld }, move tape, rows)))
+    let out = new_page(ask.limit)
+    let form = NodeForm { identity: ask.identity, signature: .Whole }
+    for row in view.declarations {
+        if review.ids.contains(row.id.to_u64()) { let _fits = page_symbol(view, sources, row.id.to_u64(), form, mut out) }
+    }
+    let (tape, rows) = page_rows(view, move out, .None)
+    .Ok(.Some(page_tape(view, [], PageNotes { open_import: false, withheld: review.withheld }, move tape, rows)))
 }

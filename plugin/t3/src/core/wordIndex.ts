@@ -38,6 +38,7 @@ export interface AddonWords {
   };
   holdingParts(parts: readonly string[]): ArrayLike<number>;
   holders(names: readonly string[]): readonly { readonly files: Uint32Array; readonly evidence: Uint8Array }[];
+  mentions(names: readonly string[]): readonly { readonly files: Uint32Array; readonly evidence: Uint8Array }[];
 }
 interface AddonIndex {
   refresh(
@@ -145,7 +146,8 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (
   const folders = new Set(hosted ? yield* Effect.filter(leftOut, path =>
     Effect.promise(() => lstat(join(root, path)).then(entry => entry.isDirectory(), () => false)), { concurrency: 16 }) : []);
   /** One answer for each name. */
-  const holders = (names: readonly string[]) => view.holders(names.map(name => name.startsWith(packageText) ? longestWord(posix.basename(name)) : name)).map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at]!, evidence[i]!])));
+  const byPath = (rows: ReturnType<AddonWords['holders']>) => rows.map(({ files, evidence }) => new Map(Array.from(files, (at, i) => [paths[at]!, evidence[i]!])));
+  const holders = (names: readonly string[]) => byPath(view.holders(names.map(name => name.startsWith(packageText) ? longestWord(posix.basename(name)) : name)));
   return {
     /** How many files there was no time for. */
     pending: view.pending + (hosted?.pending ?? 0),
@@ -170,6 +172,8 @@ export const openWords = Effect.fn('TraceDecay.openWords')(function* (
     holders,
     /** The same for the files of a question about uses, where T3 can answer instead. */
     find: (names: readonly string[]) => Effect.succeed(holders(names)),
+    /** For each name of ASCII letters, digits and `_`, the files where Git finds a word. The index takes a letter beyond ASCII for part of one and Git does not. */
+    mentions: (names: readonly string[]) => byPath(view.mentions(names)),
     /** Whether the answer for these names takes no search. */
     known: () => true,
     /** Files whose first lines say that they are generated. */
@@ -195,7 +199,7 @@ const special = (name: string) => name === starExport || name.startsWith(wholeMo
 const termsOf = (name: string) => name.startsWith(wholeModule) ? [['* as', 'from', name.slice(wholeModule.length)]] :
   name.startsWith(packageText) ? ['"', "'"].map(quote => [quote + name.slice(packageText.length)]) : [[name]];
 const searchable = (text: string) => text.length <= 256 && /[^\t ]/.test(text) && !/[\0\r\n]/.test(text);
-const longestWord = (text: string) => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
+export const longestWord = (text: string) => text.split(/[^\w$]+/).reduce((a, b) => b.length > a.length ? b : a);
 const mostTerms = 32;
 
 /**

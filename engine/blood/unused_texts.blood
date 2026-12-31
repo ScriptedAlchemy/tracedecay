@@ -1,0 +1,71 @@
+namespace engine
+
+// What a text says about modules that no parser reads here: a page, a notebook,
+// a setting, a document or a command. One that spells the path of a module, the
+// name of a Python module or an import of a package keeps what it means.
+
+priv fn path_byte(byte: u8) -> bool { word_byte(byte) || byte > 127 || byte is '/' | '.' | '-' | '@' | '~' | '#' | '$' | '+' }
+
+// These hold code that can import what its place alone does not show.
+priv fn page_file(path: str) -> bool { std.slice.any([".vue", ".svelte", ".astro", ".mdx", ".html", ".htm", ".ipynb"], { ending => std.text.ascii_lower_str(path).ends_with(ending) }) }
+
+// In front of the name of a Python module without a dot.
+priv const MODULE_MARKS: [str; 5] = ["-m", "FLASK_APP=", "FLASK_APP:", "SETTINGS_MODULE=", "SETTINGS_MODULE:"]
+
+// The files that a path means from the folder of its text or from one above.
+priv fn told_paths(g: ModuleGraph, path: str, word: str, page: bool, completed: bool) -> Vec<str> {
+    let from = if word.ends_with(".py") { "a.py" } else if word.ends_with(".rs") { "a.rs" } else { "a.ts" }
+    let module = if script_file(word) { without_script_ending(word) } else if from != "a.ts" { word[0..word.len() - 3].clone() } else { word.clone() }
+    let found = Vec.new<str>()
+    for folder in folders_above(path) { found.append_move(files_of(g.modules, joined_path(folder, module), from)) }
+    for target in alias_paths(g, path, word) { found.append_move(files_of(g.modules, without_script_ending(target), from)) }
+    // A page, a value in front and the name of a built file do not show where the path starts.
+    let unknown = page || (completed && module != word) || built_folder(first_part(module.trim_matches("./"))) || first_part(module) is "@" | "~" || module.starts_with("#")
+    if found.is_empty() && unknown { files_of(g.names, base_name(module), from) } else { found }
+}
+
+priv fn told_package(g: ModuleGraph, path: str, word: str) -> Vec<str> {
+    let package = package_of_import(word)
+    let found = Vec.new<str>()
+    for manifest in local_manifests(g, path, package) {
+        found.append_move(package_files(g, manifest, .Some(word[std.num.min(package.len() + 1, word.len())..word.len()].clone())) ?? files_below(g, "./${folder_of(manifest)}", "a.ts"))
+    }
+    found
+}
+
+priv fn read_text(mut g: ModuleGraph, path: str, text: [u8]) {
+    let page = page_file(path)
+    let notebook = path.ends_with(".ipynb")
+    let prose = path.ends_with(".md")
+    let next = 0u64
+    while next < text.len() {
+        let start = next
+        while next < text.len() && path_byte(text[next]) { next += 1 }
+        if next == start { next += 1; continue }
+        let end = next
+        // The end of a sentence is none of a path.
+        while end > start + 2 && text[end - 1] == '.' { end -= 1 }
+        let slash = std.bytes.find_byte(text, start, end, '/') < end
+        let dot = std.bytes.find_byte(text, start, end, '.') < end
+        let before = if start > 0 { text[start - 1] } else { ' ' }
+        let quoted = before is '"' | '\'' | '`'
+        let imports = quoted && imported_text(text, start - 1)
+        // `server:app`
+        let served = grammar_at(text, end) == ':' && word_byte(grammar_at(text, end + 1)) && !quoted
+        let front = text[0..token_trim_end(text, 0, if quoted { start - 1 } else { start })]
+        let named = served || std.slice.any(MODULE_MARKS, { mark => std.bytes.ends_with(front, mark) })
+        // A document tells about paths. Only code in it quotes one.
+        if prose && !(before is '"' | '\'') { continue }
+        if !(slash || dot || imports || named || notebook) || (slash && grammar_at(text, end) == '*') { continue }
+        let word = std.text.from_utf8_lossy(text[start..end])
+        let found = Vec.new<str>()
+        if slash || (dot && (script_file(word) || word.ends_with(".py") || (quoted && relative_text(word)))) { found = told_paths(g, path, word, page && slash, before == '}' || word.byte(0) == '$') }
+        if imports { found.append_move(told_package(g, path, word)) }
+        if !slash && (dot || named || notebook) && !word.ends_with(".py") {
+            let module = word.trim_matches(".").replace(".", "/")
+            found.append_move(named_modules(g, "a.py", module))
+            if dot { found.append_move(named_modules(g, "a.py", module_parent(module))) }
+        }
+        for file in found { open_file(mut g, file, path) }
+    }
+}
