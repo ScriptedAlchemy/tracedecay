@@ -18,11 +18,10 @@ const environmentId = 'coverage';
 const never = new AbortController().signal;
 const byPath = (a: { readonly path: string }, b: { readonly path: string }) => a.path < b.path ? -1 : Number(a.path > b.path);
 
-/** The first message to a player. The ones after it are requests. */
 type Invitation = { readonly root: string; readonly addon: string };
 type StreetRequest = { readonly directory: string; readonly offset: number };
 type FileRequest = { readonly path: string; readonly address: CheckoutAddress };
-/** What this report reads from a page of the survey. A refusal has no entries. */
+/** A refusal has no entries. */
 type SurveyPage = Partial<CheckoutAddress> & {
   readonly total?: number; readonly entries?: readonly { readonly path: string; readonly folder: boolean; readonly parcel?: number }[];
 };
@@ -31,12 +30,11 @@ type Street = { readonly directory: string; readonly entries?: never } | {
   readonly entries: readonly { readonly path: string; readonly folder: boolean; readonly door: boolean }[];
 };
 type Finding = { readonly symbol: string; readonly reason: string };
-/** How often each kind of declaration has only a sign, by the reason. */
+/** Counts by reason, then by kind of declaration. */
 type Signs = Record<string, Record<string, number>>;
 type Row = {
   readonly path: string; readonly status: SourceFile['status'] | 'refused';
   symbols: number; machinery: number;
-  /** Only a refused file has a reason, and it has nothing else. */
   readonly reason?: string | undefined;
   readonly digest?: string; readonly analyzer?: string; readonly configuration?: string; readonly dirty?: boolean | null;
   readonly limitations?: readonly string[];

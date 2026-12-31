@@ -9,7 +9,6 @@ import { programSchema, type Program } from '../../src/workspaces/agents/squad/v
 import { readRepository } from './repository.ts';
 import { scriptProgram, type ScriptEngine } from './scripts.ts';
 
-/** What this command uses of the addon. */
 type Addon = {
   readonly CodeEngine: new (project: string, worktree: string) => ScriptEngine & { close(): void };
   catalog(): { readonly revision: string };
