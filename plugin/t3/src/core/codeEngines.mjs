@@ -23,27 +23,20 @@ export function rankedSources(files) {
   });
 }
 
-const byPath = (a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path));
+/** What the engine counted in a generation, for the reports about it. */
+export function generationCensus({ nodes, edges, files, indexedLanguages, pending }, lastUpdated) {
+  return { stats: { nodes, edges, files, lastUpdated }, indexedLanguages, pending };
+}
 
-/**
- * An outline of these files, in the order and with the counts of the engine. The
- * rows of one file depend on its path and text alone, so a file that the last
- * outline read keeps its rows.
- */
-async function outlineFiles(engine, { files, head }, last) {
-  const digests = new Map(last?.files.map(({ path, digest }) => [path, digest]));
-  const same = files.filter(({ path, sha }) => digests.get(path) === 'sha256:' + sha);
-  // The engine refuses a list without any source it can parse, so it always gets one.
-  const again = same.reduce((least, file) => least?.size <= file.size ? least : file, undefined);
-  const kept = new Set(same.filter(file => file !== again).map(({ path }) => path));
-  const read = await engine.outline(files.filter(({ path }) => !kept.has(path)).map(({ path, source }) => ({ path, source })), head);
-  if (!kept.size) return read;
-  const merge = (before, now) => [...before.filter(({ path }) => kept.has(path)), ...now].sort(byPath);
-  const outlined = merge(last.files, read.files);
-  const symbols = Map.groupBy([...last.symbols.filter(({ path }) => kept.has(path)), ...read.symbols], row => row.path);
-  const partialPaths = merge(last.partialPaths.map(path => ({ path })), read.partialPaths.map(path => ({ path }))).map(({ path }) => path);
-  return { files: outlined, symbols: outlined.flatMap(({ path }) => symbols.get(path) ?? []), partialPaths,
-    coverage: { ...read.coverage, filesListed: files.length, filesIndexed: outlined.length, filesPartial: partialPaths.length } };
+/** The files that the engine has to read, and those it can take from the generation in `current`. */
+function shareSources(files, current) {
+  const changed = [], unchanged = [];
+  const unread = new Set(current?.indexed.coverage.notRead?.map(file => file.path));
+  for (const { path, source, sha, pathRank } of rankedSources(files)) {
+    if (!unread.has(path) && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
+    else changed.push({ path, source, pathRank });
+  }
+  return { changed, unchanged };
 }
 
 export function drain(work, cancel = Effect.void) {
@@ -100,28 +93,21 @@ export const makeCodeEngines = ({ open, capacity = retainedCheckouts }) => Effec
   const outline = Effect.fn('TraceDecay.outlineSample')(function* (checkout, snapshot, selector) {
     const clock = yield* Clock.Clock;
     const slot = yield* retain(checkout.root);
+    // It extends what the last question saw, an outline or a graph.
+    const { changed, unchanged } = shareSources(snapshot.files, slot.current);
     yield* runNative(slot, async engine => {
-      const last = slot.current?.outline && { ...slot.current.outline, partialPaths: slot.current.indexed.partialPaths };
-      const { files, symbols, coverage, partialPaths } = await outlineFiles(engine, snapshot, last);
-      const indexedAt = clock.currentTimeMillisUnsafe(), graph = graphOf(slot);
-      slot.current = { ...selector, checkout, outline: { files, symbols, relations: [], imports: [], unresolved: [] },
-        graph, indexed: { headCommit: snapshot.head, coverage, partialPaths },
-        indexedAt, generation: generation(slot, snapshot), fingerprint: snapshot.fingerprint, roster: roster(snapshot), pending: 0,
-        indexedLanguages: [...new Set(files.map(file => file.language))].sort(),
-        stats: { nodes: symbols.length, edges: 0, files: files.length, lastUpdated: indexedAt } };
+      const { summary, coverage, partialPaths } = await engine.outline(changed, unchanged, snapshot.head);
+      const indexedAt = clock.currentTimeMillisUnsafe();
+      slot.current = { ...selector, checkout, outline: true, graph: graphOf(slot), indexed: { headCommit: snapshot.head, coverage, partialPaths },
+        indexedAt, generation: generation(slot, snapshot), fingerprint: snapshot.fingerprint, roster: roster(snapshot),
+        ...generationCensus(summary, indexedAt) };
     });
     return slot;
   }, releaseUnpublished);
   const index = Effect.fn('TraceDecay.indexSample')(function* (checkout, snapshot, selector, further = false) {
     const clock = yield* Clock.Clock;
     const slot = yield* retain(checkout.root);
-    const current = graphOf(slot);
-    const changed = [], unchanged = [];
-    const unread = new Set(current?.indexed.coverage.notRead?.map(file => file.path));
-    for (const { path, source, sha, pathRank } of rankedSources(snapshot.files)) {
-      if (!unread.has(path) && current?.roster.get(path) === sha) unchanged.push({ path, digest: 'sha256:' + sha, pathRank });
-      else changed.push({ path, source, pathRank });
-    }
+    const { changed, unchanged } = shareSources(snapshot.files, graphOf(slot));
     // Record the roster and selector together on native promotion. An
     // interruption waits for that settlement, so it sees both changes or neither.
     yield* runNative(slot, async engine => {

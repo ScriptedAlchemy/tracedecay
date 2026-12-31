@@ -39,7 +39,8 @@ priv struct CodeQuery {
     // Restricted to the declarations on these lines, which can be none.
     restricted: bool
     ranges: Vec<Lines>
-    member: Option<MemberPattern>
+    // Whether calls through a receiver of the method's type are collected.
+    member: bool
     limit: u32
     depth: u32
 }
@@ -57,7 +58,7 @@ priv fn valid_query(q: CodeQuery) -> bool {
     if op != .Path && q.depth > 4 { return false }
     if (op == .Path) != q.target.is_some() { return false }
     if q.target is .Some(target) && (target.name.is_none() || !valid_selector(target)) { return false }
-    if q.member.is_some() && !supports_members(op) { return false }
+    if q.member && !supports_members(op) { return false }
     if q.restricted && op != .Affected { return false }
     if !q.restricted && !q.ranges.is_empty() { return false }
     for r in q.ranges {

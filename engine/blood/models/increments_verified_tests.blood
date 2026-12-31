@@ -246,7 +246,7 @@ priv fn increments_build(parent: IncrementsBuild, language: IncrementsLanguage, 
     for file in roster.files.view_linear() { work.push_linear(file.share()) }
     increments_permute(mut work, permutation)
     let sources = work.view_linear()
-    let result = try build_generation_files(id, sources, old, width,
+    let result = try build_generation_files(id, sources, old, width, false,
         { jobs => increments_read(sources, jobs, units, catalog) }, { _ => true }, { => true })
     std.Vec.drain_with(move work, { move source => Shared.release(move source) })
     let generation = match move result {

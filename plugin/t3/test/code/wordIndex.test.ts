@@ -31,7 +31,7 @@ const api: {
   CodeEngine: new (project: string, worktree: string) => Pick<NativeEngine, 'index' | 'close'> & {
     declarationNames(files: Sample): Promise<{ path: string; names: string[] }[]>;
     facts(resolveImports: boolean): Promise<NativeRows>;
-    outline(files: Sample): Promise<NativeRows>;
+    outline(files: Sample): Promise<unknown>;
   };
 } = createRequire(import.meta.url)(nativeAddon);
 
@@ -56,10 +56,12 @@ test('a walk leaves over-budget sources out of the query memo and can admit them
   execFileSync('git', ['init', '-q', '--template=', root], {
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
   });
-  const memo = new Map();
+  const memo = new Map(), engine = new api.CodeEngine('walk', 'fixture');
+  t.onTestFinished(() => engine.close());
+  type Native = (work: (native: typeof engine) => unknown) => Effect.Effect<unknown>;
   const walk = (bytes: number) => Effect.runPromise(captureWalk(root, {
     starts: ['defs.go'], rounds: [{ hop: 0, declarations: [{ path: 'defs.go', name: 'Target' }] }], bytes,
-  }, { api, memo }) as Effect.Effect<Effect.Success<ReturnType<typeof captureWalk>>, unknown>);
+  }, { api, memo, withEngine: (use: (native: Native) => unknown) => use(work => Effect.promise(async () => work(engine))) }) as Effect.Effect<Effect.Success<ReturnType<typeof captureWalk>>, unknown>);
   const small = await walk(100);
   assert.ok(small);
   assert.deepEqual(small.files.map((file: { path: string }) => file.path), ['defs.go', 'go.mod', 'use0.go']);
@@ -261,7 +263,8 @@ test('an outline lists the declarations of a graph with the same identities', as
   for (const path of ['src/core/searchHints.mjs', 'src/core/deadline.ts', 'src/core/wordIndex.mjs', 'test/code/wordIndex.test.ts'])
     files.push({ path, source: await readFile(join(import.meta.dirname, '../..', path), 'utf8').catch(() => 'export const gone = 1;\n') });
   files.push({ path: 'a.rs', source: '#[test]\nfn checks() {}\npub struct S { field: u8 }\nimpl S { fn own(&self) {} }\n' });
-  const outline = await engine.outline(files);
+  await engine.outline(files);
+  const outline = await engine.facts(false);
   await engine.index(files);
   const facts = await engine.facts(false);
   // Only a graph knows which declarations tests reach, so the outline's mark may differ.

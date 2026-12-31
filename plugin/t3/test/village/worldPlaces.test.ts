@@ -507,10 +507,10 @@ test('unborn and dirty files, stale hits, checkout identity, publication races a
   const current = await page({ head, path });
   assert.equal(JSON.parse(Buffer.from(current.data, 'base64').toString('utf8')).dirty, true);
   const { CodeEngine }: { CodeEngine: { prototype: NativeEngine } } = createRequire(import.meta.url)(nativeAddon);
-  const facts = CodeEngine.prototype.facts;
+  const places = CodeEngine.prototype.places;
   await write(path, 'function editing() {}');
-  const save = rs.spyOn(CodeEngine.prototype, 'facts').mockImplementationOnce(async function (this: NativeEngine, ...args) {
-    const result = await facts.apply(this, args);
+  const save = rs.spyOn(CodeEngine.prototype, 'places').mockImplementationOnce(async function (this: NativeEngine, ...args) {
+    const result = await places.apply(this, args);
     await write(path, 'function saved() {}');
     return result;
   });

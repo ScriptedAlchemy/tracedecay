@@ -35,7 +35,7 @@ async function interiors(path: string, text: string,
     const declarations = symbols.map<{ row: NativeSymbol; definition: Definition }>(row => ({ row, definition: { id: row.id, name: row.name, kind: row.kind, owner: '',
       line: row.startLine, endLine: row.endLine, exported: false, blocks: [], limitations: [] } }));
     const outlined: { added: Definition[]; limitations: string[] } | undefined = syntaxInteriors({ path, source, language, syntax, declarations,
-      relations: rewire(relations, symbols) });
+      calls: rewire(relations, symbols).filter(edge => edge.kind === 'calls') });
     assert.ok(outlined);
     const { added, limitations } = outlined;
     const definitions = [...declarations.map(row => row.definition), ...added].sort((a, b) => a.line - b.line || b.endLine - a.endLine);

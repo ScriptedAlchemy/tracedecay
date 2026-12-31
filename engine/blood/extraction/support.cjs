@@ -108,6 +108,7 @@ function type({ node, kind, name, imported, flag, startByte, endByte }) {
     case 111: return { node, kind: 'receiver', by: 'named', name, constructor: flag, startByte, endByte };
     case 112: return { node, kind: 'receiver', by: 'factory', name, startByte, endByte };
     case 113: return { node, kind: 'receiver', by: 'module', name, imported, startByte, endByte };
+    case 115: return { node, kind: 'receiver', by: 'property', name, property: imported, startByte, endByte };
     default: throw new Error(`unknown TypeScript row ${kind}`);
   }
 }
