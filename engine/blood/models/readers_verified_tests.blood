@@ -156,6 +156,7 @@ impl verify.Temporal<WordsRace, u64, bool, bool> for WordsReaders {
     }
 }
 
+// Subjects: consume, admission, read_files
 test "words readers claim once and finish with a prefix or reject" {
     let spec = verify.spec<WordsReaders, WordsRace, u64>(WordsReaders { bug: .None })
     let space = spec.explore(.{})

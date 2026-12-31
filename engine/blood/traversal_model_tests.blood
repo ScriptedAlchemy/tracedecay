@@ -53,10 +53,12 @@ priv fn correct_edge_order(state: u64, incoming: bool) -> bool {
     true
 }
 
+// Subjects: order_edges
 test "evidence order matches packed precedence for every pair of edges" {
     assert first_broken(4096, { state => correct_edge_order(state, false) && correct_edge_order(state, true) }) == 4096
 }
 
+// Subjects: compare_files, compare_nodes
 test "places order by rank and then by path, and a file precedes its declarations" {
     assert compare_files(1, 5, 0, 5) == .Greater && compare_files(1, 4, 0, 5) == .Less
     assert compare_files(2, 5, 2, 5) == .Equal
@@ -83,6 +85,7 @@ priv fn import_graph(links: [ImportLink]) -> QueryGraph {
         dependencies: true, open_import: false }
 }
 
+// Subjects: graph_edge
 test "a graph edge shows the name and site of its own evidence" {
     let sample = graph_case()
     defer release_sample(move sample)
@@ -107,6 +110,7 @@ test "a graph edge shows the name and site of its own evidence" {
     assert edge_key(2, view, graph).start == 9 && edge_key(3, view, graph).start == 4 && edge_key(3, view, graph).imported
 }
 
+// Subjects: compare_names
 test "declaration names precede kinds and compare as unsigned UTF-8" {
     let first = sample_file("a.rs", "rust")
     for kind in ["b", "a"] { add_symbol(mut first, "a", kind, 0, 1) }
@@ -121,6 +125,7 @@ test "declaration names precede kinds and compare as unsigned UTF-8" {
 }
 
 // A partial order must never reach the row that later walks share.
+// Subjects: order_row
 test "an interrupted order leaves the shared row untouched" {
     let sample = graph_case()
     defer release_sample(move sample)
@@ -140,6 +145,7 @@ test "an interrupted order leaves the shared row untouched" {
     }
 }
 
+// Subjects: open_graph
 test "a reference view records the seed's file and other views do not" {
     let sample = sample_generation([named_symbols(1), named_symbols(1)], [])
     defer release_sample(move sample)

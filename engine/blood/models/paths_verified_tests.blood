@@ -45,10 +45,12 @@ priv fn resolution_paths(mask: u64, mutant: u64) -> bool {
         ts_resolve_path(modules, importer, "kit/tools/a") == resolution_first(mask, if mutant == 4 { [8u64] } else { [9u64] })
 }
 
+// Subjects: ts_resolve_path, ts_modules
 test "resolution TypeScript paths baseUrl output and package targets over all source subsets" {
     verify_resolution(1024, resolution_paths, ["reverse fallbacks", "index before file", "ignore output", "ignore subpath"])
 }
 
+// Subjects: ts_resolve_path, ts_modules
 test "TypeScript workspace exports skip the browser condition for a Node import" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "lib", true, "exports",
@@ -59,6 +61,7 @@ test "TypeScript workspace exports skip the browser condition for a Node import"
     assert ts_resolve_path(modules, "main.ts", "kit") == .Some(1)
 }
 
+// Subjects: ts_resolve_path, ts_modules
 test "TypeScript package exports block unexported physical subpaths" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":{".":"./api.js"}"#)
@@ -68,6 +71,7 @@ test "TypeScript package exports block unexported physical subpaths" {
     assert ts_resolve_path(modules, "main.ts", "./lib/internal") == .Some(1)
 }
 
+// Subjects: ts_resolve_path, ts_modules
 test "TypeScript paths select the longest matching prefix before probing its targets" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "", false, "compilerOptions",
@@ -78,6 +82,7 @@ test "TypeScript paths select the longest matching prefix before probing its tar
     assert ts_resolve_path(modules, "main.ts", "ui/a") == .Some(1)
 }
 
+// Subjects: ts_resolve_path, ts_modules
 test "TypeScript extension substitution prefers source and preserves module kinds" {
     let modules = ts_modules()
     modules.sources.insert("a.ts", 1)
@@ -91,6 +96,7 @@ test "TypeScript extension substitution prefers source and preserves module kind
     assert ts_resolve_path(modules, "main.ts", "./a.cjs") == .Some(3)
 }
 
+// Subjects: ts_resolve_path, ts_modules
 test "TypeScript package self-reference follows the package's declared output mapping" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":"./compiled/api.js""#)
@@ -101,6 +107,7 @@ test "TypeScript package self-reference follows the package's declared output ma
     assert ts_resolve_path(modules, "lib/source/main.ts", "kit") == .Some(0)
 }
 
+// Subjects: ts_resolve_path, ts_modules
 test "TypeScript baseUrl matches precede workspace dependencies" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "lib", true, "exports", r#""exports":"./api.js""#)
@@ -111,6 +118,7 @@ test "TypeScript baseUrl matches precede workspace dependencies" {
     assert ts_resolve_path(modules, "app/main.ts", "kit") == .Some(0)
 }
 
+// Subjects: ts_resolve_path, ts_modules
 test "TypeScript conditional exports choose the first active condition in declaration order" {
     let modules = ts_modules()
     assert resolution_manifest(mut modules, "pkg", true, "exports",

@@ -309,6 +309,7 @@ impl verify.Temporal<JobsState, JobsEvent, u64, u64> for JobsHost {
     }
 }
 
+// Subjects: admit_job, signal_job, retire_job, close_engine, detach_closed, settles, claim_with, cancel_with
 test "jobs serialize replacements through GC cancellation and the Node callback" {
     let spec = verify.spec<JobsHost, JobsState, JobsEvent>(JobsHost {})
     let space = spec.explore(.{})

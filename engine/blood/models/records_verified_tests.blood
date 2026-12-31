@@ -53,6 +53,7 @@ priv fn increments_planner(s: u64, ignore_language: bool) -> bool {
     shared.is_none() || (shared == .Some(0) && old == new)
 }
 
+// Subjects: identify_source, canonical, parent_record, store_admitted
 test "increments never reuse a record across repository path bytes or language" {
     increments_verify(256, increments_planner, "ignore language")
 }
@@ -112,6 +113,7 @@ priv fn increments_classes(s: u64, use_physical: bool) -> bool {
     true
 }
 
+// Subjects: store_facts, canonical, file_occurrence_id, content_digest
 test "increments logical and physical identities have exactly the documented inputs" {
     increments_verify(1024, increments_classes, "substitute occurrence for logical identity")
 }
@@ -269,6 +271,7 @@ priv fn increments_record_case(s: u64, collapse: bool) -> bool {
     increments_check_binding(file, form, flags) && increments_check_evidence(file, flags, call > 0)
 }
 
+// Subjects: store_facts, stored_is
 test "increments storage preserves optional values and every retained evidence row" {
     // Import shape x signature x call/count x arity x seven independent flags.
     increments_verify(7 * 3 * 4 * 3 * 128, increments_record_case, "discard present empty signatures")
@@ -312,6 +315,7 @@ priv fn increments_retained(s: u64, substitute: bool) -> bool {
     valid
 }
 
+// Subjects: identify_source, canonical, content_digest
 test "increments reject stale retained sources and release earlier shares" {
     increments_verify(6, increments_retained, "substitute current digest for the requested one")
 }

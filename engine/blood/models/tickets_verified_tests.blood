@@ -176,6 +176,7 @@ pub fn words_cas(address: u64, expected: u32, desired: u32) -> u32 {
     }
 }
 
+// Subjects: register_refresh, retire_refresh, cancel_refresh, cancel_at
 test "words tickets settle once, route cancellation and recycle only disposed cells" {
     let m = WordsTickets { bug: .None }
     let spec = verify.spec<WordsTickets, WordsJobs, u64>(m)

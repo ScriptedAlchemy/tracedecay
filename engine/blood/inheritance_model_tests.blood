@@ -87,6 +87,7 @@ priv fn correct_inheritance(state: u64) -> bool {
     at == ids.len() && at == inherited.len()
 }
 
+// Subjects: select_inherited, account_targets
 test "all six non-self base links and owner bits preserve inherited target order and count" {
     assert first_broken(512, { state => correct_inheritance(state) }) == 512
 }

@@ -166,6 +166,7 @@ impl verify.Model<u64, u64> for JobsGenerations {
     }
 }
 
+// Subjects: build_generation_files, finish_index, publish_failure, drop_generation, release_answer
 test "jobs isolate every changed file subset and every interrupted construction prefix" {
     let space = verify.spec<JobsGenerations, u64, u64>(JobsGenerations {}).explore(.{})
     assert space.is_exhausted() && space.states_len() == 17
@@ -198,6 +199,7 @@ priv fn jobs_released(made: SourceAnswer, ledger: u64) -> bool {
         read_ledger(ledger, { book => book.used }) == 0
 }
 
+// Subjects: build_generation_files, finish_index, job_result, release_answer
 test "refusing the thread answer releases every box and reports missing storage" {
     let ledger = open_ledger(resident_cell(ResidentHost { configured: 1048576, hard: 0, reclaim: 0, physical: 0 }))
     let .Some(made) = jobs_finished(ledger) else { let _ = close_ledger(ledger); assert false; return }
@@ -222,6 +224,7 @@ test "refusing the thread answer releases every box and reports missing storage"
     }
 }
 
+// Subjects: build_generation_files, finish_index, job_result, drop_generation
 test "jobs transfer a finished generation through the thread answer box" {
     let ledger = open_ledger(resident_cell(ResidentHost { configured: 1048576, hard: 0, reclaim: 0, physical: 0 }))
     let .Some(made) = jobs_finished(ledger) else { let _ = close_ledger(ledger); assert false; return }

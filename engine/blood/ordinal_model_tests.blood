@@ -61,6 +61,7 @@ priv fn correct_ordinals(state: u64) -> bool {
     ok
 }
 
+// Subjects: attributed, mark, word_count, test_route
 test "all ordinal subsets across word boundaries preserve attribution" {
     assert first_broken(768, { state => correct_ordinals(state) }) == 768
 }

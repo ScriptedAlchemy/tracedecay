@@ -16,6 +16,7 @@ priv fn jobs_width() -> u64 {
     if status == 1 && retired is .Absent { width } else { 0 }
 }
 
+// Subjects: index_width, execute
 test "index dispatch reads one file at a time even when two workers fit" {
     assert (try index_width(2, 805306368)).ok() == .Some(2)
     assert jobs_width() == 1
@@ -143,6 +144,7 @@ impl verify.Temporal<JobsWindow, JobsLaneEvent, u64, u64> for JobsLanes {
     }
 }
 
+// Subjects: window_records
 test "jobs join every unit and report the lowest trap across lane schedules" {
     let spec = verify.spec<JobsLanes, JobsWindow, JobsLaneEvent>(JobsLanes {})
     let space = spec.explore(.{})
@@ -165,6 +167,7 @@ test "jobs join every unit and report the lowest trap across lane schedules" {
 
 // Count actual calls on each path and supply the result of containment.
 // A trap inside the unprotected pool closure would terminate the whole job.
+// Subjects: index_units, window_records
 test "serial and pooled units deliver each of the eight trap subsets once" {
     provide { std.tasks.PoolTasks } {
         for workers in 1u64..3 {

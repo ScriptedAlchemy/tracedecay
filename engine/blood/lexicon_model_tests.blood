@@ -37,6 +37,7 @@ needs { std.Unsafe, IndexMemory } {
     ok
 }
 
+// Subjects: intern_exact, lookup_word
 test "forced-hash histories preserve first-seen ids and full lookup" {
     provide { std.Unsafe, IndexMemory } {
         assert first_broken(121, { history => lexicon_history_matches(history) }) == 121

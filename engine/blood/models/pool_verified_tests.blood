@@ -114,6 +114,7 @@ impl verify.Model<u64, u64> for WordsPressure {
     }
 }
 
+// Subjects: insert_pool, share_words
 test "words pool charges unique live payloads and drains each pin exactly once" {
     provide { std.Unsafe } {
         provide { IndexMemory, WordsCallbacks, WordPins, PoolPins } {

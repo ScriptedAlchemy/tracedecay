@@ -35,10 +35,12 @@ priv fn resolution_visibility(code: u64, mutant: u64) -> bool {
     if visible { hit is .Some(target) && target.file == 2 } else { hit.is_none() }
 }
 
+// Subjects: cross_dependency
 test "resolution Rust restricted re-exports respect module boundaries and crate identity" {
     verify_resolution(40, resolution_visibility, ["pub(crate) leaks", "text prefix counts as ancestor"])
 }
 
+// Subjects: cross_dependency
 test "resolution excludes private Rust siblings reached by crate path" {
     let a = resolution_file("src/a.rs", "rust")
     let _ = resolution_symbol(mut a, "render", "function", "private")
@@ -51,6 +53,7 @@ test "resolution excludes private Rust siblings reached by crate path" {
     assert cross_dependency(index, shared, 1, 0, { _ => true }) is .Some(.None)
 }
 
+// Subjects: module_bindings
 test "resolution package lookups exclude private Go functions and Java methods across packages" {
     let manifest = resolution_file("go.mod", "go")
     let _ = resolution_symbol(mut manifest, "example.org/app", "module", "public")

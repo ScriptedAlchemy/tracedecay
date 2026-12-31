@@ -103,6 +103,7 @@ priv fn text_symbols(index: u64, mutant: bool) -> bool {
     seen == 50
 }
 
+// Subjects: nest_symbols, show_symbols
 test "text symbols assign outside whitespace once and never absorb comments" {
     verify_text(text_symbols, 125, "first symbol swallows suffix")
 }
@@ -139,6 +140,7 @@ priv fn text_windows(index: u64, mutant: bool) -> bool {
     pieces[pieces.len() - 1].end == size
 }
 
+// Subjects: emit_windows, signature_end
 test "text windows round down and stop at every cancellation point" {
     verify_text(text_windows, 12, "omit window overlap")
 }
@@ -178,6 +180,7 @@ priv fn text_scopes(mask: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: site_apply_scopes
 test "text scopes hide matching uses in half open ranges" {
     verify_text(text_scopes, 64, "include scope end")
 }

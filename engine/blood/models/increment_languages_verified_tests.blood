@@ -237,8 +237,11 @@ priv fn increments_ruby_targets(v: u64) -> Vec<str> {
     }
 }
 
+// Subjects: build_generation_files, file_facts, plan_files, go_token_rows
 test "increments Python package exports" { verify_increments(.Python, 8) }
+// Subjects: build_generation_files, file_facts, plan_files, go_token_rows
 test "increments Java static overloads" { verify_increments(.Java, 8) }
+// Subjects: build_generation_files, file_facts, plan_files, go_token_rows
 test "increments Ruby reopened constants" { verify_increments(.Ruby, 8) }
 
 // The workspace caller imports an alias from the parent module. The child
@@ -374,5 +377,7 @@ priv fn increments_go_targets(v: u64) -> Vec<str> {
     rows
 }
 
+// Subjects: build_generation_files, file_facts, plan_files, go_token_rows
 test "increments Rust imports impls cfg and Cargo roots" { verify_increments(.Rust, 24) }
+// Subjects: build_generation_files, file_facts, plan_files, go_token_rows
 test "increments Go promotion signatures and module paths" { verify_increments(.Go, 14) }

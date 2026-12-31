@@ -101,6 +101,7 @@ priv fn text_decode(shape: u64) -> bool needs { TextObserver, AnswerApi } {
     true
 }
 
+// Subjects: put_record, cell_value, load_keys, shape_keys, settles
 test "text records round trip all shapes and absent fields through the real decoder" {
     verify_text(text_records, 24, "synthesize first absent property")
     provide { std.Unsafe } {

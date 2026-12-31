@@ -104,6 +104,7 @@ priv fn text_positions(index: u64, mutant: bool) -> bool {
         range.end_point.row == row && range.end_point.column == col
 }
 
+// Subjects: text_point, line_starts, char_boundary, snap_down, text_units
 test "text positions round trip every byte and reject split scalars" {
     verify_text(text_positions, 2801, "lone CR starts a row")
 }
@@ -133,10 +134,12 @@ priv fn text_masks(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: syntax_mask_owner
 test "text masks preserve every outside byte and both line endings" {
     verify_text(text_masks, 1555, "lose the replacement literal")
 }
 
+// Subjects: text_point, line_starts, file_spans
 test "a malformed column past the line end cannot match a token on the next line" {
     // Requires a malformed parser fact. The Node selector exposes no column.
     let source = "\nx"

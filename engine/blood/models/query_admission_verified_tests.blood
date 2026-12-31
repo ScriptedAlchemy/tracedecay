@@ -74,6 +74,7 @@ priv fn text_queries(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: valid_query
 test "text queries cross every selector pair with operation flags and numeric bounds" {
     verify_text(text_queries, 1640, "exclude inclusive limit")
 }
@@ -102,12 +103,14 @@ priv fn text_ranges(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: valid_query
 test "text ranges validate even the last row" {
     verify_text(text_ranges, 80, "refuse single-line ranges")
 }
 
 priv fn text_arg(s: std.ffi.CStr) -> ReportText { ReportText { address: s.as_ptr(), length: s.len() } }
 
+// Subjects: admit_query, text_refusal
 test "text request ABI distinguishes absent empty and non BMP at the exported boundary" {
     // The host passes pointers and lengths in 64-bit slots.
     assert std.mem.size_of<RequestSelector>() == 40 && std.mem.size_of<EngineRequest>() == 216

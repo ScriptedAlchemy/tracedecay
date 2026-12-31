@@ -165,6 +165,7 @@ impl verify.Temporal<JobsBook, JobsCharge, u64, u64> for JobsLedger {
     }
 }
 
+// Subjects: admit_bytes, return_bytes, open_operation, close_operation
 test "jobs conserve lane charges through pressure traps and recycled slots" {
     let spec = verify.spec<JobsLedger, JobsBook, JobsCharge>(JobsLedger {})
     let space = spec.explore(.{})

@@ -229,6 +229,7 @@ impl verify.Model<u64, u64> for WordsHistories {
     }
 }
 
+// Subjects: word_read, publish_rows, select_root, merge_lanes, version_known
 test "words refresh histories preserve old views and repair both checkouts" {
     provide { std.Unsafe } {
         provide { WordsCallbacks, IndexMemory, PoolPins, WordPins, std.tasks.PoolTasks } {
@@ -316,6 +317,7 @@ test "words refresh histories preserve old views and repair both checkouts" {
 // The pool a refresh opens and drops returns its slot. Repeating this past
 // 65,535 requests must keep succeeding, and the first handle is stale
 // immediately after it is dropped.
+// Subjects: pool_open, pool_drop
 test "words pool boxes recycle their slots across many requests" {
     let first = pool_open()
     assert first != 0
@@ -339,6 +341,7 @@ test "words pool boxes recycle their slots across many requests" {
 // Contract between host and engine: the host sets flag 8 only for a readable
 // hosted file. A row without words and with flag 0 is never known or settled,
 // while a row with flag 8 is known for its version even without a word pin.
+// Subjects: word_read, publish_file, stamp_known, version_known
 test "words hosted row is known only when flag 8 is set" {
     let root = checkout_select(0, b"r", 0)
     let .Ok(buffer) = std.hot.try_box_new_shared<WordLane>(empty_lane()) else { assert false; return }
@@ -366,6 +369,7 @@ test "words hosted row is known only when flag 8 is set" {
 
 // The file stamp includes the change time on every system, so replacing a file
 // with the same size and write time but another change time is not a cache hit.
+// Subjects: publish_file, stamp_known, drop_words, word_disk
 test "words replacement with another change time is read again" {
     provide { std.Unsafe } {
         provide { IndexMemory, WordPins, PoolPins, WordsCallbacks } {

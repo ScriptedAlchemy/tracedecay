@@ -41,10 +41,12 @@ priv fn module_diamond(state: u64) -> bool {
     ids.len() == at
 }
 
+// Subjects: dependency_order
 test "module propagation through a diamond preserves both independent paths and the closing cycle" {
     assert first_broken(1024, { state => module_diamond(state) }) == 1024
 }
 
+// Subjects: import_links
 test "import edges are withheld at every interruption" {
     let row = ImportFact { source: 0, file: .Some(1), symbol: .Some(0), statement: .Some(4), public_binding: false,
         type_only: false, named: true, module_named: true }

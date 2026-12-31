@@ -56,6 +56,7 @@ priv fn correct_word_pool(state: u64) -> bool {
     correct
 }
 
+// Subjects: insert_pool, lookup_pool, trim_pool
 test "trimming colliding word rows preserves live chains and releases each removed pin once" {
     for state in 0..8 { assert correct_word_pool(state) }
 }

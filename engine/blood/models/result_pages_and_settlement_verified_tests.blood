@@ -87,6 +87,7 @@ priv fn text_full_api() -> AnswerValues needs { TextPageApi, TextObserver } {
         flag: TextPageApi.flag().raw(), ..text_api() }
 }
 
+// Subjects: put_cell, list_value
 test "text pages close every scope on success and every possible failed element" {
     // Failure on the final element of one page and the first of the next
     // distinguish local and global indices. A simultaneous close error loses.
@@ -111,6 +112,7 @@ test "text pages close every scope on success and every possible failed element"
     }
 }
 
+// Subjects: settle_job, publish_tape
 test "text settlement consumes only matching tapes and returns typed values" {
     provide { std.Unsafe } {
         provide { TextPageApi, TextObserver } {
@@ -142,6 +144,7 @@ test "text settlement consumes only matching tapes and returns typed values" {
     }
 }
 
+// Subjects: settles, tape_value
 test "the status check accepts cut internal records and the decoder ignores trailing cells" {
     // The converter assumes complete records. Check cut records only at
     // admission, where no read can run past their last cell.

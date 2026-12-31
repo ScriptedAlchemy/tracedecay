@@ -113,6 +113,7 @@ priv fn correct_claim_prefix(encoded: u64) -> bool {
         checkpoint_with({ => log.cell }, true) == (if cancelled { 2u32 } else { 3u32 })
 }
 
+// Subjects: cancel_with, claim_with, checkpoint_with
 test "cancel and completion claim races preserve load before CAS" {
     let space = verify.spec<ClaimRaces, u64, u64>(ClaimRaces {}).explore(.{})
     // There are 1, 2, 4, 6 and 6 legal prefixes at depths zero through four.

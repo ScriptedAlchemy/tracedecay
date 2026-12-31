@@ -45,10 +45,12 @@ priv fn text_mentions(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: next_mention, file_spans
 test "text mentions and reference spans agree with token boundaries" {
     verify_text(text_mentions, 4681, "ignore right neighbor")
 }
 
+// Subjects: whole_modules
 test "a re-export keeps the whole module label across statement layouts" {
     let stmt = "import * as x from 'm';"
     for gap in ["", "\n"] {
@@ -127,6 +129,7 @@ priv fn text_manifest(index: u64, mutant: bool) -> bool {
     true
 }
 
+// Subjects: json_blank_comments, manifest_strings, manifest_value, toml_string
 test "text manifest pairs survive comments and reject every cut" {
     verify_text(text_manifest, 111, "leave comments intact")
 }

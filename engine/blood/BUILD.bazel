@@ -79,12 +79,12 @@ genrule(
 )
 
 # The compiler's view of the models for //engine/blood:model_subjects_test:
-# the model tests and their declared subjects, what each production function,
-# test function and test type references directly, and every definition. The
-# fixture holds models that the check must refuse.
+# the model tests, their sources with the subjects they declare, what each
+# production function, test function and test type references directly, and
+# every definition. The fixture holds models that the check must refuse.
 _MODEL_REACH = {
     "model_tests.json": "TRACEDECAY_MODEL_TESTS",
-    "model_subjects.txt": "TRACEDECAY_MODEL_SUBJECTS",
+    "model_sources.txt": "TRACEDECAY_MODEL_SOURCES",
     "test_symbols.json": "TRACEDECAY_TEST_SYMBOLS",
     "production_functions.txt": "TRACEDECAY_PRODUCTION_FUNCTIONS",
     "model_callers.json": "TRACEDECAY_MODEL_CALLERS",
@@ -109,7 +109,7 @@ genrule(
     out="$$root/$(RULEDIR)/models"
     cd "$$HOME/src/pkg/engine"
     "$$compiler" --json map --kind test --all ./*_model_tests.blood ./*_verified_tests.blood > "$$out/model_tests.json"
-    grep -H '^// Subjects:' ./*_model_tests.blood ./*_verified_tests.blood > "$$out/model_subjects.txt"
+    for file in ./*_model_tests.blood ./*_verified_tests.blood; do echo "@@@ $$file"; cat "$$file"; done > "$$out/model_sources.txt"
     "$$compiler" --json map --all ./*_tests.blood > "$$out/test_symbols.json"
     "$$compiler" map --kind fn --names --all $$(ls ./*.blood | grep -v -e '_tests[.]blood$$' -e '/package[.]blood$$') > "$$out/production_functions.txt"
     "$$compiler" map --kind fn --names --all ./*_tests.blood > "$$HOME/test_functions.txt"

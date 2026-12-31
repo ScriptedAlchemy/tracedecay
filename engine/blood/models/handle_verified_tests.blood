@@ -1,6 +1,6 @@
 namespace engine
 
-// Subjects: wait_for_claim, share_handle
+// Subjects: wait_for_claim, share_handle, close_ledger
 
 // The shipped claim wait runs against a scripted owner and clock. The owner
 // answers busy for the first `busy` attempts, or forever, and then hands the
@@ -69,6 +69,7 @@ priv fn claim_wait_case(busy: u64, retired: bool, start: u64, jump: u64) -> u64 
     }
 }
 
+// Subjects: wait_for_claim
 test "claim waits spin first, pause within the budget and settle every owner schedule" {
     let seen = 0u64
     for busy in [0u64, 1, CLAIM_SPINS - 1, CLAIM_SPINS, CLAIM_SPINS + 1, CLAIM_SPINS + 2, 300, CLAIM_NEVER] {
@@ -85,7 +86,37 @@ test "claim waits spin first, pause within the budget and settle every owner sch
     assert seen == 15
 }
 
+// A reader that shared the ledger keeps it after the owner retires the box,
+// and the owner cannot retire a box that a reader holds between its claim and
+// its return. Unwrapping the reader's copy proves that retirement released the
+// owner's reference exactly once.
+// Subjects: share_handle, close_ledger
+test "a reader keeps a retired ledger and a claimed ledger cannot be retired" {
+    let handle = open_ledger(resident_cell(ResidentHost { physical: 0, configured: 32, hard: 0, reclaim: 0 }))
+    assert handle != 0
+    let .Some(claimed) = std.hot.try_box_take<Shared<Mutex<ProcessLedger>>>(handle) else { assert false; return }
+    assert !close_ledger(handle)
+    std.hot.box_put<Shared<Mutex<ProcessLedger>>>(handle, move claimed)
+    let .Ok(reader) = share_handle<Mutex<ProcessLedger>>(handle) else { assert false; return }
+    let written = reader.with_mutex<ProcessLedger, u64> { mut book =>
+        book.used = 5
+        book.used
+    }
+    assert written == 5 && read_ledger(handle, { book => book.used }) == 5
+    assert close_ledger(handle)
+    assert !close_ledger(handle)
+    match move share_handle<Mutex<ProcessLedger>>(handle) {
+        .Ok(other) => { Shared.release_mutex<ProcessLedger>(move other); assert false },
+        .Err(code) => assert code == HANDLE_STALE,
+    }
+    match move Shared.try_unwrap_mutex<ProcessLedger>(move reader) {
+        .Ok(book) => assert book.used == 5,
+        .Err(shared) => { Shared.release_mutex<ProcessLedger>(move shared); assert false },
+    }
+}
+
 // An operation can still resize and return after removal of the ledger box.
+// Subjects: share_handle, close_ledger
 test "a stalled handle times out while a worker keeps the ledger alive" {
     let handle = open_ledger(resident_cell(ResidentHost { physical: 0, configured: 32, hard: 0, reclaim: 0 }))
     let .Ok(scope) = try begin_operation(handle) else { assert false; return }
