@@ -2431,13 +2431,13 @@ test('a this call reaches the member of its own module object and nothing else',
     'req.check = function check () { return this.status(); };',
   ].join('\n');
   await engine.index(files({ 'lib/response.js': response, 'lib/request.js': request }));
-  const result = await engine.selectProjectCodeV1('callers', 20, 1, 'lib/response.js', 'status');
-  const names = new Map(result.symbols.map(row => [row.id, row.name]));
-  assert.equal(names.get(result.relations[0]?.target), 'status');
+  const { rows: result } = await engine.selectProjectCodeV1('callers', 20, 1, 'lib/response.js', 'status');
+  const names = new Map(result.nodes.map(row => [row.id, row.name]));
+  assert.equal(names.get(result.edges[0]?.target), 'status');
   // A nested function has a `this` of its own, and a bare or foreign name is no call of the member.
-  assert.deepEqual(result.relations.filter(edge => edge.kind === 'calls').map(edge => names.get(edge.source)).sort(),
+  assert.deepEqual(result.edges.filter(edge => edge.kind === 'calls').map(edge => names.get(edge.source)).sort(),
     ['arrow', 'contentType', 'sendStatus']);
-  const own = await engine.selectProjectCodeV1('callers', 20, 1, 'lib/request.js', 'status');
-  const ownNames = new Map(own.symbols.map(row => [row.id, row.name]));
-  assert.deepEqual(own.relations.filter(edge => edge.kind === 'calls').map(edge => ownNames.get(edge.source)), ['check']);
+  const { rows: own } = await engine.selectProjectCodeV1('callers', 20, 1, 'lib/request.js', 'status');
+  const ownNames = new Map(own.nodes.map(row => [row.id, row.name]));
+  assert.deepEqual(own.edges.filter(edge => edge.kind === 'calls').map(edge => ownNames.get(edge.source)), ['check']);
 });
