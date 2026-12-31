@@ -230,10 +230,12 @@ const table: readonly Row[] = [
 
   // What a computed path can mean.
   ...["require(path.join(__dirname, 'lib', 'shop'))", "require(__dirname + '/lib/shop')", 'import(`./${where}/shop`)', "require(path.resolve(where, 'shop.js'))", "import(new URL('./lib/shop.ts', import.meta.url).href)",
-    "require(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', where))", "require([__dirname, 'lib', 'shop'].join('/'))", 'import(`${where}op`)', "createRequire(import.meta.url)('./lib/shop')", "jest.requireActual(where + '/shop')"]
+    "require(path.join(path.dirname(fileURLToPath(import.meta.url)), 'lib', where))", "require([__dirname, 'lib', 'shop'].join('/'))", 'import(`${where}op`)', "createRequire(import.meta.url)('./lib/shop')", 'import(`./lib/shop.js?at=${Date.now()}`)', "import('file://' + path.join(__dirname, 'lib', 'shop.js'))", "System.import('./lib/' + where)", "jest.requireActual(where + '/shop')"]
     .map((load): Row => [`computed: \`${load}\``, { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': `all(${load});\n` }, []]),
+  ['computed: a loader with another name', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': "const load = require;\nall(load(path.join(__dirname, 'lib', 'shop')));\n" }, []],
   ['computed: a path from a line above', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': "const here = __dirname;\nconst file = path.join(here, 'lib', 'shop');\nall(require(file));\n" }, []],
-  ...["for (const name of ['shop', 'cart']) all(require(name));", "const names = ['shop'];\nnames.map(name => all(require(name)));", "const names = { a: 'shop' };\nall(require(names[where]));", "function load(name) { return require(name); }\nall(load('shop'));", "const load = (name: string) => import(name);\nall(load('shop'));"]
+  ...["for (const name of ['shop', 'cart']) all(require(name));", "const names = ['shop'];\nnames.map(name => all(require(name)));", "const names = { a: 'shop' };\nall(require(names[where]));", "function load(name) { return require(name); }\nall(load('shop'));", "const load = (name: string) => import(name);\nall(load('shop'));",
+    "class Loader { load(name) { return require(name); } }\nall(new Loader().load('shop'));", "const loader = { load: name => import(name) };\nall(loader.load('shop'));", "const load = (name = 'shop') => import(name);\nall(load());", "let name = './lib/';\nname += 'shop';\nall(require(name));"]
     .map((use, at): Row => [`computed: a name from a list or a call ${at}`, { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': use + '\n' }, []]),
   ['dead twin: a text that no loader gets', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': "const names = ['cart'];\nall('shop', names.map(name => require(name)));\n" }, ['lib/shop.ts hit']],
   ...["globSync('./lib/*.ts')", "globSync('lib/**/*.ts')"].map((glob): Row => [`computed: files of \`${glob}\``, { 'one/lib/shop.ts': text, 'one/lib/anchor.ts': anchor, 'one/use.ts': `for (const file of ${glob}) all(await import(file));\n` }, []]),
@@ -244,6 +246,7 @@ const table: readonly Row[] = [
   ['dead twin: patterns for other files', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'other/x.ts': '', 'use.ts': "all(import.meta.glob(['./{app,other}/*.ts', './*.ts', './lib/*.tsx', './lib/s*.route.ts']));\n" }, ['lib/shop.ts hit']],
   ...["importlib.import_module('pkg.' + n)", "importlib.import_module(f'.{n}', 'pkg')", "importlib.import_module('pkg.%s' % n)", "importlib.import_module('pkg.{}'.format(n))", "__import__('pkg.' + n)", 'importlib.import_module(n)',
     '[m for m in pkgutil.iter_modules(pkg.__path__)]'].map(load => module(`computed: \`${load}\``, `import importlib, pkgutil\nall(${load})\n`)),
+  module('computed: a Python loader with another name', "from importlib import import_module as load\nall(load('pkg.' + n))\n"),
   ['computed: a Python name from a line above', { 'pkg/mod.py': python, 'anchor.py': 'from pkg.mod import anchor\nanchor()\n', 'tools/use.py': "name = 'pkg.' + n\nall(importlib.import_module(name))\n" }, []],
   ['computed: a Python name below the own package', { 'pkg/mod.py': python, 'anchor.py': 'from pkg.mod import anchor\nanchor()\n', 'pkg/use.py': 'all(importlib.import_module(name))\n' }, []],
   ['computed: a Python name behind __name__', { 'pkg/mod.py': python, 'anchor.py': 'from pkg.mod import anchor\nanchor()\n', 'pkg/__init__.py': "all(importlib.import_module(f'{__name__}.{n}'))\n" }, []],

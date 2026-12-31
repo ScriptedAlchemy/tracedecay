@@ -137,7 +137,7 @@ priv fn read_call(mut r: LeadReader, text: [u8], node: TSNode) needs { SyntaxWal
     if std.text.ascii_lower_str(name).ends_with("mock") { let _new = r.known.insert(cpp_start(first)); return }
     let direct = object.id == 0 && (name is "import" | "require" || r.loaders.contains(name))
     let made = recovery_kind(function, "call_expression") && cpp_text(text, cpp_field(function, "function")).ends_with("createRequire")
-    if direct || made || name is "require" | "requireActual" | "importActual" {
+    if direct || made || name is "import" | "require" | "requireActual" | "importActual" {
         if quoted_text(text, cpp_start(first)) is .Some((module, end)) && end == cpp_end(first) {
             let _new = r.known.insert(cpp_start(first))
             add_lead(mut r, if direct && takes_members(text, node) { .Module } else { .Open }, module, "")
@@ -183,6 +183,8 @@ priv fn read_script_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
         "identifier" | "type_identifier" | "shorthand_property_identifier" | "shorthand_property_identifier_pattern" =>
             if !r.known.contains(cpp_start(node)) {
                 let name = cpp_text(text, node)
+                // `const load = require` makes another loader.
+                if name == "require" && cpp_field(cpp_parent(node), "value").id == node.id { let _new = r.loaders.insert(cpp_text(text, cpp_field(cpp_parent(node), "name"))) }
                 if name == "require" && !(complexity_child_kind(cpp_parent(node)) is "call_expression" | "variable_declarator" | "unary_expression" | "formal_parameters" | "required_parameter") { r.loose = true }
                 let _new = r.values.insert(name)
             },
@@ -223,7 +225,9 @@ priv fn read_python_call(mut r: LeadReader, text: [u8], node: TSNode) needs { Sy
     let function = cpp_field(node, "function")
     let member = cpp_field(function, "attribute")
     let given = cpp_field(node, "arguments")
-    match cpp_text(text, if member.id == 0 { function } else { member }) {
+    let name = cpp_text(text, if member.id == 0 { function } else { member })
+    if r.loaders.contains(name) { r.loads.push(cpp_named(given, 0)); return }
+    match name {
         "import_module" | "__import__" | "import_string" => r.loads.push(cpp_named(given, 0)),
         "iter_modules" | "walk_packages" => r.loose = true,
         "globals" | "vars" | "locals" | "dir" => if cpp_named_count(given) == 0 { keep_itself(mut r) },
@@ -247,6 +251,7 @@ priv fn read_python_node(mut r: LeadReader, text: [u8], node: TSNode, kind: str)
                 if part.id == from.id { continue }
                 if recovery_kind(part, "wildcard_import") { r.leads.push(review_lead(.Forward, module, "")); continue }
                 let name = cpp_text(text, if recovery_kind(part, "aliased_import") { cpp_field(part, "name") } else { part })
+                if name is "import_module" | "import_string" { let _new = r.loaders.insert(cpp_text(text, cpp_field(part, "alias"))) }
                 // The name can be a module of that package.
                 if !recovery_kind(part, "comment") { r.leads.push(review_lead(.Open, if module.ends_with("/") { "$module$name" } else { "$module/$name" }, EXACT)) }
             }

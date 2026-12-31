@@ -28,7 +28,8 @@ priv fn add_parameters(mut v: PathValues, text: [u8], function: TSNode, name: st
         let word = cpp_text(text, if pattern.id == 0 { part } else { pattern })
         if word.is_empty() { continue }
         if !name.is_empty() { v.given.push_entry(word.clone(), name.clone()) }
-        if from is .Some(value) { v.assigned.push_entry(word, value) }
+        if from is .Some(value) { v.assigned.push_entry(word.clone(), value) }
+        if cpp_field(part, "value").id != 0 { v.assigned.push_entry(word, cpp_field(part, "value")) }
     }
 }
 
@@ -40,14 +41,18 @@ priv fn path_values(text: [u8], tree: SyntaxTree) -> PathValues needs { std.Unsa
         let node = SyntaxWalkTree.current_node(walk.cursor)
         match complexity_child_kind(node) {
             "variable_declarator" => v.assigned.push_entry(cpp_text(text, cpp_field(node, "name")), cpp_field(node, "value")),
-            "assignment_expression" | "assignment" | "for_in_statement" | "for_statement" => v.assigned.push_entry(cpp_text(text, cpp_field(node, "left")).replace("const ", "").replace("let ", ""), cpp_field(node, "right")),
-            "function_declaration" => add_parameters(mut v, text, node, cpp_text(text, cpp_field(node, "name")), .None),
+            "assignment_expression" | "augmented_assignment_expression" | "assignment" | "augmented_assignment" | "for_in_statement" | "for_statement" => v.assigned.push_entry(cpp_text(text, cpp_field(node, "left")).replace("const ", "").replace("let ", ""), cpp_field(node, "right")),
+            "function_declaration" | "method_definition" => add_parameters(mut v, text, node, cpp_text(text, cpp_field(node, "name")), .None),
             "arrow_function" | "function_expression" => {
                 let around = cpp_parent(node)
                 if recovery_kind(around, "variable_declarator") { add_parameters(mut v, text, node, cpp_text(text, cpp_field(around, "name")), .None) }
+                else if recovery_kind(around, "pair") { add_parameters(mut v, text, node, cpp_text(text, cpp_field(around, "key")), .None) }
                 else if recovery_kind(around, "arguments") { add_parameters(mut v, text, node, "", .Some(cpp_field(cpp_field(cpp_parent(around), "function"), "object"))) }
             },
-            "call_expression" => { let function = cpp_field(node, "function"); if recovery_kind(function, "identifier") { v.calls.push_entry(cpp_text(text, function), cpp_field(node, "arguments")) } },
+            "call_expression" => {
+                let name = cpp_text(text, cpp_field(node, "function"))
+                v.calls.push_entry(name[after_last(name, ".")..name.len()].clone(), cpp_field(node, "arguments"))
+            },
             _ => {},
         }
         if !recovery_step(walk.cursor, true) { break }
@@ -140,7 +145,8 @@ priv fn add_script_loads(mut r: LeadReader, text: [u8], tree: SyntaxTree) needs 
     let texts = Set.new<str>()
     let seen = Set.new<str>()
     for node in std.mem.take(mut r.loads) {
-        let path = built_path(text, v, node, PATH_DEPTH)
+        // What stands behind the path only makes the module load again.
+        let path = plain_import(built_path(text, v, node, PATH_DEPTH).replace("file://", ""))
         if spelled_path(path) { add_path(mut r, path, COMPUTED) } else { reached_texts(text, v, node, PATH_DEPTH, mut seen, mut texts) }
     }
     for name in texts.items_view() {
