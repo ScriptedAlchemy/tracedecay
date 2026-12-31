@@ -1,0 +1,138 @@
+namespace engine
+
+// Subjects: choose_edges, fill_nodes, cut_rows, cut_review
+
+// The choice and the cut of a map with small limits, against oracles that work
+// on whole states: a set of nodes is a bit mask, and a cut is the first state
+// of a list that fits.
+
+// Five edges between four nodes, one of them a loop. A case is an ordered
+// choice of three edges and a limit of one to five.
+priv const MAPS_EDGES: [(u64, u64); 5] = [(0, 1), (1, 2), (2, 2), (3, 0), (2, 3)]
+
+priv fn maps_edge(at: u64) -> MapEdge {
+    let (source, target) = MAPS_EDGES[at]
+    MapEdge { source, target, kind: 1, authority: 1, cross: true, digest: [0u8; 32] }
+}
+
+priv fn maps_bits(mask: u64) -> u64 { (mask & 1) + (mask >> 1 & 1) + (mask >> 2 & 1) + (mask >> 3 & 1) }
+
+priv fn maps_choice(code: u64, mutant: u64) -> bool {
+    let picks = [code % 5, code / 5 % 5, code / 25 % 5]
+    let most = 1 + code / 125 % 5
+    let nodes = Set.new<u64>()
+    let edges = Vec.new<MapEdge>()
+    choose_edges([maps_edge(picks[0]), maps_edge(picks[1]), maps_edge(picks[2])], most, mut nodes, mut edges)
+    let held = 0u64
+    let kept = Vec.new<u64>()
+    for at in picks {
+        let (source, target) = MAPS_EDGES[at]
+        let next = held | 1u64 << source | 1u64 << target
+        if kept.len() < most && maps_bits(next) <= (if mutant == 1 { most + 1 } else { most }) {
+            held = next
+            kept.push(at)
+        }
+    }
+    let shown = 0u64
+    for node in nodes.items_view() { shown |= 1u64 << node }
+    if shown != held || edges.len() != kept.len() { return false }
+    for i in 0..kept.len() {
+        if edges[i].source != MAPS_EDGES[kept[i]].0 || edges[i].target != MAPS_EDGES[kept[i]].1 { return false }
+    }
+    // Three files share four nodes, in both orders of the first two files. The
+    // free places go to the lowest turn, and within a turn to the first file.
+    let groups: Vec<Vec<u64>> = [[0, 1], [2], [3]]
+    let order = if code / 625 == 0 { [0u64, 1, 2] } else { [1u64, 0, 2] }
+    fill_nodes(groups, order, most, mut nodes)
+    let turns = if code / 625 == 0 { [0u64, 2, 3, 1] } else { [2u64, 0, 3, 1] }
+    let expected = kept_nodes(edges)
+    for node in turns {
+        if expected.len() < most && !expected.contains(node) { expected.push(node) }
+    }
+    nodes.items_view() == expected.view_of()
+}
+
+priv fn kept_nodes(edges: [MapEdge]) -> Vec<u64> {
+    let nodes = Vec.new<u64>()
+    for edge in edges {
+        if !nodes.contains(edge.source) { nodes.push(edge.source) }
+        if !nodes.contains(edge.target) { nodes.push(edge.target) }
+    }
+    nodes
+}
+
+// Subjects: choose_edges, fill_nodes
+test "a map takes every edge that fits and then lets the files take turns" {
+    verify_resolution(1250, maps_choice, ["one node too many"])
+}
+
+priv fn maps_total(rows: [u64]) -> u64 {
+    let total = 0u64
+    for i in 0..rows.len() { total += rows[i] + (if i > 0 { 1u64 } else { 0 }) }
+    total
+}
+
+// Up to three nodes, edges and candidates of two sizes, with every share of
+// local edges and joined nodes and a frame around them. A state is what stays.
+@derive(Copy)
+priv struct MapsState { nodes: u64, edges: u64, review: Option<u64>, trimmed: bool }
+
+priv fn maps_size(sizes: MapSizes, s: MapsState) -> u64 {
+    // An empty review costs seven bytes.
+    let review = if s.review is .Some(rows) { 7 + maps_total(sizes.review[0..rows]) } else { 0 }
+    maps_total(sizes.nodes[0..s.nodes]) + maps_total(sizes.edges[0..s.edges]) + review
+}
+
+priv fn maps_cut(code: u64, mutant: u64) -> bool {
+    let counts = [code % 4, code / 4 % 4, code / 16 % 3]
+    let local = code / 48 % 8
+    let joined = code / 384 % 8
+    let bytes = code / 3072 % 32
+    let whole = code / 98304 == 1
+    let sizes = MapSizes { nodes: [2, 5, 3], edges: [4, 2, 6], review: [3, 4] }
+    sizes.nodes.truncate(counts[0])
+    sizes.edges.truncate(counts[1])
+    sizes.review.truncate(counts[2])
+    let first = MapsState { nodes: counts[0], edges: counts[1], review: .None, trimmed: false }
+    // The map alone loses its edges from the end and then its nodes. The flag
+    // that says so saves one byte.
+    let bare: Option<MapsState> = if maps_size(sizes, first) <= bytes { .Some(first) } else { .None }
+    for step in 1..=counts[0] + counts[1] {
+        let edges = std.u64.saturating_sub(counts[1], step)
+        let state = MapsState { edges, nodes: counts[0] - (step - (counts[1] - edges)), review: .None, trimmed: true }
+        if bare.is_none() && maps_size(sizes, state) <= bytes + (if whole { 0u64 } else { 1 }) { bare = .Some(state) }
+    }
+    let cut = MapCut { nodes: counts[0], edges: counts[1], review: .Some(counts[2]), truncated: whole, limited: false }
+    let excess = maps_size(sizes, first).to_i64() - bytes.to_i64()
+    let fits = cut_rows(sizes, mut cut, mut excess)
+    let .Some(state) = bare else { return !fits }
+    if !fits || cut.nodes != state.nodes || cut.edges != state.edges || cut.truncated != (whole || state.trimmed) { return false }
+
+    // The same with a review: the states in the order in which they give way.
+    let start = MapsState { nodes: state.nodes, edges: state.edges, review: .Some(counts[2]), trimmed: false }
+    excess = maps_size(sizes, start).to_i64() - bytes.to_i64()
+    let truncated = cut.truncated
+    cut_review(sizes, { edge => local >> edge & 1 == 1 }, { node, _ => joined >> node & 1 == 1 }, mut cut, mut excess)
+    let states: Vec<MapsState> = [start]
+    let next = MapsState { nodes: start.nodes, edges: start.edges, review: start.review, trimmed: true }
+    while next.edges > 0 && local >> (next.edges - 1) & 1 == 1 {
+        next.edges -= 1
+        states.push(next)
+    }
+    while next.nodes > 0 && (joined >> (next.nodes - 1) & 1 == 0 || mutant == 1) {
+        next.nodes -= 1
+        states.push(next)
+    }
+    for left in 1..=counts[2] { states.push(MapsState { nodes: next.nodes, edges: next.edges, review: .Some(counts[2] - left), trimmed: next.trimmed }) }
+    for state in states {
+        if maps_size(sizes, state) > bytes { continue }
+        return cut.nodes == state.nodes && cut.edges == state.edges && cut.review == state.review && cut.limited == (state.review != .Some(counts[2])) &&
+            cut.truncated == (truncated || state.nodes != start.nodes || state.edges != start.edges)
+    }
+    cut.review.is_none()
+}
+
+// Subjects: cut_rows, cut_review
+test "a frame takes the least useful rows and keeps every row that fits" {
+    verify_resolution(98304 * 2, maps_cut, ["a node with an edge gives way"])
+}

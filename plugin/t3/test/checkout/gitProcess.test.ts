@@ -10,7 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { TestClock } from 'effect/testing';
-import { captureProcess, macosGit, runGit, windowsGit, worktreeList } from '../../src/core/git.mjs';
+import { captureProcess, macosGit, runGit, windowsGit, worktreeList } from '../../src/core/git.ts';
 
 async function fixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracedecay-git-')));
@@ -122,6 +122,27 @@ test('Git retries one transient spawn failure and never replays a started comman
     syncBuiltinESMExports();
   }
 });
+
+// Windows has no such limit to lower.
+if (process.platform !== 'win32') {
+  test('a process without a free file descriptor names the reason, and starts Git again once it has one', { timeout: 30_000 }, () => {
+    const script = `
+      import { closeSync, openSync } from 'node:fs';
+      import * as Effect from 'effect/Effect';
+      import { git } from './src/core/git.ts';
+      const version = () => Effect.runPromise(Effect.result(git('/', ['--version'])));
+      const held = [];
+      try { for (;;) held.push(openSync('/')); } catch {}
+      const full = await version();
+      for (const file of held) closeSync(file);
+      console.log(JSON.stringify([full.failure?.code, (await version()).success]));`;
+    const output = execFileSync('/bin/sh', ['-c', 'ulimit -n 100 && exec "$0" --input-type=module -e "$1"', process.execPath, script],
+      { cwd: resolve(import.meta.dirname, '../..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const [code, version] = JSON.parse(output);
+    assert.equal(code, 'EMFILE');
+    assert.match(version, /^git version /);
+  });
+}
 
 test('Git without NUL-delimited worktree lists gives the same list, and other failures stand', async t => {
   const root = await fixture(t);

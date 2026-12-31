@@ -39,7 +39,9 @@ test "syntax states keep their published spellings and only rows carry a table" 
 }
 
 test "only C sharp reads syntax under another grammar key" {
-    assert syntax_grammar("csharp") == "c_sharp"
-    assert syntax_grammar("python") == "python"
-    assert syntax_grammar("") == ""
+    assert syntax_grammar("csharp", "a.cs") == "c_sharp"
+    assert syntax_grammar("python", "a.py") == "python"
+    assert syntax_grammar("", "") == ""
+    assert syntax_grammar("typescript", "a.tsx") == "tsx"
+    assert syntax_grammar("typescript", "a.mjs") == "javascript"
 }

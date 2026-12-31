@@ -10,13 +10,13 @@ priv fn text_inputs(index: u64, mutant: bool) -> bool {
     if index < 3 {
         let total = 511 + index
         for n in 0..=total {
-            let opened = try open_inputs(n, total - n)
+            let opened = try open_inputs(n, total - n, false)
             if opened.is_ok() != (total <= 512) { return false }
-            if opened is .Err(e) && (e != .TooManyFiles || source_refusal_text(e).is_empty()) { return false }
+            if opened is .Err(e) && (e != .TooManyFiles { most: 512 } || source_refusal_text(e).is_empty()) { return false }
         }
     }
     let sizes = [0u64, 1, 1048575, 1048576, 1048577, 4294967295, 1u64 << 63, std.u64.MAX]
-    let .Ok(inputs) = try open_inputs(9, 0) else { return false }
+    let .Ok(inputs) = try open_inputs(9, 0, false) else { return false }
     let spent = 0u64
     let code = index
     for i in 0..9 {
@@ -27,8 +27,8 @@ priv fn text_inputs(index: u64, mutant: bool) -> bool {
         if length > 1048576 || (mutant && length == 1048576) {
             if got != .Ok(false) || inputs.files[i].kind != .Oversized { return false }
         } else if spent + length > 8388608 {
-            return got == .Err(.OverBudget) && inputs.remaining + spent == 8388608 &&
-                !source_refusal_text(.OverBudget).is_empty()
+            return got == .Err(.OverBudget { program: false }) && inputs.remaining + spent == 8388608 &&
+                !source_refusal_text(.OverBudget { program: false }).is_empty()
         } else {
             if got != .Ok(true) || inputs.files[i].kind != .Fresh { return false }
             spent += length
@@ -44,7 +44,7 @@ test "text inputs charge only admitted sources and report every refusal" {
     for a in [0u64, 1, 511, 512, 513, 4294967295, 1u64 << 63, std.u64.MAX] {
         for b in [0u64, 1, 511, 512, 513, 4294967295, 1u64 << 63, std.u64.MAX] {
             let valid = a <= 512 && b <= 512 && a + b <= 512
-            assert (try open_inputs(a, b)).is_ok() == valid
+            assert (try open_inputs(a, b, false)).is_ok() == valid
         }
     }
     for cap in [4096u64, 71, 1048576] {
@@ -65,7 +65,7 @@ test "text inputs charge only admitted sources and report every refusal" {
 
 // Subjects: open_inputs, capture_with
 test "text oversize report survives capture in path order without calling the reader" {
-    let held = open_inputs(3, 0)?
+    let held = open_inputs(3, 0, false)?
     let calls = 0u64
     for path in ["z.rs", "a.rs", "m.rs"] {
         list_input(mut held, std.bytes.of_str(path))?

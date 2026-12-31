@@ -1,0 +1,140 @@
+namespace engine
+
+// How code can use a declaration without its name: a file loads the whole
+// module, or a framework acts on a mark at the declaration. A reader names
+// both, because no relation can show such a use.
+
+// Files that are read for one declaration.
+priv const MOST_LOADERS: u64 = 400
+
+// `path` without its ending, and without the file that stands for its folder.
+priv fn module_home(path: str) -> str {
+    let dot = std.bytes.rfind_byte(path, '.') ?? path.len()
+    let home = if dot < path.len() && dot >= after_last(path, "/") && dot + 1 < path.len() { path[0..dot].clone() } else { path.clone() }
+    for file in ["/index", "/__init__", "/mod"] { if home.ends_with(file) { return home[0..home.len() - file.len()].clone() } }
+    home
+}
+
+// Whether the text of an import ends in the module: `shop`, `~/shop.js`,
+// `pkg.shop` or `./shop/index`.
+priv fn ends_in_module(text: str, module: str) -> bool {
+    let dot = std.bytes.rfind_byte(text, '.') ?? text.len()
+    let plain = dot + 1 < text.len() && ascii_word_end(text, dot + 1, 0) == text.len()
+    for end in [text.len(), if plain { dot } else { text.len() }] {
+        for folder in ["", "/index"] {
+            if !text[0..end].ends_with("$module$folder") { continue }
+            let start = end - module.len() - folder.len()
+            if start == 0 || text.byte(start - 1) is '/' | '.' { return true }
+        }
+    }
+    false
+}
+
+priv fn loads_module(path: str, home: str, module: str, python: bool, leads: [Lead]) -> bool {
+    std.slice.any(leads, { lead =>
+        if python { return lead.kind == .Loaded && lead.name == module }
+        if lead.kind != .Whole || !ends_in_module(lead.module, module) { return false }
+        // The path of a file that no rule can name cannot be followed.
+        !(lead.module.starts_with("./") || lead.module.starts_with("../")) ||
+            module_home(joined_path(module_parent(path), lead.module)) == home || path_rule(path) != .Canonical
+    })
+}
+
+// The files that load the module of the declaration and never spell its name.
+// `searched` says that the host only knows which files can hold a word.
+priv fn find_loaders(wanted: WantedName, searched: bool, mut q: Inquiry) -> Vec<str> fails { Gap } {
+    let home = module_home(wanted.path)
+    let module = base_name(home)
+    let word = longest_word(module.replace("$$", " "))
+    know_words(mut q, [word.clone(), wanted.name.clone()])?
+    let named = Set.new<str>()
+    for path in holders_of(q, wanted.name) { let _named = named.insert(path.clone()) }
+    let candidates = Vec.new<str>()
+    for last in [false, true] {
+        for path in holders_of(q, word) {
+            if path == wanted.path || named.contains(path) != last || (last && !searched) || candidates.len() == MOST_LOADERS { continue }
+            candidates.push(path.clone())
+        }
+    }
+    know_leads(mut q, candidates)?
+    let found = Vec.new<str>()
+    for path in candidates {
+        let leads = q.leads.get_cloned(path) ?? []
+        if named.contains(path) && std.slice.any(leads, { lead => lead.kind == .Spelled }) { continue }
+        if loads_module(path, home, module, wanted.path.ends_with(".py"), leads) { found.push(path.clone()) }
+    }
+    found
+}
+
+priv const RUST_MARKS: [str; 11] =
+    ["allow", "cfg", "cold", "deny", "deprecated", "doc", "expect", "inline", "must_use", "track_caller", "warn"]
+
+// Where letters, digits, `_` and one more mark end that start at `from`.
+priv fn ascii_word_end(line: str, from: u64, mark: u8) -> u64 {
+    let at = from
+    while at < line.len() && (std.text.is_ascii_alnum(line.byte(at)) || line.byte(at) == '_' || line.byte(at) == mark) { at += 1 }
+    at
+}
+
+// A decorator, an attribute or a comment for a compiler at the start of a line.
+// The rest of these are Rust's own and call nothing.
+priv fn line_mark(line: str) -> Option<str> {
+    if line.starts_with("@") {
+        let end = ascii_word_end(line, 1, '.')
+        return if end > 1 { .Some(line[0..end].clone()) } else { .None }
+    }
+    for directive in ["//go:", "//export "] {
+        if line.starts_with(directive) { return .Some(line[0..ascii_word_end(line, directive.len(), 0)].clone()) }
+    }
+    let hash = line.starts_with("#")
+    let open = if line.starts_with("#![") { 3u64 } else if line.starts_with("#[") { 2 } else if line.starts_with("[") { 1 } else { return .None }
+    let start = past_space(line, open)
+    let end = ascii_word_end(line, start, if hash { ':' } else { 0 })
+    if end == start || (!hash && !std.text.is_ascii_upper(line.byte(start))) { return .None }
+    let word = line[start..ascii_word_end(line, start, 0)]
+    if hash && std.slice.any(RUST_MARKS, { known => known == word }) { return .None }
+    .Some("${line[0..end]}]")
+}
+
+// Another declaration or statement. The arguments of a mark can take several
+// lines, and one of these or an empty line ends them.
+priv fn ends_marks(line: str) -> bool {
+    if line.is_empty() || line.ends_with(";") || line.ends_with("{") || line.ends_with("}") { return true }
+    for word in ["def", "class", "function", "export", "pub", "fn", "func", "return", "import", "from"] {
+        if line.starts_with(word) && ascii_word_end(line, word.len(), 0) == word.len() { return true }
+    }
+    false
+}
+
+// What JavaScript's `trim` leaves.
+priv fn script_trim(text: str) -> str {
+    let start = past_space(text, 0)
+    let end = text.len()
+    while end > start {
+        let last = snap_down(text, end - 1)
+        if space_length(text, last) == 0 { break }
+        end = last
+    }
+    text[start..end].clone()
+}
+
+priv fn add_mark(mut marks: Vec<str>, line: str) {
+    if line_mark(line) is .Some(mark) && !marks.contains(mark) { marks.push(mark.clone()) }
+}
+
+// The marks right above a declaration on that line, or in front of its name.
+priv fn declaration_marks(text: str, name: str, line: u64) -> Vec<str> {
+    let lines = [script_trim(row) for row in text.split("\n")]
+    let marks = Vec.new<str>()
+    let at = line - 1
+    while at < lines.len() {
+        add_mark(mut marks, lines[at])
+        if lines[at].contains(name) { break }
+        at += 1
+    }
+    for above in 1..29u64 {
+        if above >= line || line - 1 - above >= lines.len() || ends_marks(lines[line - 1 - above]) { break }
+        add_mark(mut marks, lines[line - 1 - above])
+    }
+    marks
+}

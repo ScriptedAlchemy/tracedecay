@@ -32,7 +32,7 @@ runs:
       run: |
         test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
         test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
-        test -f plugin/t3/build.mjs
+        test -f plugin/t3/build.ts
         test -f engine/node/BUILD.bazel
         echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA on $QUALIFY_TARGET"
 
@@ -87,7 +87,7 @@ runs:
     - name: Build the remotes around the pinned engine
       shell: bash
       run: |
-        node plugin/t3/build.mjs "$T3_ROOT" --engine --target "$QUALIFY_TARGET" \
+        node plugin/t3/build.ts "$T3_ROOT" --engine --target "$QUALIFY_TARGET" \
           --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$ENGINE_ADDON_SHA256"
 
     # Each list holds one test file per line, so concurrent PRs can add files.
@@ -95,7 +95,7 @@ runs:
       shell: bash
       run: |
         mkdir "$RUNNER_TEMP/verified"
-        node plugin/t3/package.mjs "$T3_ROOT" "$RUNNER_TEMP/verified/companion" --target "$QUALIFY_TARGET" \
+        node plugin/t3/package.ts "$T3_ROOT" "$RUNNER_TEMP/verified/companion" --target "$QUALIFY_TARGET" \
           > "$RUNNER_TEMP/package-output.json"
         manifest="$RUNNER_TEMP/verified/companion/federation-artifacts.json"
         pin=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(require("node:fs").readFileSync(process.argv[1])).digest("hex"))' "$manifest")
@@ -138,14 +138,14 @@ runs:
       # access and T3 is not restarted. This is not an offline install test.
       shell: bash
       run: |
-        node plugin/t3/distribution.mjs install "$T3_ROOT" "$RUNNER_TEMP/offline" \
+        node plugin/t3/distribution.ts install "$T3_ROOT" "$RUNNER_TEMP/offline" \
           "$COMPANION_SHA256" "$RUNNER_TEMP/verified/companion"
-        node plugin/t3/qualification.mjs smoke "$RUNNER_TEMP/offline" "$COMPANION_SHA256"
+        node plugin/t3/qualification.ts smoke "$RUNNER_TEMP/offline" "$COMPANION_SHA256"
 
     - name: Record the release input
       if: env.RELEASE_CANDIDATE == 'true'
       shell: bash
-      run: node plugin/t3/release-candidate.mjs record "$RUNNER_TEMP/verified" "$QUALIFY_TARGET"
+      run: node plugin/t3/release-candidate.ts record "$RUNNER_TEMP/verified" "$QUALIFY_TARGET"
 
     - name: Hand off the installed companion
       if: env.RELEASE_CANDIDATE == 'true'

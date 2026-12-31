@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import * as Effect from 'effect/Effect';
 import type { Scope } from 'effect/Scope';
 import type { EditorQueryScope, LspQueries } from '../../src/core/lspFeatures.ts';
-import { openStandaloneQueries } from '../../standalone.mjs';
+import { openStandaloneQueries } from '../../standalone.ts';
 import { serveLspStdio } from '../../src/core/lsp.ts';
 import { checkoutAddon } from '../engineResources.mjs';
 import { lspClient } from '../lspClient.mjs';
@@ -20,7 +20,7 @@ import { lspClient } from '../lspClient.mjs';
 // The real CLI over the native reader. Positions are UTF-16 code units: the
 // emoji before each call shift UTF-16 columns away from bytes and code points.
 
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 const defs = '// héllo 😀\nexport function greet(name: string) {\n  return name;\n}\n';
 const use = 'import { greet } from "./defs";\nconst s = "😀😀"; export function start() { return greet("x") + greet("y"); }\n// greet is mentioned here\n';
 type SymbolAnswer = { name: string; kind: number; location: { uri: string; range: ReturnType<typeof range> } };
@@ -266,7 +266,7 @@ test('one kept reader answers each request from its own open documents and from 
   const extra = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`pad/p${i}.ts`, `export function pad${i}() {}\n`]));
   const { root, uri } = await fixture(t, extra);
   assert.ok(openStandaloneQueries);
-  const openKept = openStandaloneQueries as (input: { root: string }) => Effect.Effect<Kept, unknown, Scope>;
+  const openKept = openStandaloneQueries as unknown as (input: { root: string }) => Effect.Effect<Kept, unknown, Scope>;
   const index = rs.spyOn(CodeEngine.prototype, 'index'), update = rs.spyOn(CodeEngine.prototype, 'indexRetained');
   const close = rs.spyOn(CodeEngine.prototype, 'close');
   const file = 'src/defs.ts';

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Schema from 'effect/Schema';
-import { createWorker } from '../../engine.mjs';
+import { createWorker } from '../../engine.ts';
 import { readCode } from '../../src/codeQueryDefinition.ts';
 import { openPanel } from '../openPanel.mjs';
 import { nativeAddon } from '../engineResources.mjs';

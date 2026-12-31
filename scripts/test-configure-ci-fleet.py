@@ -85,7 +85,6 @@ class ConfigureCiFleetTest(unittest.TestCase):
         strategies = [
             line for line in self.rc.read_text().splitlines() if "--strategy=" in line
         ]
-        self.assertIn("build --strategy=Rustc=dynamic", strategies)
         self.assertIn("build --strategy=TestRunner=dynamic,local", strategies)
         self.assertEqual(self.output.read_text(), "enabled=true\n")
 
@@ -114,8 +113,7 @@ class ConfigureCiFleetTest(unittest.TestCase):
         self.assertNotIn("--internal_spawn_scheduler", options)
         self.assertNotIn("--dynamic_local_strategy", options)
         self.assertNotIn("--experimental_local_lockfree_output", options)
-        self.assertIn("build --strategy=Rustc=remote", self.rc.read_text())
-        self.assertNotIn("build --strategy=Rustc=dynamic", self.rc.read_text())
+        self.assertNotIn("=dynamic", self.rc.read_text())
         self.assertIn("build --strategy=TestRunner=local", self.rc.read_text())
         self.assertEqual(self.output.read_text(), "enabled=true\n")
 
@@ -134,7 +132,7 @@ class ConfigureCiFleetTest(unittest.TestCase):
         self.assertEqual(options["--dynamic_local_strategy"], "sandboxed")
         self.assertEqual(options["--dynamic_remote_strategy"], "remote")
         self.assertNotIn("--experimental_local_lockfree_output", options)
-        self.assertIn("build --strategy=Rustc=dynamic", self.rc.read_text())
+        self.assertIn("build --strategy=TestRunner=dynamic,local", self.rc.read_text())
 
     def test_packaging_materializes_top_level_outputs(self) -> None:
         self.endpoint.listen()

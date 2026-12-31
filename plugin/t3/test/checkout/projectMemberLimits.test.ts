@@ -6,10 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { createWorker } from '../../engine.mjs';
+import * as Schema from 'effect/Schema';
+import { createWorker } from '../../engine.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
-import { maxMembers } from '../../src/core/memberCheckouts.mjs';
-import type { Members } from '../../src/core/survey.ts';
+import { maxMembers } from '../../src/core/memberCheckouts.ts';
+import { Members } from '../../src/core/survey.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 const api = createRequire(import.meta.url)(nativeAddon);
@@ -37,7 +38,7 @@ function dashboard(root: string) {
 async function workerMembers(t: TestContext, root: string): Promise<typeof Members.Type> {
   const worker = createWorker({ workspaceRoot: root, projectId: 'fixture' }, api);
   t.onTestFinished(() => worker.close());
-  return worker.query({ input: { members: { environmentId: 'fixture' } } });
+  return Schema.decodeUnknownSync(Members)(await worker.query({ input: { members: { environmentId: 'fixture' } } }));
 }
 
 test('ignored repositories leave room for an included checkout in the dashboard', async t => {

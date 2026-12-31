@@ -38,7 +38,7 @@ def package_files(version: str, addon: bytes = b"engine addon") -> dict[str, tup
     return {
         "package.json": (json.dumps(manifest).encode(), 0o644),
         release_package.ENTRY: (b"#!/usr/bin/env node\nconsole.log('cli');\n", 0o755),
-        "plugin/t3/engine.mjs": (b"export {};\n", 0o644),
+        "plugin/t3/engine.ts": (b"export {};\n", 0o644),
         release_package.ADDON: (addon, 0o644),
         "LICENSE": (b"MIT License\n", 0o644),
         "node_modules/effect/package.json": (

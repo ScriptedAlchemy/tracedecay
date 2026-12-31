@@ -197,11 +197,11 @@ static void refuse(uint64_t context, const uint8_t *reason, size_t length) {
 }
 
 // A file with a digest keeps the source that the engine already holds.
-static uint64_t supply(const File *files, size_t count) {
+static uint64_t supply(const File *files, size_t count, bool program) {
     uint64_t inputs;
     size_t kept = 0;
     for (size_t i = 0; i < count; i++) kept += files[i].digest != NULL;
-    check(td_open_inputs(count - kept, kept, 0, (uint64_t)refuse, &inputs), "inputs open", NULL);
+    check(td_open_inputs(count - kept, kept, program, 0, (uint64_t)refuse, &inputs), "inputs open", NULL);
     for (size_t i = 0; i < count; i++) {
         const char *path = files[i].path, *body = files[i].digest ? files[i].digest : files[i].source;
         check(td_input_path(inputs, strlen(path), (uint64_t)path, (uint64_t)fill, (uint64_t)refuse), "a path is read", path);
@@ -232,7 +232,7 @@ static size_t spare_slots(void) {
 
 static Outcome index_files(const File *files, size_t count) {
     Job job = {.entry = td_job_index};
-    job.request.files = supply(files, count);
+    job.request.files = supply(files, count, false);
     return run(job, INDEX);
 }
 
@@ -263,7 +263,7 @@ static const char *digest_of(const char *answer, const char *path) {
 static Outcome account(File indexed, const char *root, const char *disk) {
     Job job = {.entry = td_job_account};
     engine_ReportText others[] = {text(disk)};
-    job.request.files = supply(&indexed, 1);
+    job.request.files = supply(&indexed, 1, false);
     job.request.source.path = text("lib.rs");
     job.request.source.name = text("target");
     job.request.root = text(root);
@@ -337,6 +337,33 @@ static size_t trap_syntax(void) {
     }
 }
 
+// In a program, which holds nothing of the generation.
+static size_t trap_program(void) {
+    const File scripts[] = {{"a.ts", "export function first() {}\n", NULL},
+                            {"b.ts", "import { first } from './a';\nexport function second() { first(); }\n", NULL}};
+    const char *before = facts();
+    const char *whole = NULL;
+    size_t traps = 0;
+    for (size_t at = 0;; at++) {
+        Job job = {.entry = td_job_program};
+        job.request.files = supply(scripts, 2, true);
+        wrong = at;
+        Outcome outcome = run(job, READ);
+        wrong = 0;
+        if (at == 0) {
+            whole = finished(outcome, "a program");
+            continue;
+        }
+        if (looks < at) return traps;
+        if (outcome.status == FINISHED) continue;
+        traps++;
+        check(strstr(outcome.text, "GenericFailure: Blood engine trapped (") == outcome.text, "a refused program trapped", outcome.text);
+        job.request.files = supply(scripts, 2, true);
+        check(strcmp(finished(run(job, READ), "the next program"), whole) == 0, "the next program is whole", NULL);
+        check(strcmp(facts(), before) == 0, "the generation answers as before", NULL);
+    }
+}
+
 // An index that runs out of slots at each place in turn is refused, keeps the
 // generation before it and gives back every slot that it had.
 static size_t refuse_slots(void) {
@@ -346,7 +373,7 @@ static size_t refuse_slots(void) {
     size_t spare = spare_slots();
     for (size_t left = 0;; left++) {
         Job job = {.entry = td_job_index};
-        job.request.files = supply(all, 3);
+        job.request.files = supply(all, 3, false);
         size_t taken = take_slots(spare - 1 - left);
         Outcome outcome = run(job, INDEX);
         free_slots(taken);
@@ -408,12 +435,12 @@ static void trap_account(size_t *indexed, size_t *disk) {
 
 int main(void) {
     check(td_open_engine((const uint8_t *)"fixture.trap", 12, (const uint8_t *)"checkout", 8, &owner), "the engine opens", NULL);
-    size_t index = trap_index(), read = trap_syntax(), refused = refuse_slots(), indexed = 0, disk = 0;
+    size_t index = trap_index(), read = trap_syntax(), program = trap_program(), refused = refuse_slots(), indexed = 0, disk = 0;
     trap_account(&indexed, &disk);
-    printf("contained traps: %zu in an index, %zu in a syntax read, %zu in an indexed file of an account and %zu in one on disk\n",
-           index, read, indexed, disk);
+    printf("contained traps: %zu in an index, %zu in a syntax read, %zu in a program, %zu in an indexed file of an account and "
+           "%zu in one on disk\n", index, read, program, indexed, disk);
     printf("an index was refused at %zu places without a slot\n", refused);
-    check(index && read && refused && indexed && disk, "every place has a trap or a refusal", NULL);
+    check(index && read && program && refused && indexed && disk, "every place has a trap or a refusal", NULL);
 
     enum { CLOSE = 1, FINALIZE = 2 };
     td_signal_job(owner, CLOSE);

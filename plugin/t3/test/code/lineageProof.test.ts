@@ -5,7 +5,8 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, test, rs, type TestContext } from '@rstest/core';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { codeAnswer, lineageProof } from './replies.ts';
 import type { WorkerResult } from '../../src/lineage/definition.ts';
 import { loadNativeEngine, type NativeEngine, type ProjectCodeAnswer } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -29,7 +30,7 @@ async function fixture(t: TestContext, files: Record<string, string | Uint8Array
   const reader = createReader({ projectId: 'lineage-proof', workspaceRoot: root }, nativeAddon);
   t.onTestFinished(() => reader.close());
   const prove = (filePath: string, postimages: Postimage[] = [], symbol?: string): Promise<typeof WorkerResult.Type> =>
-    reader.query(null, { codeLineage: { filePath, ...(symbol === undefined ? {} : { symbol }), postimages } });
+    reader.query(null, { codeLineage: { filePath, ...(symbol === undefined ? {} : { symbol }), postimages } }).then(lineageProof);
   const lineDigest = (source: string | Uint8Array, startLine: number, lineCount = 1) => {
     const bytes = Buffer.from(source);
     const starts = [0];
@@ -194,7 +195,7 @@ test('file lineage prioritizes verified changes beyond the symbol page without c
   const lines = Array.from({ length: 160 }, (_, i) => `fn helper_${i + 1}() {}\n`);
   lines.push('fn repeated() {}\n', 'fn repeated() {}\n');
   const source = lines.join('');
-  const { prove, lineDigest } = await fixture(t, { 'large.rs': source });
+  const { reader, prove, lineDigest } = await fixture(t, { 'large.rs': source });
   const hunk = (startLine: number, lineCount: number, changedLines: number[]) => ({
     startLine, lineCount, changedLines, digest: lineDigest(source, startLine, lineCount),
   });
@@ -218,7 +219,7 @@ test('file lineage prioritizes verified changes beyond the symbol page without c
   assert.deepEqual(named.symbols.map(row => row.name), ['helper_159']);
   const repeated = await prove('large.rs', requests, 'repeated');
   assert.deepEqual(repeated.symbols.map(row => row.startLine), [161, 162]);
-  const outside = await prove('large.rs', [hunk(65, 2, [150])]);
+  const outside = await reader.query(null, { codeLineage: { filePath: 'large.rs', postimages: [hunk(65, 2, [150])] } });
   assert.deepEqual(outside, { state: 'unavailable', cause: 'invalid-input', retryable: false });
 });
 
@@ -241,9 +242,9 @@ test('large matched hunks share bounded native selection and keep changed symbol
   assert.ok(lookups.length <= 64);
   const pages = await Promise.all(lookups.map(result => {
     assert.equal(result.type, 'return');
-    return result.value as Promise<{ symbols: readonly unknown[] }>;
+    return result.value as Promise<{ rows: { nodes: readonly unknown[] } }>;
   }));
-  assert.ok(pages.reduce((sum, page) => sum + page.symbols.length, 0) <= 64);
+  assert.ok(pages.reduce((sum, page) => sum + page.rows.nodes.length, 0) <= 64);
 });
 
 test('lineage keeps full-window proof separate from line selection and does not expand partial extractions', async t => {
@@ -329,7 +330,7 @@ for (const [filePath, preamble, line] of [
       : 'static void disconnected(void) {}\nstatic void live(void) {}\nvoid run(void) { live(); }\n';
     const source = preamble + body;
     const { reader, prove, write, lineDigest } = await fixture(t, { [filePath]: source });
-    const hints = (): Promise<ProjectCodeAnswer> => reader.query(null, { projectCode: { operation: 'dead-code', filePath } });
+    const hints = (): Promise<ProjectCodeAnswer> => reader.query(null, { projectCode: { operation: 'dead-code', filePath } }).then(codeAnswer);
     const request = { startLine: line, lineCount: 1, digest: lineDigest(source, line) };
 
     async function checkComplete(startLine: number) {

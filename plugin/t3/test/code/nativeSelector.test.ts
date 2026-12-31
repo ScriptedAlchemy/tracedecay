@@ -6,7 +6,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rs, test, type TestContext } from '@rstest/core';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { codeAnswer, failure, lineageProof } from './replies.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
@@ -23,13 +24,15 @@ type Facts = {
   relations: { kind: string; target: string }[];
   unresolved: (Span & { source: string; name: string })[];
 };
-type Transfer = { files: Facts['files']; symbols: Facts['symbols']; relations: Facts['relations']; unresolved: Facts['unresolved'] };
+type Transfer = { rows?: { files: unknown[]; nodes: unknown[]; edges: unknown[]; unresolvedReferences: { name: string }[] } };
+const sizes = ({ rows }: Transfer) => rows ? [rows.files, rows.nodes, rows.edges, rows.unresolvedReferences].map(list => list.length) : [];
 type Engine = {
   index(files: Row[]): Promise<Receipt>;
   indexRetained(changed: Row[], retained: Row[], head?: string): Promise<unknown>;
   facts(resolveImports?: boolean): Promise<Facts>;
   selectProjectCodeV1(operation: string, limit: number, depth: number, path?: string, name?: string): Promise<Transfer>;
   account(...args: unknown[]): Promise<unknown>;
+  search(words: string[], limit: number, tiers: { path: string; tier: number }[]): Promise<object>;
   close(): void;
 };
 const { CodeEngine }: {
@@ -51,7 +54,7 @@ async function fixture(t: TestContext, sources: Record<string, string>) {
   await Promise.all(Object.entries(sources).map(([path, source]) => write(path, source)));
   const reader = createReader({ projectId: 'selector-fixture', workspaceRoot: root }, nativeAddon);
   t.onTestFinished(() => reader.close());
-  return { root, write, run: (projectCode: object): Promise<ProjectCodeAnswer> => reader.query(null, { projectCode }) };
+  return { root, write, reader, run: (projectCode: object): Promise<ProjectCodeAnswer> => reader.query(null, { projectCode }).then(codeAnswer) };
 }
 
 test('warm selectors return bounded native rows and rebuild after an equal-length caller edit', async t => {
@@ -70,8 +73,7 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
   const transfers: number[][] = [];
   const select = rs.spyOn(CodeEngine.prototype, 'selectProjectCodeV1').mockImplementation(async function (this: Engine, ...args) {
     const value = await selectProjectCodeV1.apply(this, args);
-    const { files, symbols, relations, unresolved } = value;
-    transfers.push([files.length, symbols.length, relations.length, unresolved.length]);
+    transfers.push(sizes(value));
     return value;
   });
   const index = rs.spyOn(CodeEngine.prototype, 'index');
@@ -125,7 +127,7 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
 });
 
 test('a saved edit to an unselected file invalidates a warm response before publication', async t => {
-  const { root, run, write } = await fixture(t, {
+  const { root, run, write, reader } = await fixture(t, {
     'defs.ts': definition, 'use.ts': caller, 'quiet.ts': 'export function idle() {}',
   });
   const quiet = join(root, 'quiet.ts');
@@ -139,20 +141,20 @@ test('a saved edit to an unselected file invalidates a warm response before publ
     await utimes(quiet, 1_700_000_000, 1_700_000_000);
     return result;
   });
-  assert.deepEqual(await run(query), { state: 'unavailable', cause: 'stale', retryable: true });
+  assert.deepEqual(await reader.query(null, { projectCode: query }), { state: 'unavailable', cause: 'stale', retryable: true });
   const next = await run(query);
   assert.deepEqual(next.edges, baseline.edges);
   assert.equal(next.index.generation, baseline.index.generation + 1);
 });
 
 test('cold and edited status reads transfer only the native census and still verify their sources', async t => {
-  const { run, write } = await fixture(t, { 'defs.ts': definition, 'use.ts': caller });
+  const { run, write, reader } = await fixture(t, { 'defs.ts': definition, 'use.ts': caller });
   const { selectProjectCodeV1 } = CodeEngine.prototype;
   const transfers: [operation: string, ...sizes: number[]][] = [];
   let editDuringRead = false;
   rs.spyOn(CodeEngine.prototype, 'selectProjectCodeV1').mockImplementation(async function (this: Engine, ...args) {
     const value = await selectProjectCodeV1.apply(this, args);
-    transfers.push([args[0], value.files.length, value.symbols.length, value.relations.length, value.unresolved.length]);
+    transfers.push([args[0], ...sizes(value)]);
     if (editDuringRead) {
       editDuringRead = false;
       await write('defs.ts', definition.replace('return 1', 'return 2'));
@@ -168,19 +170,19 @@ test('cold and edited status reads transfer only the native census and still ver
   assert.equal(initial.stats?.edges, 1);
   assert.equal(initial.stats?.files, 2);
   assert.deepEqual(await run(query), initial);
-  assert.deepEqual(transfers, [['status', 0, 0, 0, 0]]);
+  assert.deepEqual(transfers, [['status']]);
   await write('use.ts', caller.replace('greet();', '    42 ;'));
   const edited = await run(query);
   assert.equal(edited.index.generation, initial.index.generation + 1);
   assert.equal(edited.stats?.edges, 0);
-  assert.deepEqual(transfers.at(-1), ['status', 0, 0, 0, 0]);
+  assert.deepEqual(transfers.at(-1), ['status']);
   await write('use.ts', caller);
   editDuringRead = true;
-  assert.deepEqual(await run(query), { state: 'unavailable', cause: 'stale', retryable: true });
+  assert.deepEqual(await reader.query(null, { projectCode: query }), { state: 'unavailable', cause: 'stale', retryable: true });
   const verified = await run(query);
   assert.equal(verified.stats?.edges, 1);
   assert.equal(verified.index.generation, edited.index.generation + 2);
-  assert.ok(transfers.every(([, ...sizes]) => sizes.every(size => size === 0)));
+  assert.ok(transfers.every(row => row.length === 1));
   assert.equal(facts.mock.calls.length, 0);
 });
 
@@ -408,11 +410,9 @@ test('lineage proves unique complete lines against the native declaration withou
   t.onTestFinished(() => reader.close());
   const navigation = () => reader.query(null, { projectCode: { operation: 'symbols', filePath: 'sample.ts' } });
   const before = await navigation();
-  type Proof = {
-    state: string; digest: string; symbolsComplete: boolean; postimages: string[];
-    symbols: { name: string; startLine: number; endLine: number }[];
-  };
-  const prove = (filePath: string, postimages: object[], symbol = 'load'): Promise<Proof> => reader.query(null, { codeLineage: { filePath, postimages, symbol } });
+  const request = (filePath: string, postimages: object[], symbol = 'load') =>
+    reader.query(null, { codeLineage: { filePath, postimages, symbol } });
+  const prove = (...args: Parameters<typeof request>) => request(...args).then(lineageProof);
   const line = (startLine: number, value: string, lineCount = 1) => ({ startLine, lineCount, digest: digest(value) });
   const requests = [line(1, lines[0]!), line(2, lines.slice(1, 4).join(''), 3), line(5, lines[4]!),
     line(6, lines[5]!), line(7, ''), line(1, '// é\n'), line(4, lines[2]!)];
@@ -423,9 +423,9 @@ test('lineage proves unique complete lines against the native declaration withou
   assert.deepEqual(proof.postimages, ['ambiguous', 'matched', 'ambiguous', 'matched', 'historical', 'historical', 'historical']);
   assert.deepEqual((await prove('sample.ts', [], 'missing')).symbols, []);
   assert.deepEqual(await navigation(), before);
-  assert.equal((await prove('../sample.ts', [])).state, 'unavailable');
+  assert.equal(failure(await request('../sample.ts', [])).state, 'unavailable');
   assert.equal((await prove('absent.ts', [])).state, 'missing');
-  assert.equal((await prove('sample.ts', Array(65).fill(requests[0]))).state, 'unavailable');
+  assert.equal(failure(await request('sample.ts', Array(65).fill(requests[0]))).state, 'unavailable');
   await write('sample.ts', content.replace('1', '2'));
   assert.equal((await prove('sample.ts', requests)).postimages[1], 'historical');
 });
@@ -554,8 +554,9 @@ test('readers of the same files cut the same unresolved calls, whatever their pr
   for (const project of ['one', 'two', 'three']) {
     const engine = new CodeEngine(project, 'worktree');
     await engine.index(sources);
-    const { unresolved } = await engine.selectProjectCodeV1('callers', 20, 1, 'a.ts', 'target');
-    shown.push(unresolved.map(row => row.name));
+    const { rows } = await engine.selectProjectCodeV1('callers', 20, 1, 'a.ts', 'target');
+    assert.ok(rows);
+    shown.push(rows.unresolvedReferences.map(row => row.name));
     engine.close();
   }
   assert.equal(shown[0]?.length, 20);
@@ -568,12 +569,10 @@ test('a search over a limited transfer names the files it left out', async t => 
   const sources: Record<string, string> = { 'defs.ts': definition };
   for (let i = 0; i < 9; i++) sources[`left${i}.ts`] = `export function left${i}() {}\n`;
   const { run } = await fixture(t, sources);
-  const { facts } = CodeEngine.prototype;
-  rs.spyOn(CodeEngine.prototype, 'facts').mockImplementation(async function (this: Engine, ...args) {
-    const value = await facts.apply(this, args);
-    const kept = (row: { path: string }) => row.path === 'defs.ts';
-    return { ...value, files: value.files.filter(kept), symbols: value.symbols.filter(kept),
-      notRead: value.files.filter(row => !kept(row)).map(({ path }) => ({ path, reason: 'its facts did not fit' })) };
+  const { search } = CodeEngine.prototype;
+  rs.spyOn(CodeEngine.prototype, 'search').mockImplementation(async function (this: Engine, ...args) {
+    const page = await search.apply(this, args);
+    return { ...page, notRead: Object.keys(sources).filter(path => path !== 'defs.ts').map(path => ({ path, reason: 'its facts did not fit' })) };
   });
   await run({ operation: 'symbols', filePath: 'defs.ts', limit: 10 });
   const { coverage, stats } = await run({ operation: 'search', text: 'greet', limit: 10 });

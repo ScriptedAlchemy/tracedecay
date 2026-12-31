@@ -32,9 +32,9 @@
       "matchStrings": ["# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+[A-Z_]+: \"?(?<currentValue>[^\\s\"]+)\"?"]
     },
     {
-      "description": "rules_rust's compiler, formatter, and analyzer pins must match rust-toolchain.toml",
+      "description": "Rust compiler for the isolated stock-edit evaluation",
       "customType": "regex",
-      "managerFilePatterns": ["/^MODULE\\.bazel$/"],
+      "managerFilePatterns": ["/^evals/agent_adoption/stock_oracle/MODULE\\.bazel$/"],
       "matchStrings": [
         "RUST_VERSION\\s*=\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""
       ],
@@ -45,7 +45,7 @@
   ],
   "packageRules": [
     {
-      "description": "Cargo lockfiles require the repository's external vendoring workflow",
+      "description": "Cargo manifests are input fixtures for code analysis",
       "matchManagers": ["cargo"],
       "enabled": false
     },
@@ -56,17 +56,10 @@
       "allowedVersions": "5.x"
     },
     {
-      "description": "The typescript-compiler alias keeps the classic compiler API (createProgram, createSourceFile) that the bramblewick-index scripts use; typescript@7 no longer exports it",
+      "description": "The typescript-compiler alias keeps the classic compiler API (createSourceFile, transpileModule) that the standalone codegen and the panel tests use; typescript@7 no longer exports it",
       "matchFileNames": ["dashboard/package.json"],
       "matchDepNames": ["typescript-compiler"],
       "allowedVersions": "<7"
-    },
-    {
-      "description": "One PR moves every Rust toolchain pin",
-      "matchDepNames": ["rust"],
-      "matchDatasources": ["rust-version"],
-      "groupName": "rust toolchain",
-      "separateMajorMinor": false
     },
     {
       "description": "setup-python resolves versions from the actions/python-versions manifest, which lags its GitHub releases",

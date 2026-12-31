@@ -14,7 +14,7 @@ import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
 import { hash } from '../src/lcm/standaloneConversation.ts';
 import { conversationHistory } from '../src/standaloneHistory.ts';
 
-const cli = resolve(import.meta.dirname, '../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../standalone.ts');
 const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', NODE_NO_WARNINGS: '1' };
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, env });
 const session = { provider: 'codex', sessionId: 'measured' };
