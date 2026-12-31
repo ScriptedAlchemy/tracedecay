@@ -236,3 +236,13 @@
     border-color: GrayText;
   }
 }
+
+/* A finger needs 44 px. The host reports touch only as a coarse pointer. */
+@media (pointer: coarse) {
+  :is(.td-project-navigation-controls :is(button, select), .td-world-toolbar > button, .td-world-tools > summary) {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
+
+  .td-world-tools > summary { align-content: center; }
+}

@@ -61,8 +61,8 @@ function views(generation: number, callerName: string): Views {
   };
 }
 
-async function mountRelationships(t: TestContext) {
-  const page = await openPanel(t);
+async function mountRelationships(t: TestContext, pageOptions?: NonNullable<Parameters<typeof openPanel>[1]>['pageOptions']) {
+  const page = await openPanel(t, pageOptions && { pageOptions });
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.evaluate(({ scope, path, text, tables }) => {
@@ -96,6 +96,25 @@ const select = (page: Page) => page.getByRole('combobox', { name: 'Symbol' });
 const entries = (page: Page) => page.locator('section li').allTextContents();
 const callsFor = (page: Page, client: string) => page.evaluate(client => window.calls.filter(call => call.client === client), client);
 const choose = (page: Page) => select(page).selectOption({ label: 'load · src/lib.ts:1' });
+
+// T3 shows the file preview's actions on phones too, folded and unfolded.
+test.skipIf(!process.env.T3_ROOT)('a finger reaches every relationship control on a folded phone', async t => {
+  const { page, errors } = await mountRelationships(t, { viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true });
+  assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the page reports a finger');
+  await page.evaluate(() => window.show('first'));
+  await toggle(page).tap();
+  await choose(page);
+  await page.getByText('Tests that may reach this symbol').waitFor();
+  const boxes = await page.locator('.td-relationships').evaluate(root =>
+    [...root.querySelectorAll<HTMLElement>('summary, button, select, input')].map(element => {
+      const { left, right, width, height } = element.getBoundingClientRect();
+      return { name: (element.textContent ?? '').trim() || element.tagName, left, right, width, height };
+    }));
+  assert.ok(boxes.length >= 2, `the summary and symbol choice are measured: ${JSON.stringify(boxes)}`);
+  assert.deepEqual(boxes.filter(box => box.width < 44 || box.height < 44 || box.left < 0 || box.right > 320), []);
+  assert.equal(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth), 0, 'nothing scrolls sideways');
+  assert.deepEqual(errors, []);
+}, 60000);
 
 test.skipIf(!process.env.T3_ROOT)('a wider caller sample supersedes the outline but must agree with tests and later freshness reads', async t => {
     const { page, errors } = await mountRelationships(t);

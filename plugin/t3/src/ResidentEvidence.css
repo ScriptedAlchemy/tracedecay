@@ -39,3 +39,7 @@
   border-inline-start: 2px solid var(--td-resident-edge);
   white-space: pre-wrap;
 }
+@media (pointer: coarse) {
+  .td-resident :is(button, summary) { min-block-size: 44px; min-inline-size: 44px; }
+  .td-resident > summary { align-content: center; }
+}
