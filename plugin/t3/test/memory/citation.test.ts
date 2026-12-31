@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { citedFiles, citedSource, codeAnalysis, validateCitation } from '../../src/citation.ts';
+import { citedFiles, citedSource, citedStates, codeAnalysis, validateCitation } from '../../src/citation.ts';
 import { remember } from '../../src/impact.ts';
 
 const worktree = 'a'.repeat(64);
@@ -74,8 +75,43 @@ test('cited files the reader cannot vouch for are unavailable, and a timeout or 
     { state: 'cited-files', worktree: 'A', files }]) assert.equal(await check(Effect.succeed(answer)), null);
 });
 
+test('a citation is checked in the repository whose checkout it names', async () => {
+  const id = (root: string) => createHash('sha256').update(root).digest('hex');
+  const cwd = '/project', path = command.path, ours = 'c'.repeat(64);
+  const checkouts: Record<string, string> = { default: digest, one: ours, two: digest };
+  const roots: Record<string, string> = { default: cwd, one: '/project/one', two: '/project/two' };
+  const asked: string[] = [];
+  let listed = 0;
+  const worker = (_worker: string, _resource: string, input: unknown, repository = 'default') => {
+    asked.push(repository);
+    assert.deepEqual(input, { citedFiles: [path] });
+    return Effect.succeed({ state: 'cited-files', worktree: id(roots[repository]!), files: [{ path, digest: checkouts[repository]! }] });
+  };
+  const repositories = Effect.sync(() => {
+    listed += 1;
+    return ['one', 'two'].map(name => ({ id: name, root: roots[name]! }));
+  });
+  const cite = (root: string, value: string) => ({ path, worktree: id(root), digest: value });
+  const check = async (...citations: ReturnType<typeof cite>[]) => {
+    asked.length = listed = 0;
+    const states = await Effect.runPromise(citedStates(worker, citations, { cwd, repositories }));
+    return citations.map(citation => states.get(citation));
+  };
+
+  // The same path in three checkouts, each with its own bytes.
+  assert.deepEqual(await check(cite(cwd, digest), cite(roots.one!, ours), cite(roots.one!, digest), cite(roots.two!, digest)),
+    ['matching', 'matching', 'changed', 'matching']);
+  assert.deepEqual(asked, ['default', 'one', 'two']);
+  // The thread's own checkout needs no list of the others.
+  assert.deepEqual(await check(cite(cwd, digest)), ['matching']);
+  assert.deepEqual([asked, listed], [['default'], 0]);
+  // A checkout nobody registered here is still another one.
+  assert.deepEqual(await check(cite('/elsewhere', digest)), ['other-worktree']);
+  assert.deepEqual(asked, ['default']);
+});
+
 test('a citation of a generated file holds while its file or the manifest that impact named holds', () => {
-  const manifest = 'd'.repeat(64), other = 'e'.repeat(64), held = { worktree, digest, manifest };
+  const manifest = 'd'.repeat(64), other = 'e'.repeat(64), held = { path: command.path, worktree, digest, manifest };
   assert.equal(citedSource({ worktree, digest }, held), 'matching');
   assert.equal(citedSource({ worktree, digest: manifest }, held), 'matching');
   assert.equal(citedSource({ worktree, digest: other }, held), 'changed');

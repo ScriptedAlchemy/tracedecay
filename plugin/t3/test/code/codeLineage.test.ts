@@ -61,7 +61,8 @@ const filePatch = (from: string, to: string, body: string) => ['diff --git "a/' 
   '--- "a/' + from + '"', '+++ "b/' + to + '"', body].join('\n');
 
 function evidenceEvents(
-  host: Host, projectId: string, threadId: string, definitions: Definition[], { nativeChild = false } = {},
+  host: Host, projectId: string, threadId: string, definitions: Definition[],
+  { nativeChild = false, turn = 'completed' }: { nativeChild?: boolean; turn?: 'completed' | 'running' | 'interrupted' } = {},
 ) {
   const thread = host.threadCreated({ projectId, threadId }, nativeChild ? {
     lineage: { parentThreadId: 'parent', rootThreadId: 'parent', relationshipToParent: 'subagent' },
@@ -82,7 +83,10 @@ function evidenceEvents(
     providerThreadId, userMessageId: 'prompt-' + threadId, rootNodeId: rootId, activeAttemptId: null, status: 'completed',
     requestedAt: at, startedAt: at, completedAt: at, checkpointId: null, contextHandoffId: null,
   } };
-  return [thread, ...(nativeChild ? [] : [run]), node(rootId, null, 'root_turn', nativeChild ? {} : { providerTurnId: null }),
+  // A running turn has not ended. Its run and root carry no completion time.
+  const ended = turn === 'running' ? { status: 'running', completedAt: null } : { status: turn };
+  const runEvent = { ...run, payload: { ...run.payload, ...ended } };
+  return [thread, ...(nativeChild ? [] : [runEvent]), node(rootId, null, 'root_turn', { ...(nativeChild ? {} : { providerTurnId: null }), ...ended }),
     ...definitions.flatMap(({ id, body, changes, item, tool }, index) => {
       const toolId = 'tool-' + threadId + '-' + id;
       const nativeItemRef = { driver: 'codex', nativeId: toolId, strength: 'strong' };
@@ -143,6 +147,8 @@ test.skipIf(!process.env.T3_ROOT)('the lineage operation joins canonical T3 edit
     const sink = yield* host.Sink.EventSinkV2;
     yield* sink.write({ events: [
       ...evidenceEvents(host, projectId, 'parent', [{ id: 'independent', body: bodyPatch() }]),
+      ...evidenceEvents(host, projectId, 'live', [{ id: 'in-turn', body: bodyPatch() }], { turn: 'running' }),
+      ...evidenceEvents(host, projectId, 'stopped', [{ id: 'in-turn', body: bodyPatch() }], { turn: 'interrupted' }),
       ...childEvents, checkpoint,
     ] });
     const evidenceHost = yield* host.Evidence.FeatureEvidenceHost;
@@ -189,6 +195,15 @@ test.skipIf(!process.env.T3_ROOT)('the lineage operation joins canonical T3 edit
 
     const parent = yield* queryCodeLineage({ filePath }, bind(parentScope), parentScope, worker);
     assert.deepEqual(parent.edits.map(({ itemId, run }) => [itemId, run]), [['parent-independent', { id: 'run-parent', status: 'completed' }]]);
+    // A thread reading its own turn sees edits whose tool calls finished while the turn still runs.
+    const liveScope = { ...childScope, threadId: ThreadId.make('live') };
+    const live = yield* queryCodeLineage({ filePath }, bind(liveScope), liveScope, worker);
+    assert.deepEqual(live.edits.map(({ itemId, run }) => [itemId, run]), [['live-in-turn', { id: 'run-live', status: 'running' }]]);
+    assert.equal(live.edits[0]?.hunks[0]?.state, 'matched');
+    const stoppedScope = { ...childScope, threadId: ThreadId.make('stopped') };
+    const stopped = yield* queryCodeLineage({ filePath }, bind(stoppedScope), stoppedScope, worker);
+    assert.deepEqual(stopped.edits, []);
+    assert.ok(stopped.coverage.gaps.includes('execution-unverified'));
     const denied = yield* invoke({ filePath }, bind(parentScope)).pipe(Effect.flip);
     assert.equal(denied.reason, 'invalid-scope');
     const invalid = yield* invoke({ filePath, threadId: 'parent' }).pipe(Effect.flip);

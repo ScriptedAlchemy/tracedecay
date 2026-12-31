@@ -31,7 +31,8 @@ export type HostedGenerationResult<A> =
   | { readonly state: 'refused'; readonly reason: GenerationRefusal; readonly code: string; readonly claimed?: true }
   // `code` is T3's reason for ending a request that may have been sent. With `notSent`, T3 is certain that it was not.
   | { readonly state: 'uncertain'; readonly code?: string; readonly notSent?: true }
-  | { readonly state: 'unavailable' | 'invalid-output' }
+  | { readonly state: 'unavailable' }
+  | { readonly state: 'invalid-output' }
   | { readonly state: 'stale'; readonly dispatched: boolean };
 
 const refusalFor = (code: FeatureGenerationError['code']): GenerationRefusal =>
