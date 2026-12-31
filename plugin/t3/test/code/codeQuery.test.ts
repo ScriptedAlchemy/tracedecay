@@ -259,6 +259,7 @@ test('direct and delegated reads list every authorized repository within the hos
   ) as Effect.Effect<unknown, unknown>);
   const listed = Schema.decodeUnknownSync(readRepositories.output)(direct, { onExcessProperty: 'error' });
   assert.equal(listed.partial, false);
+  assert.ok(listed.repositories, "a registered-folder listing includes repositories");
   assert.deepEqual(listed.repositories.map(row => row.id), folders.map(row => row.id));
   assert.doesNotMatch(JSON.stringify(listed), /private/);
   const reply = Schema.decodeUnknownSync(PluginOperationJson)(listed);
