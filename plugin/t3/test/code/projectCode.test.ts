@@ -381,9 +381,10 @@ test('dependencies join each related file to the queried one', async t => {
   const file = (path: string) => 'file:' + path;
   const joined = (answer: Answer) => answer.edges.map(edge => [edge.source, edge.target, edge.kind, edge.line, edge.referenceName]);
   const outgoing = await run({ operation: 'dependencies', filePath: use, direction: 'imports' });
-  // One edge per statement, from the file that imports to the file it names.
+  // One edge per statement, from the file that imports to the file it names, and one for the calls between them.
   assert.deepEqual(joined(outgoing), [
     [file(use), file(symbol.filePath), 'imports', 1, './defs'], [file(use), file(symbol.filePath), 'imports', 2, './defs'],
+    [file(use), file(symbol.filePath), 'calls', 3, 'greet'],
   ]);
   const incoming = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
   assert.deepEqual(joined(incoming), joined(outgoing));
@@ -451,7 +452,7 @@ test('multiline module statements and binding sites have separate verified UTF-1
   const noDeclaration = await run({ operation: 'affected', filePath: 'src/use.ts', lineRanges: [{ start: 1, end: 4 }] });
   assert.deepEqual(noDeclaration.nodes, []);
   const outbound = await run({ operation: 'dependencies', filePath: 'src/use.ts', direction: 'imports' });
-  assert.deepEqual(names(outbound), ['greet', 'separate', 'defs.ts']);
+  assert.deepEqual(names(outbound), ['use.ts', 'defs.ts', 'greet', 'separate']);
 });
 
 test('removing only the call preserves dependency evidence without claiming callers or test reachability', async t => {

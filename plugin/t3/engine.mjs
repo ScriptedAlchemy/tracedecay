@@ -45,6 +45,7 @@ import { workerSource } from './src/core/workerSource.ts';
 import { readSourceRange } from './src/core/sourceRange.ts';
 import { maxSourceBytes } from './src/core/path.ts';
 import { checkoutIndex, checkoutMark, checkoutMembers, dropMemberFiles, insideMember, folderCensus, maxFolderFiles, maxMembers, ownSample, submoduleCheckout, localExclusions } from './src/core/memberCheckouts.mjs';
+import { dependencyEdges } from './src/core/dependencyEdges.mjs';
 import { surveyCursor } from './src/core/surveyCursor.mjs';
 import { FileCheckpointInput, maxProgramBytes, Places, PlaceSearchHit, placeSliceBytes, RepositoryGraph, StandaloneSurvey, Survey,
   submoduleSteps, workerGraphInput, workerMapSelection, workerMemberInput, workerMembersInput, workerPlacesInput, workerSurveyInput } from './src/core/survey.ts';
@@ -2934,6 +2935,28 @@ function projectQuery(query, report, facts, snapshot, unused, renderSymbol) {
       if (!statements.has(id)) statements.set(id, row);
     }
   }
+  /** Every import, call and use that leads from one sampled file to another. */
+  function* between() {
+    for (const { path, specifier, targetPath, moduleChecked, statementStart: at, startByte } of facts.imports) {
+      if (!indexed.has(path)) continue;
+      const site = { name: specifier, authority: 'name_resolved' };
+      const relation = { from: path, kind: 'imports', at: at ?? startByte, site };
+      if (targetPath) {
+        if (indexed.has(targetPath)) yield { ...relation, to: targetPath };
+        continue;
+      }
+      if (moduleChecked || !/^\.\.?\//.test(specifier)) continue;
+      const target = posix.join(posix.dirname(path), specifier);
+      const matches = [...indexed.keys()].filter(file => file === target ||
+        file.slice(0, -extname(file).length) === target || file.slice(0, -extname(file).length) === target + '/index');
+      if (matches.length === 1) yield { ...relation, to: matches[0] };
+    }
+    for (const edge of facts.relations) {
+      if (!staticAuthorities.has(edge.authority) || !['calls', 'uses'].includes(edge.kind)) continue;
+      const from = symbols.get(edge.source), to = symbols.get(edge.target);
+      if (from && to) yield { from: from.path, to: to.path, kind: edge.kind, at: edge.startByte, site: { name: to.name, authority: edge.authority } };
+    }
+  }
   // Admit whole rows and their identifiers together to meet the worker's
   // frame budget.
   function render(limit, fileLimit) {
@@ -2970,34 +2993,24 @@ function projectQuery(query, report, facts, snapshot, unused, renderSymbol) {
       }
     } else {
       paths.add(query.filePath);
-      const related = new Set();
-      function dependency(from, to) {
-        if (from === to) return;
-        if (query.direction === 'imports' && from === query.filePath) related.add(to);
-        if (query.direction === 'imported-by' && to === query.filePath) related.add(from);
-      }
-      for (const { path, specifier, targetPath, moduleChecked } of facts.imports) {
-        if (!indexed.has(path)) continue;
-        if (targetPath) {
-          if (indexed.has(targetPath)) dependency(path, targetPath);
-          continue;
-        }
-        if (moduleChecked || !/^\.\.?\//.test(specifier)) continue;
-        const target = posix.join(posix.dirname(path), specifier);
-        const matches = [...indexed.keys()].filter(file => file === target ||
-          file.slice(0, -extname(file).length) === target || file.slice(0, -extname(file).length) === target + '/index');
-        if (matches.length === 1) dependency(path, matches[0]);
-      }
-      for (const edge of facts.relations) {
-        if (!staticAuthorities.has(edge.authority) || !['calls', 'uses'].includes(edge.kind)) continue;
-        const from = symbols.get(edge.source), to = symbols.get(edge.target);
-        if (from && to) dependency(from.path, to.path);
+      const related = new Map();
+      for (const edge of dependencyEdges(query.filePath, query.direction, between())) {
+        const other = query.direction === 'imports' ? edge.to : edge.from;
+        related.set(other, [...related.get(other) ?? [], edge]);
       }
       if (related.size > fileLimit) limited();
-      for (const path of [...related].slice(0, fileLimit)) paths.add(path);
+      for (const path of [...related.keys()].slice(0, fileLimit)) paths.add(path);
       const included = path => related.has(path) && paths.has(path);
+      // The files come first, so an answer that is cut keeps how they are joined.
+      if (related.size) add(addFileNode(query.filePath));
+      const joined = [...paths].filter(path => included(path) && add(addFileNode(path))).map(path => related.get(path));
+      const edges = [...joined.map(([first]) => first), ...joined.flatMap(([, ...others]) => others)];
+      if (edges.length > limit) limited();
+      for (const { from, to, kind, at, site } of edges.slice(0, limit)) {
+        result.edges.push(displayRelation({ source: 'file:' + from, target: 'file:' + to, kind, ...site,
+          name: site.name.length <= 512 ? site.name : undefined }, indexed.get(from).position(at)));
+      }
       for (const row of declarations) if (included(row.path)) add(row.id);
-      for (const path of paths) if (included(path)) add(addFileNode(path));
       for (const [id, row] of statements) {
         const { path, specifier: name } = row;
         if (!included(path)) continue;
