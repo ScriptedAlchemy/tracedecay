@@ -3,7 +3,7 @@ namespace engine
 test "a dry parser read returns no bytes and leaves its allocated feed exhausted" {
     provide { std.Unsafe } {
         provide { TreeSitter } {
-            let feed = open_feed(ParseFeed { length: 12, fuel: 1 })
+            let feed = open_feed(ParseFeed { length: 12, fuel: 1 })?
             defer TreeSitter.release(feed.raw())
             let address = TreeSitter.allocate(std.mem.size_of<u32>())
             assert address != 0
