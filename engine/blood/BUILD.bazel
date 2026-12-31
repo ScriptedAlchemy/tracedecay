@@ -78,6 +78,42 @@ genrule(
     """,
 )
 
+# The compiler's call graph for the model check: every model test, and every
+# test or function that transitively calls a production function. The fixture
+# holds models that the check must refuse.
+genrule(
+    name = "model_reach",
+    testonly = True,
+    srcs = [
+        ":production",
+        ":tests",
+        ":models",
+        "models/fixtures/subjects_model_tests.blood",
+        "blood-lint.json",
+        "@blood_verify//:sources",
+    ],
+    tools = [":toolchain"],
+    outs = ["models/model_tests.json", "models/production_callers.json"],
+    cmd = _VERIFY + """
+    cp $(locations :tests) $(locations :models) $(location models/fixtures/subjects_model_tests.blood) "$$HOME/src/pkg/engine/"
+    cd "$$HOME/src/pkg/engine"
+    "$$compiler" --json map --kind test --all ./*_model_tests.blood ./*_verified_tests.blood > "$$root/$(location models/model_tests.json)"
+    "$$compiler" map --kind fn --names --all $$(ls ./*.blood | grep -v -e '_tests[.]blood$$' -e '/package[.]blood$$') > "$$HOME/production.txt"
+    "$$compiler" --json show --callers --all $$(cat "$$HOME/production.txt") > "$$root/$(location models/production_callers.json)"
+    """,
+)
+
+js_test(
+    name = "model_subjects_test",
+    data = ["models/model_tests.json", "models/production_callers.json"],
+    entry_point = "models/subjects_test.cjs",
+    env = {
+        "TRACEDECAY_MODEL_TESTS": "$(rootpath models/model_tests.json)",
+        "TRACEDECAY_PRODUCTION_CALLERS": "$(rootpath models/production_callers.json)",
+    },
+    node_options = ["--test"],
+)
+
 # Both archive formats use the same host compiler checks. Test-only edits
 # rerun verification without invalidating either archive's production inputs.
 genrule(

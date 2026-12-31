@@ -1,0 +1,38 @@
+namespace engine
+
+// Models that the subject check must refuse and one it must accept. Only
+// //engine/blood:model_subjects_test stages this file.
+
+// A copy of name_prefix. Checking it proves nothing about discovery.
+priv fn copied_prefix(lengths: [u64], overhead: u64, mut remaining: u64) -> u64 {
+    for i in 0..lengths.len() {
+        if overhead > remaining || lengths[i] > remaining - overhead { return i }
+        remaining -= lengths[i] + overhead
+    }
+    lengths.len()
+}
+
+test "a copy of production code checked against its oracle has no subject" {
+    let remaining = 2u64
+    assert copied_prefix([1u64, 1, 1], 0, mut remaining) == 2
+}
+
+// Nothing calls this, so it lends no test a subject.
+priv fn uncalled_subject(lengths: [u64]) -> u64 {
+    let remaining = 2u64
+    name_prefix(lengths, 0, mut remaining)
+}
+
+test "production code in a helper that nothing calls lends no subject" {
+    let remaining = 1u64
+    assert copied_prefix([1u64, 1], 0, mut remaining) == 1
+}
+
+priv fn fitting_names(lengths: [u64], budget: u64) -> u64 {
+    let remaining = budget
+    name_prefix(lengths, 0, mut remaining)
+}
+
+test "production code reached through a test helper is the subject" {
+    assert fitting_names([1u64, 1, 1], 2) == 2
+}

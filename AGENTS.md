@@ -249,6 +249,7 @@ nothing enforces, enforce it in the same change instead of adding prose.
 | Committed Bazel BUILD files match a fresh build of master. | `.github/workflows/regenerate-generated-outputs.yml` opens an auto-merging regeneration PR after any push to master that leaves them stale; the Repository gates check fails a PR that commits stale ones. |
 | A name-filtered libtest run executes the test it names. | `scripts/require-exact-test.sh` fails when the filter matches no test. |
 | Nothing records a companion release by hand. Its identity comes from the tested packages, and the previous release from npm's attestations. | `scripts/companion-publication.mjs` derives both, and `scripts/release-draft.py attach` refuses a different `t3-companion.json`. |
+| Every Blood model test (`*_model_tests.blood`, `engine/blood/models/`) calls the shipped engine code it models and keeps its own independent expected answer. A copy of production logic is not a subject. | `//engine/blood:model_subjects_test` reads the Blood compiler's call graph and fails for a model test that reaches no production function. Its fixture proves that a copy and an uncalled helper are refused. |
 | A panel mount, reconnect or unmount resolves after React commits the change. | `createPanelRenderer` in `plugin/t3/test/hostSurface.mjs` owns both the panel and project navigation roots. `panelOperatorPresence.test.ts` checks that withdrawing a session removes its marker before the mount resolves. |
 
 ## Learned Workspace Facts
