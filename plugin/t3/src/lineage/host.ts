@@ -5,7 +5,7 @@ import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-ap
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { activeWorkspace, registeredWorkspace, repositoryRoot } from '../workspaceScope.ts';
+import { activeWorkspace, repositoryRoot, selectableWorkspace, selectRepository } from '../workspaceScope.ts';
 import { readEdits, stale } from './evidence.ts';
 import { type ChangedLine, type Postimage } from './patch.ts';
 import {
@@ -43,12 +43,15 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
   // T3 withholds this capability when the caller lacks checkout access. Edit history is scoped too.
   if (!queryProjectWorker) return yield* unavailable();
   if (Result.isFailure(decodeInput(input))) return yield* new FeatureEvidenceError({ reason: 'invalid-input' });
-  const readWorkspace = input.repository === undefined ? source.readWorkspace :
-    registeredWorkspace(source);
+  const readWorkspace = selectableWorkspace(source, input.repository);
   const before = yield* readWorkspace;
-  const root = repositoryRoot(before, input.repository);
-  if (!activeWorkspace(before, scope) || !isAbsolute(before.cwd) || root === undefined || !isAbsolute(root))
+  if (!activeWorkspace(before, scope) || !isAbsolute(before.cwd))
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+  const selection = yield* selectRepository(before, input.repository);
+  if (selection.state === 'ambiguous') return yield* unavailable();
+  if (selection.state !== 'selected' || !isAbsolute(selection.root))
+    return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
+  const { repository: selected, root } = selection;
   const gaps = new Set<LineageGap>();
   const history = yield* readEdits(source, before, root, input.filePath, gaps);
   const postimages: (Postimage & { changedLines: number[] })[] = [];
@@ -77,12 +80,12 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
       }
     }
   }
-  const { filePath, symbol, repository } = input;
+  const { filePath, symbol } = input;
   let verified: typeof WorkerResult.Type | undefined;
   // An invocation failure can mean that the checkout grant was revoked in flight.
   const raw = yield* queryProjectWorker('project', 'engine', {
     codeLineage: { filePath, ...(symbol === undefined ? {} : { symbol }), postimages },
-  }, repository).pipe(Effect.mapError(unavailable));
+  }, selected).pipe(Effect.mapError(unavailable));
   const decoded = decodeWorker(raw);
   if (Result.isSuccess(decoded)) {
     const result = decoded.success;
@@ -100,7 +103,7 @@ export const queryCodeLineage = Effect.fn('TraceDecay.queryCodeLineage')(functio
     return yield* unavailable();
   }
   const after = yield* readWorkspace;
-  if (!activeWorkspace(after, scope, before) || after.revision !== before.revision || after.branch !== before.branch || repositoryRoot(after, repository) !== root)
+  if (!activeWorkspace(after, scope, before) || after.revision !== before.revision || after.branch !== before.branch || repositoryRoot(after, selected) !== root)
     return yield* stale();
 
   const symbols = [...(verified?.symbols ?? [])];
