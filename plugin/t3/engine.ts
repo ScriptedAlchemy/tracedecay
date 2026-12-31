@@ -1582,7 +1582,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     { filePath, limit = 50 }: Extract<typeof ProjectCodeQuery.Type, { operation: 'dead-code' }>,
     { asked, own, confirmSample, editorDocuments }: { asked: number; own: OwnReaderFiles; confirmSample: ConfirmReaderSample; editorDocuments: EditorDocuments | undefined }) {
     const { root } = checkout;
-    const uses = yield* openUses(root, filePath ? [filePath] : [], { api, editorDocuments, wordsBy: filePath === undefined ? undefined : asked + wordMs });
+    // Only a question from T3 has so little time. The command line has a limit of its own.
+    const uses = yield* openUses(root, filePath ? [filePath] : [], { api, editorDocuments, wordsBy: filePath === undefined || standalone ? undefined : asked + wordMs });
     const report = { listed: uses.listed.size, head: uses.head, note: uses.note, failed: 0 };
     if (filePath !== undefined) {
       if (!uses.listed.has(filePath) || !(yield* own([{ path: filePath }])).length) return missingFile;
