@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from '@rstest/core';
 import { EnvironmentId, ProjectId, ThreadId } from '@t3tools/contracts';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { RepositoryGraph, Survey } from '../../src/core/survey.ts';
 import { threadCheckout } from '../../src/threadWork.ts';
 
@@ -61,7 +61,8 @@ test('a linked survey retains the registered project resident and keeps its own 
 
   const source = 'export const linked = true;\n';
   await writeFile(join(linked, 'linked.ts'), source);
-  const impact = await reader.query(alias, { path: 'linked.ts' });
+  const impact = Schema.decodeUnknownSync(Schema.Struct({ state: Schema.String, worktree: Schema.String, digest: Schema.String }))(
+    await reader.query(alias, { path: 'linked.ts' }));
   assert.equal(impact.state, 'ready');
   assert.equal(impact.worktree, hash(linked));
   assert.equal(impact.digest, hash(source));

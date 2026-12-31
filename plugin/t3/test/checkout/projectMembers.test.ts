@@ -8,26 +8,35 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
+import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
 import { landCoast, type LandClaim } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
 import { gateLot, sharedRegions } from '../../../../dashboard/src/workspaces/agents/squad/village/worldPlan.ts';
-import { createWorker } from '../../engine.mjs';
+import { createWorker } from '../../engine.ts';
 import { dashboardLand } from '../../src/core/dashboardLand.ts';
-import { dashboardProjectMethods } from '../../src/core/dashboardProjectData.mjs';
+import { dashboardProjectMethods, type DashboardReader as SessionReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
-import { memberKey } from '../../src/core/repositoryMark.mjs';
-import { readFolders, seekCheckout } from '../../src/core/seekCheckout.mjs';
-import { hostReader } from '../../src/core/hostFiles.mjs';
+import { memberKey } from '../../src/core/repositoryMark.ts';
+import { readFolders, seekCheckout } from '../../src/core/seekCheckout.ts';
+import { hostReader } from '../../src/core/hostFiles.ts';
 import { makeReadPolicy } from '../../src/core/readPolicy.ts';
-import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckouts } from '../../src/core/memberCheckouts.mjs';
+import { checkoutMembers, folderCensus, maxMembers, proveMember, withheldCheckouts } from '../../src/core/memberCheckouts.ts';
 import { listMembers } from '../../src/projectMembers.ts';
-import type { MemberIdentity, Members, Places, StandaloneSurvey, Survey } from '../../src/core/survey.ts';
-import { checkoutSessions as openSessions } from '../../standalone.mjs';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
+import { QueryFailure } from '../../src/core/queryFailure.ts';
+import { MemberIdentity, Members, Places, RepositoryGraph, type StandaloneSurvey, Survey } from '../../src/core/survey.ts';
+import { WorkerResult } from '../../src/lineage/definition.ts';
+import { checkoutSessions as openSessions } from '../../standalone.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import { hostReadFrames } from '../hostGitFixture.mjs';
 
 type Target = { repositoryRoot?: string; submodule?: string[] };
-type Page = typeof Survey.Type & { state?: 'unavailable' };
+type Page = typeof Survey.Type;
+const isSurvey = Schema.is(Survey);
+const isPlaces = Schema.is(Places);
+const isMember = Schema.is(MemberIdentity);
+const isCode = Schema.is(Schema.Union([ProjectCodeQueryResult, QueryFailure]));
+const readState = Schema.decodeUnknownSync(Schema.Struct({ state: Schema.optionalKey(Schema.String) }));
 type Address = { projectId: string; checkoutId: string };
 type Checkout = {
   root: string; checkoutId: string; git: boolean; projectFolder?: string; mapId?: string;
@@ -41,7 +50,6 @@ type DashboardQueries = {
   routes(input: unknown): Promise<unknown>;
   land(input: unknown): Promise<LandClaim & Address>;
 };
-type SessionReader = { survey(input: unknown): Effect.Effect<typeof StandaloneSurvey.Type, unknown> };
 type UseReader = <A, E>(checkout: Checkout, read: (reader: SessionReader) => Effect.Effect<A, E>) => Effect.Effect<A, unknown>;
 const checkoutSessions = openSessions as unknown as (
   projects: { checkouts: readonly Checkout[] },
@@ -84,10 +92,16 @@ const none = () => false;
 function open(t: TestContext, workspaceRoot: string, cache?: Parameters<typeof createWorker>[2]) {
   const worker = createWorker({ workspaceRoot, projectId: 'fixture' }, api, cache);
   t.onTestFinished(() => worker.close());
-  const survey = (query: object = {}, at: Target = {}): Promise<Page> => worker.query({ repositoryRoot: at.repositoryRoot, input: {
+  const surveyReply = (query: object = {}, at: Target = {}) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
     survey: { environmentId, directory: '', offset: 0, branches: false, ...query }, ...(at.submodule && { submodule: at.submodule }) } });
-  const members = (at: Target = {}): Promise<typeof Members.Type> => worker.query({ repositoryRoot: at.repositoryRoot, input: {
-    members: { environmentId }, ...(at.submodule && { submodule: at.submodule }) } });
+  const survey = async (query?: object, at?: Target) => {
+    const reply = await surveyReply(query, at);
+    assert.ok(isSurvey(reply), JSON.stringify(reply));
+    return reply;
+  };
+  const surveyState = async (query?: object, at?: Target) => readState(await surveyReply(query, at)).state;
+  const members = (at: Target = {}) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
+    members: { environmentId }, ...(at.submodule && { submodule: at.submodule }) } }).then(Schema.decodeUnknownSync(Members));
   /** Every file and closed entrance that can be reached on foot from this checkout. */
   async function walk(at: Target = {}, label = '') {
     const found = { files: new Map<string, [string, number | undefined]>(), closed: new Map<string, string>() };
@@ -118,9 +132,15 @@ function open(t: TestContext, workspaceRoot: string, cache?: Parameters<typeof c
     }
     return found;
   }
-  const member = (at: Target = {}): Promise<typeof MemberIdentity.Type & { state?: 'unavailable' }> => worker.query({ repositoryRoot: at.repositoryRoot, input: {
+  const memberReply = (at: Target = {}) => worker.query({ repositoryRoot: at.repositoryRoot, input: {
     member: { environmentId }, ...(at.submodule && { submodule: at.submodule }) } });
-  return { worker, survey, members, member, walk };
+  const member = async (at?: Target) => {
+    const reply = await memberReply(at);
+    assert.ok(isMember(reply), JSON.stringify(reply));
+    return reply;
+  };
+  const memberState = async (at?: Target) => Schema.decodeUnknownSync(QueryFailure)(await memberReply(at)).state;
+  return { worker, survey, surveyState, members, member, memberState, walk };
 }
 
 test('a folder of repositories reaches every file, each in its own checkout, and nothing outside', async t => {
@@ -131,7 +151,7 @@ test('a folder of repositories reaches every file, each in its own checkout, and
   await symlink(outside, join(root, 'escape'));
   // This `.git` file names a repository that knows nothing of the folder.
   await write(root, { 'notes/plan.md': 'plan', 'borrowed/.git': 'gitdir: ' + join(outside, '.git') + '\n', 'borrowed/secret.ts': '' });
-  const { walk, survey } = open(t, root);
+  const { walk, survey, surveyState } = open(t, root);
   const { files, closed } = await walk();
   assert.deepEqual([...files.keys()].sort(), ['api/README.md', 'api/src/app.ts', 'group/web/README.md', 'group/web/src/app.ts', 'notes/plan.md']);
   assert.deepEqual([...closed], [['borrowed', 'unproven']]);
@@ -142,7 +162,7 @@ test('a folder of repositories reaches every file, each in its own checkout, and
   assert.deepEqual((await survey({ filesOnly: true })).entries.map(entry => entry.path), ['notes/plan.md']);
   assert.ok(!JSON.stringify(page).includes(temp));
   assert.equal((await survey({}, { repositoryRoot: join(root, 'api') })).head, git(join(root, 'api'), 'rev-parse', 'HEAD').trim());
-  assert.equal((await survey({ directory: 'escape' })).state, 'unavailable');
+  assert.equal(await surveyState({ directory: 'escape' }), 'unavailable');
 });
 
 test('submodules are walked through the checkout that records them, or say why not', async t => {
@@ -153,7 +173,7 @@ test('submodules are walked through the checkout that records them, or say why n
   const root = await repository(join(temp, 'host'), 'host');
   git(root, 'submodule', '--quiet', 'add', library, 'vendor/library');
   git(root, 'commit', '-qm', 'library');
-  const { walk, survey } = open(t, root);
+  const { walk, survey, surveyState } = open(t, root);
   const before = await walk();
   assert.ok(before.files.has('vendor/library/src/app.ts'));
   assert.deepEqual([...before.closed], [['vendor/library/deep/leaf', 'not-initialised']]);
@@ -163,10 +183,10 @@ test('submodules are walked through the checkout that records them, or say why n
   // Only a path that the index records is a submodule. A folder, a file or a sibling is not.
   await repository(join(root, 'loose'), 'loose');
   for (const submodule of [['src'], ['README.md'], ['loose'], ['deep/leaf'], ['vendor/library', 'src']])
-    assert.equal((await survey({}, { submodule })).state, 'unavailable', submodule.join());
+    assert.equal(await surveyState({}, { submodule }), 'unavailable', submodule.join());
   // Dropping the record withdraws the submodule even though its folder is still there.
   git(root, 'rm', '-q', '--cached', 'vendor/library');
-  assert.equal((await survey({}, { submodule: ['vendor/library'] })).state, 'unavailable');
+  assert.equal(await surveyState({}, { submodule: ['vendor/library'] }), 'unavailable');
 });
 
 test('a submodule is the current checkout of its own repository, also beside a linked worktree', async t => {
@@ -310,16 +330,16 @@ test('a repository that leaves or is replaced during a read gives no answer', as
   const root = await repository(join(temp, 'host'), 'host');
   git(root, 'submodule', '--quiet', 'add', library, 'library');
   git(root, 'commit', '-qm', 'library');
-  const { worker, survey } = open(t, root);
+  const { worker, survey, surveyState } = open(t, root);
   const at = { submodule: ['library'] };
   assert.equal((await survey({}, at)).total, 2);
   // The search runs in the engine. The folder goes away while it does.
   const { checkoutId, head } = await survey({}, at);
   const reading = worker.query({ worktreePath: null, input: { ...at, worldGraph: { environmentId, checkoutId, head, paths: ['src/app.ts'] } } });
   await rename(join(root, 'library'), join(temp, 'moved'));
-  const answer = await reading;
+  const answer = Schema.decodeUnknownSync(Schema.Union([RepositoryGraph, QueryFailure]))(await reading);
   assert.ok(answer.state === 'unavailable' || answer.state === 'stale', JSON.stringify(answer));
-  assert.equal((await survey({}, at)).state, 'unavailable');
+  assert.equal(await surveyState({}, at), 'unavailable');
 });
 
 test('a link or a pointer to another repository proves nothing', async t => {
@@ -342,7 +362,7 @@ test('a link in place of a repository, or on the way to it, is said to lead outs
   const root = await repository(join(temp, 'host'), 'host');
   git(root, 'submodule', '--quiet', 'add', library, 'own');
   git(root, 'submodule', '--quiet', 'add', library, 'group/own');
-  const { members, survey } = open(t, root);
+  const { members, surveyState } = open(t, root);
   assert.deepEqual((await members()).members.map(row => [row.path, row.closed]), [['group/own', undefined], ['own', undefined]]);
   for (const name of ['own', 'group']) {
     await rename(join(root, name), join(temp, 'moved-' + name));
@@ -352,7 +372,7 @@ test('a link in place of a repository, or on the way to it, is said to lead outs
   assert.deepEqual(await Effect.runPromise(proveMember(root, 'dangling')), { closed: 'outside' });
   for (const path of ['own', 'group/own']) {
     assert.deepEqual(await Effect.runPromise(proveMember(root, path)), { closed: 'outside' }, path);
-    assert.equal((await survey({}, { submodule: [path] })).state, 'unavailable', path);
+    assert.equal(await surveyState({}, { submodule: [path] }), 'unavailable', path);
   }
 });
 
@@ -362,14 +382,14 @@ test('a submodule that is dropped while it is read gives no answer', async t => 
   git(root, 'submodule', '--quiet', 'add', library, 'library');
   let drop = () => {};
   // The survey asks for its earlier lots halfway through.
-  const lots = { previous: async () => { drop(); }, save: async () => true };
-  const { survey } = open(t, root, { lots, checkout: 'fixture' });
+  const lots = { previous: async () => { drop(); return undefined; }, save: async () => true };
+  const { survey } = open(t, root, { lots, map: 'fixture' });
   assert.equal((await survey({}, { submodule: ['library'] })).total, 2);
   await write(join(root, 'library'), { 'new.ts': '' });
   let dropped = false;
   drop = () => { git(root, 'update-index', '--force-remove', 'library'); dropped = true; };
-  const again = open(t, root, { lots, checkout: 'fixture' });
-  assert.equal((await again.survey({}, { submodule: ['library'] })).state, 'unavailable');
+  const again = open(t, root, { lots, map: 'fixture' });
+  assert.equal(await again.surveyState({}, { submodule: ['library'] }), 'unavailable');
   assert.ok(dropped);
 });
 
@@ -419,7 +439,7 @@ test('a repository that t3.json ignores stays closed however it is found', async
   // T3 allows comments and trailing commas here. `private` covers everything below it.
   await write(root, { 't3.json': '{ // kept apart\n "ignoreRepositories": ["private", "embedded/", "./loose", "was", "inner/deep", "odd", "plain",], }',
     'odd/.git': 'gitdir: /nowhere\n' });
-  const { survey, members, member, worker } = open(t, root);
+  const { survey, surveyState, members, memberState, worker } = open(t, root);
   const rows = (await members()).members;
   assert.deepEqual(rows.filter(row => row.closed).map(row => row.path).sort(), ['embedded', 'loose', 'odd', 'private/module', 'was']);
   for (const row of rows.filter(row => row.closed))
@@ -432,36 +452,47 @@ test('a repository that t3.json ignores stays closed however it is found', async
   }
   assert.ok(page.entries.find(entry => entry.path === 'open')?.checkoutId);
   for (const submodule of [['private/module'], ['embedded'], ['inner', 'deep']]) {
-    assert.equal((await survey({}, { submodule })).state, 'unavailable', submodule.join());
-    assert.equal((await member({ submodule })).state, 'unavailable', submodule.join());
+    assert.equal(await surveyState({}, { submodule }), 'unavailable', submodule.join());
+    assert.equal(await memberState({ submodule }), 'unavailable', submodule.join());
   }
   // Nor through the files the project's index still names, or a linked worktree of the project.
   assert.deepEqual((await survey({ search: 'a.ts' })).entries.map(entry => entry.path), []);
-  const places = (path?: string, search?: string) => worker.query({ worktreePath: null, input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, ...(path ? { path } : { search }) } } });
-  for (const path of ['was/a.ts', 'odd/b.ts']) assert.equal((await places(path)).state, 'unavailable', path);
+  const places = async (request: object) => {
+    const reply = await worker.query({ worktreePath: null, input: {
+      worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, ...request },
+    } });
+    assert.ok(isPlaces(reply), JSON.stringify(reply));
+    return reply;
+  };
+  for (const path of ['was/a.ts', 'odd/b.ts']) assert.equal((await places({ path })).state, 'unavailable', path);
   const code = async (projectCode: unknown) => JSON.stringify(await worker.query({ worktreePath: null, input: { projectCode } }));
   assert.ok((await code({ operation: 'search', text: 'plainly', limit: 10 })).includes('plain/c.ts'));
   assert.ok(!(await code({ operation: 'search', text: 'wasted', limit: 10 })).includes('was/a.ts'));
   assert.equal(JSON.parse(await code({ operation: 'symbols', filePath: 'was/a.ts', limit: 10 })).state, 'unavailable');
-  const lineage = (filePath: string) => worker.query({ worktreePath: null, input: { codeLineage: { filePath, postimages: [] } } });
+  const lineage = (filePath: string) => worker.query({ worktreePath: null, input: { codeLineage: { filePath, postimages: [] } } })
+    .then(Schema.decodeUnknownSync(Schema.Union([WorkerResult, QueryFailure])));
   assert.notEqual((await lineage('plain/c.ts')).state, (await lineage('was/a.ts')).state);
-  const span = async (path: string, text: string) => (await worker.query({ worktreePath: null, input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head,
-    path, source: true, startLine: 1, endLine: 1, digest: createHash('sha256').update(text).digest('hex') } } })).state;
+  const span = async (path: string, text: string) => (await places({
+    path, source: true, startLine: 1, endLine: 1, digest: createHash('sha256').update(text).digest('hex'),
+  })).state;
   assert.equal(await span('plain/c.ts', 'export function plainly() { return 1; }\n'), 'source');
   assert.equal(await span('was/a.ts', 'export function wasted() { return 1; }\n'), 'unavailable');
   // A plain folder is no repository, so naming it leaves nothing out.
-  assert.equal((await places('plain/c.ts')).state, 'page');
-  assert.ok(!JSON.stringify(await places(undefined, 'wasted')).includes('was/a.ts'));
+  assert.equal((await places({ path: 'plain/c.ts' })).state, 'page');
+  assert.ok(!JSON.stringify(await places({ search: 'wasted' })).includes('was/a.ts'));
   const linked = join(await scratch(t), 'linked');
   git(root, 'worktree', 'add', '-q', linked, '-b', 'linked');
   for (const name of ['loose', 'extra']) await repository(join(linked, name), name);
-  const there: Page = await worker.query({ worktreePath: linked, input: { survey: { environmentId, directory: '', offset: 0, branches: false } } });
+  const linkedSurvey = () => worker.query({ worktreePath: linked, input: {
+    survey: { environmentId, directory: '', offset: 0, branches: false },
+  } }).then(Schema.decodeUnknownSync(Survey));
+  const there = await linkedSurvey();
   const loose = required(there.entries.find(entry => entry.path === 'loose'));
   assert.deepEqual([loose.closed, loose.checkoutId], ['not-listed', undefined]);
 
   await write(root, { 't3.json': '{ "ignoreRepositories": [".."] }' });
   assert.ok((await members()).members.every(row => row.closed === 'not-listed'));
-  const all: Page = await worker.query({ worktreePath: linked, input: { survey: { environmentId, directory: '', offset: 0, branches: false } } });
+  const all = await linkedSurvey();
   assert.deepEqual(all.entries.filter(entry => entry.repository && !entry.closed), []);
   await write(root, { 't3.json': '{ "ignoreRepositories": ["../project-two", "innermost"] }' });
   assert.ok((await survey({}, { submodule: ['inner'] })).total);
@@ -482,9 +513,9 @@ test('an ignored submodule stays closed however its path is spelled', async t =>
   if (await same('vendor/Prive\u0301')) spellings.push(['vendor/Priv\u00e9', 'vendor/Prive\u0301']);
   for (const project of [root, join(temp, 'linked')]) for (const [path, spelled] of spellings) {
     await write(root, { 't3.json': JSON.stringify({ ignoreRepositories: [spelled] }) });
-    const { survey, members } = open(t, project);
+    const { surveyState, members } = open(t, project);
     assert.deepEqual((await members()).members.map(row => [row.path, row.closed]).filter(([, closed]) => closed), [[path, 'not-listed']], spelled);
-    assert.equal((await survey({}, { submodule: [path] })).state, 'unavailable', spelled);
+    assert.equal(await surveyState({}, { submodule: [path] }), 'unavailable', spelled);
   }
 });
 
@@ -492,12 +523,12 @@ test('a repository deep inside tracked folders keeps its names to itself', async
   const temp = await scratch(t), deep = 'one/two/three/four';
   const root = await repository(join(temp, 'project'), 'project', { [deep + '/tracked.ts']: '', 'one/two/three/beside.ts': '' });
   await repository(join(root, deep), 'nested', { 'later.ts': '' });
-  const { survey, members } = open(t, root);
+  const { survey, surveyState, members } = open(t, root);
   for (const ignored of [[], [deep]]) {
     await write(root, { 't3.json': JSON.stringify({ ignoreRepositories: ignored }) });
     assert.deepEqual((await members()).members.map(row => [row.path, row.closed]), [[deep, ignored.length ? 'not-listed' : undefined]]);
     for (const search of ['tracked', 'later']) assert.deepEqual((await survey({ search })).entries, [], search);
-    assert.equal((await survey({ directory: deep })).state, 'unavailable');
+    assert.equal(await surveyState({ directory: deep }), 'unavailable');
     assert.deepEqual((await survey({ search: 'beside' })).entries.map(entry => entry.path), ['one/two/three/beside.ts']);
   }
 });
@@ -505,7 +536,7 @@ test('a repository deep inside tracked folders keeps its names to itself', async
 test('a tracked folder that becomes a repository belongs to that repository alone', async t => {
   const temp = await scratch(t);
   const root = await repository(join(temp, 'outer'), 'outer', { 'part/a.ts': 'export const partial = 1;\n', 'part/b/c.ts': '', 'z.ts': '', 'broken/kept.ts': '' });
-  const { walk, survey } = open(t, root);
+  const { walk, survey, surveyState } = open(t, root);
   const before = await walk();
   assert.equal((await survey()).count, 6);
   git(join(root, 'part'), 'init', '-q', '-b', 'main');
@@ -519,7 +550,7 @@ test('a tracked folder that becomes a repository belongs to that repository alon
   const page = await survey();
   assert.equal(page.count, 4);
   assert.ok(page.entries.find(entry => entry.path === 'part')?.checkoutId);
-  assert.equal((await survey({ directory: 'part' })).state, 'unavailable');
+  assert.equal(await surveyState({ directory: 'part' }), 'unavailable');
   assert.deepEqual((await survey({ search: 'a.ts' })).entries, []);
   for (const [path, door] of files) if (!path.startsWith('part/')) assert.deepEqual(door, before.files.get(path), path);
 });
@@ -546,8 +577,18 @@ test('a bare repository is one closed entrance', async t => {
   git(checkout, 'add', own);
   const { worker, survey } = open(t, checkout);
   const page = await survey();
-  const places = (request: object) => worker.query({ worktreePath: null, input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, ...request } } });
-  const code = async (text: string) => JSON.stringify((await worker.query({ worktreePath: null, input: { projectCode: { operation: 'search', text, limit: 10 } } })).nodes ?? []);
+  const places = async (request: object) => {
+    const reply = await worker.query({ worktreePath: null, input: {
+      worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, ...request },
+    } });
+    assert.ok(isPlaces(reply), JSON.stringify(reply));
+    return reply;
+  };
+  const code = async (text: string) => {
+    const answer = await worker.query({ worktreePath: null, input: { projectCode: { operation: 'search', text, limit: 10 } } });
+    assert.ok(isCode(answer), JSON.stringify(answer));
+    return JSON.stringify('nodes' in answer ? answer.nodes : []);
+  };
   for (const [path, name, open] of [[bare, 'hidden', false], [own, 'shown', true]] as const) {
     assert.equal((await places({ path })).state === 'page', open, path);
     assert.equal(JSON.stringify(await places({ search: name })).includes(path), open, path);
@@ -568,13 +609,15 @@ test('an ignored bare repository stays closed on every route, even where the pro
   git(root, 'commit', '-qm', 'fixtures');
   const methods = await dashboard(t, root, temp);
   const { projectId, checkoutId } = required((await methods.projects({}))[0]);
-  const { survey, members, worker } = open(t, root);
+  const { survey, surveyState, members, worker } = open(t, root);
   for (const ignored of [false, true]) {
     await write(root, { 't3.json': JSON.stringify({ ignoreRepositories: ignored ? bare : [] }) });
     const page = await survey();
     assert.equal((await survey({ search: 'deploy' })).entries.length, ignored ? 0 : 2);
     assert.deepEqual((await members()).members.map(row => [row.path, row.closed]), ignored ? [...bare].sort().map(path => [path, 'not-listed']) : []);
-    const code = JSON.stringify((await worker.query({ worktreePath: null, input: { projectCode: { operation: 'search', text: 'hooked', limit: 10 } } })).nodes ?? []);
+    const answer = await worker.query({ worktreePath: null, input: { projectCode: { operation: 'search', text: 'hooked', limit: 10 } } });
+    assert.ok(isCode(answer), JSON.stringify(answer));
+    const code = JSON.stringify('nodes' in answer ? answer.nodes : []);
     const { head } = await methods.directory({ projectId, checkoutId, directory: '', offset: 0, branches: false });
     for (const path of bare) {
       const file = path + '/hooks/deploy.ts';
@@ -582,9 +625,11 @@ test('an ignored bare repository stays closed on every route, even where the pro
       const read = await methods.file({ projectId, checkoutId, path: file, head, startLine: 1, endLine: 1 });
       assert.equal(read.state, ignored ? 'boundary' : 'source', file);
       assert.equal((await methods.places({ projectId, checkoutId, head, path: file })).state, ignored ? 'unavailable' : 'page', file);
-      const place = await worker.query({ worktreePath: null, input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, path: file } } });
+      const place = Schema.decodeUnknownSync(Places)(await worker.query({
+        worktreePath: null, input: { worldPlaces: { environmentId, checkoutId: page.checkoutId, head: page.head, path: file } },
+      }));
       assert.equal(place.state, ignored ? 'unavailable' : 'page', file);
-      assert.equal((await survey({ directory: path })).state, ignored ? 'unavailable' : undefined, path);
+      assert.equal(await surveyState({ directory: path }), ignored ? 'unavailable' : undefined, path);
     }
   }
 });
@@ -628,10 +673,10 @@ test('a hosted worker trusts complete decisions only and isolates successive rea
   const { worker } = open(t, root);
   let id = 0;
   let response: unknown;
-  const sent: string[][] = [];
+  const sent: (readonly string[])[] = [];
   const host = hostReader(frame => Effect.sync(() => {
     assert.equal(frame.id, id);
-    sent.push(frame.read.checkoutExclusions.paths);
+    sent.push(frame.read.checkoutExclusions!.paths);
     host.receive({ id: id - 1, read: { state: 'ready', decisions: ['included'] } });
     host.receive({ id, read: response });
   }));

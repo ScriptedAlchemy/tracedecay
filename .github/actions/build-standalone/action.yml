@@ -47,12 +47,12 @@ runs:
         mkdir -p "$output"
         stage=$(mktemp -d "$output/.pack.XXXXXX")
         trap 'rm -rf -- "$stage"' EXIT
-        node plugin/t3/package-standalone.mjs "$stage/package" --addon "$ADDON" --addon-sha256 "$SHA"
+        node plugin/t3/package-standalone.ts "$stage/package" --addon "$ADDON" --addon-sha256 "$SHA"
         filename=$(cd "$stage/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$stage")
         [[ $filename =~ ^tracedecay-standalone-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
         mv "$stage/$filename" "$output/tracedecay-standalone.tgz"
         rm -rf -- "$output/npm"
-        node plugin/t3/package-npm.mjs "$output/tracedecay-standalone.tgz" "$output/npm"
+        node plugin/t3/package-npm.ts "$output/tracedecay-standalone.tgz" "$output/npm"
         if [[ "$RUNNER_OS" == Windows ]]; then
           python3 scripts/restore-windows-bin-mode.py "$output/tracedecay-standalone.tgz" "$output/npm/"*.tgz
         fi

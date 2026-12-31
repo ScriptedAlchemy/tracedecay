@@ -1,0 +1,97 @@
+namespace engine
+
+// The job that describes files for the map of a repository. A body can nest as
+// deep as its parser allows, so the work gets a thread with room for that. A
+// thread may not read raw addresses, so it calls one export, which also
+// contains a trap.
+@repr(C) @derive(Copy)
+pub struct RoomProgramJob {
+    source: Generation
+    // An absent path asks for the names in every file.
+    path: ReportText
+    job: u64
+}
+
+shareable extern service RoomProgramWork {
+    priv fn describe(work: RoomProgramJob, mut answer: u64) -> bool = "td_describe_room_program";
+}
+
+// The files as JSON, or why the tree of the opened one was refused.
+priv enum RoomProgramAnswer { Files(Vec<str>), Refused(str) }
+
+priv const ROOM_PROGRAM_NANOSECONDS: u64 = 4_000_000_000
+
+// JavaScript and TypeScript have a reader of their own.
+priv fn named_places(row: Generation) -> RoomProgramAnswer {
+    let files = with_sealed<Vec<str>>(row.sealed, { view =>
+        let named: Vec<str> = []
+        for i in 0..view.files.len() {
+            if file_shown(view.files, i) { named.push(json_named_file(native_file(view, i, false))) }
+        }
+        named
+    })
+    .Files(files ?? [])
+}
+
+priv fn opened_place(row: Generation, path: [u8], source: SourceFile, job: u64) -> RoomProgramAnswer
+needs { std.Unsafe, GrammarTable, ParseHost } {
+    let found = with_sealed<Option<NativeFile>>(row.sealed, { view =>
+        let .Some(file) = shown_file(view, path) else { return .None }
+        .Some(native_file(view, file.to_u64(), true))
+    })
+    let .Some(.Some(file)) = move found else { return .Files([]) }
+    let read: Option<SyntaxRead> = .None
+    if flow_language(source.language).is_some() {
+        read = .Some(read_syntax(file.language, source.path, source.text, SYNTAX_STATEMENTS, job) catch { refusal => return .Refused(refusal_text(file.language, refusal)) })
+    }
+    let deadline = std.perf.now_ns() + ROOM_PROGRAM_NANOSECONDS
+    .Files([json_opened_file(move file, source, move read, { => std.perf.now_ns() > deadline || !job_running(job) })])
+}
+
+priv fn describe_room_program(work: RoomProgramJob) -> RoomProgramAnswer needs { std.Unsafe, GrammarTable, ParseHost } {
+    if work.source.sealed == 0 { return .Files([]) }
+    let .Some(path) = lent_argument(work.path) else { return named_places(work.source) }
+    let .Some(source) = shown_source(work.source, path) else { return .Files([]) }
+    let answer = Shared.with(source, { held => opened_place(work.source, path, held, work.job) })
+    Shared.release(move source)
+    answer
+}
+
+@export("td_describe_room_program")
+pub fn td_describe_room_program(work: RoomProgramJob, mut answer: u64) -> bool {
+    provide { std.Unsafe } {
+        provide { HostTree } { answer_unit<RoomProgramAnswer>(describe_room_program(work), mut answer) }
+    }
+}
+
+priv fn texts_tape(texts: [str]) -> Tape {
+    let tape = new_tape()
+    let rows = new_list()
+    for text in texts { put_cell(mut rows, text_cell(mut tape, text)) }
+    let root = list_cell(mut tape, move rows)
+    tape.root.push(root)
+    tape
+}
+
+priv fn start_room_program(work: RoomProgramJob) -> Result<Tape, str> needs { RoomProgramWork, TrapCode, std.sys.Threads, std.sys.Stdio } {
+    let done = on_index_thread<RoomProgramJob, Result<RoomProgramAnswer, i32>>(work, { move given =>
+        contain<RoomProgramAnswer>({ mut made => RoomProgramWork.describe(given, mut made) })
+    })
+    match move done {
+        .Ok(.Ok(.Files(files))) => .Ok(texts_tape(files)),
+        .Ok(.Ok(.Refused(reason))) => .Err(move reason),
+        .Ok(.Err(code)) => .Err(trap_text(code)),
+        .Err(_) => .Err(NO_INDEX_THREAD),
+    }
+}
+
+@export("td_job_room_program")
+pub fn job_room_program(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, std.sys.Host, RoomProgramWork, TrapCode, JobCell, std.sys.Threads.Live } {
+        let work = RoomProgramJob { source: read_header(grant.source), path: request.source.path, job: grant.control }
+        match move timed(grant.telemetry, "code_index.room_program", { => start_room_program(work) }) {
+            .Ok(tape) => leave_answer(.Some(move tape), "", grant.control, mut answer),
+            .Err(reason) => leave_answer(.None, reason, grant.control, mut answer),
+        }
+    }
+}

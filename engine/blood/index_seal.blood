@@ -80,9 +80,18 @@ priv fn list_references(file: StoredFile, ids: [u32], edges: [StoredEdge], mut o
     }
 }
 
+// Without relations only the marks and the path of a file say what a test is.
+priv fn mark_tests(file: StoredFile, ids: [u32], mut tests: [u64]) {
+    let marked = outline_tests(file)
+    for i in 0..marked.len() {
+        let id = ids[i].to_u64()
+        if marked[i] { tests[id / 64] = mark(tests[id / 64], id) }
+    }
+}
+
 priv fn empty_index() -> SealedIndex {
     SealedIndex { files: [], places: [], anchors: [], declarations: [], references: [], tests: [], limited: false,
-        languages: [], statements: [] }
+        outline: false, languages: [], statements: [] }
 }
 
 // Fills the anchors and the open references, and returns the declarations in
@@ -98,7 +107,7 @@ priv fn place_declarations(generation: StoredGeneration, sources: [Shared<Source
         let placed = Shared.with(records[i], { file =>
             let first = known.first[i]
             let ids = known.ordinals[first..first + file.symbols.len()]
-            list_references(file, ids, generation.edges, mut index.references)
+            if index.outline { mark_tests(file, ids, mut index.tests) } else { list_references(file, ids, generation.edges, mut index.references) }
             Shared.with(sources[place.to_u64()], { source =>
                 place_symbols(file, source.text, place, ranks[place.to_u64()], ids, mut index.anchors, mut declared)
             })
@@ -122,11 +131,16 @@ priv fn seal_index(generation: StoredGeneration, sources: [Shared<SourceFile>], 
             fail .Failed("invalid generation evidence join")
         }
     }
-    let .Some(roots) = timed(telemetry, "code_index.test_roots", { => test_roots(generation, MAX_TEST_REACH, check) }) else {
-        fail .Stopped
+    let roots = TestRoots { words: [], limited: false }
+    if !generation.outline {
+        let .Some(found) = timed(telemetry, "code_index.test_roots", { => test_roots(generation, MAX_TEST_REACH, check) }) else {
+            fail .Stopped
+        }
+        roots = move found
     }
     let TestRoots { words, limited } = move roots
-    let index = SealedIndex { tests: move words, limited, ..empty_index() }
+    let index = SealedIndex { tests: move words, limited, outline: generation.outline, ..empty_index() }
+    if index.outline { index.tests = Vec.filled(word_count(symbols), 0u64) }
     if ranks.len() != sources.len() { fail .Failed(OTHER_ROSTER) }
     for rank in ranks { index.files.push(FileEntry { rank, record: 0 }) }
     place_records(records, sources, mut index)?

@@ -6,8 +6,8 @@
   "description": "TraceDecay as a T3 federation feature: a Node feature remote and a web UI remote.",
   "license": "MIT",
   "scripts": {
-    "build": "node build.mjs",
-    "prepare:t3": "node build.mjs --prepare",
+    "build": "node build.ts",
+    "prepare:t3": "node build.ts --prepare",
     "test": "rstest run"
   }
 }

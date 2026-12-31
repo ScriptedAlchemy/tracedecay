@@ -92,7 +92,7 @@ priv fn entry_list(view: SealedView, rows: [DisplayRow], mut tape: Tape) -> u64 
         Shared.with(view.records[at.file.to_u64()], { file =>
             let path = text_cell(mut tape, fact_bytes(file.text, file.path))
             let name = text_cell(mut tape, fact_bytes(file.text, file.symbols[at.row.to_u64()].name))
-            put_record(mut out, SHAPE_ENTRY, [path, name, number_cell(std.u32.saturating_add(row.line, 1))])
+            put_record(mut out, SHAPE_ENTRY, [path, name, number_cell(std.u32.saturating_add(row.line, 1)), CELL_ABSENT])
         })
     }
     list_cell(mut tape, move out)
@@ -126,6 +126,8 @@ fails { Stop } {
     let root: Vec<u64> = [CELL_RECORD | (SHAPE_IMPACT << 3), id, path, selection, lists[0], lists[1], lists[2]]
     push_coverage(report, cut, mut tape, mut root)
     root.push(digest)
+    // A question about a whole file fills these two.
+    for _ in 0..2 { root.push(CELL_ABSENT) }
     tape.root = move root
     tape
 }

@@ -1,6 +1,6 @@
 # Standalone CLI, MCP and language server
 
-`standalone.mjs` runs TraceDecay's impact read without T3. It composes the
+`standalone.ts` runs TraceDecay's impact read without T3. It composes the
 shared core in `src/core/impact.ts` with a local SQLite decision history and the
 native reader. The T3 host composes the same core with its own storage and
 evidence services. Neither composition falls back to the other.
@@ -29,7 +29,7 @@ platform archive holds its files under `package/`, and the MCPB holds the same
 files under `server/`. On npm, `@tracedecay/standalone-<os>-<cpu>` holds the same
 files, and `@tracedecay/standalone` is a small launcher that depends on all four
 at its exact version. npm installs the one that matches. The launcher runs it in
-process, or names the missing or unsupported platform. `package-npm.mjs` makes
+process, or names the missing or unsupported platform. `package-npm.ts` makes
 both from the tested tarball. On Linux and Apple silicon macOS, `install.sh` verifies
 the archive and links `tracedecay` to the unpacked package; see the
 [user guide](../../docs/USER-GUIDE.md#installing-tracedecay). An MCPB host
@@ -49,7 +49,7 @@ inside the staged package so npm includes the bundled Effect runtime.
 
 ```sh
 out=$(mktemp -d)
-node plugin/t3/package-standalone.mjs "$out/package"
+node plugin/t3/package-standalone.ts "$out/package"
 (cd "$out/package" && npm pack --pack-destination "$out" --ignore-scripts --offline)
 ```
 
@@ -68,14 +68,18 @@ Effect 4.2.2. The CLI and the worker share the bundled dependency. A hook withou
 loads no Effect code. Configured hooks load a separate capture bundle that
 includes only the parts of Effect they use. The installed CLI runs without
 a T3 checkout or daemon. In the examples below, replace
-`node plugin/t3/standalone.mjs` with the installed executable.
+`node plugin/t3/standalone.ts` with the installed executable.
+
+Node reads no TypeScript below `node_modules`, so the package holds JavaScript.
+`standalone.ts`, `hook.ts`, `hookCapture.ts` and `application.ts` are bundled
+into files of the same names that end in `.mjs`.
 
 ## Impact and decisions
 
 ```sh
-node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target
-node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs target --history "$HISTORY" --remember "Keep the public function"
-node plugin/t3/standalone.mjs "$CHECKOUT" src/lib.rs --history "$HISTORY"
+node plugin/t3/standalone.ts "$CHECKOUT" src/lib.rs target
+node plugin/t3/standalone.ts "$CHECKOUT" src/lib.rs target --history "$HISTORY" --remember "Keep the public function"
+node plugin/t3/standalone.ts "$CHECKOUT" src/lib.rs --history "$HISTORY"
 ```
 
 The first command reads the file's symbols, callers and reaching tests with an
@@ -111,7 +115,7 @@ new history file.
 ### API
 
 ```js
-import { standalone } from './standalone.mjs';
+import { standalone } from './standalone.ts';
 
 const controller = new AbortController();
 const read = await standalone({ root, path: 'src/lib.rs', symbol: 'target', history, signal: controller.signal });
@@ -131,7 +135,7 @@ Pass one JSON request as the argument. The JS API is
 
 ```sh
 decisions() {
-  node plugin/t3/standalone.mjs "$CHECKOUT" --history "$HISTORY" --decisions "$1"
+  node plugin/t3/standalone.ts "$CHECKOUT" --history "$HISTORY" --decisions "$1"
 }
 decisions '{"operation":"recall","query":"public function","limit":8}'
 decisions '{"operation":"context","path":"src/lib.rs"}'
@@ -202,7 +206,7 @@ citation in separate processes. It uses `jq` to carry revisions between requests
 
 ```sh
 conversation() {
-  node plugin/t3/standalone.mjs "$CHECKOUT" --history "$HISTORY" --conversation
+  node plugin/t3/standalone.ts "$CHECKOUT" --history "$HISTORY" --conversation
 }
 consent=$(printf '%s\n' '{"operation":"capture-grant","provider":"local","sessionId":"design"}' | conversation)
 saved=$(printf '%s\n' "$consent" | jq '{operation:"record",provider:"local",sessionId:"design",
@@ -403,19 +407,19 @@ permissions and encoding. Narrow the request for `limit`. Report an
 `internal` failure with the operation and error category from stderr.
 
 ```sh
-node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
+node plugin/t3/standalone.ts "$CHECKOUT" --project-code \
   '{"operation":"symbols","filePath":"src/nested/defs.ts"}'
-node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
+node plugin/t3/standalone.ts "$CHECKOUT" --project-code \
   '{"operation":"callers","symbol":{"name":"greet","filePath":"src/nested/defs.ts"}}'
-node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
+node plugin/t3/standalone.ts "$CHECKOUT" --project-code \
   '{"operation":"affected","filePath":"src/nested/defs.ts","lineRanges":[{"start":2,"end":4}]}'
-node plugin/t3/standalone.mjs "$CHECKOUT" --project-code \
+node plugin/t3/standalone.ts "$CHECKOUT" --project-code \
   '{"operation":"dead-code","filePath":"src/nested/defs.ts"}'
-node plugin/t3/standalone.mjs "$CHECKOUT" --source \
+node plugin/t3/standalone.ts "$CHECKOUT" --source \
   '{"symbol":{"name":"greet","filePath":"src/nested/defs.ts"}}'
-node plugin/t3/standalone.mjs "$CHECKOUT" --source-range \
+node plugin/t3/standalone.ts "$CHECKOUT" --source-range \
   '{"path":"src/nested/defs.ts","startLine":1,"endLine":40}'
-node plugin/t3/standalone.mjs "$CHECKOUT" --survey \
+node plugin/t3/standalone.ts "$CHECKOUT" --survey \
   '{"directory":"src","offset":0,"branches":false,"filesOnly":true}'
 ```
 
@@ -509,7 +513,7 @@ The old names have no aliases.
 ## MCP over standard input and output
 
 ```sh
-node plugin/t3/standalone.mjs "$CHECKOUT" --mcp [--history file] [--deadline-ms 120000]
+node plugin/t3/standalone.ts "$CHECKOUT" --mcp [--history file] [--deadline-ms 120000]
 ```
 
 The server binds one checkout and offers four read-only tools by default,
@@ -550,7 +554,7 @@ input closes.
 ## Language Server Protocol over standard input and output
 
 ```sh
-node plugin/t3/standalone.mjs "$CHECKOUT" --lsp [--deadline-ms 120000]
+node plugin/t3/standalone.ts "$CHECKOUT" --lsp [--deadline-ms 120000]
 ```
 
 Configure the editor to launch one server per Git checkout. Use UTF-8 JSON
@@ -593,7 +597,7 @@ Pass your checkout root and cancellation signal to `readCheckout`.
 
 ```js
 import * as Effect from 'effect/Effect';
-import { openStandaloneQueries } from './standalone.mjs';
+import { openStandaloneQueries } from './standalone.ts';
 
 export function readCheckout(root, signal) {
   const program = Effect.scoped(Effect.gen(function* () {
@@ -657,7 +661,7 @@ attempts, billing and reported usage. Pass the last sequence as `after` to
 continue. Receipts omit answer text. An uncertain dispatch requires explicit
 acknowledgment of the current generation before retry.
 
-Embedders can import `standaloneAutomation` from `standalone.mjs` and pass
+Embedders can import `standaloneAutomation` from `standalone.ts` and pass
 `{root, history, store, config, output, request, generators, signal}`.
 Use a separate automation store per trust boundary. Bind the selected backend
 explicitly at `generators[backend].summary`. The adapter must await

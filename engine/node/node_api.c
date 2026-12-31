@@ -82,23 +82,24 @@ static napi_status answer_failure(napi_env env, const char *code, size_t code_le
 // This matches AnswerValues in the engine, which calls the functions on the
 // owning JS thread. Filled once, by the first registration.
 static struct {
-  __typeof__(answer_text) *text;
-  __typeof__(napi_create_uint32) *number;
-  __typeof__(napi_get_boolean) *flag;
-  __typeof__(answer_record) *record;
-  __typeof__(napi_create_array_with_length) *list;
-  __typeof__(answer_element) *element;
-  __typeof__(napi_open_handle_scope) *open;
-  __typeof__(napi_close_handle_scope) *close;
-  __typeof__(td_node_typed_array) *words;
-  __typeof__(answer_failure) *failure;
+  __typeof__(&answer_text) text;
+  __typeof__(&napi_create_uint32) number;
+  __typeof__(&napi_get_boolean) flag;
+  __typeof__(&answer_record) record;
+  __typeof__(&napi_create_array_with_length) list;
+  __typeof__(&answer_element) element;
+  __typeof__(&napi_open_handle_scope) open;
+  __typeof__(&napi_close_handle_scope) close;
+  __typeof__(&td_node_typed_array) words;
+  __typeof__(&answer_failure) failure;
+  __typeof__(&napi_get_null) null;
 } answers;
 
 const void *td_answer_values(void) { return &answers; }
 
 static bool load_functions(void) {
 #define RESOLVE(name) \
-  if (!(td_node_api.name = (__typeof__(name) *)resolve(#name))) return false;
+  if (!(td_node_api.name = (__typeof__(&name))resolve(#name))) return false;
   TD_NODE_API_FUNCTIONS(RESOLVE)
 #undef RESOLVE
   answers.text = answer_text;
@@ -111,6 +112,7 @@ static bool load_functions(void) {
   answers.close = td_node_api.napi_close_handle_scope;
   answers.words = td_node_typed_array;
   answers.failure = answer_failure;
+  answers.null = td_node_api.napi_get_null;
   return true;
 }
 

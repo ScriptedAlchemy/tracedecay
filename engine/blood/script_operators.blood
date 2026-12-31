@@ -1,0 +1,492 @@
+namespace engine
+
+// The parser's grammar gives some operators another precedence than the
+// language has: `a ?? b!` comes as `(a ?? b)!` and `await x as T` as
+// `await (x as T)`. The order of the tokens is right, so an expression of
+// operators is taken apart into that order and put together again by the rules
+// of the compiler.
+@derive(Copy, Eq)
+priv enum LooseTag {
+    // A whole expression that no operator here can reach into.
+    Operand
+    // A member, a call or `!` behind an operand.
+    Link
+    // `typeof`, `await`, `-` and their like.
+    Prefix
+    // `new` with neither arguments nor a class of its own.
+    New
+    Yield
+    Infix
+    // `as T` and `satisfies T`.
+    Typed
+    // `? then :`, with the first part inside.
+    Question
+    // Everything of an arrow function in front of its body.
+    Arrow
+    // The type arguments and the rest of a call that came as two comparisons.
+    Generic
+}
+
+// `token` is the operator of an infix, the call that `new` takes its arguments
+// from, the number of pieces of a type, or the first comparison of a generic
+// call.
+@derive(Copy)
+priv struct LooseItem { tag: LooseTag, node: u64, token: u64 = 0 }
+
+// One operator applied to what stands on its sides.
+@derive(Copy)
+priv struct LooseNode { item: LooseItem, left: u64, right: u64, start: u64, end: u64 }
+
+// A part of the type behind `as`: a node with the links up to `last` behind it.
+// `operator` stands in front of it.
+@derive(Copy)
+priv struct TypePiece { first: u64, last: u64, operator: u16 }
+
+priv struct LooseTree {
+    items: Vec<LooseItem>
+    pieces: Vec<TypePiece>
+    at: u64
+    nodes: Vec<LooseNode>
+    level: u64
+}
+
+// What is behind an operand comes on top of it in the parser's tree.
+priv fn link_base(t: FlowSyntax, node: u64) -> Option<u64> {
+    match flow_kind(t, node) {
+        "member_expression" | "subscript_expression" => flow_child(t, node, "object"),
+        "call_expression" => flow_child(t, node, "function"),
+        "non_null_expression" | "instantiation_expression" => flow_at(t, node, 0),
+        _ => .None,
+    }
+}
+
+// The JavaScript grammar takes `await (x)` for a call when it has not seen
+// that the function is asynchronous.
+priv fn awaited_call(t: FlowSyntax, node: u64) -> Option<u64> {
+    let function = flow_child(t, node, "function")?
+    if flow_kind(t, function) != "identifier" || !std.bytes.eq(flow_text(t, function), "await") { return .None }
+    let given = flow_child(t, node, "arguments")?
+    if flow_kind(t, given) == "arguments" && flow_at(t, given, 1).is_none() && flow_at(t, given, 0).is_some() { .Some(given) } else { .None }
+}
+
+// The items of an expression in the order of its tokens.
+priv fn loose_items(t: FlowSyntax, node: u64) -> Vec<LooseItem> {
+    let items: Vec<LooseItem> = []
+    let open: Vec<(Option<u64>, LooseItem)> = [(.Some(node), LooseItem { tag: .Operand, node })]
+    while open.try_pop() is .Some((visit_node, item)) {
+        let .Some(here) = visit_node else {
+            items.push(item)
+            continue
+        }
+        let own = LooseItem { tag: .Operand, node: here }
+        let kind = flow_kind(t, here)
+        match kind {
+            "binary_expression" | "assignment_expression" | "augmented_assignment_expression" => {
+                let operator = either(flow_child(t, here, "operator"), lower_token(t, here, "=")) ?? here
+                open.push((flow_child(t, here, "right"), own))
+                open.push((.None, LooseItem { tag: .Infix, node: here, token: operator }))
+                open.push((flow_child(t, here, "left"), own))
+            },
+            "unary_expression" | "await_expression" | "yield_expression" => {
+                let argument = either(flow_child(t, here, "argument"), flow_at(t, here, 0))
+                if argument.is_none() {
+                    items.push(own)
+                    continue
+                }
+                open.push((argument, own))
+                open.push((.None, LooseItem { tag: if kind == "yield_expression" { .Yield } else { .Prefix }, node: here }))
+            },
+            "new_expression" => {
+                if flow_child(t, here, "arguments").is_some() || flow_child(t, here, "constructor").is_none() {
+                    items.push(own)
+                    continue
+                }
+                open.push((flow_child(t, here, "constructor"), own))
+                open.push((.None, LooseItem { tag: .New, node: here }))
+            },
+            "as_expression" | "satisfies_expression" => {
+                open.push((.None, LooseItem { tag: .Typed, node: here }))
+                open.push((flow_at(t, here, 0), own))
+            },
+            "ternary_expression" => {
+                open.push((flow_child(t, here, "alternative"), own))
+                open.push((.None, LooseItem { tag: .Question, node: here }))
+                open.push((flow_child(t, here, "condition"), own))
+            },
+            "arrow_function" => {
+                let body = flow_child(t, here, "body")
+                if body.is_none() || flow_is(t, body, "statement_block") {
+                    items.push(own)
+                    continue
+                }
+                open.push((body, own))
+                open.push((.None, LooseItem { tag: .Arrow, node: here }))
+            },
+            _ => if awaited_call(t, here) is .Some(given) {
+                items.push(LooseItem { tag: .Prefix, node: here })
+                items.push(LooseItem { tag: .Operand, node: given })
+            } else if link_base(t, here) is .Some(base) {
+                open.push((.None, LooseItem { tag: .Link, node: here }))
+                open.push((.Some(base), own))
+            } else { items.push(own) },
+        }
+    }
+    items
+}
+
+// `f<T>(x)` can come as `(f < T) > (x)`. The compiler reads it as a call in
+// every file that can hold types.
+priv fn join_generics(t: FlowSyntax, mut items: Vec<LooseItem>) {
+    let kept: Vec<LooseItem> = []
+    for i in 0..items.len() {
+        kept.push(items[i])
+        if i < 2 || items[i].tag != .Operand || items[i - 1].tag != .Infix || !std.bytes.eq(flow_text(t, items[i - 1].token), ">") { continue }
+        match flow_kind(t, items[i].node) { "template_string" | "parenthesized_expression" => {}, _ => continue }
+        let .Some(less) = flow_child(t, items[i - 1].node, "left") else { continue }
+        let .Some(open) = kept.find_index({ item => item.tag == .Infix && item.node == less }) else { continue }
+        if !std.bytes.eq(flow_text(t, kept[open].token), "<") { continue }
+        kept.truncate(open)
+        kept.push(LooseItem { tag: .Generic, node: items[i].node, token: less })
+    }
+    items = move kept
+}
+
+// How tightly an operator binds. Zero does not join operands.
+priv fn operator_strength(token: u16) -> u64 {
+    match token {
+        TS_QUESTION_QUESTION_TOKEN | TS_BAR_BAR_TOKEN => 1,
+        TS_AMPERSAND_AMPERSAND_TOKEN => 2,
+        TS_BAR_TOKEN => 3,
+        TS_CARET_TOKEN => 4,
+        TS_AMPERSAND_TOKEN => 5,
+        TS_EQUALS_EQUALS_TOKEN | TS_EXCLAMATION_EQUALS_TOKEN | TS_EQUALS_EQUALS_EQUALS_TOKEN | TS_EXCLAMATION_EQUALS_EQUALS_TOKEN => 6,
+        TS_LESS_THAN_TOKEN | TS_GREATER_THAN_TOKEN | TS_LESS_THAN_EQUALS_TOKEN | TS_GREATER_THAN_EQUALS_TOKEN |
+        TS_INSTANCE_OF_KEYWORD | TS_IN_KEYWORD => STRENGTH_RELATION,
+        TS_LESS_THAN_LESS_THAN_TOKEN | TS_GREATER_THAN_GREATER_THAN_TOKEN | TS_GREATER_THAN_GREATER_THAN_GREATER_THAN_TOKEN => 8,
+        TS_PLUS_TOKEN | TS_MINUS_TOKEN => 9,
+        TS_ASTERISK_TOKEN | TS_SLASH_TOKEN | TS_PERCENT_TOKEN => 10,
+        TS_ASTERISK_ASTERISK_TOKEN => 11,
+        _ => 0,
+    }
+}
+
+priv const STRENGTH_RELATION: u64 = 7
+
+priv fn loose_next(o: LooseTree) -> Option<LooseItem> { o.items.get_cloned(o.at) }
+
+priv fn loose_put(mut o: LooseTree, item: LooseItem, left: u64, right: u64, start: u64, end: u64) -> u64 {
+    o.nodes.push(LooseNode { item, left, right, start, end })
+    o.nodes.len() - 1
+}
+
+priv fn loose_deeper(mut o: LooseTree) fails { ScriptDeep } {
+    o.level += 1
+    if o.level > SCRIPT_LEVELS { fail ScriptDeep {} }
+}
+
+// Assignments, conditions, arrow functions and `yield` reach as far right as they can.
+priv fn loose_whole(t: FlowSyntax, mut o: LooseTree) -> u64 fails { ScriptDeep } {
+    loose_deeper(mut o)?
+    let found = loose_assigned(t, mut o)?
+    o.level -= 1
+    found
+}
+
+priv fn loose_assigned(t: FlowSyntax, mut o: LooseTree) -> u64 fails { ScriptDeep } {
+    if loose_next(o) is .Some(item) && (item.tag == .Yield || item.tag == .Arrow) {
+        o.at += 1
+        let body = loose_whole(t, mut o)?
+        return loose_put(mut o, item, 0, body, flow_start(t, item.node), o.nodes[body].end)
+    }
+    let left = loose_joined(t, mut o, 0)?
+    let .Some(item) = loose_next(o) else { return left }
+    let assigns = item.tag == .Infix && script_assigns(script_token(flow_text(t, item.token)))
+    if !assigns && item.tag != .Question { return left }
+    o.at += 1
+    let right = loose_whole(t, mut o)?
+    loose_put(mut o, item, left, right, o.nodes[left].start, o.nodes[right].end)
+}
+
+// The parser ends a type early: `x as A.B.C<D> | E` comes as links and operators
+// behind `x as A.B`. All of them belong to the type.
+priv fn loose_type(t: FlowSyntax, mut o: LooseTree, first: u64, written: u64) -> u64 {
+    let piece = TypePiece { first, last: written, operator: 0 }
+    loop {
+        while loose_next(o) is .Some(link) && link.tag == .Link {
+            o.at += 1
+            piece.last = link.node
+        }
+        o.pieces.push(piece)
+        let end = flow_end(t, piece.last)
+        let .Some(item) = loose_next(o) else { return end }
+        let operator = if item.tag == .Infix { script_token(flow_text(t, item.token)) } else { 0 }
+        let next = o.items.get_cloned(o.at + 1)
+        if (operator != TS_BAR_TOKEN && operator != TS_AMPERSAND_TOKEN) || next.is_none() { return end }
+        let .Some(operand) = next else { return end }
+        o.at += 2
+        piece = TypePiece { first: operand.node, last: operand.node, operator }
+    }
+}
+
+// Operators that bind more tightly than `strength`.
+priv fn loose_joined(t: FlowSyntax, mut o: LooseTree, strength: u64) -> u64 fails { ScriptDeep } {
+    let left = loose_single(t, mut o)?
+    loop {
+        let .Some(item) = loose_next(o) else { return left }
+        let start = o.nodes[left].start
+        if item.tag == .Typed && STRENGTH_RELATION > strength {
+            o.at += 1
+            let from = o.pieces.len()
+            let end = loose_type(t, mut o, flow_at(t, item.node, 1) ?? item.node, item.node)
+            let count = o.pieces.len() - from
+            left = loose_put(mut o, LooseItem { token: count, ..item }, left, from, start, end)
+            continue
+        }
+        if item.tag != .Infix { return left }
+        let own = operator_strength(script_token(flow_text(t, item.token)))
+        // A power is the only operator that groups from the right.
+        if own == 0 || own < strength || (own == strength && own != 11) { return left }
+        o.at += 1
+        loose_deeper(mut o)?
+        let right = loose_joined(t, mut o, own)?
+        o.level -= 1
+        left = loose_put(mut o, item, left, right, start, o.nodes[right].end)
+    }
+}
+
+priv fn loose_single(t: FlowSyntax, mut o: LooseTree) -> u64 fails { ScriptDeep } {
+    let .Some(item) = loose_next(o) else { fail ScriptDeep {} }
+    if item.tag == .Yield || item.tag == .Arrow { return loose_whole(t, mut o)? }
+    o.at += 1
+    if item.tag == .Prefix {
+        loose_deeper(mut o)?
+        let operand = loose_single(t, mut o)?
+        o.level -= 1
+        return loose_put(mut o, item, 0, operand, flow_start(t, item.node), o.nodes[operand].end)
+    }
+    let start = flow_start(t, item.node)
+    let left = if item.tag == .New { loose_new(t, mut o, item)? } else { loose_put(mut o, item, 0, 0, start, flow_end(t, item.node)) }
+    while loose_next(o) is .Some(link) && (link.tag == .Link || link.tag == .Generic) {
+        o.at += 1
+        left = loose_put(mut o, link, left, 0, start, flow_end(t, link.node))
+    }
+    left
+}
+
+// The class reaches up to the first call behind it, whose arguments it takes.
+priv fn loose_new(t: FlowSyntax, mut o: LooseTree, item: LooseItem) -> u64 fails { ScriptDeep } {
+    let .Some(first) = loose_next(o) else { fail ScriptDeep {} }
+    o.at += 1
+    let class = loose_put(mut o, first, 0, 0, flow_start(t, first.node), flow_end(t, first.node))
+    while loose_next(o) is .Some(link) && link.tag == .Link {
+        o.at += 1
+        let end = flow_end(t, link.node)
+        if flow_is(t, flow_child(t, link.node, "arguments"), "arguments") {
+            return loose_put(mut o, LooseItem { token: link.node, ..item }, class, 0, flow_start(t, item.node), end)
+        }
+        class = loose_put(mut o, link, class, 0, flow_start(t, first.node), end)
+    }
+    loose_put(mut o, item, class, 0, flow_start(t, item.node), o.nodes[class].end)
+}
+
+priv fn lower_expression(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let items = loose_items(t, node)
+    if p.typed && items.len() > 4 { join_generics(t, mut items) }
+    if items.len() == 1 && items[0].tag == .Operand { return lower_operand(t, mut p, items[0].node, role)? }
+    let o = LooseTree { items: move items, pieces: [], at: 0, nodes: [], level: p.level }
+    let root = loose_whole(t, mut o)?
+    lower_loose(t, mut p, o, root, role)?
+}
+
+priv fn lower_loose(t: FlowSyntax, mut p: ScriptPen, o: LooseTree, place: u64, role: ScriptRole) fails { ScriptDeep } {
+    let n = o.nodes[place]
+    let node = n.item.node
+    match n.item.tag {
+        .Operand => lower_operand(t, mut p, node, role)?,
+        .Link => lower_link(t, mut p, o, n, role)?,
+        .Prefix => {
+            let operator = flow_child(t, node, "operator")
+            let kind = if operator is .Some(token) { prefix_kind(flow_text(t, token)) } else { TS_AWAIT_EXPRESSION }
+            let prefixed = pen_open(mut p, kind, role, n.start)?
+            if operator is .Some(token) { p.nodes[prefixed].detail = script_token(flow_text(t, token)) }
+            lower_loose(t, mut p, o, n.right, .Expression)?
+            pen_close(mut p, prefixed, n.end)
+        },
+        .Generic => {
+            let tagged = flow_kind(t, node) == "template_string"
+            let call = pen_open(mut p, if tagged { TS_TAGGED_TEMPLATE_EXPRESSION } else { TS_CALL_EXPRESSION }, role, n.start)?
+            lower_loose(t, mut p, o, n.left, .Expression)?
+            p.nodes[call].chained = p.nodes[call + 1].chained
+            if flow_child(t, n.item.token, "right") is .Some(given) { lower_type_argument(t, mut p, given)? }
+            if tagged { lower_expression(t, mut p, node, .Argument)? }
+            else {
+                for value in flow_children(t, node) {
+                    if flow_kind(t, value) != "sequence_expression" { lower_expression(t, mut p, value, .Argument)?; continue }
+                    for argument in flow_children(t, value) { lower_expression(t, mut p, argument, .Argument)? }
+                }
+            }
+            pen_close(mut p, call, n.end)
+        },
+        .New => {
+            let made = pen_open(mut p, TS_NEW_EXPRESSION, role, n.start)?
+            lower_loose(t, mut p, o, n.left, .Expression)?
+            if n.item.token != 0 { lower_given(t, mut p, n.item.token)? }
+            pen_close(mut p, made, n.end)
+        },
+        .Yield => {
+            let yields = pen_open(mut p, TS_YIELD_EXPRESSION, role, n.start)?
+            lower_mark(t, mut p, node, "*", TS_ASTERISK_TOKEN)?
+            lower_loose(t, mut p, o, n.right, .Expression)?
+            pen_close(mut p, yields, n.end)
+        },
+        .Infix => {
+            let binary = pen_open(mut p, TS_BINARY_EXPRESSION, role, n.start)?
+            lower_loose(t, mut p, o, n.left, .Left)?
+            lower_leaf(t, mut p, n.item.token, script_token(flow_text(t, n.item.token)), .Token)?
+            lower_loose(t, mut p, o, n.right, .Right)?
+            pen_close(mut p, binary, n.end)
+        },
+        .Typed => {
+            let kind = if flow_kind(t, node) == "as_expression" { TS_AS_EXPRESSION } else { TS_SATISFIES_EXPRESSION }
+            let typed = pen_open(mut p, kind, role, n.start)?
+            lower_loose(t, mut p, o, n.left, .Expression)?
+            // `as const` names no type of its own.
+            if flow_at(t, node, 1).is_some() { lower_pieces(t, mut p, o.pieces[n.right..n.right + n.item.token], .Type)? }
+            else if lower_token(t, node, "const") is .Some(word) {
+                let reference = pen_open(mut p, TS_TYPE_REFERENCE, .Type, flow_start(t, word))?
+                lower_leaf(t, mut p, word, TS_IDENTIFIER, .Name)?
+                pen_close(mut p, reference, flow_end(t, word))
+            }
+            pen_close(mut p, typed, n.end)
+        },
+        .Question => {
+            let choice = pen_open(mut p, TS_CONDITIONAL_EXPRESSION, role, n.start)?
+            lower_loose(t, mut p, o, n.left, .Condition)?
+            lower_mark(t, mut p, node, "?", TS_QUESTION_TOKEN)?
+            if flow_child(t, node, "consequence") is .Some(value) { lower_expression(t, mut p, value, .Then)? }
+            lower_mark(t, mut p, node, ":", TS_COLON_TOKEN)?
+            lower_loose(t, mut p, o, n.right, .Else)?
+            pen_close(mut p, choice, n.end)
+        },
+        .Arrow => {
+            let arrow = pen_open(mut p, TS_ARROW_FUNCTION, role, n.start)?
+            lower_arrow_head(t, mut p, node)?
+            lower_loose(t, mut p, o, n.right, .Body)?
+            pen_close(mut p, arrow, n.end)
+        },
+    }
+}
+
+// A type argument, or the name that stands for a list that was parsed apart.
+priv fn lower_type_argument(t: FlowSyntax, mut p: ScriptPen, node: u64) fails { ScriptDeep } {
+    for apart in t.types {
+        let list = flow_find(apart, flow_at(apart, 0, 0) ?? 0, "tuple_type") ?? 0
+        if skip_spaces(t.source, flow_start(apart, list) + 1) != flow_start(t, node) { continue }
+        for given in flow_children(apart, list) { lower_type(apart, mut p, given, .TypeArgument)? }
+        return
+    }
+    lower_type(t, mut p, node, .TypeArgument)?
+}
+
+priv fn lower_pieces(t: FlowSyntax, mut p: ScriptPen, pieces: [TypePiece], role: ScriptRole) fails { ScriptDeep } {
+    if pieces.len() == 1 { return lower_piece(t, mut p, pieces[0], role)? }
+    for operator in [TS_BAR_TOKEN, TS_AMPERSAND_TOKEN] {
+        if !pieces[1..].any({ piece => piece.operator == operator }) { continue }
+        let kind = if operator == TS_BAR_TOKEN { TS_UNION_TYPE } else { TS_INTERSECTION_TYPE }
+        let list = pen_open(mut p, kind, role, flow_start(t, pieces[0].first))?
+        let from = 0u64
+        for i in 1..=pieces.len() {
+            if i < pieces.len() && pieces[i].operator != operator { continue }
+            lower_pieces(t, mut p, pieces[from..i], .Element)?
+            from = i
+        }
+        return pen_close(mut p, list, flow_end(t, pieces[pieces.len() - 1].last))
+    }
+}
+
+priv fn lower_piece(t: FlowSyntax, mut p: ScriptPen, piece: TypePiece, role: ScriptRole) fails { ScriptDeep } {
+    let names: Vec<u64> = []
+    let indexes: Vec<u64> = []
+    let given: Option<u64> = .None
+    let link = piece.last
+    while link != piece.first && flow_start(t, link) <= flow_start(t, piece.first) {
+        match flow_kind(t, link) {
+            "member_expression" => if flow_child(t, link, "property") is .Some(name) { names.push(name) },
+            "instantiation_expression" => given = flow_child(t, link, "type_arguments"),
+            "subscript_expression" => indexes.push(link),
+            _ => break,
+        }
+        let .Some(base) = link_base(t, link) else { break }
+        link = base
+    }
+    if names.is_empty() && indexes.is_empty() && given.is_none() { return lower_type(t, mut p, piece.first, role)? }
+    names.reverse()
+    let start = flow_start(t, piece.first)
+    let open: Vec<u64> = []
+    for _ in indexes { open.push(pen_open(mut p, TS_INDEXED_ACCESS_TYPE, if open.is_empty() { role } else { .Element }, start)?) }
+    let end = if given is .Some(arguments) { flow_end(t, arguments) }
+              else if names.is_empty() { flow_end(t, piece.first) }
+              else { flow_end(t, names[names.len() - 1]) }
+    let own = if open.is_empty() { role } else { ScriptRole.Element }
+    if import_base(t, piece.first) is .Some(base) {
+        let all = names_behind(t, piece.first, base)
+        all.append_move(move names)
+        lower_import_type(t, mut p, base, all, given, end, own)?
+    } else if names.is_empty() && given.is_none() { lower_type(t, mut p, piece.first, own)? }
+    else {
+        let reference = pen_open(mut p, TS_TYPE_REFERENCE, own, start)?
+        lower_dotted(t, mut p, .Some(piece.first), names)?
+        if given is .Some(arguments) { lower_type_arguments(t, mut p, arguments)? }
+        pen_close(mut p, reference, end)
+    }
+    for i in 0..indexes.len() {
+        let access = indexes[indexes.len() - 1 - i]
+        if flow_child(t, access, "index") is .Some(index) { lower_type(t, mut p, index, .Element)? }
+        pen_close(mut p, open[indexes.len() - 1 - i], flow_end(t, access))
+    }
+}
+
+priv fn prefix_kind(operator: [u8]) -> u16 {
+    match std.text.from_utf8_lossy(operator) {
+        "typeof" => TS_TYPE_OF_EXPRESSION,
+        "void" => TS_VOID_EXPRESSION,
+        "delete" => TS_DELETE_EXPRESSION,
+        _ => TS_PREFIX_UNARY_EXPRESSION,
+    }
+}
+
+// `?.` and any link before it make the whole of a link part of an optional chain.
+priv fn lower_link(t: FlowSyntax, mut p: ScriptPen, o: LooseTree, n: LooseNode, role: ScriptRole) fails { ScriptDeep } {
+    let node = n.item.node
+    let kind = match flow_kind(t, node) {
+        "member_expression" => TS_PROPERTY_ACCESS_EXPRESSION,
+        "subscript_expression" => TS_ELEMENT_ACCESS_EXPRESSION,
+        "non_null_expression" => TS_NON_NULL_EXPRESSION,
+        "instantiation_expression" => TS_EXPRESSION_WITH_TYPE_ARGUMENTS,
+        _ => if flow_is(t, flow_child(t, node, "arguments"), "template_string") { TS_TAGGED_TEMPLATE_EXPRESSION } else { TS_CALL_EXPRESSION },
+    }
+    let link = pen_open(mut p, kind, role, n.start)?
+    // Type arguments in front of a template belong to the whole of it.
+    let base = o.nodes[n.left]
+    let given: Option<u64> = if kind == TS_TAGGED_TEMPLATE_EXPRESSION && flow_kind(t, base.item.node) == "instantiation_expression" && base.item.tag == .Link {
+        flow_child(t, base.item.node, "type_arguments")
+    } else { .None }
+    lower_loose(t, mut p, o, if given.is_some() { base.left } else { n.left }, .Expression)?
+    if given is .Some(arguments) { lower_type_arguments(t, mut p, arguments)? }
+    let chain = either(flow_find(t, node, "optional_chain"), lower_token(t, node, "?."))
+    p.nodes[link].chained = kind != TS_EXPRESSION_WITH_TYPE_ARGUMENTS && (chain.is_some() || p.nodes[link + 1].chained)
+    if chain is .Some(token) { lower_leaf(t, mut p, token, TS_QUESTION_DOT_TOKEN, .Token)? }
+    lower_given(t, mut p, node)?
+    pen_close(mut p, link, n.end)
+}
+
+// What a call, a member or an index has besides its base.
+priv fn lower_given(t: FlowSyntax, mut p: ScriptPen, node: u64) fails { ScriptDeep } {
+    if flow_child(t, node, "type_arguments") is .Some(given) { lower_type_arguments(t, mut p, given)? }
+    if flow_child(t, node, "property") is .Some(name) { lower_name(t, mut p, name, .Name)? }
+    if flow_child(t, node, "index") is .Some(index) { lower_expression(t, mut p, index, .Argument)? }
+    if flow_child(t, node, "arguments") is .Some(given) {
+        if flow_kind(t, given) == "template_string" { lower_expression(t, mut p, given, .Argument)? }
+        else { for argument in flow_children(t, given) { lower_expression(t, mut p, argument, .Argument)? } }
+    }
+}

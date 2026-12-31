@@ -10,7 +10,7 @@ import { test, type TestContext } from '@rstest/core';
 import { pathToFileURL } from 'node:url';
 import type { FileImpactResult } from '../../../../sdks/typescript/src/standalone.d.ts';
 import type { CitationSource, Decision, FeedbackVerdict } from '../../src/core/impact.ts';
-import { standaloneDecisions } from '../../standalone.mjs';
+import { standaloneDecisions } from '../../standalone.ts';
 import { engineResourceDirectory, nativeAddon } from '../engineResources.mjs';
 import { installStandalone, runCli } from '../standaloneFixture.mjs';
 

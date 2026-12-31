@@ -1,0 +1,247 @@
+namespace engine
+
+// Which scripts can use a declaration. A file that holds its name can only do
+// so when an import leads there, directly or through files that pass it on
+// under the same or another name.
+
+// The index has these words besides those of the source: files that export all
+// of another module, and those that can pass on a whole module of a name.
+priv const STAR_EXPORT: str = "export *"
+priv const WHOLE_MODULE: str = "whole module "
+priv const PACKAGE_TEXT: str = "package/"
+
+// Files of a package that a search reads before it follows any name. Two reads
+// of the host take less time than one search.
+priv const MOST_BESIDE: u64 = 64
+
+// Where an import can lead to: files, their last names, the packages that hold
+// them and the folders of index files.
+priv struct Destinations {
+    files: Set<str>
+    names: Set<str>
+    packages: Set<str>
+    folders: Set<str>
+}
+
+priv fn no_destinations() -> Destinations {
+    Destinations { files: Set.new(), names: Set.new(), packages: Set.new(), folders: Set.new() }
+}
+
+priv fn base_name(path: str) -> str { path[after_last(path, "/")..path.len()].clone() }
+
+// The word of a module in other files. Only a path of dots names the root.
+priv fn module_name(module: str) -> str { if module.is_empty() { "." } else { base_name(module) } }
+
+// The module that a file is, and the folder of an index file.
+priv fn own_modules(path: str) -> Vec<str> {
+    let file = without_script_ending(path)
+    let folder = module_parent(file)
+    if base_name(file) == "index" { [move file, move folder] } else { [move file] }
+}
+
+priv fn add_destination(mut to: Destinations, path: str, package: Option<str>) {
+    let modules = own_modules(path)
+    for module in modules {
+        let _file = to.files.insert(module.clone())
+        let _name = to.names.insert(module_name(module))
+    }
+    if package is .Some(name) { let _package = to.packages.insert(name.clone()) }
+    if modules.len() > 1 { let _folder = to.folders.insert(modules[1].clone()) }
+}
+
+// Whether `.` or `..` can lead here from that file, which names nothing.
+priv fn beside(to: Destinations, path: str) -> bool {
+    let folders = folders_above(path)
+    for folder in folders[0..std.num.min(folders.len(), 4)] {
+        if to.folders.contains(folder[0..folder.len() - (if folder.is_empty() { 0u64 } else { 1 })]) { return true }
+    }
+    false
+}
+
+// The longest run of letters, digits, `_` and `$`.
+priv fn longest_word(text: str) -> str {
+    let found = ""
+    let start = 0u64
+    for at in 0..=text.len() {
+        if at < text.len() && text.byte(at) < 128 && text_part(text.byte(at), true) { continue }
+        if at - start > found.len() { found = text[start..at].clone() }
+        start = at + 1
+    }
+    found
+}
+
+// The last part of every path that leads here, and a word that each file with
+// such a path holds.
+priv fn tails(to: Destinations) -> Vec<(str, str)> {
+    let rows = Vec.new<(str, str)>()
+    for name in to.names.items_view() { rows.push((name.clone(), longest_word(name))) }
+    for name in to.packages.items_view() { rows.push((base_name(name), "$PACKAGE_TEXT$name")) }
+    rows
+}
+
+// The package that an import names, which is its first part or a scope and a
+// name.
+priv fn package_of_import(text: str) -> str {
+    let parts = text.split("/")
+    std.text.join(parts[0..std.num.min(parts.len(), if text.starts_with("@") { 2 } else { 1 })].to_vec(), "/")
+}
+
+// 2 when the import names a file, 1 when it only names its package. An alias
+// such as `~/thread` keeps the name of the file at its end.
+priv fn leads_to(to: Destinations, module: str) -> u64 {
+    if module.starts_with("./") { return if to.files.contains(module[2..module.len()]) { 2 } else { 0 } }
+    let end = module.len()
+    while end > 0 && module.byte(end - 1) == '/' { end -= 1 }
+    if to.names.contains(without_script_ending(base_name(module[0..end]))) { return 2 }
+    if to.packages.contains(package_of_import(module)) { 1 } else { 0 }
+}
+
+// `packages` has the names in the manifests above the wanted declarations.
+priv fn package_at(q: Inquiry, packages: Map<str, str>, path: str) -> Option<str> {
+    packages.lookup("${nearest_folder(q, path, "package.json")?}package.json")
+}
+
+// Adds the scripts that hold a known word.
+priv fn add_scripts(q: Inquiry, word: str, mut files: Set<str>) {
+    for path in holders_of(q, word) { if script_file(path) { let _new = files.insert(path.clone()) } }
+}
+
+priv struct ScriptSearch {
+    homes: Set<str>
+    // The names of the wanted declarations, those that still have to be looked
+    // up and those that were.
+    named: Set<str>
+    others: Set<str>
+    known: Set<str>
+    // Files that hold one of the names, a word of a module that leads there, or
+    // can pass on such a module.
+    mentions: Set<str>
+    near: Set<str>
+    whole: Set<str>
+    to: Destinations
+    // The files that were read, and those of them that pass something on.
+    order: Vec<str>
+    read: Set<str>
+    barrels: Set<str>
+}
+
+// A default import can bind any name, so its module is looked for as well. An
+// index file goes by the name of its folder.
+priv fn add_name(mut s: ScriptSearch, path: str, name: str, other: str) {
+    if !s.named.contains(name) { return }
+    let _named = s.named.insert(other.clone())
+    if !s.known.contains(other) { let _other = s.others.insert(other.clone()) }
+    if other == "default" { for module in own_modules(path) { let _module = s.others.insert(module_name(module)) } }
+}
+
+// Whether what this file says makes it pass on something wanted.
+priv fn passes_on(mut s: ScriptSearch, path: str, leads: [Lead]) -> bool {
+    let passes = false
+    for lead in leads {
+        if lead.kind != .Passed || !s.named.contains(lead.name) || leads_to(s.to, lead.module) == 0 { continue }
+        add_name(mut s, path, lead.name, lead.other)
+        passes = true
+    }
+    let exports = std.slice.any(leads, { lead => lead.kind == .Own && s.named.contains(lead.name) })
+    passes || std.slice.any(leads, { lead =>
+        (lead.kind == .Forward || (exports && lead.kind == .Module)) && leads_to(s.to, lead.module) > 0
+    })
+}
+
+// Reads the files that were not, and finds out which ones pass something on. A
+// new name or module can make an export in an earlier file matter.
+priv fn follow_files(mut s: ScriptSearch, mut q: Inquiry, packages: Map<str, str>, paths: [str]) fails { Gap } {
+    let fresh = [path.clone() for path in paths if !s.read.contains(path) && !s.homes.contains(path)]
+    know_leads(mut q, fresh)?
+    for path in fresh { if s.read.insert(path.clone()) { s.order.push(path.clone()) } }
+    let reached = std.u64.MAX
+    while reached != s.barrels.len() + s.named.len() {
+        reached = s.barrels.len() + s.named.len()
+        for i in 0..s.order.len() {
+            let path = s.order[i].clone()
+            let passes = if q.leads.get_view(path) is .Some(leads) { passes_on(mut s, path, leads.view_of()) } else { false }
+            if !passes || !s.barrels.insert(path.clone()) { continue }
+            know_nearest(mut q, [path.clone()], "package.json")?
+            add_destination(mut s.to, path, package_at(q, packages, path))
+        }
+    }
+}
+
+// Whether another file can name the declaration at all.
+priv fn leaves_file(q: Inquiry, wanted: WantedName) -> bool {
+    if wanted.visibility == "public" || wanted.kind == "method" || wanted.kind == "field" { return true }
+    let given = false
+    each_lead(q, wanted.path) { lead => if lead.kind == .Given && lead.name == wanted.name { given = true } }
+    given
+}
+
+priv fn script_users(wanted: [WantedName], stars: [str], packages: Map<str, str>, mut q: Inquiry, mut found: FoundUsers) fails { Gap } {
+    know_leads(mut q, [row.path.clone() for row in wanted])?
+    let s = ScriptSearch { homes: Set.new(), named: Set.new(), others: Set.new(), known: Set.new(), mentions: Set.new(), near: Set.new(),
+        whole: Set.new(), to: no_destinations(), order: [], read: Set.new(), barrels: Set.new() }
+    for row in wanted {
+        if !leaves_file(q, row) { continue }
+        let _home = s.homes.insert(row.path.clone())
+        let _named = s.named.insert(row.name.clone())
+        let _known = s.known.insert(row.name.clone())
+    }
+    if s.homes.is_empty() { return }
+    let names = s.named.items_view().to_vec()
+    know_words(mut q, names)?
+    for name in names { add_scripts(q, name, mut s.mentions) }
+    let homes = s.homes.items_view().to_vec()
+    know_nearest(mut q, homes, "package.json")?
+    for path in homes {
+        add_destination(mut s.to, path, package_at(q, packages, path))
+        for lead in q.leads.get_cloned(path) ?? [] { if lead.kind == .Own { add_name(mut s, path, lead.name, lead.other) } }
+    }
+
+    // Every file that passes a declaration on gives it a new name to look for.
+    // Most stand in the same package, where reading them shows a whole chain at
+    // once. Looking for one name after another would take a search each.
+    let holders = stars.to_vec()
+    holders.append_move(s.mentions.items_view().to_vec())
+    know_nearest(mut q, holders, "package.json")?
+    let around = [nearest_folder(q, path, "package.json") for path in homes]
+    let beginning = Vec.new<str>()
+    for path in holders {
+        if beginning.len() < MOST_BESIDE && around.contains(nearest_folder(q, path, "package.json")) { beginning.push(path.clone()) }
+    }
+    follow_files(mut s, mut q, packages, beginning)?
+
+    let asked = Set.new<str>()
+    let size = std.u64.MAX
+    while size != s.mentions.len() + asked.len() + s.barrels.len() + s.others.len() {
+        size = s.mentions.len() + asked.len() + s.barrels.len() + s.others.len()
+        let fresh = [name.clone() for name in s.others.items_view() if !s.known.contains(name)]
+        let words = Vec.new<str>()
+        let modules = Vec.new<str>()
+        for (name, word) in tails(s.to) {
+            if !asked.insert("$name,$word") { continue }
+            if !word.is_empty() { words.push(word.clone()) }
+            modules.push("$WHOLE_MODULE$name")
+        }
+        let all = fresh.clone()
+        all.append_move(words.clone())
+        all.append_move(modules.clone())
+        know_words(mut q, all)?
+        for name in fresh { add_scripts(q, name, mut s.mentions); let _known = s.known.insert(name.clone()) }
+        // Many files can hold a common name. Only those are read that also hold
+        // the name of a module that leads here.
+        for word in words { add_scripts(q, word, mut s.near) }
+        for name in modules { add_scripts(q, name, mut s.whole) }
+        let next = Vec.new<str>()
+        for group in [s.mentions.items_view(), stars, s.whole.items_view()] {
+            for path in group { if s.near.contains(path) || beside(s.to, path) { next.push(path.clone()) } }
+        }
+        follow_files(mut s, mut q, packages, next)?
+    }
+    for path in s.order {
+        if !s.mentions.contains(path) { continue }
+        let lead = 0u64
+        each_lead(q, path) { row => if row.kind == .Module || row.kind == .Forward { lead = std.num.max(lead, leads_to(s.to, row.module)) } }
+        if lead > 0 { let _user = found.files.insert(path.clone()) }
+        if lead > 1 { let _direct = found.direct.insert(path.clone()) }
+    }
+    for path in s.barrels.items_view() { let _support = found.support.insert(path.clone()) }
+}

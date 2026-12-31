@@ -10,7 +10,7 @@ import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
 import { districtSurvey, inStreetOrder } from '../../../../dashboard/scripts/bramblewick-index/districts.mjs';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { StandaloneSurvey } from '../../src/core/survey.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
@@ -19,7 +19,7 @@ import { openStandaloneQuerySession } from '../../src/core/standaloneQuerySessio
 import type { Client, ClientOptions, FileImpactResult, SourceResult, SurveyResult } from '../../../../sdks/typescript/src/standalone.d.ts';
 import type { NativeEngine } from '../nativeFixture.ts';
 import type { SourceRange } from '../../src/core/sourceRange.ts';
-import { createClient as openClient, openStandaloneQueries as openQueries } from '../../standalone.mjs';
+import { createClient as openClient, openStandaloneQueries as openQueries } from '../../standalone.ts';
 import { checkoutAddon } from '../engineResources.mjs';
 
 type CodeResult = typeof ProjectCodeQueryResult.Type;
@@ -32,10 +32,11 @@ type QueryService = {
   sourceRange(input: unknown): Effect.Effect<SourceRange, unknown>;
 };
 assert.ok(openClient && openQueries);
-const createClient: (options: ClientOptions) => Promise<Client> = openClient;
+// The published declarations are generated without `readonly`.
+const createClient = openClient as unknown as (options: ClientOptions) => Promise<Client>;
 const openStandaloneQueries = openQueries as (input: { root: string }) => Effect.Effect<QueryService, unknown, Scope.Scope>;
 
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 const symbol = { name: 'greet', filePath: 'src/nested/defs.ts' };
 const symbols = { operation: 'symbols', filePath: symbol.filePath };
 const callers = { operation: 'callers', symbol };
@@ -312,7 +313,7 @@ test('standalone CLI and scoped reader agree on import-only impact and module de
       const cli = decodeCode(read(root, '--project-code', input));
       assert.deepEqual(withoutTime(api), withoutTime(cli));
       if (input.operation === 'dependencies') {
-        assert.deepEqual(names(cli), ['invoke', 'use.ts', './nested/defs']);
+        assert.deepEqual(names(cli), ['defs.ts', 'use.ts', 'invoke', './nested/defs']);
         assert.equal(cli.nodes.at(-1)?.endColumn, 'import { greet } from "./nested/defs";'.length);
       } else {
         assert.deepEqual(cli.edges.map(row => row.kind), input.operation === 'impact' ? ['imports'] : ['imports', 'contains']);
@@ -348,7 +349,7 @@ test('standalone queries refuse malformed input, path escape, and options that w
     const inside = join(root, 'src');
     yield* Effect.promise(() => assert.rejects(Effect.runPromise(Effect.scoped(openStandaloneQueries({ root: inside }))), {
       ...invalid, diagnostic: { searched: inside, problem: 'inside-checkout', root,
-        recovery: `Run standalone.mjs ${JSON.stringify(root)} with the same arguments; ${JSON.stringify(inside)} is inside that checkout.` },
+        recovery: `Run standalone.ts ${JSON.stringify(root)} with the same arguments; ${JSON.stringify(inside)} is inside that checkout.` },
     }));
   })));
 

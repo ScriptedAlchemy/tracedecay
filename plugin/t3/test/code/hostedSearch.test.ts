@@ -11,8 +11,8 @@ import * as Cause from 'effect/Cause';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
-import { HostSources, hostReader } from '../../src/core/hostFiles.mjs';
-import { findWords } from '../../src/core/wordIndex.mjs';
+import { HostSources, hostReader, type SourceQuery, type SourceRow } from '../../src/core/hostFiles.ts';
+import { findWords } from '../../src/core/wordIndex.ts';
 import { checkoutAddon, nativeAddon } from '../engineResources.mjs';
 import { hostReadFrames } from '../hostGitFixture.mjs';
 import { installStandalone } from '../standaloneFixture.mjs';
@@ -23,7 +23,7 @@ type Words = { find(names: string[]): Effect.Effect<{ keys(): Iterable<string> }
 test('only a complete reply to a negotiated search names files', async () => {
   const ask = (frames: object[], negotiated: number | null = 1) => {
     const sent: { read: object }[] = [];
-    const reader = hostReader((frame: { id: number; read: object }) => Effect.sync(() => {
+    const reader = hostReader(frame => Effect.sync(() => {
       sent.push(frame);
       for (const checkoutSearch of frames) reader.receive({ id: frame.id, read: { checkoutSearch } });
       if (!frames.length) reader.end();
@@ -61,14 +61,14 @@ test('the index covers what T3 did not search, and everything when T3 cannot sea
   const paths = Object.keys(disk), tracked = new Set(paths.filter(path => !['new.ts', 'link.ts'].includes(path)));
   const ask = <A>(use: (words: Words) => Effect.Effect<A, unknown>,
     { state = 'ready', room = Infinity, late = false } = {}) => {
-    const sent: string[] = [], searches: string[][][] = [];
-    const read = ({ files }: { files: { path: string }[] }) => Effect.sync(() => files.map(({ path }) => {
+    const sent: string[] = [], searches: (readonly (readonly string[])[])[] = [];
+    const read = ({ files }: SourceQuery) => Effect.sync(() => files.map(({ path }) => {
       const bytes = Buffer.from(disk[path] ?? '');
-      if (path === 'link.ts') return { state: 'denied' };
+      if (path === 'link.ts') return { state: 'denied' } as SourceRow;
       sent.push(path);
-      return { state: 'read', size: bytes.length, version: path.padStart(64, '0'), bytes };
+      return { state: 'read', size: bytes.length, version: path.padStart(64, '0'), bytes } as SourceRow;
     }));
-    const search = (terms: string[][]) => {
+    const search = (terms: readonly (readonly string[])[]) => {
       searches.push(terms);
       const holders = ['clean.ts', 'edited.ts', 'unsaved.ts'];
       if (state === 'silent') return Effect.never;
@@ -138,7 +138,7 @@ test('a cancelled question leaves its search, and the late reply reaches no othe
     yield* Fiber.interrupt(first);
     return yield* reader.during(2, root, search, 1, 1);
   }).pipe(Effect.timeout('5 seconds')));
-  assert.deepEqual([sent, value.found], [[1, 2], [new Set(['own.ts'])]]);
+  assert.deepEqual([sent, value?.found], [[1, 2], [new Set(['own.ts'])]]);
 });
 
 test('a worker finds every user of a declaration in its first answer and reads no unrelated file', async t => {
@@ -158,7 +158,7 @@ test('a worker finds every user of a declaration in its first answer and reads n
   await Promise.all([put('edited.ts', user), put('untracked.ts', user), put('dropped.ts', '\n')]);
 
   const callers = async (offer: object) => {
-    const child = spawn(process.execPath, [join(plugin, 'engine.mjs')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, [join(plugin, 'engine.ts')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
     const kinds = new Set<string>(), read = new Set<string>(), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
     send({ format: 1, project: { projectId: 'hosted-search', workspaceRoot } });
     send({ id: 1, worktreePath: null, checkoutGit: 1, ...offer, input: { projectCode: { operation: 'callers', symbol: { name: 'target', filePath: 'lib.ts' } } } });

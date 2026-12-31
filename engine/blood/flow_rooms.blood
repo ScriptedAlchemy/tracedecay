@@ -1,0 +1,640 @@
+namespace engine
+
+// Every body of one file that runs, the names that each binds and what a call
+// or a reference in it can mean. The grammars differ in `flow_language`.
+
+// What the grammar of a language says about a node with a body of its own.
+priv struct RoomSpec {
+    kind: str
+    // Empty for a body without a name.
+    name: str = ""
+    // Where the name stands, or the node to look for in its place.
+    at: Option<u64> = .None
+    body: u64
+    // The names of the code around it are out of reach.
+    closed: bool = false
+    // Bodies inside it cannot see its names.
+    hidden: bool = false
+    // It binds its names in the scope around it.
+    shares: bool = false
+    span: Option<ModuleSpan> = .None
+}
+
+// One declaration of the file as a reader is told of it.
+priv struct FlowRoom {
+    id: str
+    name: str
+    kind: str
+    owner: str
+    line: u64
+    end_line: u64
+    exported: bool = false
+    visibility: str = ""
+    owner_exported: Option<bool> = .None
+    blocks: Vec<FlowBlock> = []
+    limitations: Vec<str> = []
+}
+
+// A declaration that the index names, with its place in the source.
+priv struct NativeSite { name: str, id: str, start: u64, end: u64 }
+
+// A call edge of the index by its target, a row of the native sites.
+@derive(Copy)
+priv struct NativeCall { edge: u64, target: u64, proven: bool }
+
+priv struct FlowFrame {
+    node: u64
+    room: u64
+    spec: RoomSpec
+    scope: u64
+    // The frame around it. Frame zero is the file.
+    outer: u64
+    // Names that the body takes from outside although it assigns them.
+    unbound: Set<str>
+}
+
+// By name: each declaration that binds it. A parameter or an assignment is none.
+priv struct FlowScope { binds: Map<str, Vec<Option<u64>>> }
+
+// The full path of an imported name and the module that it comes from.
+priv struct FlowImport { path: str, module: str }
+
+priv struct FlowFile {
+    language: FlowLanguage
+    syntax: FlowSyntax
+    lines: Vec<u32>
+    sites: Vec<NativeSite>
+    calls: Map<u64, Vec<NativeCall>>
+    imports: Map<str, FlowImport>
+    rooms: Vec<FlowRoom>
+    frames: Vec<FlowFrame>
+    // By node.
+    opened: Map<u64, u64>
+    scopes: Vec<FlowScope>
+}
+
+// A step that some room draws, to tell why another declaration draws none.
+@derive(Copy)
+priv struct DrawnStep { start: u64, frame: u64, macro: Option<u64> }
+
+// The room being drawn and what the whole file has spent on it.
+priv struct FlowDraw {
+    g: FlowGraph
+    frame: u64
+    gotos: Map<str, u64>
+    budget: FlowBudget
+    spent: u64
+    steps: Vec<DrawnStep>
+    // Edges of the index that some step shows or rules out.
+    settled: Set<u64>
+}
+
+// A definition is drawn whole or not at all. A finalizer is drawn once for
+// each way out, so nested ones multiply. The largest functions that people
+// write stay far below this.
+@derive(Copy)
+priv struct FlowBudget { steps: u64, text: u64 }
+
+priv const FLOW_BUDGET: FlowBudget = FlowBudget { steps: 20_000, text: 5 * 1024 * 1024 }
+
+priv fn span_key(start: u64, end: u64) -> u64 { (start << 32) | end }
+
+priv fn flow_bind(mut scope: FlowScope, move name: str, declaration: Option<u64>) {
+    scope.binds.push_entry(move name, declaration)
+}
+
+// What a body without a name is called after: the variable or field that holds
+// it, or the call that takes it.
+priv fn nameless_spec(language: FlowLanguage, t: FlowSyntax, node: u64, move spec: RoomSpec) -> RoomSpec {
+    let value = node
+    let parent = flow_parent(t, node)
+    while parent is .Some(around) && language_transparent(language, flow_kind(t, around)) {
+        value = around
+        parent = flow_parent(t, around)
+    }
+    if parent is .Some(holder) {
+        let name = either(flow_child(t, holder, "name"), either(flow_child(t, holder, "pattern"), flow_child(t, holder, "left")))
+        let holds = flow_child(t, holder, "value") == .Some(value) || flow_child(t, holder, "right") == .Some(value)
+        if holds && name is .Some(held) && flow_end(t, held) - flow_start(t, held) < 80 {
+            return RoomSpec { kind: "closure", name: flow_word(t, held), ..spec }
+        }
+        if language_arguments(language, flow_kind(t, holder)) && flow_parent(t, holder) is .Some(call) &&
+           language_callee(language, t, flow_child(t, call, "function")) is .Some(callee) {
+            let place = flow_children(t, holder).index_of(value) ?? 0
+            return RoomSpec { kind: "callback", name: "<callback ${flow_word(t, callee)} #${place + 1}>", ..spec }
+        }
+    }
+    let kind = spec.kind.clone()
+    RoomSpec { kind: kind.clone(), name: "<$kind>", ..spec }
+}
+
+// The smallest declaration of that name around the place, which no other body took.
+priv fn claimed_site(sites: [NativeSite], claimed: [bool], t: FlowSyntax, spec: RoomSpec) -> Option<u64> {
+    let .Some(at) = spec.at else { return .None }
+    let best: Option<u64> = .None
+    for i in 0..sites.len() {
+        if claimed[i] || sites[i].name != spec.name { continue }
+        if sites[i].start > flow_start(t, at) || sites[i].end < flow_end(t, at) { continue }
+        if best is .Some(other) && sites[i].end - sites[i].start >= sites[other].end - sites[other].start { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+priv fn owner_path(owner: str, name: str) -> str {
+    if owner.is_empty() { name.clone() } else if name.is_empty() { owner.clone() } else { "$owner.$name" }
+}
+
+// A body that the index names no declaration for gets an address of its own.
+priv fn added_room(path: str, owner: str, spec: RoomSpec, mut ordinals: Map<str, u64>, mut c: Canonical) -> FlowRoom {
+    let address = std.bytes.Bytes.new()
+    address.push_byte('[')
+    std.json.push_str(mut address, path)
+    address.push_byte(',')
+    std.json.push_str(mut address, owner)
+    address.push_byte(',')
+    std.json.push_str(mut address, spec.kind)
+    address.push_byte(',')
+    std.json.push_str(mut address, spec.name)
+    address.push_byte(']')
+    let key = std.text.from_utf8_lossy(address)
+    let ordinal = (ordinals.lookup(key) ?? 0) + 1
+    address.push_u64(ordinal)
+    ordinals.insert(move key, ordinal)
+    canonical_bytes(mut c, address)
+    FlowRoom { id: "def-${canonical_short(mut c)}", name: spec.name.clone(), kind: spec.kind.clone(),
+        owner: owner.clone(), line: 0, end_line: 0 }
+}
+
+// Finds every body in the order of the source and gives each the declaration
+// that it belongs to.
+priv fn find_rooms(mut f: FlowFile, path: str) {
+    let claimed = Vec.filled(f.sites.len(), false)
+    let ordinals = Map.new<str, u64>()
+    let canonical = canonical()
+    let natives = f.rooms.len()
+    let open: Vec<(u64, u64)> = [(0, f.syntax.parents.len())]
+    let node = 0u64
+    while node < f.syntax.parents.len() {
+        // A keyword can share its node's kind, as `lambda` does.
+        if !flow_named(f.syntax, node) || !flow_part(f.syntax, node) {
+            node = flow_after(f.syntax, node)
+            continue
+        }
+        while open[open.len() - 1].1 <= node { let _ = open.try_pop() }
+        let outer = open[open.len() - 1].0
+        let frame = outer
+        if language_room(f.language, f.syntax, node) is .Some(found) {
+            let spec = if found.name.is_empty() { nameless_spec(f.language, f.syntax, node, found.clone()) } else { found.clone() }
+            let taken = claimed_site(f.sites, claimed, f.syntax, spec)
+            let room = taken ?? f.rooms.len()
+            if taken is .Some(site) { claimed[site] = true }
+            else {
+                let owner = if outer == 0 { "" } else {
+                    let around = f.rooms[f.frames[outer].room]
+                    owner_path(around.owner, around.name)
+                }
+                f.rooms.push(added_room(path, owner, spec, mut ordinals, mut canonical))
+            }
+            if room >= natives || spec.span.is_some() {
+                let span = spec.span ?? ModuleSpan { start: flow_start(f.syntax, node), end: flow_end(f.syntax, node) }
+                f.rooms[room].line = flow_line(f.lines, span.start)
+                f.rooms[room].end_line = std.num.max(f.rooms[room].line,
+                    flow_line(f.lines, if span.end == 0 { 0 } else { span.end - 1 }))
+            }
+            let scope = if spec.shares { f.frames[outer].scope } else { f.scopes.len() }
+            if !spec.shares { f.scopes.push(FlowScope { binds: Map.new() }) }
+            frame = f.frames.len()
+            f.frames.push(FlowFrame { node, room, spec: move spec, scope, outer, unbound: Set.new() })
+            f.opened.insert(node, frame)
+            open.push((frame, flow_after(f.syntax, node)))
+        }
+        let outside = language_binds_outside(f.language, flow_kind(f.syntax, node))
+        let scope = f.frames[if outside { outer } else { frame }].scope
+        for name in language_binds(f.language, f.syntax, node) {
+            flow_bind(mut f.scopes[scope], name.clone(), if outside { .Some(node) } else { .None })
+        }
+        for name in language_unbinds(f.language, f.syntax, node) { let _ = f.frames[frame].unbound.insert(name.clone()) }
+        node += 1
+    }
+}
+
+priv fn scope_binds(f: FlowFile, scope: u64, name: str) -> bool { f.scopes[scope].binds.contains(name) }
+
+// Where a name in the body leads, and the module outside the file that it is from.
+priv fn look_up(f: FlowFile, d: FlowDraw, name: str) -> (FlowReference, str) {
+    let frame = f.frames[d.frame]
+    if frame.unbound.contains(name) {
+        return (if scope_binds(f, 0, name) { .Module } else { .Captured }, "")
+    }
+    if frame.scope != 0 && scope_binds(f, frame.scope, name) {
+        // A block-scoped name can start after an earlier use of the file's own.
+        return (if language_blocks(f.language) && scope_binds(f, 0, name) { .Unknown } else { .Local }, "")
+    }
+    let at = d.frame
+    while at != 0 && !f.frames[at].spec.closed {
+        let outer = f.frames[at].outer
+        let scope = f.frames[outer].scope
+        if scope != 0 && !f.frames[outer].spec.hidden && scope_binds(f, scope, name) { return (.Captured, "") }
+        at = outer
+    }
+    if f.imports.get_view(name) is .Some(found) { return (.Module, language_external(f.language, found.module)) }
+    (if scope_binds(f, 0, name) { .Module } else { .Unknown }, "")
+}
+
+// Whether a parameter, a local or an import between here and the file binds this name.
+priv fn name_hidden(f: FlowFile, d: FlowDraw, name: str) -> bool {
+    let at = d.frame
+    while at != 0 {
+        let frame = f.frames[at]
+        if frame.scope != 0 && (at == d.frame || !frame.spec.hidden) && scope_binds(f, frame.scope, name) { return true }
+        at = frame.outer
+    }
+    false
+}
+
+// Whether the file binds this name to the declaration, and to nothing else
+// that a call could mean.
+priv fn declared_as(f: FlowFile, name: str, site: NativeSite) -> bool {
+    // Rust's `Self(…)` builds the type around it, which the index has already found.
+    if f.language == .Rust && name == "Self" { return true }
+    let .Some(bound) = f.scopes[0].binds.get_view(name) else { return false }
+    let only: Option<u64> = .None
+    let count = 0u64
+    for declaration in bound {
+        if declaration is .Some(node) && language_uncallable(f.language, flow_kind(f.syntax, node)) { continue }
+        count += 1
+        only = declaration
+    }
+    if count != 1 { return false }
+    let .Some(node) = only else { return false }
+    let .Some(named) = flow_child(f.syntax, node, "name") else { return false }
+    site.name == name && site.start <= flow_start(f.syntax, named) && flow_end(f.syntax, named) <= site.end
+}
+
+// Whether one edge of the index can be real. It matches a bare name across the
+// whole file, so the name must be free in the caller and the file must declare
+// it as this target. A call through a receiver or a path is the index's to name.
+priv fn call_reaches(bare: bool, hidden: bool, declared: bool) -> bool { !bare || (!hidden && declared) }
+
+// A call resolves only to one target, and only with static proof.
+priv fn call_binding(targets: u64, proven: bool) -> FlowBinding {
+    if targets != 1 { .Unresolved } else if proven { .Resolved } else { .Candidate }
+}
+
+priv fn name_declared(f: FlowFile, d: FlowDraw, name: str) -> bool {
+    scope_binds(f, 0, name) || f.imports.contains(name) || look_up(f, d, name).0 != .Unknown
+}
+
+// Where the name of a callee comes from, when its first part is imported and
+// not shadowed.
+priv fn callee_origin(f: FlowFile, d: FlowDraw, callee: u64) -> Option<FlowImport> {
+    let path = language_path(f.language, f.syntax, callee)?
+    let .Some(imported) = f.imports.get_view(path[0]) else {
+        return if name_declared(f, d, path[0]) { .None } else { language_root(f.language, path) }
+    }
+    if look_up(f, d, path[0]).0 != .Module { return .None }
+    let full = imported.path.clone()
+    for part in path.view_of()[1..] {
+        full.push(language_joint(f.language))
+        full.push(part)
+    }
+    .Some(FlowImport { path: move full, module: imported.module.clone() })
+}
+
+priv fn call_facts(f: FlowFile, mut d: FlowDraw, name: u64, callee: Option<u64>) -> StepFacts {
+    let t = f.syntax
+    let edges = f.calls.get_view(span_key(flow_start(t, name), flow_end(t, name)))
+    let bare = language_names(f.language, flow_kind(t, name)) &&
+        (callee == .Some(name) || flow_is(t, flow_parent(t, name), "generic_function"))
+    let targets: Vec<NativeCall> = []
+    let possible: Vec<NativeCall> = []
+    if edges is .Some(rows) {
+        let word = flow_word(t, name)
+        let hidden = name_hidden(f, d, word)
+        for row in rows {
+            if targets.any({ seen => seen.target == row.target }) { continue }
+            let proven = rows.any({ other => other.target == row.target && other.proven })
+            let target = NativeCall { proven, ..row }
+            targets.push(target)
+            if call_reaches(bare, hidden, declared_as(f, word, f.sites[row.target])) { possible.push(target) }
+        }
+        // A refused link is settled too, so no list offers it.
+        for row in rows {
+            if possible.len() == 1 || !possible.any({ target => target.target == row.target }) { let _ = d.settled.insert(row.edge) }
+        }
+    }
+    let binding = call_binding(possible.len(), possible.len() > 0 && possible[0].proven)
+    if binding != .Unresolved { return StepFacts { target: f.sites[possible[0].target].id.clone(), binding: .Some(binding) } }
+    let module = ""
+    if possible.is_empty() && callee is .Some(node) && callee_origin(f, d, node) is .Some(from) {
+        module = language_external(f.language, from.module)
+    }
+    StepFacts { binding: .Some(binding), module: move module }
+}
+
+// What a read or a write of `target` refers to.
+priv fn classify_target(f: FlowFile, d: FlowDraw, target: u64) -> (FlowReference, str) {
+    let kind = flow_kind(f.syntax, target)
+    if language_members(f.language, kind) { return (.Member, "") }
+    if language_names(f.language, kind) { return look_up(f, d, flow_word(f.syntax, target)) }
+    let common: Option<FlowReference> = .None
+    for name in language_targets(f.language, f.syntax, target) {
+        let (reference, _) = look_up(f, d, name)
+        if common is .Some(other) && other != reference { return (.Unknown, "") }
+        common = .Some(reference)
+    }
+    (common ?? .Unknown, "")
+}
+
+// Draws one step from the start of `node` to `end`. A read or a write refers
+// to `target`.
+priv fn draw_span(f: FlowFile, mut d: FlowDraw, at: u64, kind: StepKind, node: u64, end: u64, target: u64,
+                  move facts: StepFacts) fails { RoomLimit } {
+    let start = flow_start(f.syntax, node)
+    // Nested expressions repeat their source at every level, so one body can
+    // pass the limit on its own.
+    d.spent += end - start
+    if d.spent > d.budget.text { fail .Text }
+    if flow_trimmed(f.syntax.source, start, end) <= start { return }
+    let macro = flow_kind(f.syntax, node) == "macro_invocation"
+    d.steps.push(DrawnStep { start, frame: d.frame, macro: if macro { .Some(flow_end(f.syntax, node)) } else { .None } })
+    if kind == .Read || kind == .Write {
+        let (reference, module) = classify_target(f, d, target)
+        facts.reference = .Some(reference)
+        facts.module = move module
+    }
+    room_step(mut d.g, at, FlowText { source: f.syntax.source, lines: f.lines }, kind, start, end, move facts)?
+}
+
+priv fn draw_node(f: FlowFile, mut d: FlowDraw, at: u64, kind: StepKind, node: u64) fails { RoomLimit } {
+    draw_span(f, mut d, at, kind, node, flow_end(f.syntax, node), node, StepFacts {})?
+}
+
+// The node up to `end`, which leaves out a body with steps of its own.
+priv fn draw_until(f: FlowFile, mut d: FlowDraw, at: u64, kind: StepKind, node: u64, end: u64) fails { RoomLimit } {
+    draw_span(f, mut d, at, kind, node, end, node, StepFacts {})?
+}
+
+priv fn draw_unknown(f: FlowFile, mut d: FlowDraw, at: u64, node: u64, limitation: str) -> Option<u64> fails { RoomLimit } {
+    draw_node(f, mut d, at, .Unknown, node)?
+    .Some(room_beyond(mut d.g, at, limitation)?)
+}
+
+priv fn draw_exit(f: FlowFile, mut d: FlowDraw, at: u64, node: u64, kind: StepKind, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    draw_node(f, mut d, at, kind, node)?
+    if kind == .Return {
+        let to = room_returned(mut d.g, context)?
+        room_edge(mut d.g, at, to, .Return)
+    } else {
+        let to = room_thrown(mut d.g, context)?
+        room_edge(mut d.g, at, to, .Throw)
+    }
+    .None
+}
+
+priv fn draw_fork(f: FlowFile, mut d: FlowDraw, at: u64, kind: StepKind, node: u64, end: u64) -> (u64, u64)
+fails { RoomLimit } {
+    draw_until(f, mut d, at, kind, node, end)?
+    room_fork(mut d.g, at)?
+}
+
+priv fn draw_branch(f: FlowFile, mut d: FlowDraw, at: u64, node: u64) -> (u64, u64) fails { RoomLimit } {
+    draw_fork(f, mut d, at, .Branch, node, flow_end(f.syntax, node))?
+}
+
+// Suspension that can end in an exception, shown from `node` to `end`.
+priv fn draw_suspend(f: FlowFile, mut d: FlowDraw, at: u64, node: u64, end: u64, context: FlowContext) -> u64
+fails { RoomLimit } {
+    draw_until(f, mut d, at, .Await, node, end)?
+    room_resume(mut d.g, at, context, true)?
+}
+
+// Suspension with no rejection path of its own.
+priv fn draw_pause(f: FlowFile, mut d: FlowDraw, at: u64, node: u64, role: Option<FlowRole>) -> u64 fails { RoomLimit } {
+    draw_span(f, mut d, at, .Await, node, flow_end(f.syntax, node), node, StepFacts { role })?
+    room_resume(mut d.g, at, FlowContext {}, false)?
+}
+
+// A write of `target` that the node makes. A long value has its own steps, so
+// `end` can leave it out.
+priv fn draw_write(f: FlowFile, mut d: FlowDraw, at: Option<u64>, node: u64, target: Option<u64>, end: u64) -> Option<u64>
+fails { RoomLimit } {
+    let .Some(here) = at else { return .None }
+    draw_span(f, mut d, here, .Write, node, end, target ?? node, StepFacts {})?
+    at
+}
+
+priv fn draw_whole_write(f: FlowFile, mut d: FlowDraw, at: Option<u64>, node: u64, target: Option<u64>) -> Option<u64>
+fails { RoomLimit } {
+    draw_write(f, mut d, at, node, target, flow_end(f.syntax, node))?
+}
+
+// Where a binding stops when its value has several lines, and so steps of its own.
+priv fn until_value(t: FlowSyntax, node: u64, value: Option<u64>) -> u64 {
+    if value is .Some(held) && flow_multiline(t, node) { flow_start(t, held) } else { flow_end(t, node) }
+}
+
+// A call resolves only when the index has an edge at the name of its callee.
+priv fn draw_call(f: FlowFile, mut d: FlowDraw, at: Option<u64>, node: u64, callee: Option<u64>, context: FlowContext,
+                  role: Option<FlowRole>) -> Option<u64> fails { RoomLimit } {
+    let .Some(here) = at else { return .None }
+    let facts = StepFacts { binding: .Some(.Unresolved) }
+    let held = role
+    if callee is .Some(called) {
+        if language_callee(f.language, f.syntax, callee) is .Some(name) { facts = call_facts(f, mut d, name, callee) }
+        if held.is_none() && callee_origin(f, d, called) is .Some(from) { held = language_holder(f.language, from.path) }
+    }
+    facts.role = held
+    draw_span(f, mut d, here, .Call, node, flow_end(f.syntax, node), node, move facts)?
+    if f.language == .Python { .Some(room_may_throw(mut d.g, here, context)?) } else { at }
+}
+
+priv fn draw_jump(f: FlowFile, mut d: FlowDraw, at: u64, node: u64, to: u64, kind: ExitKind) -> Option<u64> fails { RoomLimit } {
+    if to == 0 { return draw_unknown(f, mut d, at, node, "A control transfer has no destination in this body.")? }
+    draw_node(f, mut d, at, .Operation, node)?
+    let block = room_reach(mut d.g, to)?
+    room_edge(mut d.g, at, block, kind)
+    .None
+}
+
+// The ways out that a jump with this label may take.
+priv fn labelled_context(f: FlowFile, d: FlowDraw, context: FlowContext, label: Option<u64>) -> FlowContext {
+    let .Some(name) = label else { return context }
+    room_labelled(d.g, context, flow_word(f.syntax, name)) ?? FlowContext {}
+}
+
+priv fn draw_break(f: FlowFile, mut d: FlowDraw, at: u64, node: u64, label: Option<u64>, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    draw_jump(f, mut d, at, node, labelled_context(f, d, context, label).break_to, .Next)?
+}
+
+priv fn draw_continue(f: FlowFile, mut d: FlowDraw, at: u64, node: u64, label: Option<u64>, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    draw_jump(f, mut d, at, node, labelled_context(f, d, context, label).continue_to, .Repeat)?
+}
+
+// A loop whose test runs before each pass. The caller draws the test at `head`,
+// the body in `inner` and the step, if there is one, at `next`.
+@derive(Copy)
+priv struct FlowLoop { head: u64, next: u64, done: u64, inner: FlowContext }
+
+priv fn open_loop(f: FlowFile, mut d: FlowDraw, at: u64, label: Option<u64>, steps: bool, context: FlowContext) -> FlowLoop
+fails { RoomLimit } {
+    let done = room_wait(mut d.g)
+    let head = room_block(mut d.g)?
+    let next = if steps { room_block(mut d.g)? } else { head }
+    let again = room_place(mut d.g, next)
+    let inner = FlowContext { break_to: done, continue_to: again, ..context }
+    if label is .Some(name) { inner = room_label(mut d.g, inner, flow_word(f.syntax, name), done, again) }
+    room_edge(mut d.g, at, head, .Next)
+    FlowLoop { head, next, done, inner }
+}
+
+priv fn repeat_loop(mut d: FlowDraw, l: FlowLoop, end: Option<u64>) {
+    if end is .Some(at) { room_edge(mut d.g, at, l.next, if l.next == l.head { .Repeat } else { .Next }) }
+}
+
+priv fn close_loop(mut d: FlowDraw, l: FlowLoop, stop: Option<u64>) -> Option<u64> fails { RoomLimit } {
+    room_merge(mut d.g, [stop, room_reached(d.g, l.done)])?
+}
+
+priv fn visit(f: FlowFile, mut d: FlowDraw, node: Option<u64>, at: Option<u64>, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let .Some(here) = at else { return .None }
+    let .Some(syntax) = node else { return at }
+    room_enter(mut d.g)?
+    let kind = flow_kind(f.syntax, syntax)
+    let end = if f.opened.lookup(syntax) is .Some(frame) && frame != d.frame {
+        draw_closure(f, mut d, here, syntax, f.rooms[f.frames[frame].room].id, context)?
+    } else if kind == "ERROR" || kind == "MISSING" {
+        draw_unknown(f, mut d, here, syntax, "The parser could not read some of this syntax.")?
+    } else {
+        language_step(f, mut d, syntax, kind, here, context)?
+    }
+    room_leave(mut d.g)
+    end
+}
+
+priv fn draw_closure(f: FlowFile, mut d: FlowDraw, at: u64, node: u64, target: str, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    if f.language == .Python { return flow_py_define(f, mut d, at, node, target, context)? }
+    draw_span(f, mut d, at, .Closure, node, flow_end(f.syntax, node), node, StepFacts { target: target.clone() })?
+    .Some(at)
+}
+
+priv fn visit_all(f: FlowFile, mut d: FlowDraw, nodes: [u64], at: Option<u64>, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let here = at
+    for node in nodes { here = visit(f, mut d, .Some(node), here, context)? }
+    here
+}
+
+priv fn visit_children(f: FlowFile, mut d: FlowDraw, node: u64, at: Option<u64>, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    visit_all(f, mut d, flow_children(f.syntax, node), at, context)?
+}
+
+// Evaluates the parts, then the whole.
+priv fn compose(f: FlowFile, mut d: FlowDraw, node: u64, parts: [Option<u64>], at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let here: Option<u64> = .Some(at)
+    for part in parts { here = visit(f, mut d, part, here, context)? }
+    whole(f, mut d, node, here)?
+}
+
+priv fn compose_children(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let here = visit_children(f, mut d, node, .Some(at), context)?
+    whole(f, mut d, node, here)?
+}
+
+priv fn whole(f: FlowFile, mut d: FlowDraw, node: u64, at: Option<u64>) -> Option<u64> fails { RoomLimit } {
+    if at is .Some(here) { draw_node(f, mut d, here, .Operation, node)? }
+    at
+}
+
+priv fn read_whole(f: FlowFile, mut d: FlowDraw, node: u64, at: Option<u64>) -> Option<u64> fails { RoomLimit } {
+    if at is .Some(here) { draw_node(f, mut d, here, .Read, node)? }
+    at
+}
+
+priv fn leave_with(f: FlowFile, mut d: FlowDraw, node: u64, kind: StepKind, at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let .Some(here) = visit_children(f, mut d, node, .Some(at), context)? else { return .None }
+    draw_exit(f, mut d, here, node, kind, context)?
+}
+
+priv fn short_circuit(f: FlowFile, mut d: FlowDraw, node: u64, on_true: bool, at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let t = f.syntax
+    let .Some(here) = visit(f, mut d, flow_child(t, node, "left"), .Some(at), context)? else { return .None }
+    let (yes, no) = draw_branch(f, mut d, here, node)?
+    let right = visit(f, mut d, flow_child(t, node, "right"), .Some(if on_true { yes } else { no }), context)?
+    room_merge(mut d.g, [right, .Some(if on_true { no } else { yes })])?
+}
+
+// Why each declaration without a step has none.
+priv fn explain_signs(mut rooms: [FlowRoom], sites: [NativeSite], frames: [FlowFrame], t: FlowSyntax, mut steps: Vec<DrawnStep>) {
+    steps.sort_by { a, b => a.start.cmp(b.start) }
+    let macros = [step for step in steps if step.macro.is_some()]
+    for i in 0..sites.len() {
+        if !rooms[i].limitations.is_empty() || rooms[i].blocks.any({ block => !block.steps.is_empty() }) { continue }
+        let site = sites[i]
+        let outside = false
+        for at in std.slice.partition_point(steps, { step => step.start < site.start })..steps.len() {
+            if outside || steps[at].start >= site.end { break }
+            let node = frames[steps[at].frame].node
+            outside = frames[steps[at].frame].room != i && flow_start(t, node) <= site.start && site.start < flow_end(t, node)
+        }
+        let unexpanded = macros.any({ step => step.start < site.start && (step.macro ?? 0) >= site.end })
+        rooms[i].limitations = [if !rooms[i].blocks.is_empty() { "This body is empty. There is nothing to run." }
+            else if outside { "This runs as part of the code around it. Its steps are in that room." }
+            else if unexpanded { "This is written inside a macro that is not expanded. What it runs is unknown." }
+            else { "This declaration has no body to run. Only its name and place are shown." }]
+    }
+}
+
+priv const FLOW_LATE: str = "This file reached the interior time limit. This body was not analyzed."
+
+// Draws every body of the file. `late` says that the file used up its time.
+// The result says which edges of the index some step settles, and what the
+// file's reader should know.
+priv fn draw_rooms(mut f: FlowFile, budget: FlowBudget, late: () -> bool) -> (Set<u64>, Vec<str>) {
+    let limitations: Vec<str> = []
+    let d = FlowDraw { g: flow_graph("", budget.steps), frame: 0, gotos: Map.new(), budget, spent: 0, steps: [], settled: Set.new() }
+    for frame in 1..f.frames.len() {
+        let room = f.frames[frame].room
+        if late() {
+            f.rooms[room].limitations = [FLOW_LATE]
+            limitations = ["Some bodies were not analyzed because the file reached the interior time limit."]
+            continue
+        }
+        let spent = d.spent
+        let steps = d.steps.len()
+        d.g = flow_graph(f.rooms[room].id, budget.steps)
+        d.frame = frame
+        d.gotos = Map.new()
+        let drawn = try {
+            let entry = room_block(mut d.g)?
+            let end = language_enter(f, mut d, entry)?
+            room_finish(mut d.g, end)?
+        }
+        room_settle(mut d.g, drawn)
+        // An emptied room keeps no text, and leaves room for the bodies after it.
+        if d.g.blocks.is_empty() {
+            d.spent = spent
+            d.steps.truncate(steps)
+        }
+        f.rooms[room].blocks = std.mem.take(mut d.g.blocks)
+        f.rooms[room].limitations = std.mem.take(mut d.g.limitations)
+    }
+    explain_signs(mut f.rooms, f.sites, f.frames, f.syntax, mut d.steps)
+    if f.syntax.spellings.any({ kind => kind == "ERROR" || kind == "MISSING" }) {
+        limitations.push("The parser could not read part of this file. Unread syntax is an explicit boundary.")
+    }
+    limitations.push("Calls are matched only within this file. A call into another file is unresolved here.")
+    limitations.append_move(language_limits(f.language))
+    (move d.settled, move limitations)
+}

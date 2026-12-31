@@ -3,40 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRecorder } from '../../../../../scripts/bramblewick-record/recorder';
+import kept from './fixtures/recording.json';
 import { programSchema, type Definition, type Program } from './program';
 import { parseRecording, type Recording } from './recording';
 
-const source = `export function makeRun(host, start, probes, ids) {
-  const state = { privateValue: host.privateValue };
-  return function run() {
-    const invocation = probes.begin(host, ids.definition);
-    if (!start) {
-      probes.observe(invocation, ids.unavailable);
-      throw new Error('unavailable');
-    }
-    const saved = state.pending;
-    if (saved) {
-      probes.observe(invocation, ids.read, { state, async: saved });
-      return saved;
-    }
-    const pending = start();
-    state.pending = pending;
-    probes.observe(invocation, ids.write, { state, async: pending });
-    return pending;
-  };
-}
-
-export async function waitFor(host, pending, probes, ids) {
-  const invocation = probes.begin(host, ids.definition);
-  const result = await pending;
-  probes.observe(invocation, ids.wait, { async: pending, outcome: 'resolve' });
-  return result;
-}`;
-
-const sources = new Map([
-  ['memo.mjs', Buffer.from(source)],
-  ['broken.mjs', Buffer.from('export function broken() { const = ; }')],
-]);
+// The engine's answer for two sources. `index.test.mjs` compares it with a new one.
+const sources = new Map(Object.entries(kept.sources).map(([path, text]) => [path, Buffer.from(text)]));
 function readSource(path: string) {
   const bytes = sources.get(path);
   if (!bytes) throw new Error(`Missing source ${path}.`);
@@ -70,12 +42,12 @@ describe('Bramblewick recording', () => {
   let json: string;
 
   beforeAll(async () => {
-    const analyzer = new URL('../../../../../scripts/bramblewick-index/analyze.mjs', import.meta.url);
-    const { analyze } = await import(/* @vite-ignore */ analyzer.href);
-    program = programSchema.parse(analyze([
-      ...Array.from(sources, ([path, bytes]) => ({ path, text: bytes.toString('utf8') })),
-      { path: 'other.rs', digest: 'git:' + 'a'.repeat(40), status: 'unsupported' },
-    ], { revision: '310de164a19c0a298ab6a8228a174c5e68acf1ec' }));
+    program = programSchema.parse({
+      format: 'bramblewick.program/1', analyzer: 'test', configuration: 'test', dirty: null, limitations: [],
+      revision: '310de164a19c0a298ab6a8228a174c5e68acf1ec',
+      files: [...kept.files, { path: 'other.rs', digest: 'git:' + 'a'.repeat(40), status: 'unsupported',
+        definitions: [], limitations: [], diagnostics: [] }],
+    });
     const file = program.files.find(item => item.path === 'memo.mjs');
     const run = file?.definitions.find(definition => definition.name === 'run');
     const wait = file?.definitions.find(definition => definition.name === 'waitFor');

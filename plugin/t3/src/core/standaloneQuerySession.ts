@@ -36,8 +36,8 @@ type NativeReader = ReaderLifetime & {
   read(worktree: null, input: unknown, editorDocuments?: EditorDocuments): Effect.Effect<unknown, unknown>;
 };
 
-export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(function*<E>(
-  create: () => NativeReader, unavailable: () => E, unloadable = unavailable,
+export const acquireQueryReader = Effect.fn('TraceDecay.acquireQueryReader')(function*<E, L = E>(
+  create: () => NativeReader, unavailable: () => E, unloadable: () => E | L = unavailable,
 ) {
   const reader = yield* acquireReader(Effect.try({ try: create, catch: unloadable }));
   yield* Effect.tryPromise({ try: () => reader.ready, catch: unavailable });
@@ -82,7 +82,8 @@ export const openStandaloneQuerySession = Effect.fn('TraceDecay.openStandaloneQu
     }),
   });
 
-  return <A, F>(use: (queries: Q) => Effect.Effect<A, F>) => {
+  // Each use has a scope of its own, which closes with it.
+  return <A, F>(use: (queries: Q) => Effect.Effect<A, F, Scope.Scope>) => {
     // A cancelled waiter never acquired the permit and must not invalidate
     // the active user's reader. Release its lease before yielding the permit.
     const request = reads.exclusive(Effect.scoped(Effect.gen(function* () {

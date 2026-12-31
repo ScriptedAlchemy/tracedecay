@@ -4,6 +4,7 @@ namespace engine
 // must never contribute half a symbol census to name resolution, so a file is
 // read whole or named as left out.
 priv const FACT_BUDGET: u64 = 8 * 1024 * 1024
+priv const BUDGET_REASON: str = "its facts did not fit the 8 MiB transfer budget"
 
 // Smaller files go first. Canonical file order breaks ties. A file that costs
 // nothing is one that no answer may show.

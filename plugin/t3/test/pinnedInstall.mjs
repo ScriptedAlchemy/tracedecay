@@ -12,7 +12,7 @@ import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { readPinnedCompanionVariant } from '@t3tools/plugin-api/feature-installation';
 import * as Digest from 'effect/crypto/Digest';
 import * as Effect from 'effect/Effect';
-import { companionName, hostTarget, workerResources } from '../distribution.mjs';
+import { companionName, hostTarget, workerResources } from '../distribution.ts';
 
 const windows = process.platform === 'win32';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');

@@ -1,5 +1,5 @@
 // Which land a repository inside a project has. Its saved map decides whose it
-// is (mapDesk.mjs), so land never judges history, copies or moves by itself.
+// is (mapDesk.ts), so land never judges history, copies or moves by itself.
 // This is pure, so that a model can check it in every order of events.
 
 /** One saved record. `map` names the repository's map, `checkout` the Git folder that last stood on it. */
