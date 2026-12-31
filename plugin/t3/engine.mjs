@@ -25,6 +25,7 @@ import { CheckoutExclusionsUnavailable, HostFiles, HostSources, hostReader, subm
 import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.ts';
 import { readFrameLines, writeFrames } from './src/core/stdioFrames.ts';
 import { DeadlineExceeded } from './src/core/deadline.ts';
+import { unreadCount } from './src/core/graphCoverage.ts';
 import { workerReads } from './src/core/readLimits.ts';
 import { observeCheckout } from './src/core/standaloneIdentity.ts';
 import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession.ts';
@@ -1524,7 +1525,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       Effect.flatMap(({ names, withheld }) => withheld ? Effect.succeed(undefined) : spelledOnce(root, paths, names)),
       Effect.orElseSucceed(() => undefined)) : undefined;
     const readMap = frame => native(engine =>
-      engine.map(snapshot.fingerprint, paths, [...new Set(graph.paths)], once, { omitted: (snapshot.unreadVisible ?? snapshot.omitted) > 0, frame }));
+      engine.map(snapshot.fingerprint, paths, [...new Set(graph.paths)], once, { omitted: unreadCount(snapshot) > 0, frame }));
     const map = yield* readMap();
     const checked = yield* verify;
     if (!checked) return unavailableGraph(graph, checkoutChanged);
@@ -1548,7 +1549,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   // or change the focus used by its next status or freshness query.
   const readMapSample = Effect.fn('TraceDecay.readMapSample')(function* (checkout, graph, snapshot, retained, confirmSample) {
     const key = digest(JSON.stringify([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
-      snapshot.failed, snapshot.unreadVisible ?? snapshot.omitted, snapshot.files.map(file => file.path)]));
+      snapshot.failed, unreadCount(snapshot), snapshot.files.map(file => file.path)]));
     const verify = verified(checkout.root, snapshot, confirmSample);
     const stale = () => unavailableGraph(graph, checkoutChanged);
     // The review also depends on Git-visible text outside this sample.
