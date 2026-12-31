@@ -1,0 +1,68 @@
+namespace engine
+
+// Subjects: answer_facts
+
+// Three files hold one, two or three declarations each. For every budget at,
+// one byte under and one byte over the cost of each subset of them, one read
+// of the facts keeps whole files within the budget and names every other file
+// as left out, exactly once. It never leaves a file out while keeping a
+// costlier one, or an equal one later in path order, and it stops only at a
+// file that no longer fits. The costs are the engine's own charges.
+priv fn transfer_paths(tape: Tape, cell: u64) -> Vec<str> {
+    column_texts(tape, cell, 0).split(";").filter { path => !path.is_empty() }
+}
+
+priv fn transfer_holds(costs: [u64], counts: [u64], budget: u64, tape: Tape) -> bool {
+    let paths = ["a.ts", "b.ts", "c.ts"]
+    let left = transfer_paths(tape, tape.root[1])
+    let kept = transfer_paths(tape, tape.root[2])
+    if left.len() + kept.len() != 3 { return false }
+    let spent = 0u64
+    let symbols = 0u64
+    let keeps = [false; 3]
+    for i in 0..3 {
+        keeps[i] = kept.contains(paths[i])
+        if keeps[i] == left.contains(paths[i]) { return false }
+        if keeps[i] {
+            spent += costs[i]
+            symbols += counts[i]
+        }
+    }
+    if spent > budget || row_count(tape, tape.root[3]) != symbols { return false }
+    for i in 0..3 {
+        if keeps[i] { continue }
+        if spent + costs[i] <= budget { return false }
+        for j in 0..3 {
+            if keeps[j] && (costs[j] > costs[i] || (costs[j] == costs[i] && j > i)) { return false }
+        }
+    }
+    true
+}
+
+priv fn transfer_shape(shape: u64) -> bool {
+    let counts = [shape % 3 + 1, shape / 3 % 3 + 1, shape / 9 + 1]
+    let files = Vec.new<StoredFile>()
+    for i in 0..3 {
+        let file = sample_file(["a.ts", "b.ts", "c.ts"][i], "typescript")
+        for k in 0..counts[i] { add_symbol(mut file, "s$k", "function", k.to_u32(), 1) }
+        files.push(move file)
+    }
+    let sample = sample_generation(move files, [])
+    defer release_sample(move sample)
+    let .Ok(index) = try seal_sample(sample, [0u32, 1, 2], { => true }) else { return false }
+    let view = sealed_view(sample.generation, index)
+    let .Some(costs) = fact_costs(view, [], { => true }) else { return false }
+    for subset in 0..8u64 {
+        let total = 0u64
+        for i in 0..3 { if subset & (1u64 << i) != 0 { total += costs[i] } }
+        for budget in [total.saturating_sub(1), total, total + 1] {
+            let .Some(tape) = answer_facts(view, [], budget, { => true }) else { return false }
+            if !tape_sound(tape) || !transfer_holds(costs, counts, budget, tape) { return false }
+        }
+    }
+    true
+}
+
+test "a facts read keeps whole files cheapest first and names every file it leaves out" {
+    for shape in 0..27 { assert transfer_shape(shape) }
+}
