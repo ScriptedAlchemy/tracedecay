@@ -596,7 +596,8 @@ A name in any text that is not followed keeps an export, and the answer lists it
 That is documentation, a setting, a page, a vendored copy, a file with syntax errors
 or a string. A file with syntax errors also keeps the modules that it quotes
 outside an import that could be read. A name that another source language spells drops it without a
-note. Generated files are read as possible users and are reviewed only when
+note. Generated files, by their name or by a line like `AUTO-GENERATED. DO NOT
+EDIT.` at their start, are read as possible users and are reviewed only when
 `filePath` names one. Copies of other projects are only searched for names.
 
 The value of a reported constant or class can do something when its module loads,
