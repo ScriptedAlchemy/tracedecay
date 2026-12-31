@@ -1,0 +1,509 @@
+namespace engine
+
+// The answer of a selection as its reader sees it: nodes and edges with their
+// places, open references, and what the host has to know to finish it.
+@derive(Copy)
+priv struct AnswerCensus {
+    nodes: u32
+    edges: u32
+    files: u32
+    pending: u32
+}
+
+priv fn view_census(view: SealedView) -> AnswerCensus {
+    let files = 0u32
+    for entry in view.files {
+        if entry.record != 0 { files += 1 }
+    }
+    AnswerCensus { nodes: view.symbols.len().to_u32(), edges: view.edges.len().to_u32(), files,
+        pending: view.references.len().to_u32() }
+}
+
+priv fn name_list(view: SealedView, keys: [u64], mut w: RowWriter) -> u64 {
+    let out = new_list()
+    for key in keys { put_cell(mut out, node_cell(view, key, mut w)) }
+    list_cell(mut w.tape, move out)
+}
+
+// Longer signatures are never displayed.
+priv const SIGNATURE_UNITS: u64 = 2048
+
+priv fn state_name(state: Answer) -> str {
+    match state {
+        .Unavailable => "unavailable",
+        .Census => "not-required",
+        .Missing => "not-found",
+        .Matched => "matched",
+        .Ambiguous => "ambiguous",
+    }
+}
+
+// `names` is the list of indexed languages.
+priv fn push_summary(census: AnswerCensus, names: u64, mut root: Vec<u64>) {
+    push_record(mut root, SHAPE_SUMMARY, [
+        number_cell(census.nodes), number_cell(census.edges), number_cell(census.files), number_cell(census.pending), names,
+    ])
+}
+
+priv fn language_list(view: SealedView, mut tape: Tape) -> u64 {
+    let names = new_list()
+    for record in view.languages {
+        let name = Shared.with(view.records[record.to_u64()], { file => text_cell(mut tape, fact_bytes(file.text, file.language)) })
+        put_cell(mut names, name)
+    }
+    list_cell(mut tape, move names)
+}
+
+
+// One edge that an answer shows. A guess is an open call that names a receiver
+// like the owner of the selected method.
+@derive(Copy)
+priv enum ShownLink { Proven(GraphEdge), Guess { reference: u64, target: u64 } }
+
+@derive(Copy)
+priv struct ShownReference { ordinal: u64, guess: bool }
+
+priv struct ShownSelection {
+    state: Answer
+    candidates: Vec<u64>
+    nodes: Vec<u64>
+    // How many of the last nodes only a guess joins.
+    guessed: u32
+    links: Vec<ShownLink>
+    references: Vec<ShownReference>
+    groups: Vec<PickedGroup>
+    path: Option<PickedPath>
+    files: Vec<u64>
+    cut: bool
+    notes: Vec<str>
+}
+
+priv const RECEIVER_NOTE: str = "Rust receiver names suggest possible direct calls. The receiver types are unresolved."
+priv const OMITTED_NOTE: str = "Some unresolved calls were left out to make room for the relations."
+
+// Whether the walk leads from the declaration to its users.
+priv fn follows_uses(op: Operation) -> bool { op != .Symbols && op != .Callees && op != .Status }
+
+// An open call belongs to a shown declaration. It is part of the answer only
+// when that asks what a declaration calls.
+priv fn omit_references(op: Operation, mut shown: ShownSelection) {
+    if !follows_uses(op) { shown.cut = true } else if !shown.notes.contains(OMITTED_NOTE) { shown.notes.push(OMITTED_NOTE.clone()) }
+}
+
+// Puts a word break before every capital that follows a small letter or digit.
+priv fn snake_case(name: [u8]) -> str {
+    let out = Vec.new<u8>()
+    for i in 0..name.len() {
+        let capital = name[i] >= 'A' && name[i] <= 'Z'
+        if capital && i > 0 && (std.text.is_ascii_lower(name[i - 1]) || (name[i - 1] >= '0' && name[i - 1] <= '9')) { out.push('_') }
+        out.push(name[i])
+    }
+    lowercase_text(std.text.from_utf8_lossy(out))
+}
+
+// How Rust code usually names a receiver of this method: after the type, or
+// after something that ends in it. A name with other letters has no pattern.
+priv fn receiver_pattern(qualified: str, name: str) -> Option<MemberPattern> {
+    let parts = qualified.split("::")
+    if parts.len() < 2 { return .None }
+    let owner = snake_case(parts[parts.len() - 2])
+    if owner.is_empty() || !std.text.is_ascii_lower(owner.byte(0)) { return .None }
+    for i in 0..owner.len() { if !word_byte(owner.byte(i)) || std.text.ascii_lower(owner.byte(i)) != owner.byte(i) { return .None } }
+    let exact = "$owner.$name"
+    if !units_fit(exact, NAME_UNITS) { return .None }
+    .Some(MemberPattern { exact: std.bytes.of_str(exact), suffix: std.bytes.of_str("_$exact") })
+}
+
+// Only a Rust method that shares its name with no other in the generation.
+priv fn member_pattern(view: SealedView, seed: u64, namesakes: Option<u64>) -> Option<MemberPattern> {
+    if namesakes != .Some(1) { return .None }
+    let at = view.symbols[seed]
+    Shared.with(view.records[at.file.to_u64()], { file =>
+        let row = file.symbols[at.row.to_u64()]
+        if stored_word(file, file.language) == "rust" { receiver_pattern(stored_word(file, row.qualified), stored_word(file, row.name)) } else { .None }
+    })
+}
+
+priv fn reference_named(view: SealedView, ordinal: u64, name: [u8]) -> bool {
+    let reference = view.references[ordinal]
+    let row = reference_row(view, reference)
+    Shared.with(view.records[view.symbols[reference.source.to_u64()].file.to_u64()], { file => std.bytes.eq(last_name(fact_bytes(file.text, row.name)), name) })
+}
+
+// Possible direct calls join their caller to the answer while there is room.
+priv fn show_guesses(view: SealedView, seed: u64, guesses: [u64], out: Picked, mut shown: ShownSelection) {
+    if guesses.is_empty() { return }
+    shown.notes.push(RECEIVER_NOTE.clone())
+    for ordinal in guesses {
+        let source = view.references[ordinal].source.to_u64() * 2
+        let listed = shown.nodes.contains(source)
+        if shown.links.len() == out.limit || (!listed && shown.nodes.len() == out.limit) {
+            shown.cut = true
+            break
+        }
+        if !listed {
+            shown.nodes.push(source)
+            shown.guessed += 1
+        }
+        shown.links.push(.Guess { reference: ordinal, target: seed * 2 })
+    }
+    for source in out.incomplete { if shown.nodes.contains(source * 2) { shown.cut = true } }
+}
+
+// Guesses come first and then calls by the selected name, because those are the
+// likeliest missing relations. The others keep their order.
+priv fn show_references(view: SealedView, op: Operation, guesses: [u64], out: Picked, mut shown: ShownSelection) {
+    let rows = [ShownReference { ordinal, guess: true } for ordinal in guesses]
+    let later = Vec.new<ShownReference>()
+    let name = if shown.nodes.is_empty() || shown.nodes[0] & 1 != 0 { [] } else { symbol_name(view, shown.nodes[0] >> 1) }
+    for ordinal in out.references {
+        if std.slice.any(guesses, { guess => guess == ordinal }) { continue }
+        let row = ShownReference { ordinal, guess: false }
+        if !name.is_empty() && reference_named(view, ordinal, name) { rows.push(row) } else { later.push(row) }
+    }
+    rows.append_move(move later)
+    for row in rows {
+        let reference = view.references[row.ordinal]
+        if !shown.nodes.contains(reference.source.to_u64() * 2) { continue }
+        if shown.references.len() == out.limit { return omit_references(op, mut shown) }
+        if shown_reference(view, reference).is_some() { shown.references.push(row) }
+    }
+}
+
+// `op` is what the reader asked for, and `out` what was selected for it.
+priv fn show_selection(view: SealedView, op: Operation, members: bool, state: Answer, out: Picked) -> ShownSelection {
+    let shown = ShownSelection {
+        state, candidates: out.candidates.clone(), nodes: std.slice.to_vec(out.nodes.items_view()), guessed: 0,
+        links: [ShownLink.Proven(edge) for edge in out.relations.values_view()], references: [], groups: out.groups.clone(),
+        path: out.path, files: [], cut: out.truncated, notes: [],
+    }
+    if out.references_truncated { omit_references(op, mut shown) }
+    let guesses = Vec.new<u64>()
+    if members && state == .Matched {
+        let seed = out.candidates[0]
+        if member_pattern(view, seed, out.namesakes) is .Some(pattern) {
+            for ordinal in out.references {
+                let reference = view.references[ordinal]
+                if calls_member(view, reference, pattern) && in_rust(view, reference.source.to_u64()) && shown_reference(view, reference).is_some() { guesses.push(ordinal) }
+            }
+            if out.members_truncated { shown.cut = true }
+            show_guesses(view, seed, guesses, out, mut shown)
+        }
+    }
+    show_references(view, op, guesses, out, mut shown)
+    let files = Set.new<u64>()
+    // Sources of member calls are no part of the answer until a guess shows one.
+    if out.namesakes.is_some() { for key in shown.nodes { files.insert(key_file(view, key)) } } else { for file in out.files.items_view() { files.insert(file) } }
+    shown.files = std.slice.to_vec(files.items_view())
+    shown
+}
+
+priv fn in_rust(view: SealedView, id: u64) -> bool {
+    Shared.with(view.records[view.symbols[id].file.to_u64()], { file => std.bytes.eq(stored_language(file), "rust") })
+}
+
+// How much of a selection an answer shows. Open references are cut from the
+// end. `once` keeps one edge for each relation, `plain` describes only the
+// candidates, and `short` cuts the digest of every node's identifier.
+@derive(Copy)
+priv struct SelectionForm { references: u64, once: bool, plain: bool, short: bool, identity: bool }
+
+// Where the site of an edge or a reference stands, with the name that it
+// spells there. An edge over its whole declaration has none.
+@derive(Copy)
+priv struct ShownSite { line: u64, column: u64, name: u64 }
+
+priv const NO_SITE: ShownSite = ShownSite { line: CELL_NULL, column: CELL_NULL, name: CELL_NULL }
+
+priv fn placed_site(sources: [Shared<SourceFile>], file: u64, start: u64, name: u64, mut w: RowWriter) -> ShownSite {
+    let place = editor_place(sources, file, start, mut w)
+    ShownSite { line: number_cell(place.line), column: number_cell(place.column), name }
+}
+
+priv fn relation_site(view: SealedView, sources: [Shared<SourceFile>], edge: StoredEdge, mut w: RowWriter) -> ShownSite {
+    let anchor = view.anchors[edge.from.to_u64()]
+    if !holds_site(anchor, edge.start, edge.end) { return NO_SITE }
+    let name = CELL_NULL
+    if edge.kind == RELATION_CALLS && edge.start < edge.end {
+        name = Shared.with(sources[anchor.file.to_u64()], { source =>
+            let token = source.text[edge.start..edge.end]
+            if single_identifier(token) { text_cell(mut w.tape, token) } else { CELL_NULL }
+        })
+    }
+    placed_site(sources, anchor.file.to_u64(), edge.start, name, mut w)
+}
+
+@derive(Copy, Eq, Hash)
+priv struct ShownRelation { source: u64, target: u64, kind: u64 }
+
+priv fn link_relation(view: SealedView, link: ShownLink) -> ShownRelation {
+    match link {
+        .Guess { reference, target } => ShownRelation { source: view.references[reference].source.to_u64() * 2, target, kind: RELATION_CALLS },
+        .Proven(edge) => ShownRelation { source: edge.source, target: edge.target, kind: match edge.evidence {
+            RELATION_EVIDENCE => view.edges[edge.ordinal].kind,
+            MEMBER_EVIDENCE => RELATION_CONTAINS,
+            _ => IMPORT_KIND,
+        } },
+    }
+}
+
+priv fn put_link(view: SealedView, sources: [Shared<SourceFile>], link: ShownLink, none: u64, mut out: TapeList, mut w: RowWriter) {
+    let relation = link_relation(view, link)
+    let source = node_cell(view, relation.source, mut w)
+    let target = node_cell(view, relation.target, mut w)
+    let site = NO_SITE
+    let authority = CELL_NULL
+    let guess = link is .Guess { .. }
+    match link {
+        .Guess { reference, target: _ } => {
+            let row = reference_row(view, view.references[reference])
+            let from = relation.source >> 1
+            let name = record_cell(mut w.tape, view, view.symbols[from].file.to_u64(), .Some(row.name))
+            authority = text_cell(mut w.tape, "heuristic_candidate")
+            site = placed_site(sources, view.anchors[from].file.to_u64(), row.start, name, mut w)
+        },
+        .Proven(edge) => match edge.evidence {
+            RELATION_EVIDENCE => {
+                authority = authority_cell(w.words, view.edges[edge.ordinal].authority)
+                site = relation_site(view, sources, view.edges[edge.ordinal], mut w)
+            },
+            MEMBER_EVIDENCE => authority = text_cell(mut w.tape, "file_membership"),
+            _ => {
+                authority = text_cell(mut w.tape, if edge.target & 1 != 0 { "module_resolved" } else { "name_resolved" })
+                let name = record_cell(mut w.tape, view, view.imports[edge.ordinal].file.to_u64(), edge.name)
+                site = placed_site(sources, edge.source >> 1, edge.start, if name == CELL_ABSENT { CELL_NULL } else { name }, mut w)
+            },
+        },
+    }
+    let provenance = if guess { text_cell(mut w.tape, "heuristic") } else { CELL_NULL }
+    let grade = text_cell(mut w.tape, if guess { "heuristic-candidate" } else { "static-candidate" })
+    let kind = text_cell(mut w.tape, map_kind(relation.kind))
+    put_record(mut out, SHAPE_EDGE, [source, target, kind, CELL_NULL, authority, provenance, grade, site.line, site.column, site.name, none])
+}
+
+priv fn put_open(view: SealedView, sources: [Shared<SourceFile>], shown: ShownReference, target: u64, none: u64, mut out: TapeList, mut w: RowWriter) {
+    let reference = view.references[shown.ordinal]
+    let row = reference_row(view, reference)
+    let source = reference.source.to_u64()
+    let file = view.anchors[source].file.to_u64()
+    let place = editor_place(sources, file, row.start, mut w)
+    let name = record_cell(mut w.tape, view, view.symbols[source].file.to_u64(), .Some(row.name))
+    let candidates = none
+    if shown.guess {
+        let named = new_list()
+        put_cell(mut named, node_cell(view, target, mut w))
+        candidates = list_cell(mut w.tape, move named)
+    }
+    put_record(mut out, SHAPE_OPEN, [node_cell(view, source * 2, mut w), name, kind_cell(w.words, row.kind), path_cell(view, file, mut w),
+        language_cell(view, file, mut w), number_cell(place.line), number_cell(place.column), candidates])
+}
+
+// The lists of a drawn selection that a frame can cut, and how much they hold.
+priv struct DrawnSelection {
+    w: RowWriter
+    rows: Vec<u64>
+    // The bytes of each open reference.
+    references: Vec<u64>
+    // The longest list that a limit bounds.
+    longest: u64
+}
+
+priv fn selection_nodes(view: SealedView, sources: [Shared<SourceFile>], shown: ShownSelection, form: SelectionForm, mut w: RowWriter) -> (u64, u64) {
+    let whole = NodeForm { identity: form.identity, signature: .Whole }
+    let nodes = new_list()
+    for key in shown.nodes {
+        if key & 1 != 0 { put_file_node(view, sources, key >> 1, mut nodes, mut w); continue }
+        let described = !form.plain || shown.candidates.contains(key >> 1)
+        put_record(mut nodes, SHAPE_NODE, symbol_node(view, sources, key >> 1, if described { whole } else { NodeForm { identity: false, signature: .Hidden } }, mut w))
+    }
+    let candidates = new_list()
+    for id in shown.candidates { put_record(mut candidates, SHAPE_NODE, symbol_node(view, sources, id, whole, mut w)) }
+    (list_cell(mut w.tape, move nodes), list_cell(mut w.tape, move candidates))
+}
+
+priv fn selection_edges(view: SealedView, sources: [Shared<SourceFile>], shown: ShownSelection, form: SelectionForm, none: u64, mut w: RowWriter) -> TapeList {
+    let edges = new_list()
+    let seen = Set.new<ShownRelation>()
+    for link in shown.links {
+        if !form.once || seen.insert(link_relation(view, link)) { put_link(view, sources, link, none, mut edges, mut w) }
+    }
+    edges
+}
+
+priv fn push_route(path: Option<PickedPath>, depth: u32, mut tape: Tape, mut root: Vec<u64>) {
+    let .Some(route) = path else {
+        root.push(CELL_ABSENT)
+        return
+    }
+    let open = match route.open {
+        .Some(.From) => text_cell(mut tape, "from"),
+        .Some(.To) => text_cell(mut tape, "to"),
+        .None => CELL_NULL,
+    }
+    push_record(mut root, SHAPE_ROUTE, [flag_cell(route.found), number_cell(route.visited.to_u32()), flag_cell(route.truncated), number_cell(depth), open])
+}
+
+// `lines` comes from an earlier drawing of the same sources, or is empty.
+priv fn draw_selection(view: SealedView, sources: [Shared<SourceFile>], shown: ShownSelection, depth: u32, form: SelectionForm,
+                       mut lines: Vec<Vec<u32>>) -> DrawnSelection {
+    let w = row_writer()
+    w.lines = std.mem.take(mut lines)
+    if form.short { w.short = short_names(view, shown.nodes) }
+    let none = list_cell(mut w.tape, new_list())
+    let (nodes, candidates) = selection_nodes(view, sources, shown, form, mut w)
+    let edges = selection_edges(view, sources, shown, form, none, mut w)
+    let open = new_list()
+    for row in shown.references[0..form.references] { put_open(view, sources, row, if shown.nodes.is_empty() { 0 } else { shown.nodes[0] }, none, mut open, mut w) }
+    let references = row_sizes(w.tape, open)
+    let (cited, digests) = cite_files(view, shown.files, mut w)
+    let longest = std.num.max(std.num.max(shown.nodes.len(), edges.count), shown.candidates.len())
+    let state = text_cell(mut w.tape, state_name(shown.state))
+    let rows: Vec<u64> = [CELL_RECORD | (SHAPE_SHOWN << 3), nodes, list_cell(mut w.tape, move edges), cited, list_cell(mut w.tape, move open)]
+    push_record(mut rows, SHAPE_CHOICE, [state, candidates])
+    rows.push(digests)
+    rows.push(flag_cell(shown.cut))
+    rows.push(if shown.groups.is_empty() { CELL_ABSENT } else { group_list(view, shown.groups, mut w) })
+    push_route(shown.path, depth, mut w.tape, mut rows)
+    DrawnSelection { w: move w, rows: move rows, references: move references, longest }
+}
+
+priv fn group_list(view: SealedView, groups: [PickedGroup], mut w: RowWriter) -> u64 {
+    let out = new_list()
+    for group in groups {
+        let symbol = node_cell(view, group.symbol * 2, mut w)
+        let callers = name_list(view, group.callers, mut w)
+        let tests = name_list(view, group.tests, mut w)
+        put_record(mut out, SHAPE_GROUP, [symbol, callers, tests])
+    }
+    list_cell(mut w.tape, move out)
+}
+
+// What surrounds a selection. The host keeps so many notes of the engine, and
+// `spare` counts the bytes of its own notes that go once everything is cut.
+@derive(Copy)
+priv struct SelectionFrame { bytes: u64, host: u64, notes: u64, spare: u64 }
+
+// The bytes of the first notes, each with the comma before it.
+priv fn note_bytes(notes: [str], count: u64) -> u64 {
+    let bytes = 0u64
+    for note in notes[0..std.num.min(count, notes.len())] { bytes += json_text_size(note) + 1 }
+    bytes
+}
+
+priv fn drawn_bytes(drawn: DrawnSelection) -> u64 {
+    let at = 0u64
+    json_cell_size(drawn.w.tape, drawn.rows, mut at)
+}
+
+// Gives up the least useful bytes first, so that relations are the last thing
+// cut: open references that name no candidate, further sites of a relation,
+// descriptions and then most digits of the identifiers.
+priv fn fit_selection(view: SealedView, sources: [Shared<SourceFile>], depth: u32, identity: bool, frame: Option<SelectionFrame>,
+                      mut shown: ShownSelection) -> DrawnSelection {
+    let lines = Vec.new<Vec<u32>>()
+    let form = SelectionForm { references: shown.references.len(), once: false, plain: false, short: false, identity }
+    let drawn = draw_selection(view, sources, shown, depth, form, mut lines)
+    let .Some(room) = frame else { return drawn }
+    let around = room.host + note_bytes(shown.notes, shown.notes.len())
+    if around + drawn_bytes(drawn) <= room.bytes { return drawn }
+    if !shown.notes.contains(OMITTED_NOTE) { shown.notes.push(OMITTED_NOTE.clone()) }
+    around = room.host + note_bytes(shown.notes, shown.notes.len())
+    let excess = (around + drawn_bytes(drawn)).to_i64() - room.bytes.to_i64()
+    while excess > 0 && form.references > 0 && !shown.references[form.references - 1].guess {
+        form.references -= 1
+        excess -= (drawn.references[form.references] + 1).to_i64()
+    }
+    lines = std.mem.take(mut drawn.w.lines)
+    if excess <= 0 { return draw_selection(view, sources, shown, depth, form, mut lines) }
+    form = SelectionForm { once: true, plain: true, ..form }
+    drawn = draw_selection(view, sources, shown, depth, form, mut lines)
+    if around + drawn_bytes(drawn) <= room.bytes { return drawn }
+    lines = std.mem.take(mut drawn.w.lines)
+    draw_selection(view, sources, shown, depth, SelectionForm { short: true, ..form }, mut lines)
+}
+
+// The next limit after an answer of `size` bytes. The rows shown can be far
+// fewer than the limit allows.
+priv fn next_limit(limit: u64, longest: u64, bytes: u64, size: u64) -> u64 {
+    let shown = std.num.min(limit, longest).to_f64()
+    let share = shown * bytes.to_f64() / size.to_f64() * 0.98
+    std.num.min(limit - 1, share.to_u64())
+}
+
+priv struct PickedSelection { state: Answer, out: Picked }
+
+// The tests of a generation with too many routes cannot be traced. The
+// declaration alone is selected then.
+priv fn pick_selection(query: CodeQuery, limit: u64, view: SealedView, check: () -> bool) -> PickedSelection fails { Stop } {
+    let asked = query.clone()
+    asked.limit = limit.to_u32()
+    if asked.operation == .Tests && view.limited { asked.operation = .Callees }
+    let out = nothing_picked(limit)
+    let state = if query_open(asked, view) { run_selection(asked, view, mut out, check)? } else { Answer.Unavailable }
+    if !check() { fail .Refused }
+    PickedSelection { state, out: move out }
+}
+
+// The whole answer. Without `rows` its state says why.
+priv fn selection_tape(view: SealedView, state: str, open_import: bool, method: Option<Vec<u8>>, guessed: u32, notes: [str],
+                       move drawn: Option<DrawnSelection>) -> Tape {
+    let tape = new_tape()
+    let rows: Vec<u64> = [CELL_ABSENT]
+    if move drawn is .Some(made) {
+        let DrawnSelection { w, rows: cells, .. } = move made
+        let RowWriter { tape: written, .. } = move w
+        tape = move written
+        rows = move cells
+    }
+    let kept = new_list()
+    for note in notes { put_cell(mut kept, text_cell(mut tape, note)) }
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_SELECTION << 3)]
+    push_summary(view_census(view), language_list(view, mut tape), mut root)
+    root.push(text_cell(mut tape, state))
+    root.push(flag_cell(open_import))
+    root.push(list_cell(mut tape, move kept))
+    root.push(number_cell(guessed))
+    root.push(if method is .Some(name) { text_cell(mut tape, name) } else { CELL_ABSENT })
+    root.append_move(move rows)
+    tape.root = move root
+    tape
+}
+
+// The method whose declarations the host has to count before a call can be
+// taken for one of it. The sample holds the files that can use the method and
+// not every method of its name.
+priv fn counted_method(view: SealedView, query: CodeQuery, picked: PickedSelection) -> Option<Vec<u8>> {
+    if query.member || picked.state != .Matched { return .None }
+    let seed = picked.out.candidates[0]
+    if member_pattern(view, seed, picked.out.namesakes).is_some() { .Some(symbol_name(view, seed)) } else { .None }
+}
+
+priv fn answer_selection(query: CodeQuery, view: SealedView, sources: [Shared<SourceFile>], identity: bool, frame: Option<SelectionFrame>,
+                         check: () -> bool) -> Tape fails { Stop } {
+    if query.operation == .Status { return selection_tape(view, state_name(.Census), false, .None, 0, [], .None) }
+    let limit = query.limit.to_u64()
+    let picked = pick_selection(query, limit, view, check)?
+    if query.operation == .Tests && view.limited && picked.state == .Matched {
+        limit = 1
+        picked = pick_selection(query, limit, view, check)?
+        picked.out.truncated = true
+    }
+    let open_import = picked.out.open_import
+    let method = counted_method(view, query, picked)
+    while picked.state != .Unavailable {
+        let shown = show_selection(view, query.operation, query.member, picked.state, picked.out)
+        let drawn = fit_selection(view, sources, query.depth, identity, frame, mut shown)
+        let size = 0u64
+        if frame is .Some(room) {
+            size = room.host + note_bytes(shown.notes, room.notes) + drawn_bytes(drawn) - room.spare
+            if size > room.bytes {
+                limit = next_limit(limit, drawn.longest, room.bytes, size)
+                if limit == 0 { return selection_tape(view, "too-large", open_import, .None, 0, [], .None) }
+                picked = pick_selection(query, limit, view, check)?
+                continue
+            }
+        }
+        return selection_tape(view, state_name(picked.state), open_import, method, shown.guessed, shown.notes, .Some(move drawn))
+    }
+    selection_tape(view, state_name(.Unavailable), open_import, .None, 0, [], .None)
+}

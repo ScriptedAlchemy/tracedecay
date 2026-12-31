@@ -25,7 +25,6 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ("release.yml", "release-beta.yml")
 HELPERS = ".release-automation"
 RUNNERS = (("Linux", "X64"), ("Linux", "ARM64"), ("macOS", "ARM64"), ("Windows", "X64"))
-GENERATOR = "cargo-bazel-aarch64-unknown-linux-musl"
 ACTION_FILE = re.compile(r"\$(?:env:)?GITHUB_ACTION_PATH/([\w./-]+)")
 
 # Write the requested output file without using the network.
@@ -87,7 +86,6 @@ class ReleaseBazelSetupTests(unittest.TestCase):
         workspace = self.temp / workflow
         helpers = workspace / HELPERS
         helpers.mkdir(parents=True)
-        shutil.copy(ROOT / "MODULE.bazel", workspace)
         # Fetch one commit, as actions/checkout does; CI's own clone is shallow.
         git(helpers, "init", "--quiet")
         mode = "--no-cone" if checkout["sparse-checkout-cone-mode"] is False else "--cone"
@@ -147,27 +145,6 @@ class ReleaseBazelSetupTests(unittest.TestCase):
                     result, runner_temp = self.run_step(workspace, action, "release-distfiles", runner)
                     self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                     self.assertIn("--distdir=", (runner_temp / "output").read_text())
-                    arm_linux = runner == ("Linux", "ARM64")
-                    self.assertEqual(arm_linux, GENERATOR in (runner_temp / "env").read_text())
-                    self.assertEqual(arm_linux, any(runner_temp.glob(f"bazel-distfiles.*/{GENERATOR}")))
-
-    def test_setup_rejects_a_source_with_another_rules_rust(self) -> None:
-        workspace, action = self.release_workspace("release-beta.yml")
-        module = workspace / "MODULE.bazel"
-        pinned = module.read_text(encoding="utf-8")
-        changed = re.sub(r'(name = "rules_rust", version = ")[^"]+', r"\g<1>0.0.0", pinned)
-        self.assertNotEqual(pinned, changed)
-        module.write_text(changed, encoding="utf-8")
-        result, _ = self.run_step(workspace, action, "release-distfiles", ("Linux", "X64"))
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("MODULE.bazel no longer uses rules_rust", result.stdout)
-
-    def test_setup_reports_a_missing_source_module(self) -> None:
-        workspace, action = self.release_workspace("release-beta.yml")
-        (workspace / "MODULE.bazel").unlink()
-        result, _ = self.run_step(workspace, action, "release-distfiles", ("Linux", "X64"))
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("Cannot read MODULE.bazel in the source checkout.", result.stdout)
 
 
 if __name__ == "__main__":

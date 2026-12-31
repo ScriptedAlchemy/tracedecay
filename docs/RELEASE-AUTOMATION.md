@@ -157,7 +157,7 @@ files that are also ignored remain forbidden.
 The ship path (`release-beta.yml`, `release.yml`) publishes the standalone
 application. Each target job runs `.github/actions/build-standalone` on the
 release source. It builds the native engine addon with Bazel and packs
-`@tracedecay/standalone` with `plugin/t3/package-standalone.mjs`. The package
+`@tracedecay/standalone` with `plugin/t3/package-standalone.ts`. The package
 carries Node entry points, a bundled Effect runtime and the engine addon,
 whose SHA-256 is pinned at pack time and recorded in `package.json`. The job
 refuses a package built from a modified checkout. It then installs that exact
@@ -237,8 +237,7 @@ The attestation of the release file names the workflow that built it.
 ## SDK release boundary
 
 The TypeScript SDK (`@tracedecay/sdk`) is a release artifact: `release.yml`
-publishes it to npm on the stable release trigger. Every Cargo workspace
-package remains private (`publish = false`).
+publishes it to npm on the stable release trigger.
 
 The TypeScript SDK bundles the Effect HTTP transport. The unprivileged build
 verifies code generation, typechecks the SDK, runs its loopback tests, and
@@ -345,4 +344,4 @@ verified companion. Keep the repository's immutable releases setting off, becaus
 it rejects uploads after publication.
 
 These workflows finish only tags whose source contains
-`plugin/t3/package-standalone.mjs`.
+`plugin/t3/package-standalone.ts`.

@@ -5,8 +5,9 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
-import { createReader, createWorker } from '../../engine.mjs';
-import type { StandaloneSurvey, Survey } from '../../src/core/survey.ts';
+import * as Schema from 'effect/Schema';
+import { createReader, createWorker } from '../../engine.ts';
+import { StandaloneSurvey, Survey } from '../../src/core/survey.ts';
 import { mapHost, noRecords } from '../mapHost.mjs';
 
 /** Where an entry stands: a file on its lot, a folder at the row of its entrance. */
@@ -37,10 +38,10 @@ test('Git streets use one census across locate, paging, nested folders and edits
   // Surveys require no index and must not invoke either engine method.
   const adapter = join(temp, 'unused.cjs');
   await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
-  let reader = createReader({ workspaceRoot: root }, adapter);
+  let reader = createReader({ projectId: 'fixture', workspaceRoot: root }, adapter);
   t.onTestFinished(() => reader.close());
   const page = (directory: string, offset = 0, extra = {}): Promise<SurveyPage> => reader.query(null,
-    { survey: { environmentId: 'local', directory, offset, branches: false, ...extra } });
+    { survey: { environmentId: 'local', directory, offset, branches: false, ...extra } }).then(Schema.decodeUnknownSync(Survey));
   const rootPage = await page('');
   const first = await page('a');
   const next = await page('a', 12);
@@ -99,7 +100,7 @@ test('Git streets use one census across locate, paging, nested folders and edits
   assert.notEqual(moved.get('a/renamed.txt'), grown.get('a/0.txt'));
   git('commit', '-qm', 'move and remove');
   reader.close();
-  reader = createReader({ workspaceRoot: root }, adapter);
+  reader = createReader({ projectId: 'fixture', workspaceRoot: root }, adapter);
   assert.deepEqual(await verify(), moved);
   for (let i = 0; i < 17; i++) {
     await writeFile(join(root, '0-earlier/index.ts'), 'revision ' + i);
@@ -107,7 +108,7 @@ test('Git streets use one census across locate, paging, nested folders and edits
   }
   assert.deepEqual(await verify(), moved);
   reader.close();
-  reader = createReader({ workspaceRoot: root }, adapter);
+  reader = createReader({ projectId: 'fixture', workspaceRoot: root }, adapter);
   assert.deepEqual(await verify(), moved);
   await writeFile(join(root, 'a', '00-latest'), 'another arrival');
   const later = await verify();
@@ -130,7 +131,7 @@ test('files that leave a checkout return to their own lots, with and without a r
   const adapter = join(temp, 'unused.cjs');
   await writeFile(adapter, 'exports.CodeEngine = class { declarationNames(){throw Error()} selectProjectCodeV1(){throw Error()} indexRetained(){throw Error()} }');
   // The cache that T3 gives a project worker, and the project's own storage.
-  const open = (workspaceRoot: string) => createWorker({ workspaceRoot }, createRequire(import.meta.url)(adapter), { retention: 'derived', directory });
+  const open = (workspaceRoot: string) => createWorker({ projectId: 'fixture', workspaceRoot }, createRequire(import.meta.url)(adapter), { retention: 'derived', directory });
   const host = mapHost(noRecords(), directory);
   t.onTestFinished(() => host.close());
   let reader = open(root);
@@ -247,19 +248,19 @@ test('a saved street keeps its order and pages every entry once as the folder ch
   /** The whole street after a restart, following its continuations and again by offset. */
   const read = async () => {
     await reader?.close();
-    const opened = reader = createReader({ workspaceRoot: root }, adapter, undefined, { retention: 'derived', directory });
-    const survey = (extra: object): Promise<typeof StandaloneSurvey.Type> => opened.query(null, { survey: { environmentId: 'local', directory: '', offset: 0, branches: false, ...extra } });
+    const opened = reader = createReader({ projectId: 'fixture', workspaceRoot: root }, adapter, undefined, { retention: 'derived', directory });
+    const survey = (extra: object) => opened.query(null, { survey: { environmentId: 'local', directory: '', offset: 0, branches: false, ...extra } });
     const followed = [], stepped = [], revisions = new Set();
     let total = 0;
     for (let next: { offset: number; continuation: string | null } | null = { offset: 0, continuation: null }; next;) {
       const { offset, continuation } = next;
-      const page = await survey({ offset, standalone: { continuation } });
+      const page = Schema.decodeUnknownSync(StandaloneSurvey)(await survey({ offset, standalone: { continuation } }));
       assert.ok(page.entries, JSON.stringify(page));
       followed.push(...page.entries);
       ({ next, total } = page);
     }
     for (let offset = 0; offset < total; offset += 12) {
-      const page = await survey({ offset });
+      const page = Schema.decodeUnknownSync(Survey)(await survey({ offset }));
       stepped.push(...page.entries);
       revisions.add(page.directoryRevision);
     }
@@ -327,9 +328,10 @@ test('repositories inside a checkout or a plain folder get a gate of their own, 
   await mkdir(join(root, 'notes'));
   await writeFile(join(root, 'plan.md'), 'x');
   const page = async (workspaceRoot: string, directory = '', extra = {}): Promise<SurveyPage> => {
-    const reader = createReader({ workspaceRoot }, adapter);
+    const reader = createReader({ projectId: 'fixture', workspaceRoot }, adapter);
     try {
-      return await reader.query(null, { survey: { environmentId: 'local', directory, offset: 0, branches: false, ...extra } });
+      return Schema.decodeUnknownSync(Survey)(
+        await reader.query(null, { survey: { environmentId: 'local', directory, offset: 0, branches: false, ...extra } }));
     } finally { await reader.close(); }
   };
   // Repository gates have lots on the street, alongside the files. The

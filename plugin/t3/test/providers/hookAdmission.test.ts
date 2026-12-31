@@ -691,7 +691,7 @@ import { registerHooks, syncBuiltinESMExports } from 'node:module';
 const stop = () => process.kill(process.pid, 'SIGKILL');
 const phase = process.env.TD_KILL_PHASE;
 registerHooks({ load(url, context, next) {
-  if (phase === 'loading' && url.endsWith('/hook.mjs')) stop();
+  if (phase === 'loading' && url.endsWith('/hook.ts')) stop();
   return next(url, context);
 }});
 const sqlite = process.getBuiltinModule('node:sqlite');

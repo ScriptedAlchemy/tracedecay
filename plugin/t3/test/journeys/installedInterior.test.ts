@@ -16,6 +16,7 @@ import * as Effect from 'effect/Effect';
 import { createRecorder } from '../../../../dashboard/scripts/bramblewick-record/recorder.ts';
 import { readPlace, type Program } from '../../../../dashboard/src/workspaces/agents/squad/village/program.ts';
 import { indexRecording } from '../../../../dashboard/src/workspaces/agents/squad/village/recording.ts';
+import { nativeAddon } from '../engineResources.mjs';
 import { hostCode } from '../hostCodeFixture.mjs';
 import { openPanel } from '../openPanel.mjs';
 import { villageFrames } from '../villageFrames.mjs';
@@ -406,7 +407,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         console.log(JSON.stringify({ releaseId, revision, analyzer: program.analyzer, models: [...models] }));
         const localIndex = join(scratch, 'program.json');
         execFileSync(process.execPath, [join(import.meta.dirname, '../../../../dashboard/scripts/bramblewick-index/index.mjs'),
-          root, localIndex]);
+          root, localIndex, '--addon', nativeAddon]);
         const run = join(scratch, 'run.json');
         const recording = await record(JSON.parse(await readFile(localIndex, 'utf8')), root, run);
         const { events } = indexRecording(recording, program).recording;
@@ -452,9 +453,9 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
 
         await button('Back').click();
         await street.getByText('Coverage and boundaries').click();
-        await street.getByText(/Isolated TypeScript compiler host/).waitFor();
+        await street.getByText(/JavaScript and TypeScript syntax with names bound/).waitFor();
         await street.locator('.td-place-file details details').filter({ hasText: 'broken.ts' }).locator('summary').click();
-        await street.getByText(/TS1109 · L1/).waitFor();
+        await street.getByText(/TraceDecay · L1/).waitFor();
         await button('Open diagnostic source').click();
         assert.equal(await room.locator('.td-source-excerpt').textContent(), 'export const broken = ;');
         assert.equal(places.at(-1)!.input.path, 'broken.ts');
@@ -620,7 +621,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
           const partial = street.locator('.td-place-file details details').filter({ hasText: path });
           await partial.locator('summary').click();
           const diagnostic = partial.locator('div').filter({ hasText: path });
-          await diagnostic.getByText(/TS1005 · L3/).waitFor();
+          await diagnostic.getByText(/TraceDecay · L3/).waitFor();
           await diagnostic.getByRole('button', { name: 'Open diagnostic source' }).click();
           await room.getByText('End of file · L3', { exact: true }).waitFor();
           await room.getByText('Verified line 2', { exact: true }).waitFor();

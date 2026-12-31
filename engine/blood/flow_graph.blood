@@ -1,0 +1,432 @@
+namespace engine
+
+// The blocks, steps and exits of one body. Every language draws through these,
+// so a branch or an unknown means the same in all of them. A block is named by
+// its place, and a step keeps the span of its text in the source.
+
+@derive(Copy, Eq)
+priv enum StepKind { Input, Operation, Branch, Loop, Call, Read, Write, Await, Return, Throw, Closure, Unknown }
+
+@derive(Copy, Eq)
+priv enum ExitKind { Next, True, False, Repeat, Resolve, Reject, Throw, Return, Unknown }
+
+@derive(Copy, Eq)
+priv enum FlowReference { Local, Captured, Member, Module, Unknown }
+
+@derive(Copy, Eq)
+priv enum FlowBinding { Resolved, Candidate, Unresolved }
+
+// What a step holds or starts, when its import or its syntax proves it.
+@derive(Copy, Eq)
+priv enum FlowRole { State, Ref, Effect, Context, Memo, Custom, Lock, Channel, Task, Deferred }
+
+// When a hook runs again: by a list that nobody can read here, on every pass,
+// or when one of these values changes.
+priv enum StepWaits { Unstated, Dynamic, Always, Listed(Vec<str>) }
+
+// What is known of a step besides its text. An empty text is absent. `module`
+// is where the name of a call or of a reference comes from, when that is
+// outside the files at hand.
+priv struct StepFacts {
+    reference: Option<FlowReference> = .None
+    module: str = ""
+    binding: Option<FlowBinding> = .None
+    target: str = ""
+    role: Option<FlowRole> = .None
+    waits: StepWaits = .Unstated
+}
+
+priv struct FlowStep {
+    id: str
+    kind: StepKind
+    start: u64
+    end: u64
+    line: u64
+    end_line: u64
+    facts: StepFacts
+}
+
+@derive(Copy)
+priv struct FlowExit { to: u64, kind: ExitKind }
+
+priv struct FlowBlock {
+    steps: Vec<FlowStep>
+    exits: Vec<FlowExit>
+}
+
+// Why a body is not drawn. It is drawn whole or not at all.
+@derive(Copy, Eq)
+priv enum RoomLimit { Steps, Text, Depth }
+
+priv fn limit_text(limit: RoomLimit, most: u64) -> str {
+    match limit {
+        .Steps => "This body exceeds $most operations and blocks. None are shown.",
+        .Text => "This body repeats more source text than this file can show. None of its steps are shown.",
+        .Depth => "This body is nested too deeply to analyze. No operations are shown.",
+    }
+}
+
+// Where control goes when something leaves the straight path. Its block exists
+// only once something gets there. A guarded one belongs to a finalizer, which
+// runs before control goes `onward`.
+@derive(Copy)
+priv struct FlowLanding {
+    block: Option<u64>
+    guard: Option<u64> = .None
+    onward: u64 = 0
+    kind: ExitKind = .Next
+}
+
+// The ways out of the code being drawn. Zero is no such way.
+@derive(Copy)
+priv struct FlowContext {
+    return_to: u64 = 0
+    throw_to: u64 = 0
+    break_to: u64 = 0
+    continue_to: u64 = 0
+    fall_to: u64 = 0
+    // The innermost row of the labels in scope.
+    labels: u64 = 0
+}
+
+priv struct FlowLabel {
+    name: str
+    break_to: u64
+    continue_to: u64
+    outer: u64
+}
+
+priv const LANDING_RETURN: u64 = 1
+priv const LANDING_THROW: u64 = 2
+
+priv struct FlowGraph {
+    room: str
+    blocks: Vec<FlowBlock>
+    limitations: Vec<str>
+    landings: Vec<FlowLanding>
+    // By guard: the landings that something reached, in that order.
+    guards: Vec<Vec<u64>>
+    labels: Vec<FlowLabel>
+    occurrences: Map<str, u64>
+    canonical: Canonical
+    size: u64
+    most: u64
+    // How deep the visit is, which bounds the stack.
+    level: u64
+}
+
+// The source of a file with the offset of each line.
+@derive(Copy)
+priv struct FlowText { source: [u8], lines: [u32] }
+
+priv fn flow_graph(room: str, most: u64) -> FlowGraph {
+    let none = FlowLanding { block: .None }
+    FlowGraph {
+        room: room.clone(), blocks: [], limitations: [], landings: [none, none, none], guards: [],
+        labels: [FlowLabel { name: "", break_to: 0, continue_to: 0, outer: 0 }], occurrences: Map.new(),
+        canonical: canonical(), size: 0, most, level: 0,
+    }
+}
+
+// Levels of nested syntax that a visit may enter. People write a few dozen.
+priv const FLOW_LEVELS: u64 = 4_000
+
+priv fn room_enter(mut g: FlowGraph) fails { RoomLimit } {
+    if g.level == FLOW_LEVELS { fail .Depth }
+    g.level += 1
+}
+
+priv fn room_leave(mut g: FlowGraph) { g.level -= 1 }
+
+priv fn room_grow(mut g: FlowGraph) fails { RoomLimit } {
+    if g.size == g.most { fail .Steps }
+    g.size += 1
+}
+
+priv fn room_block(mut g: FlowGraph) -> u64 fails { RoomLimit } {
+    room_grow(mut g)?
+    g.blocks.push(FlowBlock { steps: [], exits: [] })
+    g.blocks.len() - 1
+}
+
+priv fn room_edge(mut g: FlowGraph, from: u64, to: u64, kind: ExitKind) {
+    g.blocks[from].exits.push(FlowExit { to, kind })
+}
+
+priv fn room_limit(mut g: FlowGraph, text: str) {
+    if !g.limitations.contains(text) { g.limitations.push(text.clone()) }
+}
+
+// The end of the text without its trailing white space, as JavaScript trims it.
+priv fn flow_trimmed(source: [u8], start: u64, end: u64) -> u64 {
+    let last = end
+    loop {
+        let from = std.num.max(start, if last < 3 { 0 } else { last - 3 })
+        let next = token_trim_end(source, from, last)
+        if next < last && source[last - 1] == 0x85 && source[last - 2] == 0xC2 { return last }
+        if next == last {
+            if last < start + 3 || source[last - 3] != 0xEF || source[last - 2] != 0xBB || source[last - 1] != 0xBF { return last }
+            next = last - 3
+        }
+        last = next
+    }
+}
+
+priv fn flow_line(lines: [u32], offset: u64) -> u64 {
+    std.slice.partition_point(lines, { start => start.to_u64() <= offset })
+}
+
+// The digest that a step shares with every identical one in its room. Only
+// identical sites compete for an ordinal, so a step that is inserted earlier
+// leaves the saved places of the others alone.
+priv fn step_anchor(mut c: Canonical, room: str, kind: StepKind, text: [u8], facts: StepFacts) -> str {
+    let outside = facts.module
+    canonical_array(mut c)
+    canonical_text(mut c, room)
+    canonical_text(mut c, step_word(kind))
+    canonical_text(mut c, text)
+    if facts.binding is .Some(binding) { canonical_text(mut c, binding_word(binding)) } else { canonical_null(mut c) }
+    canonical_optional(mut c, facts.target)
+    if facts.reference is .Some(reference) {
+        canonical_null(mut c)
+        canonical_object(mut c)
+        canonical_key(mut c, "reference")
+        canonical_text(mut c, reference_word(reference))
+        if !outside.is_empty() {
+            canonical_key(mut c, "externalModule")
+            canonical_text(mut c, outside)
+        }
+        canonical_object_end(mut c)
+    } else {
+        canonical_optional(mut c, outside)
+        canonical_null(mut c)
+    }
+    canonical_array_end(mut c)
+    canonical_short(mut c)
+}
+
+// The first 32 digits of the digest, which are enough for an address in one project.
+priv fn canonical_short(mut c: Canonical) -> str {
+    let digest = canonical_digest(mut c)
+    std.text.from_utf8_lossy(digest[7..39])
+}
+
+// Blank text is no step.
+priv fn room_step(mut g: FlowGraph, at: u64, text: FlowText, kind: StepKind, start: u64, end: u64, move facts: StepFacts)
+fails { RoomLimit } {
+    let last = flow_trimmed(text.source, start, end)
+    if last <= start { return }
+    room_grow(mut g)?
+    let anchor = step_anchor(mut g.canonical, g.room, kind, text.source[start..last], facts)
+    let occurrence = (g.occurrences.lookup(anchor) ?? 0) + 1
+    let id = "op-$anchor-$occurrence"
+    g.occurrences.insert(move anchor, occurrence)
+    g.blocks[at].steps.push(FlowStep { id: move id, kind, start, end: last, line: flow_line(text.lines, start),
+        end_line: flow_line(text.lines, last - 1), facts: move facts })
+}
+
+priv fn room_landing(mut g: FlowGraph, landing: FlowLanding) -> u64 {
+    g.landings.push(landing)
+    g.landings.len() - 1
+}
+
+priv fn room_wait(mut g: FlowGraph) -> u64 { room_landing(mut g, FlowLanding { block: .None }) }
+
+priv fn room_place(mut g: FlowGraph, block: u64) -> u64 { room_landing(mut g, FlowLanding { block: .Some(block) }) }
+
+priv fn room_reached(g: FlowGraph, landing: u64) -> Option<u64> { g.landings[landing].block }
+
+// The block of a landing, which this makes when nothing got there before.
+priv fn room_reach(mut g: FlowGraph, landing: u64) -> u64 fails { RoomLimit } {
+    if g.landings[landing].block is .Some(block) { return block }
+    let block = room_block(mut g)?
+    g.landings[landing].block = .Some(block)
+    if g.landings[landing].guard is .Some(guard) { g.guards[guard].push(landing) }
+    block
+}
+
+priv fn room_returned(mut g: FlowGraph, context: FlowContext) -> u64 fails { RoomLimit } {
+    room_reach(mut g, if context.return_to == 0 { LANDING_RETURN } else { context.return_to })?
+}
+
+priv fn room_thrown(mut g: FlowGraph, context: FlowContext) -> u64 fails { RoomLimit } {
+    room_reach(mut g, if context.throw_to == 0 { LANDING_THROW } else { context.throw_to })?
+}
+
+// Only a handler or finalizer in this body makes a call's failure a path here.
+// Other implicit exceptions stay a stated limitation.
+priv fn room_may_throw(mut g: FlowGraph, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    if context.throw_to == 0 { return at }
+    let next = room_block(mut g)?
+    room_edge(mut g, at, next, .Next)
+    let thrown = room_thrown(mut g, context)?
+    room_edge(mut g, at, thrown, .Throw)
+    next
+}
+
+// A block after a wait. `fails` says whether the wait can end in an exception.
+priv fn room_resume(mut g: FlowGraph, at: u64, context: FlowContext, rejects: bool) -> u64 fails { RoomLimit } {
+    let resumed = room_block(mut g)?
+    room_edge(mut g, at, resumed, .Resolve)
+    if rejects {
+        let thrown = room_thrown(mut g, context)?
+        room_edge(mut g, at, thrown, .Reject)
+    }
+    resumed
+}
+
+// Joins the ends that something can reach.
+priv fn room_merge(mut g: FlowGraph, ends: [Option<u64>]) -> Option<u64> fails { RoomLimit } {
+    let live: Vec<u64> = []
+    for end in ends { if end is .Some(at) { live.push(at) } }
+    if live.len() <= 1 { return live.get_cloned(0) }
+    let join = room_block(mut g)?
+    for at in live { room_edge(mut g, at, join, .Next) }
+    .Some(join)
+}
+
+priv fn room_fork(mut g: FlowGraph, at: u64) -> (u64, u64) fails { RoomLimit } {
+    let yes = room_block(mut g)?
+    let no = room_block(mut g)?
+    room_edge(mut g, at, yes, .True)
+    room_edge(mut g, at, no, .False)
+    (yes, no)
+}
+
+// What control does at a boundary that nobody can see through.
+priv fn room_beyond(mut g: FlowGraph, at: u64, limitation: str) -> u64 fails { RoomLimit } {
+    room_limit(mut g, limitation)
+    let next = room_block(mut g)?
+    room_edge(mut g, at, next, .Unknown)
+    next
+}
+
+priv fn room_label(mut g: FlowGraph, context: FlowContext, name: str, break_to: u64, continue_to: u64) -> FlowContext {
+    g.labels.push(FlowLabel { name: name.clone(), break_to, continue_to, outer: context.labels })
+    FlowContext { labels: g.labels.len() - 1, ..context }
+}
+
+priv fn room_labelled(g: FlowGraph, context: FlowContext, name: str) -> Option<FlowContext> {
+    let row = context.labels
+    while row != 0 {
+        if g.labels[row].name == name {
+            return .Some(FlowContext { break_to: g.labels[row].break_to, continue_to: g.labels[row].continue_to })
+        }
+        row = g.labels[row].outer
+    }
+    .None
+}
+
+priv fn room_via(mut g: FlowGraph, guard: u64, onward: u64, kind: ExitKind) -> u64 {
+    if onward == 0 { return 0 }
+    room_landing(mut g, FlowLanding { block: .None, guard: .Some(guard), onward, kind })
+}
+
+// Every way out of a protected body gets a copy of its finalizer of its own.
+// The caller draws one behind the straight path and one for each deferred row,
+// in the context outside. An abrupt exit in a finalizer replaces the one that
+// entered it. No language that is drawn here has both finalizers and labels.
+priv fn room_guard(mut g: FlowGraph, context: FlowContext) -> (u64, FlowContext) {
+    let guard = g.guards.len()
+    g.guards.push([])
+    let returned = if context.return_to == 0 { LANDING_RETURN } else { context.return_to }
+    let thrown = if context.throw_to == 0 { LANDING_THROW } else { context.throw_to }
+    (guard, FlowContext {
+        return_to: room_via(mut g, guard, returned, .Return),
+        throw_to: room_via(mut g, guard, thrown, .Throw),
+        break_to: room_via(mut g, guard, context.break_to, .Next),
+        continue_to: room_via(mut g, guard, context.continue_to, .Repeat),
+        ..context
+    })
+}
+
+priv fn room_deferred(g: FlowGraph, guard: u64, place: u64) -> Option<FlowLanding> {
+    let rows = g.guards[guard].view_of()
+    if place < rows.len() { .Some(g.landings[rows[place]]) } else { .None }
+}
+
+// Goes on to where a deferred way out led, unless its finalizer left first.
+priv fn room_onward(mut g: FlowGraph, end: Option<u64>, deferred: FlowLanding) fails { RoomLimit } {
+    let .Some(at) = end else { return }
+    let to = room_reach(mut g, deferred.onward)?
+    room_edge(mut g, at, to, deferred.kind)
+}
+
+// The end of a body that runs off its last line.
+priv fn room_finish(mut g: FlowGraph, end: Option<u64>) fails { RoomLimit } {
+    let .Some(at) = end else { return }
+    let exit = room_reach(mut g, LANDING_RETURN)?
+    room_edge(mut g, at, exit, .Return)
+}
+
+// A body that exceeds a limit leaves an honest empty room.
+priv fn room_settle(mut g: FlowGraph, drawn: Result<(), RoomLimit>) {
+    if drawn is .Err(limit) {
+        g.blocks = []
+        g.limitations = [limit_text(limit, g.most)]
+    }
+}
+
+priv fn step_word(kind: StepKind) -> str {
+    match kind {
+        .Input => "input",
+        .Operation => "operation",
+        .Branch => "branch",
+        .Loop => "loop",
+        .Call => "call",
+        .Read => "read",
+        .Write => "write",
+        .Await => "await",
+        .Return => "return",
+        .Throw => "throw",
+        .Closure => "closure",
+        .Unknown => "unknown",
+    }
+}
+
+priv fn exit_word(kind: ExitKind) -> str {
+    match kind {
+        .Next => "next",
+        .True => "true",
+        .False => "false",
+        .Repeat => "repeat",
+        .Resolve => "resolve",
+        .Reject => "reject",
+        .Throw => "throw",
+        .Return => "return",
+        .Unknown => "unknown",
+    }
+}
+
+priv fn reference_word(reference: FlowReference) -> str {
+    match reference {
+        .Local => "local",
+        .Captured => "captured",
+        .Member => "member",
+        .Module => "module",
+        .Unknown => "unknown",
+    }
+}
+
+priv fn binding_word(binding: FlowBinding) -> str {
+    match binding {
+        .Resolved => "resolved",
+        .Candidate => "candidate",
+        .Unresolved => "unresolved",
+    }
+}
+
+priv fn role_word(role: FlowRole) -> str {
+    match role {
+        .State => "state",
+        .Ref => "ref",
+        .Effect => "effect",
+        .Context => "context",
+        .Memo => "memo",
+        .Custom => "custom",
+        .Lock => "lock",
+        .Channel => "channel",
+        .Task => "task",
+        .Deferred => "deferred",
+    }
+}

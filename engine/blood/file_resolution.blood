@@ -29,9 +29,8 @@ priv fn reference_site(caller: u32, kind: u64, span: ModuleSpan) -> ReferenceSit
     ReferenceSite { caller, kind, start: span.start, end: span.end }
 }
 
-// Bind references to the file's own symbols. A call at one of the `scoped`
-// sites goes through a binding that its scope imports, so no symbol of the
-// file is its target.
+// Bind references to the file's own symbols. A call at a `scoped` site has
+// lexical evidence that the TypeScript binder uses to resolve its target.
 priv fn file_resolve(language: u32, path: u32, source: [u8], lines: [u32], symbols: [FileSymbol], refs: [FileRef],
                      imports: FileImports, scoped: Set<ReferenceSite>) -> FileBindings {
     let spans = file_spans(source, lines, path, refs)

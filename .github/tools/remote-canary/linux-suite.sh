@@ -17,7 +17,7 @@ overhead=false
 add() { sed "s|^|${2:+$2@}|" "$1" >> "$queue"; }
 install_companion() {
   pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
-  [[ -d "$installed" ]] || node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
+  [[ -d "$installed" ]] || node plugin/t3/distribution.ts install "$T3_ROOT" "$installed" "$pin" "$companion"
 }
 (($#)) || { echo 'Name at least one part.' >&2; exit 2; }
 for part in "$@"; do
@@ -86,7 +86,7 @@ if [[ $overhead == true ]]; then
   work="$RUNNER_TEMP/overhead"
   mkdir "$work"
   sha=$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)
-  node plugin/t3/package-standalone.mjs "$work/package" --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$sha"
+  node plugin/t3/package-standalone.ts "$work/package" --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$sha"
   archive=$(cd "$work/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$work")
   export TD_STANDALONE_TARBALL="$work/tracedecay-standalone.tgz"
   mv "$work/$archive" "$TD_STANDALONE_TARBALL"

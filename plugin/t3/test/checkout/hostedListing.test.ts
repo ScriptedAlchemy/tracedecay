@@ -9,9 +9,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
-import { listHinted, listNames } from '../../src/core/checkoutListing.mjs';
-import { readSources, checkSources, digest } from '../../src/core/sourceReader.mjs';
-import { HostFiles, HostSources, hostExclusions, hostReader } from '../../src/core/hostFiles.mjs';
+import { listHinted, listNames } from '../../src/core/checkoutListing.ts';
+import { readSources, checkSources, digest } from '../../src/core/sourceReader.ts';
+import { HostFiles, HostSources, hostExclusions, hostReader, type CheckoutHost, type HostReads } from '../../src/core/hostFiles.ts';
 import { queryFrameBytes } from '../../src/core/queryFrame.ts';
 
 type Query = { cursor?: string; since?: string };
@@ -72,13 +72,13 @@ function host(root: string, names: string[]) {
   });
   return Object.assign(state, { root, read });
 }
-type Listing = { others: string[]; note?: string };
+type Listing = { others: readonly string[]; note?: string };
 const run = (listing: Effect.Effect<Listing, unknown>, from: ReturnType<typeof host> | undefined) => Effect.runPromise(
-  Effect.provideService(listing, HostFiles, from)).then(({ others, note }) => ({ others: [...others].sort(), note }));
+  Effect.provideService(listing, HostFiles, from as CheckoutHost | undefined)).then(({ others, note }) => ({ others: [...others].sort(), note }));
 const list = (root: string, from: ReturnType<typeof host> | undefined) => run(listNames(root), from);
 /** What a disk that is too slow to read leaves: T3's names. */
 const hinted = (root: string, from: ReturnType<typeof host>, named: string[] = []) => run(
-  listHinted(root, from, named, { cached: git(root, 'ls-files').split('\n').filter(Boolean), modules: new Set() }), from);
+  listHinted(root, from as CheckoutHost, named, { cached: git(root, 'ls-files').split('\n').filter(Boolean), modules: new Set(), links: new Set() }), from);
 const truth = (root: string) => git(root, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean).sort();
 
 test('a question right after a change sees what the T3 watcher never reports', async t => {
@@ -250,7 +250,7 @@ test('the names of T3 never reach another checkout, and an index that fails is a
 });
 
 test('reads go out one at a time, and none after the reply', async () => {
-  const sent: { id: number; read: { checkoutFiles: Query } }[] = [];
+  const sent: { id: number; read: HostReads }[] = [];
   const reader = hostReader((frame: typeof sent[number]) => Effect.sync(() => { sent.push(frame); }));
   const settle = Effect.promise(() => new Promise(resolve => setImmediate(resolve)));
   const page = (since: string) => ({ state: 'ready', files: [since] });
@@ -266,7 +266,7 @@ test('reads go out one at a time, and none after the reply', async () => {
     reader.receive({ id: 6, read: page('late') });
     reader.receive({ id: 7, read: page('a') });
     yield* settle;
-    assert.deepEqual(sent.map(frame => frame.read.checkoutFiles.since), ['a', 'b']);
+    assert.deepEqual(sent.map(frame => frame.read.checkoutFiles?.since), ['a', 'b']);
     reader.receive({ id: 7, read: page('b') });
     assert.deepEqual(yield* Fiber.join(next), page('b'));
     yield* Effect.forkChild(from.read({ since: 'c' }));
@@ -280,10 +280,10 @@ test('checkout exclusion reads batch relative candidates in order', async t => {
   const root = await checkout(t), nested = join(root, 'submodule');
   mkdirSync(nested);
   const paths = Array.from({ length: 259 }, (_, index) => 'folder-' + index);
-  const batches: string[][] = [];
+  const batches: (readonly string[])[] = [];
   const host = hostReader(({ id, read }) => Effect.sync(() => {
     assert.ok(Buffer.byteLength(JSON.stringify({ id, read }) + '\n') <= queryFrameBytes);
-    const paths: string[] = read.checkoutExclusions.paths;
+    const { paths } = read.checkoutExclusions!;
     batches.push(paths);
     host.receive({ id, read: { state: 'ready', decisions: paths.map(path =>
       path.endsWith('-128') || path.endsWith('-258') ? 'excluded' : 'included') } });
@@ -310,7 +310,7 @@ test('a hosted batch exposes exact bytes only after a valid terminal frame and r
   const version = '1'.repeat(64);
   let calls = 0;
   let mode = 'read';
-  const reader = hostReader((frame: { id: number; read: { checkoutBytes: { files: { path: string; version?: string }[] } } }) =>
+  const reader = hostReader(frame =>
     Effect.sync(() => {
       calls++;
       const { id, read: { checkoutBytes: query } } = frame;
@@ -323,7 +323,7 @@ test('a hosted batch exposes exact bytes only after a valid terminal frame and r
         receive({ data: bytes.subarray(0, 2).toString('base64') });
         receive({ data: bytes.subarray(2).toString('base64') });
       }
-      receive({ state: 'ready', results: query.files.map(file => mode === 'read'
+      receive({ state: 'ready', results: query!.files.map(file => mode === 'read'
         ? { state: 'read', version, sha256: digest(bytes), size: bytes.length }
         : { state: 'unchanged', version: file.version, size: bytes.length }) });
     }));
@@ -332,7 +332,7 @@ test('a hosted batch exposes exact bytes only after a valid terminal frame and r
     const result = yield* readSources(root, [{ path: 'file.ts' }], { raw: true });
     const observed = result.get('file.ts');
     assert.equal(observed?._tag, 'Success');
-    const file = observed.success;
+    const file = observed.success!;
     assert.deepEqual(file.source, bytes);
     assert.equal(file.sha, digest(bytes));
     mode = 'validate';

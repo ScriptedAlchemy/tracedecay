@@ -1,0 +1,380 @@
+namespace engine
+
+// The rooms of JavaScript and TypeScript files that are read together: one for
+// each function with a body and one for what a file runs itself.
+
+// Where a declaration stands: the address of what is around it, with an
+// ordinal for each repeated name, and its owners as people read them.
+priv struct ScriptPlace { address: str, owners: str, after: u64 }
+
+// The outermost expression that has the value of `node`, and what holds it.
+priv fn expression_site(t: ScriptTree, node: u64) -> (u64, u64) {
+    let value = node
+    let parent = script_parent(t, node) ?? 0
+    while wraps_expression(script_kind(t, parent)) && t.nodes[value].role == .Expression {
+        value = parent
+        parent = script_parent(t, parent) ?? 0
+    }
+    (value, parent)
+}
+
+priv fn literal_kind(kind: u16) -> bool {
+    match kind { TS_STRING_LITERAL | TS_NO_SUBSTITUTION_TEMPLATE_LITERAL | TS_NUMERIC_LITERAL => true, _ => false }
+}
+
+priv fn display_name(t: ScriptTree, name: u64) -> str {
+    let kind = script_kind(t, name)
+    if kind == TS_IDENTIFIER || kind == TS_PRIVATE_IDENTIFIER || literal_kind(kind) {
+        let value = script_value(t, name)
+        return if value.is_empty() { std.text.from_utf8_lossy(script_text(t, name)) } else { value }
+    }
+    if kind != TS_COMPUTED_PROPERTY_NAME { return "[binding]" }
+    let value = script_unwrap(t, script_child(t, name, .Expression) ?? name)
+    if literal_kind(script_kind(t, value)) { script_value(t, value) } else { "[computed]" }
+}
+
+// What a function or a class without a name is called after.
+priv fn anchor_name(t: ScriptTree, node: u64) -> Option<str> {
+    let (value, parent) = expression_site(t, node)
+    match script_kind(t, parent) {
+        TS_VARIABLE_DECLARATION | TS_PROPERTY_ASSIGNMENT | TS_PROPERTY_DECLARATION => {
+            if t.nodes[value].role != .Initializer { return .None }
+            .Some(display_name(t, script_child(t, parent, .Name)?))
+        },
+        TS_EXPORT_ASSIGNMENT => .Some("default"),
+        TS_CALL_EXPRESSION | TS_NEW_EXPRESSION => {
+            let place = script_children(t, parent, .Argument).index_of(value) ?? return .None
+            let callee = script_unwrap(t, script_child(t, parent, .Expression)?)
+            let name = match script_kind(t, callee) {
+                TS_IDENTIFIER => script_value(t, callee),
+                TS_PROPERTY_ACCESS_EXPRESSION => script_value(t, script_child(t, callee, .Name)?),
+                _ => "<expression>",
+            }
+            .Some("<callback $name #${place + 1}>")
+        },
+        _ => .None,
+    }
+}
+
+priv fn function_kind(kind: u16, name: str) -> str {
+    match kind {
+        TS_CONSTRUCTOR => "constructor",
+        TS_GET_ACCESSOR => "getter",
+        TS_SET_ACCESSOR => "setter",
+        TS_METHOD_DECLARATION => "method",
+        _ => if name.starts_with("<callback ") { "callback" } else if kind == TS_ARROW_FUNCTION { "arrow" } else { "function" },
+    }
+}
+
+priv fn function_name(t: ScriptTree, node: u64) -> str {
+    if script_kind(t, node) == TS_CONSTRUCTOR { return "constructor" }
+    if script_child(t, node, .Name) is .Some(name) { return display_name(t, name) }
+    anchor_name(t, node) ?? if script_modified(t, node, TS_DEFAULT_KEYWORD) { "default" } else { "<anonymous>" }
+}
+
+// What a scope that is no function is called in an address.
+priv fn scope_name(t: ScriptTree, node: u64) -> Option<str> {
+    match script_kind(t, node) {
+        TS_CLASS_DECLARATION | TS_CLASS_EXPRESSION | TS_MODULE_DECLARATION => {
+            if script_child(t, node, .Name) is .Some(name) { return .Some(display_name(t, name)) }
+            .Some(anchor_name(t, node) ?? "<anonymous class>")
+        },
+        TS_OBJECT_LITERAL_EXPRESSION => .Some(anchor_name(t, node) ?? "<object>"),
+        _ => .None,
+    }
+}
+
+// One step further into an address. Equal steps at one place are numbered.
+priv fn script_slot(address: str, kind: str, name: str, mut counts: Map<str, u64>) -> str {
+    let step = std.bytes.Bytes.new()
+    step.push_str(address)
+    if !address.is_empty() { step.push_byte(',') }
+    step.push_byte('[')
+    std.json.push_str(mut step, kind)
+    step.push_byte(',')
+    std.json.push_str(mut step, name)
+    step.push_byte(',')
+    let stem = std.text.from_utf8_lossy(step)
+    let ordinal = (counts.lookup(stem) ?? 0) + 1
+    counts.insert(move stem, ordinal)
+    step.push_u64(ordinal)
+    step.push_byte(']')
+    std.text.from_utf8_lossy(step)
+}
+
+priv fn script_room_id(mut c: Canonical, path: str, address: str) -> str {
+    let text = std.bytes.Bytes.new()
+    text.push_byte('[')
+    std.json.push_str(mut text, path)
+    text.push_str(",[")
+    text.push_str(address)
+    text.push_str("]]")
+    canonical_bytes(mut c, text)
+    "def-${canonical_short(mut c)}"
+}
+
+priv fn script_line(t: ScriptTree, offset: u64) -> u64 { flow_line(t.lines, offset) }
+
+priv fn script_last_line(t: ScriptTree, node: u64) -> u64 {
+    let start = script_start(t, node)
+    let end = script_end(t, node)
+    script_line(t, if end > start { end - 1 } else { start })
+}
+
+// Every function that has a body, in the order of the source.
+priv fn script_definitions(path: str, t: ScriptTree) -> (Map<u64, u64>, Vec<FlowRoom>) {
+    let found = Map.new<u64, u64>()
+    let rooms: Vec<FlowRoom> = []
+    let counts = Map.new<str, u64>()
+    let c = canonical()
+    let open = [ScriptPlace { address: "", owners: "", after: t.nodes.len() }].to_vec()
+    for node in 1..t.nodes.len() {
+        while open[open.len() - 1].after <= node { let _ = open.try_pop() }
+        let kind = script_kind(t, node)
+        let around = open.len() - 1
+        if script_runs(t, node) {
+            let name = function_name(t, node)
+            let word = function_kind(kind, name)
+            let slot = if script_modified(t, node, TS_STATIC_KEYWORD) { "static $word" } else { word.clone() }
+            let address = script_slot(open[around].address, slot, name, mut counts)
+            let owners = open[around].owners.clone()
+            found.insert(node, rooms.len())
+            open.push(ScriptPlace { owners: owner_path(owners, name), address: address.clone(), after: script_after(t, node) })
+            rooms.push(FlowRoom { id: script_room_id(mut c, path, address), name: move name, kind: move word, owner: move owners,
+                line: script_line(t, script_start(t, node)), end_line: script_last_line(t, node) })
+        } else if scope_name(t, node) is .Some(name) {
+            let address = script_slot(open[around].address, script_kind_name(kind), name, mut counts)
+            open.push(ScriptPlace { owners: owner_path(open[around].owners, name), address: move address, after: script_after(t, node) })
+        }
+    }
+    (move found, move rooms)
+}
+
+// The symbols that a module gives to others. What it passes on with a star is
+// declared elsewhere, or comes back to a name that it exports itself.
+priv fn script_public(w: ScriptWorld, file: u64) -> Set<ScriptName> {
+    let public = Set.new<ScriptName>()
+    let own = w.files[file].scopes
+    if !own.external { return public }
+    own.exports.for_each({ name, symbol =>
+        if name != "export=" && script_canonical(w, .Symbol { file, symbol }) is .Some(target) { let _ = public.insert(target) }
+    })
+    public
+}
+
+priv fn script_public_name(w: ScriptWorld, file: u64, declaration: u64, public: Set<ScriptName>) -> bool {
+    let own = w.files[file]
+    let .Some(name) = script_child(own.tree, declaration, .Name) else { return false }
+    if script_kind(own.tree, name) != TS_IDENTIFIER { return false }
+    let .Some(symbol) = script_lookup(own.scopes, declaration, script_value(own.tree, name), true) else { return false }
+    // A member can have the name of something that is exported.
+    if !own.scopes.symbols[symbol].declarations.contains(declaration) { return false }
+    if script_canonical(w, .Symbol { file, symbol }) is .Some(target) { public.contains(target) } else { false }
+}
+
+priv fn script_room_exported(w: ScriptWorld, file: u64, node: u64, public: Set<ScriptName>) -> bool {
+    let t = w.files[file].tree
+    if script_modified(t, node, TS_EXPORT_KEYWORD) || script_modified(t, node, TS_DEFAULT_KEYWORD) { return true }
+    let (_, parent) = expression_site(t, node)
+    let kind = script_kind(t, parent)
+    kind == TS_EXPORT_ASSIGNMENT || script_public_name(w, file, if kind == TS_VARIABLE_DECLARATION { parent } else { node }, public)
+}
+
+// How visible a member is, and whether its class or object is exported.
+priv fn script_membership(w: ScriptWorld, file: u64, node: u64, public: Set<ScriptName>) -> (str, Option<bool>) {
+    let t = w.files[file].tree
+    let (_, parent) = expression_site(t, node)
+    let held = script_kind(t, parent) == TS_PROPERTY_DECLARATION || script_kind(t, parent) == TS_PROPERTY_ASSIGNMENT
+    let member = if held { parent } else { node }
+    let owner = script_parent(t, member) ?? 0
+    if !script_class(script_kind(t, owner)) && script_kind(t, owner) != TS_OBJECT_LITERAL_EXPRESSION { return ("", .None) }
+    let hidden = script_modified(t, member, TS_PRIVATE_KEYWORD) ||
+        (script_child(t, member, .Name) is .Some(name) && script_kind(t, name) == TS_PRIVATE_IDENTIFIER)
+    let visibility = if hidden { "private" } else if script_modified(t, member, TS_PROTECTED_KEYWORD) { "protected" } else { "public" }
+    (visibility, .Some(script_room_exported(w, file, owner, public)))
+}
+
+// Imports and re-exports contribute links separately from evaluation. Function
+// declarations already have their own rooms. Class evaluation with side effects
+// stays an explicit boundary until its ordering can be proved.
+priv fn script_module_step(w: ScriptWorld, file: u64, node: u64) -> bool {
+    let own = w.files[file]
+    let t = own.tree
+    if script_modified(t, node, TS_DECLARE_KEYWORD) { return false }
+    let value = script_child(t, node, .Expression)
+    match script_kind(t, node) {
+        TS_IMPORT_DECLARATION | TS_EXPORT_DECLARATION | TS_NAMESPACE_EXPORT_DECLARATION | TS_INTERFACE_DECLARATION |
+        TS_TYPE_ALIAS_DECLARATION | TS_FUNCTION_DECLARATION | TS_EMPTY_STATEMENT => false,
+        TS_IMPORT_EQUALS_DECLARATION => t.nodes[node].detail != TS_TYPE_KEYWORD,
+        TS_EXPRESSION_STATEMENT => value is .Some(only) && script_kind(t, only) != TS_STRING_LITERAL,
+        TS_MODULE_DECLARATION => {
+            let .Some(name) = script_child(t, node, .Name) else { return true }
+            let .Some(symbol) = script_lookup(own.scopes, node, script_value(t, name), true) else { return true }
+            own.scopes.symbols[symbol].declarations.any({ at => script_kind(t, at) == TS_MODULE_DECLARATION && script_instantiated(t, at) })
+        },
+        TS_EXPORT_ASSIGNMENT => !(value is .Some(only) && script_kind(t, only) == TS_IDENTIFIER && script_erased(w, file, only)),
+        TS_CLASS_DECLARATION => script_class_step(t, node),
+        _ => true,
+    }
+}
+
+// Whether a name only stands for a type.
+priv fn script_erased(w: ScriptWorld, file: u64, name: u64) -> bool {
+    let own = w.files[file]
+    let .Some(found) = script_first(w, file, name, script_value(own.tree, name), true) else { return false }
+    if script_through_types(w, found) { return true }
+    if script_canonical(w, found) is .Some(.Symbol { file: other, symbol: target }) { script_symbol(w, other, target).value.is_none() } else { false }
+}
+
+// Whether making a class runs anything.
+priv fn script_class_step(t: ScriptTree, node: u64) -> bool {
+    if script_modified(t, node, TS_DECORATOR) || class_base(t, node).is_some() { return true }
+    script_children(t, node, .Element).any({ member =>
+        let kind = script_kind(t, member)
+        kind == TS_CLASS_STATIC_BLOCK_DECLARATION || script_modified(t, member, TS_DECORATOR) ||
+            (script_child(t, member, .Name) is .Some(name) && script_kind(t, name) == TS_COMPUTED_PROPERTY_NAME) ||
+            (kind == TS_PROPERTY_DECLARATION && script_modified(t, member, TS_STATIC_KEYWORD) && script_child(t, member, .Initializer).is_some()) ||
+            script_children(t, member, .Parameter).any({ parameter => script_modified(t, parameter, TS_DECORATOR) })
+    })
+}
+
+// The names that an assignment gives a new value, also those in a pattern.
+priv fn assigned_names(t: ScriptTree, target: u64) -> Vec<u64> {
+    let names: Vec<u64> = []
+    let open = [target].to_vec()
+    while open.try_pop() is .Some(place) {
+        let node = script_unwrap(t, place)
+        match script_kind(t, node) {
+            TS_ARRAY_LITERAL_EXPRESSION => open.append_move(script_children(t, node, .Element)),
+            TS_OBJECT_LITERAL_EXPRESSION => for property in script_children(t, node, .Element) {
+                let part: Option<u64> = match script_kind(t, property) {
+                    TS_PROPERTY_ASSIGNMENT => script_child(t, property, .Initializer),
+                    TS_SPREAD_ASSIGNMENT => script_child(t, property, .Expression),
+                    _ => .None,
+                }
+                if part is .Some(inner) { open.push(inner) }
+            },
+            TS_SPREAD_ELEMENT => if script_child(t, node, .Expression) is .Some(inner) { open.push(inner) },
+            TS_BINARY_EXPRESSION => if script_has(t, node, .Token, TS_EQUALS_TOKEN) && script_child(t, node, .Left) is .Some(left) { open.push(left) },
+            TS_IDENTIFIER => names.push(node),
+            _ => {},
+        }
+    }
+    names
+}
+
+// What a node assigns to, if it does.
+priv fn assignment_target(t: ScriptTree, node: u64) -> Option<u64> {
+    match script_kind(t, node) {
+        TS_BINARY_EXPRESSION => if script_child(t, node, .Token) is .Some(token) && script_assigns(script_kind(t, token)) { script_child(t, node, .Left) } else { .None },
+        TS_PREFIX_UNARY_EXPRESSION | TS_POSTFIX_UNARY_EXPRESSION => if script_updates(t.nodes[node].detail) { script_child(t, node, .Expression) } else { .None },
+        TS_FOR_OF_STATEMENT | TS_FOR_IN_STATEMENT => {
+            let first = script_child(t, node, .Initializer)?
+            if script_kind(t, first) == TS_VARIABLE_DECLARATION_LIST { .None } else { .Some(first) }
+        },
+        _ => .None,
+    }
+}
+
+priv fn mark_reassigned(mut w: ScriptWorld) {
+    let found: Vec<(u64, u64)> = []
+    for file in 0..w.files.len() {
+        let own = w.files[file]
+        for node in 0..own.tree.nodes.len() {
+            let .Some(target) = assignment_target(own.tree, node) else { continue }
+            for name in assigned_names(own.tree, target) {
+                for symbol in script_find(w, file, name, script_value(own.tree, name), false) {
+                    if script_canonical(w, symbol) is .Some(.Symbol { file: other, symbol: known }) { found.push((other, known)) }
+                }
+            }
+        }
+    }
+    for (file, symbol) in found { w.files[file].scopes.symbols[symbol].reassigned = true }
+}
+
+priv fn script_draw_room(w: ScriptWorld, mut d: ScriptDraw, mut room: FlowRoom, node: u64, body: [u64]) {
+    let spent = d.spent
+    d.g = flow_graph(room.id, SCRIPT_STEPS)
+    d.owner = node
+    let drawn = try {
+        let entry = room_block(mut d.g)?
+        if node == 0 { let _ = script_statements(w, mut d, body, entry, FlowContext {})? }
+        else {
+            let end = script_function_body(w, mut d, node, entry)?
+            room_finish(mut d.g, end)?
+        }
+    }
+    room_settle(mut d.g, drawn)
+    // An emptied room leaves its share to those after it.
+    if d.g.blocks.is_empty() { d.spent = spent }
+    room.blocks = std.mem.take(mut d.g.blocks)
+    room.limitations = std.mem.take(mut d.g.limitations)
+}
+
+// The room of what the file runs itself. A file that runs nothing has none.
+priv fn script_module_room(w: ScriptWorld, mut d: ScriptDraw, file: u64) -> Option<FlowRoom> {
+    let own = w.files[file]
+    if own.broken { return .None }
+    let body = [node for node in script_children(own.tree, 0, .Statement) if script_module_step(w, file, node)]
+    if body.is_empty() { return .None }
+    let c = canonical()
+    let room = FlowRoom { id: script_room_id(mut c, own.path, ""), name: "<module>", kind: "module", owner: "",
+        line: script_line(own.tree, script_start(own.tree, body[0])), end_line: script_last_line(own.tree, body[body.len() - 1]) }
+    script_draw_room(w, mut d, mut room, 0, body)
+    if room.blocks.any({ block => !block.steps.is_empty() }) { .Some(move room) } else { .None }
+}
+
+// Every room of one file. The symbols of all of them are known by now.
+priv fn script_file_rooms(w: ScriptWorld, file: u64, move rooms: Vec<FlowRoom>, names: bool) -> Vec<FlowRoom> {
+    let own = w.files[file]
+    let public = script_public(w, file)
+    let d = ScriptDraw { g: flow_graph("", SCRIPT_STEPS), values: script_values(), file, owner: 0, spent: 0 }
+    let nodes = own.rooms.keys_view()
+    for i in 0..rooms.len() {
+        rooms[i].exported = script_room_exported(w, file, nodes[i], public)
+        let (visibility, exported) = script_membership(w, file, nodes[i], public)
+        rooms[i].visibility = move visibility
+        rooms[i].owner_exported = exported
+        if !names { script_draw_room(w, mut d, mut rooms[i], nodes[i], []) }
+    }
+    // Only drawing it tells whether the file runs anything.
+    if script_module_room(w, mut d, file) is .Some(room) {
+        rooms.push(move room)
+        if names { rooms[rooms.len() - 1].blocks = [] }
+    }
+    rooms
+}
+
+// React and Vue name custom hooks `use…`. The name alone proves nothing, so the
+// call must resolve to a body that itself reaches a known holder.
+priv fn mark_custom_hooks(mut files: [Vec<FlowRoom>]) {
+    let callers = Map.new<str, Vec<(u64, u64, u64, u64)>>()
+    let holding = Set.new<(u64, u64)>()
+    let ready: Vec<(u64, u64)> = []
+    for file in 0..files.len() { for room in 0..files[file].len() { for block in 0..files[file][room].blocks.len() {
+        let steps = files[file][room].blocks[block].steps
+        for place in 0..steps.len() {
+            let facts = steps[place].facts
+            if steps[place].kind != .Call { continue }
+            let holds = match facts.role { .Some(.State) | .Some(.Ref) | .Some(.Effect) | .Some(.Context) | .Some(.Memo) => true, _ => false }
+            if holds { if holding.insert((file, room)) { ready.push((file, room)) } }
+            else if facts.binding == .Some(.Resolved) { callers.push_entry(facts.target.clone(), (file, room, block, place)) }
+        }
+    } } }
+    let next = 0u64
+    while next < ready.len() {
+        let (file, room) = ready[next]
+        next += 1
+        if !hook_name(files[file][room].name) { continue }
+        let .Some(sites) = callers.remove(files[file][room].id) else { continue }
+        for (other, caller, block, place) in sites {
+            files[other][caller].blocks[block].steps[place].facts.role = .Some(.Custom)
+            if holding.insert((other, caller)) { ready.push((other, caller)) }
+        }
+    }
+}
+
+priv fn hook_name(name: str) -> bool {
+    if !name.starts_with("use") || name.len() < 4 { return false }
+    std.text.is_ascii_upper(name.byte(3)) || std.text.is_ascii_digit(name.byte(3))
+}

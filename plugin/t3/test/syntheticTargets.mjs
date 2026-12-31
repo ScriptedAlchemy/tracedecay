@@ -4,7 +4,7 @@ import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
-import { buildSnapshot, nativeTarget, releaseSnapshot, sha256 } from '../distribution.mjs';
+import { buildSnapshot, nativeTarget, releaseSnapshot, sha256 } from '../distribution.ts';
 import { identity } from '../src/schema.ts';
 
 // A minimal 64-bit little-endian shared object: one load segment, an optional

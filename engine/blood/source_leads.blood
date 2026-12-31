@@ -1,0 +1,365 @@
+namespace engine
+
+// Reads the leads of a file from its words, not from its syntax. A parser does
+// not see a type that a comment imports, a script inside a template or a
+// command in a manifest, and it gives up on a statement that it does not know.
+// Each of them can use a declaration. A search that reads too many files finds
+// no wrong user, because the engine resolves every use before it becomes a
+// relation, and one that reads too few loses some.
+
+priv struct NamePair { name: str, other: str }
+
+// `{ a, type b as c }`, and where it ends. A list with another brace is none.
+priv fn braced_names(text: [u8], open: u64) -> Option<(Vec<NamePair>, u64)> {
+    if grammar_at(text, open) != '{' { return .None }
+    let pairs = Vec.new<NamePair>()
+    let words = Vec.new<str>()
+    let plain = true
+    let at = open + 1
+    loop {
+        at = past_gaps(text, at)
+        let mark = grammar_at(text, at)
+        if at == text.len() || mark == '{' { return .None }
+        let word = code_word(text, at)
+        if !word.is_empty() {
+            words.push(std.text.from_utf8_lossy(word))
+            at += word.len()
+            continue
+        }
+        at = scalar_end(text, at)
+        if mark != ',' && mark != '}' { plain = false; continue }
+        let first = if words.len() % 2 == 0 && !words.is_empty() && words[0] == "type" { 1u64 } else { 0 }
+        let count = words.len() - first
+        if plain && (count == 1 || (count == 3 && words[first + 1] == "as")) {
+            pairs.push(NamePair { name: words[first].clone(), other: words[words.len() - 1].clone() })
+        }
+        if mark == '}' { return .Some((move pairs, at)) }
+        words.clear()
+        plain = true
+    }
+}
+
+// The module behind `from` at `at`.
+priv fn from_module(text: [u8], at: u64) -> Option<str> {
+    if !std.bytes.eq(code_word(text, at), "from") { return .None }
+    let (module, _) = quoted_text(text, past_gaps(text, at + 4))?
+    .Some(module)
+}
+
+// `* as name from 'module'` behind its star.
+priv fn star_module(text: [u8], from: u64) -> Option<NamePair> {
+    let at = past_gaps(text, from)
+    if !std.bytes.eq(code_word(text, at), "as") { return .None }
+    let start = past_gaps(text, at + 2)
+    let name = code_word(text, start)
+    if name.is_empty() { return .None }
+    let module = from_module(text, past_gaps(text, start + name.len()))?
+    .Some(NamePair { name: std.text.from_utf8_lossy(name), other: module })
+}
+
+// A namespace counts as passed on when it stands so close behind an `export`.
+priv const EXPORT_REACH: u64 = 200
+
+priv struct ScriptLeadReading {
+    path: str
+    leads: Vec<Lead>
+    // Names that an import binds, and namespaces with the module of each.
+    imported: Vec<Lead>
+    spaces: Vec<NamePair>
+    // Where the last `export` of this statement ends, and the names within its
+    // reach.
+    exported: Option<u64>
+    passed: Set<str>
+}
+
+priv fn passed_lead(path: str, module: str, pair: NamePair) -> Lead {
+    Lead { kind: .Passed, module: imported_module(path, module), name: pair.name.clone(), other: pair.other.clone() }
+}
+
+priv fn name_module(mut r: ScriptLeadReading, module: str) { r.leads.push(Lead { kind: .Module, module: imported_module(r.path, module) }) }
+
+priv fn forward_module(mut r: ScriptLeadReading, module: str) { r.leads.push(Lead { kind: .Forward, module: imported_module(r.path, module) }) }
+
+priv fn load_module(mut r: ScriptLeadReading, module: str) {
+    name_module(mut r, module)
+    r.leads.push(Lead { kind: .Whole, module: module.clone() })
+}
+
+// `import main, { list } from 'module'` and `import main, * as name from
+// 'module'`. The words behind it are read again one by one, which finds the
+// module.
+priv fn read_import(text: [u8], from: u64, mut r: ScriptLeadReading) {
+    let at = past_gaps(text, from)
+    if quoted_text(text, at) is .Some((module, _)) { name_module(mut r, module); return }
+    if called_with(text, from) is .Some(module) { load_module(mut r, module); return }
+    let main = code_word(text, at)
+    if std.bytes.eq(main, "type") {
+        let next = past_gaps(text, at + 4)
+        if from_module(text, next).is_none() && grammar_at(text, next) != ',' { at = next; main = code_word(text, at) }
+    }
+    at = past_gaps(text, at + main.len())
+    if !main.is_empty() && grammar_at(text, at) == ',' { at = past_gaps(text, at + 1) }
+    let pairs = Vec.new<NamePair>()
+    let source: Option<str> = .None
+    if grammar_at(text, at) == '*' {
+        let .Some(space) = star_module(text, at + 1) else { return }
+        source = .Some(space.other.clone())
+        r.spaces.push(space)
+    } else {
+        if braced_names(text, at) is .Some((list, end)) { pairs = list; at = past_gaps(text, end) }
+        source = from_module(text, at)
+    }
+    let .Some(module) = source else { return }
+    if !main.is_empty() { pairs.push(NamePair { name: "default", other: std.text.from_utf8_lossy(main) }) }
+    for pair in pairs { r.imported.push(passed_lead(r.path, module, pair)) }
+}
+
+// `export * from 'module'`, `export { list } from 'module'`, `export { list }`
+// and `export default name`.
+priv fn read_export(text: [u8], from: u64, mut r: ScriptLeadReading) {
+    let at = past_gaps(text, from)
+    let word = code_word(text, at)
+    if std.bytes.eq(word, "default") {
+        let start = past_gaps(text, at + 7)
+        let given = code_word(text, start)
+        r.leads.push(Lead { kind: .Given, name: std.text.from_utf8_lossy(given) })
+        for skipped in ["async", "function", "class"] {
+            if !std.bytes.eq(given, skipped) { continue }
+            start = past_gaps(text, start + given.len())
+            if skipped == "function" && grammar_at(text, start) == '*' { start = past_gaps(text, start + 1) }
+            given = code_word(text, start)
+        }
+        if !given.is_empty() { r.leads.push(Lead { kind: .Own, name: std.text.from_utf8_lossy(given), other: "default" }) }
+        return
+    }
+    // Some compilers take a default import here without braces.
+    if from_module(text, past_gaps(text, at + word.len())) is .Some(module) { forward_module(mut r, module); return }
+    if std.bytes.eq(word, "type") { at = past_gaps(text, at + 4) }
+    if grammar_at(text, at) == '*' {
+        let whole = from_module(text, past_gaps(text, at + 1))
+        if star_module(text, at + 1) is .Some(space) { whole = .Some(space.other.clone()) }
+        if whole is .Some(module) { forward_module(mut r, module) }
+        return
+    }
+    let .Some((pairs, end)) = braced_names(text, at) else { return }
+    let module = from_module(text, past_gaps(text, end))
+    // One of the names can be a namespace that holds the declaration.
+    if module is .Some(target) { forward_module(mut r, target) }
+    for pair in pairs {
+        r.leads.push(Lead { kind: .Given, name: pair.name.clone() })
+        if module is .Some(target) { r.leads.push(passed_lead(r.path, target, pair)) }
+        else { r.leads.push(Lead { kind: .Own, name: pair.name.clone(), other: pair.other.clone() }) }
+    }
+}
+
+// `exports.other = name` and `module.exports = name` behind `exports`.
+priv fn read_assigned(text: [u8], from: u64, mut leads: Vec<Lead>) {
+    let at = past_gaps(text, from)
+    let other = std.bytes.of_str("default")
+    if grammar_at(text, at) == '.' {
+        let start = past_gaps(text, at + 1)
+        other = std.slice.to_vec(code_word(text, start))
+        at = past_gaps(text, start + other.len())
+    }
+    if grammar_at(text, at) != '=' { return }
+    let name = code_word(text, past_gaps(text, at + 1))
+    if name.is_empty() { return }
+    leads.push(Lead { kind: .Own, name: std.text.from_utf8_lossy(name), other: std.text.from_utf8_lossy(other) })
+}
+
+// The names in the rest of a statement about `exports`, up to its semicolon or
+// the end of a line outside of brackets. Returns where that is. What the body
+// of a function uses is not given away.
+priv fn read_exports(text: [u8], from: u64, mut leads: Vec<Lead>) -> u64 {
+    let depth = 0u64
+    let body = 0u64
+    let last = from
+    let at = from
+    while next_token(text, mut at) is .Some(token) {
+        let past = past_gaps(text, token.start)
+        if past > token.start { at = past; continue }
+        let mark = text[token.start]
+        // An assignment can go on in the next line.
+        if depth == 0 && token.word && last > from && !(text[last - 1] is '=' | '.' | ',') &&
+           std.bytes.find_byte(text, last, token.start, '\n') < token.start { return token.start }
+        if !token.word && mark is ')' | ']' | '}' {
+            if depth == 0 { return token.start }
+            depth -= 1
+            if depth < body { body = 0 }
+        } else if !token.word && mark is '(' | '[' | '{' {
+            depth += 1
+            // Behind parameters or an arrow.
+            if mark == '{' && body == 0 && last > 0 && text[last - 1] is ')' | '>' { body = depth }
+        } else if depth == 0 && mark == ';' {
+            return token.start
+        } else if body == 0 {
+            let name = if token.word { std.text.from_utf8_lossy(text[token.start..token.end]) } else { (quoted_text(text, token.start) ?? ("", 0)).0 }
+            if !name.is_empty() { leads.push(Lead { kind: .Given, name }) }
+        }
+        last = token.end
+    }
+    text.len()
+}
+
+priv fn script_leads(path: str, text: [u8]) -> Vec<Lead> {
+    let r = ScriptLeadReading { path: path.clone(), leads: [], imported: [], spaces: [], exported: .None, passed: Set.new() }
+    let at = 0u64
+    // Where the last statement about `exports` ends, and the dots before a word.
+    // One makes it a member, and three spread it.
+    let given = 0u64
+    let dots = 0u64
+    while next_token(text, mut at) is .Some(token) {
+        if !token.word {
+            let mark = text[token.start]
+            dots = if mark == '.' { dots + 1 } else { 0 }
+            if mark == ';' { r.exported = .None }
+            if mark == '*' && star_module(text, token.end) is .Some(space) { r.leads.push(Lead { kind: .Whole, module: space.other.clone() }) }
+            continue
+        }
+        let word = text[token.start..token.end]
+        if r.exported is .Some(from) && dots != 1 && grammar_at(text, past_gaps(text, token.end)) != '.' &&
+           units_fit(text[from..token.start], EXPORT_REACH) { let _new = r.passed.insert(std.text.from_utf8_lossy(word)) }
+        dots = 0
+        if std.bytes.eq(word, "export") {
+            r.exported = .Some(token.end)
+            read_export(text, token.end, mut r)
+        } else if std.bytes.eq(word, "import") {
+            read_import(text, token.end, mut r)
+        } else if std.bytes.eq(word, "require") {
+            if called_with(text, token.end) is .Some(module) { load_module(mut r, module) }
+        } else if std.bytes.eq(word, "from") {
+            if from_module(text, token.start) is .Some(module) { name_module(mut r, module) }
+        } else if std.bytes.eq(word, "exports") && token.start >= given {
+            read_assigned(text, token.end, mut r.leads)
+            given = read_exports(text, token.end, mut r.leads)
+        }
+    }
+    pass_imports(move r)
+}
+
+// A file that exports what it imported passes it on.
+priv fn pass_imports(move r: ScriptLeadReading) -> Vec<Lead> {
+    let ScriptLeadReading { path, leads, imported, spaces, passed, .. } = move r
+    let own = Vec.new<NamePair>()
+    for lead in leads { if lead.kind == .Own { own.push(NamePair { name: lead.name.clone(), other: lead.other.clone() }) } }
+    for lead in imported {
+        for pair in own {
+            if pair.name == lead.other { leads.push(Lead { kind: .Passed, module: lead.module.clone(), name: lead.name.clone(), other: pair.other.clone() }) }
+        }
+    }
+    for space in spaces {
+        if passed.contains(space.name) { leads.push(Lead { kind: .Forward, module: imported_module(path, space.other) }) }
+    }
+    leads
+}
+
+// `use a::name as other;`, and what a module takes over from those around it.
+priv fn rust_leads(text: [u8]) -> Vec<Lead> {
+    let leads = Vec.new<Lead>()
+    let at = 0u64
+    let words = Vec.new<str>()
+    let used = false
+    // Steps up since `use`, while nothing else stood in between.
+    let above: Option<u64> = .None
+    while next_token(text, mut at) is .Some(token) {
+        let past = past_gaps(text, token.start)
+        if used && past > token.start { at = past; continue }
+        if !token.word {
+            if text[token.start] == ';' { used = false }
+            if used && text[token.start] == '*' && above is .Some(steps) && steps > 0 { leads.push(Lead { kind: .Outer, name: "$steps" }) }
+            if text[token.start] != ':' { above = .None }
+            continue
+        }
+        let word = std.text.from_utf8_lossy(text[token.start..token.end])
+        if word == "use" { used = true; above = .Some(0); words.clear(); continue }
+        if !used { continue }
+        above = if word == "super" && above is .Some(steps) { .Some(steps + 1) } else { .None }
+        add_alias(mut words, word, mut leads)
+    }
+    leads
+}
+
+// `words` are those of one import so far.
+priv fn add_alias(mut words: Vec<str>, move word: str, mut leads: Vec<Lead>) {
+    let count = words.len()
+    if count > 1 && words[count - 1] == "as" && word != "_" { leads.push(Lead { kind: .Alias, name: words[count - 2].clone(), other: word.clone() }) }
+    words.push(move word)
+}
+
+// Whether an import that starts at `at` starts its line, or follows `from a.b`.
+priv fn starts_import(text: [u8], at: u64) -> bool {
+    let line = recovery_line_start(text, at)
+    let first = past_space(text, line)
+    if first == at { return true }
+    if !std.bytes.eq(code_word(text, first), "from") { return false }
+    let end = past_space(text, first + 4)
+    if end == first + 4 { return false }
+    while end < at && (text_part(text[end], false) || text[end] == '.') { end += 1 }
+    past_space(text, end) == at
+}
+
+// Python imports, and calls in any language that load a module by its path. A
+// file of no known language can hold either, such as a page or a notebook.
+priv fn python_leads(text: [u8]) -> Vec<Lead> {
+    let leads = Vec.new<Lead>()
+    let at = 0u64
+    while next_token(text, mut at) is .Some(token) {
+        if !token.word {
+            if text[token.start] == '*' && star_module(text, token.end) is .Some(space) { leads.push(Lead { kind: .Whole, module: space.other.clone() }) }
+            continue
+        }
+        let word = text[token.start..token.end]
+        let calls = false
+        for name in ["import", "require", "import_module", "__import__"] { calls = calls || std.bytes.eq(word, name) }
+        if calls && called_with(text, token.end) is .Some(module) { leads.push(Lead { kind: .Whole, module }) }
+        if std.bytes.eq(word, "import") { read_python_import(text, token.end, starts_import(text, token.start), mut leads) }
+    }
+    leads
+}
+
+// One import ends with its line or its parentheses. A backslash continues it.
+priv fn read_python_import(text: [u8], from: u64, loads: bool, mut leads: Vec<Lead>) {
+    let grouped = grammar_at(text, past_space(text, from)) == '('
+    let words = Vec.new<str>()
+    let last = from
+    let at = from
+    while next_token(text, mut at) is .Some(token) {
+        let line = std.bytes.find_byte(text, last, token.start, '\n')
+        if !grouped && line < token.start && !(line > 0 && text[line - 1] == '\\') { return }
+        last = token.end
+        if token.word {
+            let word = std.text.from_utf8_lossy(text[token.start..token.end])
+            if loads { leads.push(Lead { kind: .Loaded, name: word.clone() }) }
+            add_alias(mut words, move word, mut leads)
+        } else if text[token.start] == '#' {
+            at = grammar_line_end(text, at)
+            if !grouped { return }
+        } else if text[token.start] == ')' || (!grouped && text[token.start] == '(') { return }
+    }
+}
+
+// Whether the text holds `name` with neither a letter nor a dollar sign around
+// it.
+priv fn spells_name(text: [u8], name: [u8]) -> bool {
+    if name.is_empty() { return false }
+    let at = std.bytes.find(text, 0, text.len(), name)
+    while at < text.len() {
+        let end = at + name.len()
+        let joined = (at > 0 && text[at - 1] < 128 && text_part(text[at - 1], true)) || (end < text.len() && text[end] < 128 && text_part(text[end], true))
+        if !joined { return true }
+        at = std.bytes.find(text, at + 1, text.len(), name)
+    }
+    false
+}
+
+// With a `name`, the leads also say whether the file spells it.
+priv fn file_leads(path: str, text: [u8], name: [u8]) -> Vec<Lead> {
+    let leads = match lead_family(path) {
+        .Script => script_leads(path, text),
+        .Rust => rust_leads(text),
+        .Manifest | .Python | .Other => python_leads(text),
+    }
+    if lead_family(path) == .Manifest && package_name(std.text.from_utf8_lossy(text)) is .Some(own) { leads.push(Lead { kind: .Package, name: own }) }
+    if spells_name(text, name) { leads.push(Lead { kind: .Spelled }) }
+    leads
+}

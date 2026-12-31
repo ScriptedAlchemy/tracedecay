@@ -2,16 +2,19 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import ts from 'typescript-compiler';
+import { nativeAddon } from '../../../plugin/t3/test/engineResources.mjs';
 import { directoryFor, programSchema } from '../../src/workspaces/agents/squad/village/program.ts';
 import { parseRecording } from '../../src/workspaces/agents/squad/village/recording.ts';
 import { createRecorder } from '../bramblewick-record/recorder.ts';
-import { analyze } from './analyze.mjs';
+import { scriptProgram } from './scripts.mjs';
 
+const { CodeEngine, catalog } = createRequire(import.meta.url)(nativeAddon);
+const engineRevision = catalog().revision;
 const cli = fileURLToPath(new URL('./index.mjs', import.meta.url));
 const fixture = `import { normalize as keyOf } from './key.js';
 
@@ -48,9 +51,16 @@ function fixtureGit(repo) {
   });
 }
 
-function program(...entries) {
-  return programSchema.parse(analyze(entries));
+async function read(entries, options) {
+  const engine = new CodeEngine('fixture', 'index');
+  try {
+    return programSchema.parse(await scriptProgram(engine, entries, { ...options, engineRevision }));
+  } finally {
+    engine.close();
+  }
 }
+
+const program = (...entries) => read(entries);
 
 function findFile(result, path) {
   const file = result.files.find(file => file.path === path);
@@ -114,7 +124,7 @@ function assertGraph(result) {
   }
 }
 
-test('indexes executable file scope and its calls even without a function in the entry file', () => {
+test('indexes executable file scope and its calls even without a function in the entry file', async () => {
   const entry = {
     path: 'src/start.ts',
     text: `import { normalize } from './key.js';
@@ -122,8 +132,7 @@ let value = await load();
 if (value) value = normalize(value);
 export default publish(value);`,
   };
-  const result = programSchema.parse(analyze([entry, remote, { path: 'unrelated.js', text: 'ignore();' }],
-    { entryPath: entry.path }));
+  const result = await read([entry, remote, { path: 'unrelated.js', text: 'ignore();' }], { entryPath: entry.path });
   assertGraph(result);
   const directory = directoryFor(result);
   assert.ok(!directory.files.has('unrelated.js'));
@@ -147,7 +156,7 @@ export default publish(value);`,
   assert.ok(!scope.blocks.some(block => block.exits.some(exit => exit.kind === 'return')));
 });
 
-test('keeps declarations separate from file evaluation and preserves probe and function addresses', () => {
+test('keeps declarations separate from file evaluation and preserves probe and function addresses', async () => {
   const path = 'src/boot.ts';
   const declarations = `import type { Options } from './options';
 declare const mode: Options;
@@ -156,33 +165,33 @@ export type Mode = typeof mode;
 export function start() { return launch(); }
 export class Task { stop() { halt(); } }
 export { start as default };`;
-  const index = text => findFile(program({ path, text }), path);
-  const original = index(declarations);
+  const index = async text => findFile(await program({ path, text }), path);
+  const original = await index(declarations);
   assert.deepEqual(original.definitions.map(definition => definition.name), ['start', 'stop']);
-  const boot = index(declarations + '\nstart();');
+  const boot = await index(declarations + '\nstart();');
   assert.deepEqual(boot.definitions.slice(0, 2), original.definitions);
   const scope = findDefinition(boot, '<module>');
   const call = findOperation(scope, 'call', 'start()');
   assert.deepEqual(scope.blocks.flatMap(b => b.operations).map(op => op.text), ['start', 'start()']);
   assert.equal(call.target, original.definitions[0].id);
-  const edited = index('configure();\n' + declarations + '\nstart();');
+  const edited = await index('configure();\n' + declarations + '\nstart();');
   const moved = findDefinition(edited, '<module>');
   assert.equal(moved.id, scope.id);
   assert.equal(findOperation(moved, 'call', 'start()').id, call.id);
-  assert.deepEqual(index(`'use strict';
+  assert.deepEqual((await index(`'use strict';
     export type Mode = string;
     declare function setup(): void;
     namespace Settings { export type Name = Mode; }
-    export default Mode;`).definitions, []);
-  const guarded = index('class Config { static value = getValue() }\ninitialize?.();');
+    export default Mode;`)).definitions, []);
+  const guarded = await index('class Config { static value = getValue() }\ninitialize?.();');
   assert.equal(guarded.status, 'partial');
   const partial = findDefinition(guarded, '<module>');
   assert.ok(partial.limitations.some(reason => /ClassDeclaration/.test(reason)));
   findOperation(partial, 'unknown', 'initialize?.()');
 });
 
-test('omits default exports erased through type-only re-exports', () => {
-  const result = program(
+test('omits default exports erased through type-only re-exports', async () => {
+  const result = await program(
     { path: 'src/task.ts', text: 'export class Task {}' },
     { path: 'src/types.ts', text: "export type { Task } from './task.js';" },
     { path: 'src/entry.ts', text: "import { Task } from './types.js'; export default Task;" },
@@ -190,8 +199,8 @@ test('omits default exports erased through type-only re-exports', () => {
   assert.deepEqual(findFile(result, 'src/entry.ts').definitions, []);
 });
 
-test('distinguishes erased namespaces from runtime values in default exports', () => {
-  const result = program(
+test('distinguishes erased namespaces from runtime values in default exports', async () => {
+  const result = await program(
     { path: 'types.ts', text: 'namespace Options { export type Key = string } export default Options;' },
     { path: 'value.ts', text: 'declare const setting: string; export default setting;' },
   );
@@ -199,8 +208,8 @@ test('distinguishes erased namespaces from runtime values in default exports', (
   findOperation(findDefinition(findFile(result, 'value.ts'), '<module>'), 'read', 'setting');
 });
 
-test('indexes both cache paths and follows only declarations the compiler can identify', () => {
-  const result = program(remote, { path: 'src/acquire.ts', text: fixture });
+test('indexes both cache paths and follows only declarations that can be identified', async () => {
+  const result = await program(remote, { path: 'src/acquire.ts', text: fixture });
   assertGraph(result);
   const file = findFile(result, 'src/acquire.ts');
   assert.equal(file.status, 'analyzed');
@@ -232,9 +241,9 @@ test('indexes both cache paths and follows only declarations the compiler can id
     block => block.operations.some(op => op.text === 'return stash(received);')));
 });
 
-test('keeps definition IDs through line and body edits while changing their interiors', () => {
-  const initial = program(remote, { path: 'src/acquire.ts', text: fixture });
-  const edited = program(remote, {
+test('keeps definition IDs through line and body edits while changing their interiors', async () => {
+  const initial = await program(remote, { path: 'src/acquire.ts', text: fixture });
+  const edited = await program(remote, {
     path: 'src/acquire.ts',
     text: '\n// moved down\n' + fixture.replace('return resident.get(key)!;', 'return resident.get(key) as T;')
       .replace('resident.set(key, value);', 'if (strict) resident.set(key, value);'),
@@ -250,8 +259,8 @@ test('keeps definition IDs through line and body edits while changing their inte
   findOperation(findDefinition(after, 'stash', 'acquire'), 'branch', 'strict');
 });
 
-test('keeps shadowed, mutable, and method calls on their correct lexical boundaries', () => {
-  const result = program({
+test('keeps shadowed, mutable, and method calls on their correct lexical boundaries', async () => {
+  const result = await program({
     path: 'scope.js',
     text: `function tune(value) { return value; }
 function replaced(value) { return value + 1; }
@@ -301,8 +310,8 @@ export function build() { return new Cabinet(1); }`,
   assert.deepEqual(file.definitions.filter(def => def.owner === 'Cabinet' && def.name === 'item').map(d => d.kind), ['getter', 'setter']);
 });
 
-test('connects loop backedges, conditional writes, and await rejection to the catch body', () => {
-  const result = program({
+test('connects loop backedges, conditional writes, and await rejection to the catch body', async () => {
+  const result = await program({
     path: 'iterate.ts',
     text: `export async function walk(task: () => Promise<boolean>, state: { step: number }, keys: string[]) {
   try {
@@ -337,8 +346,8 @@ test('connects loop backedges, conditional writes, and await rejection to the ca
   assert.ok(!reachable(walk, rejected.to, block => block.operations.some(op => op.text === 'return state.step;')));
 });
 
-test('runs cleanup on return and rejected await paths, and lets a finalizer override completion', () => {
-  const result = program({
+test('runs cleanup on return and rejected await paths, and lets a finalizer override completion', async () => {
+  const result = await program({
     path: 'release.ts',
     text: `export async function finish(resolve: () => Promise<number>, release: () => void) {
   try { return await resolve(); }
@@ -365,8 +374,8 @@ export function override(flag: boolean) {
     block.operations.some(op => op.text === 'return 2;') && block.exits.every(exit => exit.kind === 'return')));
 });
 
-test('keeps type-only imports and absolute virtual paths outside proven call bindings', () => {
-  const result = program(remote, {
+test('keeps type-only imports and absolute virtual paths outside proven call bindings', async () => {
+  const result = await program(remote, {
     path: 'src/types.ts',
     text: `import type { normalize } from './key.js';
 import type * as Keys from './key.js';
@@ -431,7 +440,7 @@ test('runs the CLI on tracked worktree source and reports skipped files and synt
   await rename(join(repo, 'linked-dir'), join(temporary, 'original-tracked-directory'));
   await symlink(outside, join(repo, 'linked-dir'));
 
-  execFileSync(process.execPath, [cli, join(repo, 'src'), output], { stdio: 'pipe' });
+  execFileSync(process.execPath, [cli, join(repo, 'src'), output, '--addon', nativeAddon], { stdio: 'pipe' });
   const result = programSchema.parse(JSON.parse(await readFile(output, 'utf8')));
   assertGraph(result);
   assert.equal(result.revision, null);
@@ -439,7 +448,7 @@ test('runs the CLI on tracked worktree source and reports skipped files and synt
   assert.ok(result.limitations.some(reason => /untracked/i.test(reason)));
   findDefinition(findFile(result, 'src/build/compile.ts'), 'compile');
   findDefinition(findFile(result, 'out/format.ts'), 'format');
-  assert.equal(result.analyzer.split(' · ').at(-1), `TypeScript ${ts.version}`);
+  assert.equal(result.analyzer, 'TraceDecay ' + engineRevision);
   assert.match(result.configuration, /plugins are excluded/);
   const plugin = findDefinition(findFile(result, 'plugin.mjs'), '<module>');
   const writeCall = findOperation(plugin, 'call', `writeFileSync(${JSON.stringify(marker)}, 'ran')`);
@@ -460,21 +469,21 @@ test('runs the CLI on tracked worktree source and reports skipped files and synt
   assert.match(missing.limitations[0], /ENOENT/);
   const invalid = findFile(result, 'src/invalid.ts');
   assert.equal(invalid.status, 'failed');
-  assert.match(invalid.diagnostics[0].source, /^TS\d+$/);
+  assert.equal(invalid.diagnostics[0].source, 'TraceDecay');
   assert.ok(invalid.diagnostics[0].line >= 1);
   const boundary = findFile(result, 'src/boundary.ts');
   assert.equal(boundary.status, 'partial');
   const guarded = findDefinition(boundary, 'guarded');
   assert.ok(guarded.blocks.some(block => block.exits.some(exit => exit.kind === 'unknown')));
   assert.match(guarded.limitations[0], /Optional-chain/);
-  const invalidCheckout = spawnSync(process.execPath, [cli, outside, output], { encoding: 'utf8' });
+  const invalidCheckout = spawnSync(process.execPath, [cli, outside, output, '--addon', nativeAddon], { encoding: 'utf8' });
   assert.equal(invalidCheckout.status, 1);
   assert.match(invalidCheckout.stderr, /not a git repository/);
 });
 
-test('anchors operation identities to source, kind, binding and same-site occurrence', () => {
-  function operations(body, target = 'a') {
-    const result = program(
+test('anchors operation identities to source, kind, binding and same-site occurrence', async () => {
+  async function operations(body, target = 'a') {
+    const result = await program(
       ...['a', 'b'].map(name => ({ path: name + '.ts', text: 'export function act(x: number) { return x; }' })),
       { path: 'work.ts', text: `import { act } from './${target}'; export function work() { ${body} }` },
     );
@@ -484,19 +493,18 @@ test('anchors operation identities to source, kind, binding and same-site occurr
   function calls(ops) {
     return ops.filter(op => op.kind === 'call' && op.text === 'act(1)').map(op => op.id);
   }
-  const initial = operations('act(1); act(1);');
+  const initial = await operations('act(1); act(1);');
   assert.equal(calls(initial).length, 2);
   assert.notEqual(...calls(initial));
-  assert.deepEqual(calls(operations('const extra = 0;\nact(1); act(1);')), calls(initial));
-  assert.notEqual(operations('act(2);').find(op => op.kind === 'call').id, calls(initial)[0]);
-  assert.notEqual(calls(operations('act(1);', 'b'))[0], calls(initial)[0]);
-  const conditional = operations('if (act(1)) return;');
+  assert.deepEqual(calls(await operations('const extra = 0;\nact(1); act(1);')), calls(initial));
+  assert.notEqual((await operations('act(2);')).find(op => op.kind === 'call').id, calls(initial)[0]);
+  assert.notEqual(calls(await operations('act(1);', 'b'))[0], calls(initial)[0]);
+  const conditional = await operations('if (act(1)) return;');
   assert.notEqual(conditional.find(op => op.kind === 'branch').id, calls(conditional)[0]);
-  assert.match(program().analyzer, /Bramblewick indexer \d+.*TypeScript/);
 });
 
-test('lets a call or constructor throw before subsequent work in a protected block', () => {
-  const result = program({
+test('lets a call or constructor throw before subsequent work in a protected block', async () => {
+  const result = await program({
     path: 'try.js',
     text: `export function run(make, Box, save, handle) {
       try { const item = new Box(make()); return save(item); }
@@ -516,8 +524,8 @@ test('lets a call or constructor throw before subsequent work in a protected blo
   assert.ok(!handler.exits.some(exit => exit.to === handler.id));
 });
 
-test('distinguishes captured, local, member, module and unknown references and external calls', () => {
-  const result = program({
+test('distinguishes captured, local, member, module and unknown references and external calls', async () => {
+  const result = await program({
     path: 'bindings.ts',
     text: `import { save } from '@outside/store';
       import * as log from 'log';
@@ -548,8 +556,8 @@ test('distinguishes captured, local, member, module and unknown references and e
   assert.ok(result.limitations.some(reason => /overrides.*unknown/.test(reason)));
 });
 
-test('keeps member visibility separate from direct and owner exports', () => {
-  const result = program({
+test('keeps member visibility separate from direct and owner exports', async () => {
+  const result = await program({
     path: 'members.ts',
     text: `export class Box {
       #internal() {}
@@ -582,7 +590,7 @@ test('verifies the actual Node module against the CLI snapshot and exposes track
   const source = join(repo, 'memo.mjs');
   const trace = join(repo, 'trace.json');
   const index = async () => {
-    execFileSync(process.execPath, [cli, repo, world]);
+    execFileSync(process.execPath, [cli, repo, world, '--addon', nativeAddon]);
     return programSchema.parse(JSON.parse(await readFile(world, 'utf8')));
   };
   git('init', '--quiet');
@@ -616,8 +624,8 @@ test('verifies the actual Node module against the CLI snapshot and exposes track
   assert.equal((await index()).dirty, true);
 });
 
-test('names state holders from their imports, with the values that rerun them', () => {
-  const program = analyze([
+test('names state holders from their imports, with the values that rerun them', async () => {
+  const { files } = await program(
     { path: 'panel.jsx', text: `import React, { useState as hold, useEffect, useMemo, useCallback } from 'react';
 import { watch } from 'vue';
 import { useQuery } from 'some-query-library';
@@ -642,8 +650,8 @@ function useShared(id) { return useSyncExternalStore(id, id); }
 export function useless() { return 1; }
 export function read() { return useShared(1); }
 export function caller() { return read(); }` },
-  ]);
-  const calls = name => program.files.flatMap(file => file.definitions).find(row => row.name === name).blocks
+  );
+  const calls = name => files.flatMap(file => file.definitions).find(row => row.name === name).blocks
     .flatMap(block => block.operations).filter(operation => operation.kind === 'call')
     .map(({ text, role, dependencies }) => [text.split('(')[0], role, dependencies]);
   assert.deepEqual(calls('Panel'), [
@@ -659,10 +667,17 @@ export function caller() { return read(); }` },
   assert.deepEqual(calls('caller'), [['read', undefined, undefined]]);
 });
 
-test('draws the largest TypeScript body whole', () => {
-  const program = analyze([{ path: 'large.ts', text: `export function large(a: number) {\n${'  a = a + 1;\n'.repeat(12_000)}}` }]);
-  const [large] = program.files[0].definitions;
+test('draws the largest TypeScript body whole', async () => {
+  const { files } = await program({ path: 'large.ts', text: `export function large(a: number) {\n${'  a = a + 1;\n'.repeat(12_000)}}` });
+  const [large] = files[0].definitions;
   const operations = large.blocks.flatMap(block => block.operations);
   assert.ok(operations.length > 20_000);
   assert.equal(operations.at(-1).line, 12_001);
+});
+
+// The dashboard's tests run without the engine, so they read what it answered.
+for (const name of ['recording', 'booking']) test(`answers the ${name} program that the dashboard's tests use`, async () => {
+  const kept = new URL(`../../src/workspaces/agents/squad/village/fixtures/${name}.json`, import.meta.url);
+  const { sources, files } = JSON.parse(await readFile(kept, 'utf8'));
+  assert.deepEqual((await program(...Object.entries(sources).map(([path, text]) => ({ path, text })))).files, files);
 });

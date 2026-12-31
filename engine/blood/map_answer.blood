@@ -1,0 +1,446 @@
+namespace engine
+
+// The part of a repository that one map shows: up to 200 nodes and edges of a
+// sample, chosen so that connections between files come first and every file
+// gets a share of the rest.
+
+priv const MAP_ROWS: u64 = 200
+
+// A map shares its frame like a page. A review also brings `notes` bytes of
+// the host with it, and is left out before a connection between files is.
+@derive(Copy)
+priv struct MapFrame { bytes: u64, host: u64, notes: u64 }
+
+priv struct MapAsk {
+    fingerprint: Vec<u8>
+    // Files in the order of the sample, and those that the map visits.
+    files: Vec<u64>
+    streets: Vec<u64>
+    // The names with a single mention, for a map with a review.
+    names: Option<Set<Vec<u8>>>
+    // The sample already left files out.
+    omitted: bool
+    frame: Option<MapFrame>
+}
+
+// One connection between node keys. An import has no relation kind. The digest
+// names the edge and orders equal ones, so it has to come from what the host
+// can see.
+@derive(Copy)
+priv struct MapEdge {
+    source: u64
+    target: u64
+    kind: u64
+    authority: u32
+    cross: bool
+    digest: [u8; 32]
+}
+
+priv const MODULE_AUTHORITY: u32 = 7
+priv const IMPORT_KIND: u64 = 0
+
+priv fn map_kind(kind: u64) -> str { if kind == IMPORT_KIND { "imports" } else { kind_name(kind) } }
+
+priv fn map_authority(authority: u32) -> str { if authority == MODULE_AUTHORITY { "module_resolved" } else { authority_word(authority) } }
+
+// What a map can show. A declaration without a place is no node, and a file is
+// one only when an import joins it.
+priv struct MapGraph {
+    listed: PageFiles
+    symbols: Vec<bool>
+    files: Set<u64>
+    edges: Vec<MapEdge>
+    // Open references by symbol, and all of them.
+    open: Vec<u32>
+    unresolved: u32
+    // Whether a relation is a guess, and whether an import was not checked.
+    guesses: bool
+    unchecked: bool
+}
+
+priv fn key_file(view: SealedView, key: u64) -> u64 { if key & 1 != 0 { key >> 1 } else { view.anchors[key >> 1].file.to_u64() } }
+
+// What an answer calls a node.
+priv fn key_text(view: SealedView, key: u64) -> Vec<u8> {
+    let text = Vec.new<u8>()
+    if key & 1 != 0 {
+        text.push_str("file:")
+        Shared.with(view.records[file_record(view, key >> 1)], { file => text.push_bytes(fact_bytes(file.text, file.path)) })
+    } else {
+        let at = view.symbols[key >> 1]
+        Shared.with(view.records[at.file.to_u64()], { file => text.push_bytes(fact_bytes(file.text, file.symbols[at.row.to_u64()].occurrence)) })
+    }
+    text
+}
+
+// The SHA-256 of the JSON array of the sample, both ends, the kind and the
+// authority.
+priv fn edge_digest(view: SealedView, fingerprint: [u8], edge: MapEdge, mut c: Canonical) -> [u8; 32] {
+    canonical_array(mut c)
+    canonical_text(mut c, fingerprint)
+    canonical_text(mut c, key_text(view, edge.source))
+    canonical_text(mut c, key_text(view, edge.target))
+    canonical_text(mut c, map_kind(edge.kind))
+    canonical_text(mut c, map_authority(edge.authority))
+    canonical_array_end(mut c)
+    c.hash.update(c.text)
+    let digest = c.hash.finish()
+    c.hash.reset()
+    c.text.clear()
+    c.follows = false
+    digest
+}
+
+@derive(Copy, Eq, Hash)
+priv struct MapLink { source: u64, target: u64, kind: u64, authority: u32 }
+
+priv fn add_link(source: u64, target: u64, kind: u64, authority: u32, view: SealedView, mut seen: Set<MapLink>, mut edges: Vec<MapEdge>) {
+    if !seen.insert(MapLink { source, target, kind, authority }) { return }
+    edges.push(MapEdge { source, target, kind, authority, cross: key_file(view, source) != key_file(view, target), digest: [0u8; 32] })
+}
+
+// Relations come first, and then what each checked statement imports.
+priv fn map_links(view: SealedView, targets: [ImportTarget], sources: [Shared<SourceFile>], mut graph: MapGraph, check: () -> bool) -> bool {
+    let seen = Set.new<MapLink>()
+    for i in 0..view.edges.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let edge = view.edges[i]
+        let file = view.anchors[edge.from.to_u64()].file.to_u64()
+        if !graph.listed.admitted[file] || !graph.listed.admitted[view.anchors[edge.to.to_u64()].file.to_u64()] { continue }
+        if !proven(edge) {
+            graph.guesses = true
+            continue
+        }
+        let within = edge.start <= edge.end && edge.end <= Shared.with(sources[file], { source => source.text.len() })
+        if !within || !graph.symbols[edge.from.to_u64()] || !graph.symbols[edge.to.to_u64()] { continue }
+        add_link(edge.from.to_u64() * 2, edge.to.to_u64() * 2, edge.kind, edge.authority, view, mut seen, mut graph.edges)
+    }
+    for i in 0..view.imports.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let file = view.places[view.imports[i].file.to_u64()].to_u64()
+        if !graph.listed.admitted[file] { continue }
+        if !targets[i].checked { graph.unchecked = true }
+        let .Some(span) = import_shown(view, i, targets[i]) else { continue }
+        if span.start >= span.end { continue }
+        if targets[i].symbol is .Some(id) && graph.symbols[id.to_u64()] {
+            let _own = graph.files.insert(file)
+            add_link(file * 2 + 1, id.to_u64() * 2, IMPORT_KIND, 2, view, mut seen, mut graph.edges)
+        }
+        let .Some(record) = targets[i].file else { continue }
+        let module = view.places[record.to_u64()].to_u64()
+        if module == file || !graph.listed.admitted[module] { continue }
+        let _own = graph.files.insert(file)
+        let _module = graph.files.insert(module)
+        add_link(file * 2 + 1, module * 2 + 1, IMPORT_KIND, MODULE_AUTHORITY, view, mut seen, mut graph.edges)
+    }
+    true
+}
+
+priv fn count_open(view: SealedView, sources: [Shared<SourceFile>], mut graph: MapGraph, check: () -> bool) -> bool {
+    for i in 0..view.references.len() {
+        if i % 1024 == 0 && !check() { return false }
+        let source = view.references[i].source.to_u64()
+        let file = view.anchors[source].file.to_u64()
+        if !graph.listed.admitted[file] { continue }
+        graph.unresolved += 1
+        let row = reference_row(view, view.references[i])
+        if graph.symbols[source] && row.start < row.end && row.end <= Shared.with(sources[file], { text => text.text.len() }) { graph.open[source] += 1 }
+    }
+    true
+}
+
+priv fn map_graph(view: SealedView, sources: [Shared<SourceFile>], targets: [ImportTarget], fingerprint: [u8], check: () -> bool) -> Option<MapGraph> {
+    let listed = page_files(view, targets, check)?
+    let symbols = [listed.admitted[anchor.file.to_u64()] && anchor.site_slot != 0 for anchor in view.anchors]
+    let graph = MapGraph { listed: move listed, symbols: move symbols, files: [], edges: [], open: Vec.filled(view.symbols.len(), 0u32),
+        unresolved: 0, guesses: false, unchecked: false }
+    if !map_links(view, targets, sources, mut graph, check) || !count_open(view, sources, mut graph, check) { return .None }
+    let c = canonical()
+    for i in 0..graph.edges.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        graph.edges[i].digest = edge_digest(view, fingerprint, graph.edges[i], mut c)
+    }
+    graph.edges.sort_by { a, b => if a.cross != b.cross { b.cross.cmp(a.cross) } else { std.bytes.cmp(a.digest, b.digest) } }
+    .Some(move graph)
+}
+
+// The rows of one map in the order of their choice.
+priv struct MapChoice {
+    nodes: Vec<u64>
+    edges: Vec<MapEdge>
+    truncated: bool
+}
+
+// Both ends of an edge have to fit. An edge that does not fit leaves its place
+// to a later one.
+priv fn choose_edges(ordered: [MapEdge], most: u64, mut nodes: Set<u64>, mut edges: Vec<MapEdge>) {
+    for edge in ordered {
+        let new = (if nodes.contains(edge.source) { 0u64 } else { 1 }) +
+            (if edge.source == edge.target || nodes.contains(edge.target) { 0u64 } else { 1 })
+        if edges.len() == most || nodes.len() + new > most { continue }
+        let _source = nodes.insert(edge.source)
+        let _target = nodes.insert(edge.target)
+        edges.push(edge)
+    }
+}
+
+// The files take turns with their next declaration. A file itself comes last.
+priv fn fill_nodes(groups: [Vec<u64>], files: [u64], most: u64, mut nodes: Set<u64>) {
+    let turn = 0u64
+    let left = true
+    while left && nodes.len() < most {
+        left = false
+        for file in files {
+            if turn >= groups[file].len() { continue }
+            left = true
+            if nodes.len() < most { let _new = nodes.insert(groups[file][turn]) }
+        }
+        turn += 1
+    }
+}
+
+priv fn map_nodes(view: SealedView, graph: MapGraph) -> Vec<Vec<u64>> {
+    let groups = [Vec.new<u64>() for _ in 0..view.files.len()]
+    for id in 0..graph.symbols.len() {
+        if graph.symbols[id] { groups[view.anchors[id].file.to_u64()].push(id * 2) }
+    }
+    for file in graph.files.items_view() { groups[file].push(file * 2 + 1) }
+    groups
+}
+
+priv fn choose_rows(view: SealedView, graph: MapGraph, ask: MapAsk) -> MapChoice {
+    let nodes = Set.new<u64>()
+    let edges = Vec.new<MapEdge>()
+    let groups = map_nodes(view, graph)
+    choose_edges(graph.edges, MAP_ROWS, mut nodes, mut edges)
+    fill_nodes(groups, ask.files, MAP_ROWS, mut nodes)
+    let count = 0u64
+    for group in groups { count += group.len() }
+    let truncated = ask.omitted || nodes.len() < count || edges.len() < graph.edges.len()
+    MapChoice { nodes: std.slice.to_vec(nodes.items_view()), edges: move edges, truncated }
+}
+
+// The review of a map: the candidates that have a place, and whether others
+// were left out.
+priv struct MapReview { ids: Vec<u64>, limited: bool }
+
+priv fn map_review(graph: MapGraph, review: UnusedReview) -> Option<MapReview> {
+    if review.withheld { return .None }
+    let ids = [id for id in review.ids if graph.symbols[id]]
+    // The host lists them like the declarations of the sample.
+    ids.sort()
+    let limited = review.limited || ids.len() != review.ids.len()
+    .Some(MapReview { ids: move ids, limited })
+}
+
+// How many rows of each kind a frame leaves. Without a review its count is none.
+@derive(Copy)
+priv struct MapCut { nodes: u64, edges: u64, review: Option<u64>, truncated: bool, limited: bool }
+
+// The bytes of every row of one list, without the commas between them.
+priv struct MapSizes { nodes: Vec<u64>, edges: Vec<u64>, review: Vec<u64> }
+
+// Drops the last row and the comma before it. The new count.
+priv fn drop_row(sizes: [u64], count: u64, mut excess: i64) -> u64 {
+    excess -= (sizes[count - 1] + (if count > 1 { 1u64 } else { 0 })).to_i64()
+    count - 1
+}
+
+// Edges give way before nodes. `excess` counts what the map without a review
+// takes over the frame. None is a frame that not even an empty map fits.
+priv fn cut_rows(sizes: MapSizes, mut cut: MapCut, mut excess: i64) -> bool {
+    while excess > 0 {
+        if !cut.truncated {
+            cut.truncated = true
+            excess -= 1
+        }
+        if cut.edges > 0 { cut.edges = drop_row(sizes.edges, cut.edges, mut excess) }
+        else if cut.nodes > 0 { cut.nodes = drop_row(sizes.nodes, cut.nodes, mut excess) }
+        else { return false }
+    }
+    true
+}
+
+// The review takes the room of edges inside one file and of nodes without an
+// edge. What it still lacks comes from its own rows, and without room for an
+// empty one it is left out.
+priv fn cut_review(sizes: MapSizes, local: u64 -> bool, joined: (u64, u64) -> bool, mut cut: MapCut, mut excess: i64) {
+    let rows = sizes.review.len()
+    while excess > 0 && cut.edges > 0 && local(cut.edges - 1) {
+        cut.edges = drop_row(sizes.edges, cut.edges, mut excess)
+        cut.truncated = true
+    }
+    while excess > 0 && cut.nodes > 0 && !joined(cut.nodes - 1, cut.edges) {
+        cut.nodes = drop_row(sizes.nodes, cut.nodes, mut excess)
+        cut.truncated = true
+    }
+    while excess > 0 && rows > 0 {
+        rows = drop_row(sizes.review, rows, mut excess)
+        cut.limited = true
+    }
+    cut.review = if excess > 0 { .None } else { .Some(rows) }
+}
+
+// Each row of `list` is one record of `width` cells.
+priv fn row_sizes(tape: Tape, list: TapeList) -> Vec<u64> {
+    let at = 0u64
+    let sizes = Vec.with_capacity<u64>(list.count)
+    for _ in 0..list.count { sizes.push(json_cell_size(tape, list.cells, mut at)) }
+    sizes
+}
+
+priv fn shorten_list(mut list: TapeList, count: u64) {
+    if list.count == 0 { return }
+    list.cells.truncate(list.cells.len() / list.count * count)
+    list.count = count
+}
+
+priv struct MapLists { nodes: TapeList, edges: TapeList, review: TapeList }
+
+priv fn map_lists(view: SealedView, graph: MapGraph, choice: MapChoice, review: Option<MapReview>, mut w: RowWriter) -> MapLists {
+    let lists = MapLists { nodes: new_list(), edges: new_list(), review: new_list() }
+    let file = text_cell(mut w.tape, "file")
+    for key in choice.nodes {
+        let id = node_cell(view, key, mut w)
+        let path = path_cell(view, key_file(view, key), mut w)
+        let kind = file
+        let open = 0u32
+        if key & 1 == 0 {
+            let at = view.symbols[key >> 1]
+            kind = Shared.with(view.records[at.file.to_u64()], { held => text_cell(mut w.tape, fact_bytes(held.text, held.symbols[at.row.to_u64()].kind)) })
+            open = graph.open[key >> 1]
+        }
+        put_record(mut lists.nodes, SHAPE_MAP_NODE, [id, path, kind, if open > 0 { number_cell(open) } else { CELL_ABSENT }])
+    }
+    for edge in choice.edges {
+        let source = node_cell(view, edge.source, mut w)
+        let target = node_cell(view, edge.target, mut w)
+        put_record(mut lists.edges, SHAPE_MAP_EDGE, [text_cell(mut w.tape, tagged_sha256(edge.digest)[DIGEST_TAG.len()..]), source, target,
+            text_cell(mut w.tape, map_kind(edge.kind)), text_cell(mut w.tape, map_authority(edge.authority))])
+    }
+    if review is .Some(found) {
+        for id in found.ids {
+            let at = view.symbols[id]
+            let line = Shared.with(view.records[at.file.to_u64()], { held => held.symbols[at.row.to_u64()].start_line + 1 })
+            let name = text_cell(mut w.tape, symbol_name(view, id))
+            put_record(mut lists.review, SHAPE_REVIEWED, [node_cell(view, id * 2, mut w), path_cell(view, view.anchors[id].file.to_u64(), mut w),
+                name, number_cell(line)])
+        }
+    }
+    lists
+}
+
+// `review` is a SHAPE_UNUSED record or one absent cell.
+priv fn map_rows(graph: MapGraph, truncated: bool, nodes: u64, edges: u64, review: [u64]) -> Vec<u64> {
+    let indexed = 0u32
+    for admitted in graph.listed.admitted { if admitted { indexed += 1 } }
+    let rows = Vec.new<u64>()
+    push_record(mut rows, SHAPE_MAP_ROWS, [nodes, edges, number_cell(indexed), number_cell(graph.unresolved), flag_cell(truncated)])
+    for cell in review { rows.push(cell) }
+    rows
+}
+
+priv fn fit_map(graph: MapGraph, choice: MapChoice, lists: MapLists, review: Option<MapReview>, frame: Option<MapFrame>, mut tape: Tape) -> Option<MapCut> {
+    let limited = if review is .Some(found) { found.limited } else { false }
+    let cut = MapCut { nodes: choice.nodes.len(), edges: choice.edges.len(), review: if review.is_some() { .Some(lists.review.count) } else { .None },
+        truncated: choice.truncated, limited }
+    let .Some(room) = frame else { return .Some(cut) }
+    let sizes = MapSizes { nodes: row_sizes(tape, lists.nodes), edges: row_sizes(tape, lists.edges), review: row_sizes(tape, lists.review) }
+    let none = list_cell(mut tape, new_list())
+    let bare = framed_size(AnswerFrame { bytes: room.bytes, host: room.host }, tape, map_rows(graph, choice.truncated, none, none, [CELL_ABSENT]))
+    let excess = (bare + list_bytes(sizes.nodes) + list_bytes(sizes.edges)).to_i64() - room.bytes.to_i64()
+    if !cut_rows(sizes, mut cut, mut excess) { return .None }
+    if review.is_none() { return .Some(cut) }
+    // `,"unused":{"candidates":[],"limited":false}` around the rows.
+    excess += (room.notes + list_bytes(sizes.review) + (if limited { 42u64 } else { 43 })).to_i64()
+    cut_review(sizes, { edge => !choice.edges[edge].cross }, { node, edges =>
+        std.slice.any(choice.edges[0..edges], { edge => edge.source == choice.nodes[node] || edge.target == choice.nodes[node] })
+    }, mut cut, mut excess)
+    .Some(cut)
+}
+
+// What the rows of one list and their commas add to an empty one.
+priv fn list_bytes(sizes: [u64]) -> u64 {
+    let bytes = std.u64.saturating_sub(sizes.len(), 1)
+    for size in sizes { bytes += size }
+    bytes
+}
+
+// The outline of a building for one visited file, counted over the whole
+// sample. Several proofs of one call or import are one link.
+priv fn put_structure(view: SealedView, graph: MapGraph, file: u64, mut out: TapeList, mut w: RowWriter) {
+    let kinds = Map.new<str, u32>()
+    let declared = 0u32
+    for id in 0..graph.symbols.len() {
+        if !graph.symbols[id] || view.anchors[id].file.to_u64() != file { continue }
+        let at = view.symbols[id]
+        let kind = Shared.with(view.records[at.file.to_u64()], { held => std.text.ascii_lower_str(stored_word(held, held.symbols[at.row.to_u64()].kind)) })
+        declared += 1
+        let known = kinds.lookup(kind) ?? 0
+        kinds.insert(move kind, known + 1)
+    }
+    let calls = Set.new<MapLink>()
+    let imports = Set.new<u64>()
+    for edge in graph.edges {
+        if key_file(view, edge.source) != file { continue }
+        if edge.kind == RELATION_CALLS { let _call = calls.insert(MapLink { source: edge.source, target: edge.target, kind: 0, authority: 0 }) }
+        if edge.kind == IMPORT_KIND { let _import = imports.insert(key_file(view, edge.target)) }
+    }
+    let shape = Shared.with(view.records[file_record(view, file)], { held => digest_prefix(fact_bytes(held.text, held.digest)[DIGEST_TAG.len()..]) })
+    let none = number_cell(0)
+    put_record(mut out, SHAPE_STRUCTURE, [
+        path_cell(view, file, mut w), text_cell(mut w.tape, "graph"), number_cell(declared), count_kinds(kinds, ["function", "fn"]),
+        count_kinds(kinds, ["class", "struct"]), count_kinds(kinds, ["method", "constructor"]),
+        count_kinds(kinds, ["type", "type_alias", "interface", "trait", "enum"]), count_kinds(kinds, ["field", "property"]),
+        number_cell(imports.len().to_u32()), number_cell(calls.len().to_u32()), none, none, none, none, none, number_cell(shape),
+    ])
+}
+
+priv fn count_kinds(kinds: Map<str, u32>, names: [str]) -> u64 {
+    let count = 0u32
+    for name in names { count += kinds.lookup(name) ?? 0 }
+    number_cell(count)
+}
+
+// The first 32 bits of a digest. They vary how a building looks.
+priv fn digest_prefix(digits: [u8]) -> u32 {
+    let value = 0u32
+    for digit in digits[0..std.num.min(digits.len(), 8)] { value = value << 4 | (std.enc.hex_nibble(digit) ?? 0).to_u32() }
+    value
+}
+
+priv fn map_tape(view: SealedView, graph: MapGraph, streets: [u64], rows: [u64], move w: RowWriter) -> Tape {
+    let structures = new_list()
+    for file in streets {
+        if graph.listed.admitted[file] { put_structure(view, graph, file, mut structures, mut w) }
+    }
+    let RowWriter { tape, .. } = move w
+    let root: Vec<u64> = [CELL_RECORD | (SHAPE_MAP << 3), unread_list(view, graph.listed.left, mut tape), flag_cell(graph.guesses),
+        flag_cell(graph.unchecked), list_cell(mut tape, move structures)]
+    if rows.is_empty() { root.push(CELL_ABSENT) } else { for cell in rows { root.push(cell) } }
+    tape.root = move root
+    tape
+}
+
+// A map without rows found no file that it may show, or no room in its frame.
+priv fn answer_map(view: SealedView, sources: [Shared<SourceFile>], targets: [ImportTarget], review: Option<UnusedReview>, ask: MapAsk,
+                   check: () -> bool) -> Option<Tape> {
+    let graph = map_graph(view, sources, targets, ask.fingerprint, check)?
+    let w = row_writer()
+    if !std.slice.any(graph.listed.admitted, { admitted => admitted }) { return .Some(map_tape(view, graph, [], [], move w)) }
+    let choice = choose_rows(view, graph, ask)
+    let reviewed: Option<MapReview> = .None
+    if review is .Some(found) { reviewed = map_review(graph, found) }
+    let lists = map_lists(view, graph, choice, reviewed, mut w)
+    let .Some(cut) = fit_map(graph, choice, lists, reviewed, ask.frame, mut w.tape) else { return .Some(map_tape(view, graph, ask.streets, [], move w)) }
+    let MapLists { nodes, edges, review: candidates } = move lists
+    shorten_list(mut nodes, cut.nodes)
+    shorten_list(mut edges, cut.edges)
+    let shown: Vec<u64> = []
+    if cut.review is .Some(count) {
+        shorten_list(mut candidates, count)
+        push_record(mut shown, SHAPE_UNUSED, [list_cell(mut w.tape, move candidates), flag_cell(cut.limited)])
+    } else { shown.push(CELL_ABSENT) }
+    let rows = map_rows(graph, cut.truncated, list_cell(mut w.tape, move nodes), list_cell(mut w.tape, move edges), shown)
+    .Some(map_tape(view, graph, ask.streets, rows, move w))
+}

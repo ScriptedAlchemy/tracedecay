@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 
 async function fixture(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'td-cli-exit-'));

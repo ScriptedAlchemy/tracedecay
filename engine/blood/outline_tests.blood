@@ -34,14 +34,29 @@ test "an outline leaves out a file that was not read and still covers it" {
     long.symbols[0].signature = .Some(fact_text(mut long.text, Vec.filled(3000, 97u8)))
     let sample = sample_generation([move long, outcome_file("b.rs", FILE_OMITTED, "deep"), outcome_file("c.rs", FILE_PARTIAL, "cut")], [])
     defer release_sample(move sample)
-    let records = sample.generation.files.view_linear()
-    let report = collect_report([], "unavailable", 0, false, sample.sources.view_linear(), [], records)
-    let tape = outline_tape(report, records)
-    assert tape_sound(tape) && column_texts(tape, tape.root[1], 0) == "a.rs;c.rs;"
-    assert column_texts(tape, tape.root[2], 5) == "a.rs;"
-    // An outline shows every signature whole.
-    assert column_texts(tape, tape.root[2], 12).len() == 3001
-    assert column_texts(tape, tape.root[4], 0) == "b.rs;"
+    let report = collect_report([], "unavailable", 0, false, sample.sources.view_linear(), [], sample.generation.files.view_linear())
+    let index = seal_sample(sample, [0u32, 1, 2], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let tape = outlined_tape(report, .Some(view))
+    assert tape_sound(tape) && tape.root[2] == number_cell(1) && tape.root[4] == number_cell(2)
+    assert column_texts(tape, tape.root[8], 0) == "b.rs;"
     let partial = tape.root[tape.root.len() - 1]
     assert row_count(tape, partial) == 1 && cell_text(tape.text, tape.lists[partial >> 3].cells[0]) == b"c.rs"
+    let facts = answer_facts(view, [], FACT_BUDGET, { => true }) ?? new_tape()
+    assert column_texts(facts, facts.root[2], 0) == "a.rs;c.rs;" && column_texts(facts, facts.root[3], 5) == "a.rs;"
+    // An outline shows every signature whole.
+    assert column_texts(facts, facts.root[3], 12).len() == 3001
+}
+
+test "an outline marks tests by itself and opens no reference" {
+    let file = annotated_file("src/lib.rs")
+    add_reference(mut file, 2, "lost", RELATION_CALLS, 25)
+    for outline in [false, true] {
+        let sample = sample_generation([annotated_file("src/lib.rs"), file.clone()], [])
+        defer release_sample(move sample)
+        sample.generation.outline = outline
+        let index = seal_sample(sample, [0u32, 1], { => true })?
+        assert index.outline == outline && index.references.len() == (if outline { 0u64 } else { 1u64 })
+        for id in 0..10 { assert attributed(index.tests, id * 2) == (outline && id % 5 == 1) }
+    }
 }

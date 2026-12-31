@@ -1,0 +1,932 @@
+{
+ "sources": {
+  "memo.mjs": "export function makeRun(host, start, probes, ids) {\n  const state = { privateValue: host.privateValue };\n  return function run() {\n    const invocation = probes.begin(host, ids.definition);\n    if (!start) {\n      probes.observe(invocation, ids.unavailable);\n      throw new Error('unavailable');\n    }\n    const saved = state.pending;\n    if (saved) {\n      probes.observe(invocation, ids.read, { state, async: saved });\n      return saved;\n    }\n    const pending = start();\n    state.pending = pending;\n    probes.observe(invocation, ids.write, { state, async: pending });\n    return pending;\n  };\n}\n\nexport async function waitFor(host, pending, probes, ids) {\n  const invocation = probes.begin(host, ids.definition);\n  const result = await pending;\n  probes.observe(invocation, ids.wait, { async: pending, outcome: 'resolve' });\n  return result;\n}",
+  "broken.mjs": "export function broken() { const = ; }"
+ },
+ "files": [
+  {
+   "path": "broken.mjs",
+   "digest": "19b1da169114afcaae0c283c9f1733421b5b90fab5a5f033df53017f7f69b693",
+   "status": "partial",
+   "definitions": [
+    {
+     "id": "def-b51d7d4e31a4fc43dd7ab61886e24367",
+     "name": "broken",
+     "kind": "function",
+     "owner": "",
+     "line": 1,
+     "endLine": 1,
+     "exported": true,
+     "blocks": [
+      {
+       "id": "def-b51d7d4e31a4fc43dd7ab61886e24367:b0",
+       "operations": [
+        {
+         "id": "op-69024c2fd4a6f63828793005f21f73b3-1",
+         "kind": "unknown",
+         "text": "const =",
+         "line": 1,
+         "endLine": 1
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-b51d7d4e31a4fc43dd7ab61886e24367:b1",
+         "kind": "unknown"
+        }
+       ]
+      },
+      {
+       "id": "def-b51d7d4e31a4fc43dd7ab61886e24367:b1",
+       "operations": [
+        {
+         "id": "op-390970622b97b9b2a15ef9f897e8dfe8-1",
+         "kind": "operation",
+         "text": ";",
+         "line": 1,
+         "endLine": 1
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-b51d7d4e31a4fc43dd7ab61886e24367:b2",
+         "kind": "return"
+        }
+       ]
+      },
+      {
+       "id": "def-b51d7d4e31a4fc43dd7ab61886e24367:b2",
+       "operations": [],
+       "exits": []
+      }
+     ],
+     "limitations": [
+      "The parser could not read some of this syntax."
+     ]
+    }
+   ],
+   "limitations": [
+    "The parser could not read part of this file. Any listed interiors come from the rest of it.",
+    "Some interiors contain explicit unsupported or unresolved control-flow boundaries."
+   ],
+   "diagnostics": [
+    {
+     "line": 1,
+     "message": "The parser could not read this syntax.",
+     "source": "TraceDecay"
+    }
+   ]
+  },
+  {
+   "path": "memo.mjs",
+   "digest": "45e336ae80f9392cc1190a1cb96092ecb1fa417f55604ea4630ddf996f010855",
+   "status": "analyzed",
+   "definitions": [
+    {
+     "id": "def-4ea560b515ca7b36e3d6b3360092b421",
+     "name": "makeRun",
+     "kind": "function",
+     "owner": "",
+     "line": 1,
+     "endLine": 19,
+     "exported": true,
+     "blocks": [
+      {
+       "id": "def-4ea560b515ca7b36e3d6b3360092b421:b0",
+       "operations": [
+        {
+         "id": "op-08ba01397b438781c2cc0fa1cc6f9208-1",
+         "kind": "input",
+         "text": "host",
+         "line": 1,
+         "endLine": 1
+        },
+        {
+         "id": "op-3cbd7b2943db76453f10da13e925480a-1",
+         "kind": "input",
+         "text": "start",
+         "line": 1,
+         "endLine": 1
+        },
+        {
+         "id": "op-1e78012764ae8d2414a2001497f8884b-1",
+         "kind": "input",
+         "text": "probes",
+         "line": 1,
+         "endLine": 1
+        },
+        {
+         "id": "op-0ae6e9d1a4b7ab167a9faa12c6492586-1",
+         "kind": "input",
+         "text": "ids",
+         "line": 1,
+         "endLine": 1
+        },
+        {
+         "id": "op-b496f7817490a030b6e35e9b88efd343-1",
+         "kind": "read",
+         "text": "host",
+         "line": 2,
+         "endLine": 2,
+         "reference": "local"
+        },
+        {
+         "id": "op-886245b55a4a7bcd3b3b9f8df7773b76-1",
+         "kind": "read",
+         "text": "host.privateValue",
+         "line": 2,
+         "endLine": 2,
+         "reference": "member"
+        },
+        {
+         "id": "op-f7e5e59823be85057a27775800f4a1ec-1",
+         "kind": "operation",
+         "text": "{ privateValue: host.privateValue }",
+         "line": 2,
+         "endLine": 2
+        },
+        {
+         "id": "op-76b9e5b88839cbf7206a9b9ddaa3f5a2-1",
+         "kind": "write",
+         "text": "state = { privateValue: host.privateValue }",
+         "line": 2,
+         "endLine": 2,
+         "reference": "local"
+        },
+        {
+         "id": "op-ce715cad6a534c70ec24049091047d2d-1",
+         "kind": "closure",
+         "text": "function run() {\n    const invocation = probes.begin(host, ids.definition);\n    if (!start) {\n      probes.observe(invocation, ids.unavailable);\n      throw new Error('unavailable');\n    }\n    const saved = state.pending;\n    if (saved) {\n      probes.observe(invocation, ids.read, { state, async: saved });\n      return saved;\n    }\n    const pending = start();\n    state.pending = pending;\n    probes.observe(invocation, ids.write, { state, async: pending });\n    return pending;\n  }",
+         "line": 3,
+         "endLine": 18,
+         "target": "def-f941466410c87a323befbf07fdb47902"
+        },
+        {
+         "id": "op-b74806929d59ea6616ad3bd6d59b328c-1",
+         "kind": "return",
+         "text": "return function run() {\n    const invocation = probes.begin(host, ids.definition);\n    if (!start) {\n      probes.observe(invocation, ids.unavailable);\n      throw new Error('unavailable');\n    }\n    const saved = state.pending;\n    if (saved) {\n      probes.observe(invocation, ids.read, { state, async: saved });\n      return saved;\n    }\n    const pending = start();\n    state.pending = pending;\n    probes.observe(invocation, ids.write, { state, async: pending });\n    return pending;\n  };",
+         "line": 3,
+         "endLine": 18
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-4ea560b515ca7b36e3d6b3360092b421:b1",
+         "kind": "return"
+        }
+       ]
+      },
+      {
+       "id": "def-4ea560b515ca7b36e3d6b3360092b421:b1",
+       "operations": [],
+       "exits": []
+      }
+     ],
+     "limitations": []
+    },
+    {
+     "id": "def-f941466410c87a323befbf07fdb47902",
+     "name": "run",
+     "kind": "function",
+     "owner": "makeRun",
+     "line": 3,
+     "endLine": 18,
+     "exported": false,
+     "blocks": [
+      {
+       "id": "def-f941466410c87a323befbf07fdb47902:b0",
+       "operations": [
+        {
+         "id": "op-e6257389547394a8422e16431597176f-1",
+         "kind": "read",
+         "text": "probes",
+         "line": 4,
+         "endLine": 4,
+         "reference": "captured"
+        },
+        {
+         "id": "op-522e585233b621035a8af3fd94cbe872-1",
+         "kind": "read",
+         "text": "probes.begin",
+         "line": 4,
+         "endLine": 4,
+         "reference": "member"
+        },
+        {
+         "id": "op-0e35bfa098d73f45ac17ff1fe288e533-1",
+         "kind": "read",
+         "text": "host",
+         "line": 4,
+         "endLine": 4,
+         "reference": "captured"
+        },
+        {
+         "id": "op-3b05aaf1fb8dd074c13c8b7dc1c1a986-1",
+         "kind": "read",
+         "text": "ids",
+         "line": 4,
+         "endLine": 4,
+         "reference": "captured"
+        },
+        {
+         "id": "op-d60a571cd5a64e0005110eeb85e0d48a-1",
+         "kind": "read",
+         "text": "ids.definition",
+         "line": 4,
+         "endLine": 4,
+         "reference": "member"
+        },
+        {
+         "id": "op-89ffa005fb1c84c5d1bcfea5f65ace9b-1",
+         "kind": "call",
+         "text": "probes.begin(host, ids.definition)",
+         "line": 4,
+         "endLine": 4,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-546f7f51437b31975f57715498fcbf97-1",
+         "kind": "write",
+         "text": "invocation = probes.begin(host, ids.definition)",
+         "line": 4,
+         "endLine": 4,
+         "reference": "local"
+        },
+        {
+         "id": "op-d203ab9ea2c897874f8408d463c5475e-1",
+         "kind": "read",
+         "text": "start",
+         "line": 5,
+         "endLine": 5,
+         "reference": "captured"
+        },
+        {
+         "id": "op-a40d29c5c1c13aaceb4b2051b7b97e06-1",
+         "kind": "operation",
+         "text": "!start",
+         "line": 5,
+         "endLine": 5
+        },
+        {
+         "id": "op-bac82d655b3d68ffa88fbcb21b7064a6-1",
+         "kind": "branch",
+         "text": "!start",
+         "line": 5,
+         "endLine": 5
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-f941466410c87a323befbf07fdb47902:b1",
+         "kind": "true"
+        },
+        {
+         "to": "def-f941466410c87a323befbf07fdb47902:b2",
+         "kind": "false"
+        }
+       ]
+      },
+      {
+       "id": "def-f941466410c87a323befbf07fdb47902:b1",
+       "operations": [
+        {
+         "id": "op-e6257389547394a8422e16431597176f-2",
+         "kind": "read",
+         "text": "probes",
+         "line": 6,
+         "endLine": 6,
+         "reference": "captured"
+        },
+        {
+         "id": "op-f4f8c55651f968a80d7477a87acc99e8-1",
+         "kind": "read",
+         "text": "probes.observe",
+         "line": 6,
+         "endLine": 6,
+         "reference": "member"
+        },
+        {
+         "id": "op-5c01860b63a73ac53c3bdfbe7ee98a57-1",
+         "kind": "read",
+         "text": "invocation",
+         "line": 6,
+         "endLine": 6,
+         "reference": "local"
+        },
+        {
+         "id": "op-3b05aaf1fb8dd074c13c8b7dc1c1a986-2",
+         "kind": "read",
+         "text": "ids",
+         "line": 6,
+         "endLine": 6,
+         "reference": "captured"
+        },
+        {
+         "id": "op-8d87b6bce507eb3190fa668841bfb11e-1",
+         "kind": "read",
+         "text": "ids.unavailable",
+         "line": 6,
+         "endLine": 6,
+         "reference": "member"
+        },
+        {
+         "id": "op-0693ff66664d056932ef7bd668958af9-1",
+         "kind": "call",
+         "text": "probes.observe(invocation, ids.unavailable)",
+         "line": 6,
+         "endLine": 6,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-e9120e5cd562c1f701dcdb78d87b8af1-1",
+         "kind": "read",
+         "text": "Error",
+         "line": 7,
+         "endLine": 7,
+         "reference": "unknown"
+        },
+        {
+         "id": "op-53cbc9032390c7fdfbca96492c07824e-1",
+         "kind": "operation",
+         "text": "'unavailable'",
+         "line": 7,
+         "endLine": 7
+        },
+        {
+         "id": "op-e19dd1be9fa605b8f02ac70dbdadd6f9-1",
+         "kind": "call",
+         "text": "new Error('unavailable')",
+         "line": 7,
+         "endLine": 7,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-a3cf9e38202974ed51f8ffc4e2d02027-1",
+         "kind": "throw",
+         "text": "throw new Error('unavailable');",
+         "line": 7,
+         "endLine": 7
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-f941466410c87a323befbf07fdb47902:b3",
+         "kind": "throw"
+        }
+       ]
+      },
+      {
+       "id": "def-f941466410c87a323befbf07fdb47902:b2",
+       "operations": [
+        {
+         "id": "op-fd314b896b52e0888de194400c969493-1",
+         "kind": "read",
+         "text": "state",
+         "line": 9,
+         "endLine": 9,
+         "reference": "captured"
+        },
+        {
+         "id": "op-94d48e0df665b93b5190e3dfceaa209b-1",
+         "kind": "read",
+         "text": "state.pending",
+         "line": 9,
+         "endLine": 9,
+         "reference": "member"
+        },
+        {
+         "id": "op-7412c4e080e91517109ae52c8b0430e0-1",
+         "kind": "write",
+         "text": "saved = state.pending",
+         "line": 9,
+         "endLine": 9,
+         "reference": "local"
+        },
+        {
+         "id": "op-89242c8a65a471fd5de0f79f14d30e6d-1",
+         "kind": "read",
+         "text": "saved",
+         "line": 10,
+         "endLine": 10,
+         "reference": "local"
+        },
+        {
+         "id": "op-7d22cc85eb8d8fd709c2fce3b8b051b6-1",
+         "kind": "branch",
+         "text": "saved",
+         "line": 10,
+         "endLine": 10
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-f941466410c87a323befbf07fdb47902:b4",
+         "kind": "true"
+        },
+        {
+         "to": "def-f941466410c87a323befbf07fdb47902:b5",
+         "kind": "false"
+        }
+       ]
+      },
+      {
+       "id": "def-f941466410c87a323befbf07fdb47902:b3",
+       "operations": [],
+       "exits": []
+      },
+      {
+       "id": "def-f941466410c87a323befbf07fdb47902:b4",
+       "operations": [
+        {
+         "id": "op-e6257389547394a8422e16431597176f-3",
+         "kind": "read",
+         "text": "probes",
+         "line": 11,
+         "endLine": 11,
+         "reference": "captured"
+        },
+        {
+         "id": "op-f4f8c55651f968a80d7477a87acc99e8-2",
+         "kind": "read",
+         "text": "probes.observe",
+         "line": 11,
+         "endLine": 11,
+         "reference": "member"
+        },
+        {
+         "id": "op-5c01860b63a73ac53c3bdfbe7ee98a57-2",
+         "kind": "read",
+         "text": "invocation",
+         "line": 11,
+         "endLine": 11,
+         "reference": "local"
+        },
+        {
+         "id": "op-3b05aaf1fb8dd074c13c8b7dc1c1a986-3",
+         "kind": "read",
+         "text": "ids",
+         "line": 11,
+         "endLine": 11,
+         "reference": "captured"
+        },
+        {
+         "id": "op-44a320b1cd10766a15d92e9495180c96-1",
+         "kind": "read",
+         "text": "ids.read",
+         "line": 11,
+         "endLine": 11,
+         "reference": "member"
+        },
+        {
+         "id": "op-fd314b896b52e0888de194400c969493-2",
+         "kind": "read",
+         "text": "state",
+         "line": 11,
+         "endLine": 11,
+         "reference": "captured"
+        },
+        {
+         "id": "op-89242c8a65a471fd5de0f79f14d30e6d-2",
+         "kind": "read",
+         "text": "saved",
+         "line": 11,
+         "endLine": 11,
+         "reference": "local"
+        },
+        {
+         "id": "op-000eb7f6084e4139b8e74de87c9340fa-1",
+         "kind": "operation",
+         "text": "{ state, async: saved }",
+         "line": 11,
+         "endLine": 11
+        },
+        {
+         "id": "op-cad6410048bef54c341f3d2b6d2af934-1",
+         "kind": "call",
+         "text": "probes.observe(invocation, ids.read, { state, async: saved })",
+         "line": 11,
+         "endLine": 11,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-89242c8a65a471fd5de0f79f14d30e6d-3",
+         "kind": "read",
+         "text": "saved",
+         "line": 12,
+         "endLine": 12,
+         "reference": "local"
+        },
+        {
+         "id": "op-5429bc8d183213fcc1a54d70c2492aa1-1",
+         "kind": "return",
+         "text": "return saved;",
+         "line": 12,
+         "endLine": 12
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-f941466410c87a323befbf07fdb47902:b6",
+         "kind": "return"
+        }
+       ]
+      },
+      {
+       "id": "def-f941466410c87a323befbf07fdb47902:b5",
+       "operations": [
+        {
+         "id": "op-d203ab9ea2c897874f8408d463c5475e-2",
+         "kind": "read",
+         "text": "start",
+         "line": 14,
+         "endLine": 14,
+         "reference": "captured"
+        },
+        {
+         "id": "op-70421e9592bf92ce7bb137840cf40b25-1",
+         "kind": "call",
+         "text": "start()",
+         "line": 14,
+         "endLine": 14,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-bf7d15f1ac4f52fa0e23983100e0d81d-1",
+         "kind": "write",
+         "text": "pending = start()",
+         "line": 14,
+         "endLine": 14,
+         "reference": "local"
+        },
+        {
+         "id": "op-fd314b896b52e0888de194400c969493-3",
+         "kind": "read",
+         "text": "state",
+         "line": 15,
+         "endLine": 15,
+         "reference": "captured"
+        },
+        {
+         "id": "op-bbedd03dc972d21c1b5f1cd438a5190f-1",
+         "kind": "read",
+         "text": "pending",
+         "line": 15,
+         "endLine": 15,
+         "reference": "local"
+        },
+        {
+         "id": "op-f0a5026af08d4f0944c9b86c72137c49-1",
+         "kind": "write",
+         "text": "state.pending = pending",
+         "line": 15,
+         "endLine": 15,
+         "reference": "member"
+        },
+        {
+         "id": "op-e6257389547394a8422e16431597176f-4",
+         "kind": "read",
+         "text": "probes",
+         "line": 16,
+         "endLine": 16,
+         "reference": "captured"
+        },
+        {
+         "id": "op-f4f8c55651f968a80d7477a87acc99e8-3",
+         "kind": "read",
+         "text": "probes.observe",
+         "line": 16,
+         "endLine": 16,
+         "reference": "member"
+        },
+        {
+         "id": "op-5c01860b63a73ac53c3bdfbe7ee98a57-3",
+         "kind": "read",
+         "text": "invocation",
+         "line": 16,
+         "endLine": 16,
+         "reference": "local"
+        },
+        {
+         "id": "op-3b05aaf1fb8dd074c13c8b7dc1c1a986-4",
+         "kind": "read",
+         "text": "ids",
+         "line": 16,
+         "endLine": 16,
+         "reference": "captured"
+        },
+        {
+         "id": "op-5c7b2697626e79784396354ae9942357-1",
+         "kind": "read",
+         "text": "ids.write",
+         "line": 16,
+         "endLine": 16,
+         "reference": "member"
+        },
+        {
+         "id": "op-fd314b896b52e0888de194400c969493-4",
+         "kind": "read",
+         "text": "state",
+         "line": 16,
+         "endLine": 16,
+         "reference": "captured"
+        },
+        {
+         "id": "op-bbedd03dc972d21c1b5f1cd438a5190f-2",
+         "kind": "read",
+         "text": "pending",
+         "line": 16,
+         "endLine": 16,
+         "reference": "local"
+        },
+        {
+         "id": "op-b0705a3a2356d98ddfff9788eb3bbd31-1",
+         "kind": "operation",
+         "text": "{ state, async: pending }",
+         "line": 16,
+         "endLine": 16
+        },
+        {
+         "id": "op-661773370752f33352d457dbc2126740-1",
+         "kind": "call",
+         "text": "probes.observe(invocation, ids.write, { state, async: pending })",
+         "line": 16,
+         "endLine": 16,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-bbedd03dc972d21c1b5f1cd438a5190f-3",
+         "kind": "read",
+         "text": "pending",
+         "line": 17,
+         "endLine": 17,
+         "reference": "local"
+        },
+        {
+         "id": "op-09703880dc470a21ff88efe08f2f134f-1",
+         "kind": "return",
+         "text": "return pending;",
+         "line": 17,
+         "endLine": 17
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-f941466410c87a323befbf07fdb47902:b6",
+         "kind": "return"
+        }
+       ]
+      },
+      {
+       "id": "def-f941466410c87a323befbf07fdb47902:b6",
+       "operations": [],
+       "exits": []
+      }
+     ],
+     "limitations": []
+    },
+    {
+     "id": "def-de242234d6507e1237e74c18273ec515",
+     "name": "waitFor",
+     "kind": "function",
+     "owner": "",
+     "line": 21,
+     "endLine": 26,
+     "exported": true,
+     "blocks": [
+      {
+       "id": "def-de242234d6507e1237e74c18273ec515:b0",
+       "operations": [
+        {
+         "id": "op-21ab9b072de43af812bac3ea29db8129-1",
+         "kind": "input",
+         "text": "host",
+         "line": 21,
+         "endLine": 21
+        },
+        {
+         "id": "op-579c20d2457aa1e039f35bcc5213e01a-1",
+         "kind": "input",
+         "text": "pending",
+         "line": 21,
+         "endLine": 21
+        },
+        {
+         "id": "op-da44ff3adebdc5c6d5018082bed2481b-1",
+         "kind": "input",
+         "text": "probes",
+         "line": 21,
+         "endLine": 21
+        },
+        {
+         "id": "op-f11a01e3874e1bbec37ab8769475eae7-1",
+         "kind": "input",
+         "text": "ids",
+         "line": 21,
+         "endLine": 21
+        },
+        {
+         "id": "op-7b9ef27c35dcecb26725c553dc3d4550-1",
+         "kind": "read",
+         "text": "probes",
+         "line": 22,
+         "endLine": 22,
+         "reference": "local"
+        },
+        {
+         "id": "op-edd0e9136db10fd6fb2dbdbe2dd1956f-1",
+         "kind": "read",
+         "text": "probes.begin",
+         "line": 22,
+         "endLine": 22,
+         "reference": "member"
+        },
+        {
+         "id": "op-99eccfcbaba9b553f67c1d88fb8b0730-1",
+         "kind": "read",
+         "text": "host",
+         "line": 22,
+         "endLine": 22,
+         "reference": "local"
+        },
+        {
+         "id": "op-af5787febad5729a50cf9fd55b135943-1",
+         "kind": "read",
+         "text": "ids",
+         "line": 22,
+         "endLine": 22,
+         "reference": "local"
+        },
+        {
+         "id": "op-f80d6443b99162d99b417dfab54d6862-1",
+         "kind": "read",
+         "text": "ids.definition",
+         "line": 22,
+         "endLine": 22,
+         "reference": "member"
+        },
+        {
+         "id": "op-0a71943826212cca5705db859e1f64a2-1",
+         "kind": "call",
+         "text": "probes.begin(host, ids.definition)",
+         "line": 22,
+         "endLine": 22,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-1034b14f9155251c82e8e5b4648afbf1-1",
+         "kind": "write",
+         "text": "invocation = probes.begin(host, ids.definition)",
+         "line": 22,
+         "endLine": 22,
+         "reference": "local"
+        },
+        {
+         "id": "op-c24d3ff68b7ffd318058a666f672e2d2-1",
+         "kind": "read",
+         "text": "pending",
+         "line": 23,
+         "endLine": 23,
+         "reference": "local"
+        },
+        {
+         "id": "op-115aefd65da686bc5e1795d28a885107-1",
+         "kind": "await",
+         "text": "await pending",
+         "line": 23,
+         "endLine": 23
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-de242234d6507e1237e74c18273ec515:b1",
+         "kind": "resolve"
+        },
+        {
+         "to": "def-de242234d6507e1237e74c18273ec515:b2",
+         "kind": "reject"
+        }
+       ]
+      },
+      {
+       "id": "def-de242234d6507e1237e74c18273ec515:b1",
+       "operations": [
+        {
+         "id": "op-c5971e0b0fbd0c09b15f8c4d4cd41847-1",
+         "kind": "write",
+         "text": "result = await pending",
+         "line": 23,
+         "endLine": 23,
+         "reference": "local"
+        },
+        {
+         "id": "op-7b9ef27c35dcecb26725c553dc3d4550-2",
+         "kind": "read",
+         "text": "probes",
+         "line": 24,
+         "endLine": 24,
+         "reference": "local"
+        },
+        {
+         "id": "op-bbc603e781f9669664edf4e76b2052f6-1",
+         "kind": "read",
+         "text": "probes.observe",
+         "line": 24,
+         "endLine": 24,
+         "reference": "member"
+        },
+        {
+         "id": "op-4f75ae760c8a703344386d6bde4b1788-1",
+         "kind": "read",
+         "text": "invocation",
+         "line": 24,
+         "endLine": 24,
+         "reference": "local"
+        },
+        {
+         "id": "op-af5787febad5729a50cf9fd55b135943-2",
+         "kind": "read",
+         "text": "ids",
+         "line": 24,
+         "endLine": 24,
+         "reference": "local"
+        },
+        {
+         "id": "op-5c310667034b2c186513116b30b5b0f4-1",
+         "kind": "read",
+         "text": "ids.wait",
+         "line": 24,
+         "endLine": 24,
+         "reference": "member"
+        },
+        {
+         "id": "op-c24d3ff68b7ffd318058a666f672e2d2-2",
+         "kind": "read",
+         "text": "pending",
+         "line": 24,
+         "endLine": 24,
+         "reference": "local"
+        },
+        {
+         "id": "op-4515deeccc3aed7b16ee9d0568d80d44-1",
+         "kind": "operation",
+         "text": "'resolve'",
+         "line": 24,
+         "endLine": 24
+        },
+        {
+         "id": "op-a6756d89ceef31c7ab1b412b5d3e02bf-1",
+         "kind": "operation",
+         "text": "{ async: pending, outcome: 'resolve' }",
+         "line": 24,
+         "endLine": 24
+        },
+        {
+         "id": "op-767b39a29dba20d75a4e26fb77c10f4c-1",
+         "kind": "call",
+         "text": "probes.observe(invocation, ids.wait, { async: pending, outcome: 'resolve' })",
+         "line": 24,
+         "endLine": 24,
+         "binding": "unresolved"
+        },
+        {
+         "id": "op-af9ad7c05eee00b2f07c94d1cc04a85e-1",
+         "kind": "read",
+         "text": "result",
+         "line": 25,
+         "endLine": 25,
+         "reference": "local"
+        },
+        {
+         "id": "op-93c185b9acd8f103d63094752e5fcd80-1",
+         "kind": "return",
+         "text": "return result;",
+         "line": 25,
+         "endLine": 25
+        }
+       ],
+       "exits": [
+        {
+         "to": "def-de242234d6507e1237e74c18273ec515:b3",
+         "kind": "return"
+        }
+       ]
+      },
+      {
+       "id": "def-de242234d6507e1237e74c18273ec515:b2",
+       "operations": [],
+       "exits": []
+      },
+      {
+       "id": "def-de242234d6507e1237e74c18273ec515:b3",
+       "operations": [],
+       "exits": []
+      }
+     ],
+     "limitations": []
+    }
+   ],
+   "limitations": [],
+   "diagnostics": []
+  }
+ ]
+}

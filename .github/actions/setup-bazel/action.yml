@@ -19,8 +19,7 @@ inputs:
   extra-restore-keys:
     description: >
       Comma-separated extra disk-cache names restored after this job's own
-      prefix misses. Use when two jobs share rustc flags and runner image so
-      Clippy can reuse Test Linux action outputs.
+      prefix misses. Use when two jobs share compiler flags and runner image.
     default: ""
   remote-download-outputs:
     description: Remote outputs to materialize; packaging jobs require toplevel.
@@ -176,8 +175,8 @@ runs:
         CACHE_NAME: ${{ inputs.cache-key }}
         WORKFLOW_NAME: ${{ github.workflow }}
         JOB_NAME: ${{ github.job }}
-        MANIFEST: ${{ hashFiles('MODULE.bazel', 'Cargo.lock', 'pnpm-lock.yaml', '.bazelversion') }}
-        LAUNCHER_MANIFEST: ${{ hashFiles('MODULE.bazel', 'Cargo.lock', 'pnpm-lock.yaml', '.bazelversion', '.bazelrc', 'scripts/bazel/downloader.cfg', '.github/workflows/dependency-cache.yml') }}
+        MANIFEST: ${{ hashFiles('MODULE.bazel', 'pnpm-lock.yaml', '.bazelversion') }}
+        LAUNCHER_MANIFEST: ${{ hashFiles('MODULE.bazel', 'pnpm-lock.yaml', '.bazelversion', '.bazelrc', 'scripts/bazel/downloader.cfg', '.github/workflows/dependency-cache.yml') }}
         EXTRA_RESTORE_KEYS: ${{ inputs.extra-restore-keys }}
       run: |
         node <<'JS'

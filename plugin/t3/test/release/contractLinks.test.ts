@@ -29,7 +29,7 @@ async function fixture(t: TestContext, ...scripts: string[]) {
 }
 
 test('concurrent standalone refreshes keep the new contracts link readable', async t => {
-  const { root, plugin, link } = await fixture(t, 'prepare-contracts.mjs');
+  const { root, plugin, link } = await fixture(t, 'prepare-contracts.ts');
   const pin = '1'.repeat(40);
   const current = join(plugin, 'cache/t3-contracts', pin);
   const previous = join(plugin, 'cache/t3-contracts', '2'.repeat(40));
@@ -39,13 +39,13 @@ test('concurrent standalone refreshes keep the new contracts link readable', asy
   await Promise.all([manifest(previous, contracts), manifest(current, contracts)]);
   await symlink(previous, link, directoryLink);
 
-  await run(process.execPath, [harness, join(plugin, 'prepare-contracts.mjs'), link], { timeout: 15_000 });
+  await run(process.execPath, [harness, join(plugin, 'prepare-contracts.ts'), link], { timeout: 15_000 });
   assert.equal(await realpath(link), await realpath(current));
 });
 
 test('concurrent host preparations keep the new SDK link readable', async t => {
   const { root, plugin, link } = await fixture(
-    t, 'build.mjs', 'bundleSquadVisual.mjs', 'bundleWorker.mjs', 'prepare-contracts.mjs', 'sdk.mjs',
+    t, 'build.ts', 'bundleSquadVisual.ts', 'bundleWorker.ts', 'prepare-contracts.ts', 'sdk.ts',
   );
   const host = join(root, 'host');
   const modules = join(host, 'examples/plugin-thread-context/node_modules');
@@ -58,6 +58,6 @@ test('concurrent host preparations keep the new SDK link readable', async t => {
   ]);
   await symlink(previous, link, directoryLink);
 
-  await run(process.execPath, [harness, join(plugin, 'build.mjs'), link, host], { timeout: 15_000 });
+  await run(process.execPath, [harness, join(plugin, 'build.ts'), link, host], { timeout: 15_000 });
   assert.equal(await realpath(link), await realpath(join(modules, contracts)));
 });

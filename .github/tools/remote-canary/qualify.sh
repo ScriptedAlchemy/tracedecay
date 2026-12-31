@@ -3,8 +3,8 @@ set -euo pipefail
 companion=$1
 pin=$2
 out=$3
-node plugin/t3/qualification.mjs smoke "$companion" "$pin" > "$out/node-receipt.json"
-node plugin/t3/qualification.mjs check "$companion" "$pin" --require node "$out/node-receipt.json"
+node plugin/t3/qualification.ts smoke "$companion" "$pin" > "$out/node-receipt.json"
+node plugin/t3/qualification.ts check "$companion" "$pin" --require node "$out/node-receipt.json"
 TD_QUALIFY_DISTRIBUTION="$companion" TD_QUALIFY_SHA256="$pin" \
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/qualification.test.ts
 
@@ -13,8 +13,8 @@ TD_QUALIFY_DISTRIBUTION="$companion" TD_QUALIFY_SHA256="$pin" \
 desktop="$T3_ROOT/apps/desktop"
 node "$desktop/node_modules/electron/install.js"
 electron=$(node -p 'require(process.argv[1])' "$desktop/node_modules/electron" | tr -d '\r')
-node plugin/t3/qualification.mjs smoke "$companion" "$pin" --runtime "$electron" --electron > "$out/electron-receipt.json"
-node plugin/t3/qualification.mjs check "$companion" "$pin" --require electron "$out/electron-receipt.json"
+node plugin/t3/qualification.ts smoke "$companion" "$pin" --runtime "$electron" --electron > "$out/electron-receipt.json"
+node plugin/t3/qualification.ts check "$companion" "$pin" --require electron "$out/electron-receipt.json"
 node -e 'const expected = require(process.argv[2]).dependencies.electron
   const actual = require(process.argv[1]).runtime.electron
   if (actual !== expected) throw Error("Expected Electron " + expected + ", received " + actual)

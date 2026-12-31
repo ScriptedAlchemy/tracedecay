@@ -4,8 +4,8 @@ import { realpath, writeFile } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Group } from 'three';
-import { createReader } from '../../../plugin/t3/engine.mjs';
-import { runGit } from '../../../plugin/t3/src/core/git.mjs';
+import { createReader } from '../../../plugin/t3/engine.ts';
+import { runGit } from '../../../plugin/t3/src/core/git.ts';
 import { fileHouse } from '../../src/workspaces/agents/squad/village/fileHouse.ts';
 import { functionRoom } from '../../src/workspaces/agents/squad/village/functionRoom.ts';
 import { readPlace } from '../../src/workspaces/agents/squad/village/program.ts';
@@ -127,7 +127,7 @@ async function visit(places, address, path) {
   return row;
 }
 
-// Each player process owns one native reader and compiler heap.
+// Each player process owns one native reader.
 function invite(count, root, addon) {
   const team = Array.from({ length: count }, () => {
     const player = fork(import.meta.filename, ['--player'], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });

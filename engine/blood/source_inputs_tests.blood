@@ -1,6 +1,6 @@
 namespace engine
 
-priv fn inputs() -> SourceInputs { SourceInputs { files: [], remaining: ROSTER_BYTES, row: 0 } }
+priv fn inputs() -> SourceInputs { SourceInputs { files: [], longest: SOURCE_BYTES, remaining: ROSTER_BYTES, row: 0 } }
 
 priv fn supply(mut held: SourceInputs, path: str, text: str) {
     list_input(mut held, std.bytes.of_str(path)) catch { SourceRefusal.Unread => assert false, _ => assert false }
@@ -17,10 +17,10 @@ priv fn listing_refusal(path: str) -> str {
 
 test "file counts cannot wrap past their limit" {
     let accepted = [[512u64, 0], [200, 312], [0, 0]]
-    for row in accepted { assert (try open_inputs(row[0], row[1])).is_ok() }
+    for row in accepted { assert (try open_inputs(row[0], row[1], false)).is_ok() }
     let refused = [[513u64, 0], [200, 313], [1, std.u64.MAX], [std.u64.MAX, 1]]
     for row in refused {
-        let .Err(refusal) = try open_inputs(row[0], row[1]) else { assert false; return }
+        let .Err(refusal) = try open_inputs(row[0], row[1], false) else { assert false; return }
         assert source_refusal_text(refusal) == "source roster exceeds 512 files"
     }
 }
@@ -65,6 +65,16 @@ test "a length decides whether a source is read, listed or refused" {
     assert (try charge_input(mut held, std.u64.MAX)) == .Ok(false) && held.remaining == 1
     assert (try charge_input(mut held, 1)) == .Ok(true) && held.remaining == 0
     assert (try charge_input(mut held, 0)) == .Ok(true)
+}
+
+test "a program takes more files and longer ones, and names its own limits" {
+    let held = open_inputs(PROGRAM_FILES, 0, true) catch { _ => { assert false; return } }
+    supply(mut held, "a.ts", "")
+    assert (try charge_input(mut held, SOURCE_BYTES + 1)) == .Ok(true) && held.files[0].kind == .Fresh
+    let .Err(spent) = try charge_input(mut held, PROGRAM_BYTES) else { assert false; return }
+    assert source_refusal_text(spent) == "source exceeds the 512 MiB roster limit"
+    let .Err(crowded) = try open_inputs(PROGRAM_FILES + 1, 0, true) else { assert false; return }
+    assert source_refusal_text(crowded) == "source roster exceeds 65536 files"
 }
 
 test "a value is refused by its length before it is read" {

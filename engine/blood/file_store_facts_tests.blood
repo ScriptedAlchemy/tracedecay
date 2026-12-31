@@ -192,22 +192,23 @@ test "only open calls keep receivers, in the order of their symbols" {
     assert_ordered(file)
 }
 
-test "only an in-scope module export prevents a local call binding" {
-    for start in [1u64, 0] {
+test "only an in-scope TypeScript binding takes precedence over a file-level call binding" {
+    for (kind, target, start) in [(IT_TS_MODULE, "./worker", 1u64), (IT_TS_MODULE, "./worker", 0),
+                                 (IT_TS_PROPERTY, "Props", 0)] {
         let source = "work()"
         let f = file_facts()
         let caller = declare(mut f, source, "caller", "run", IT_FUNCTION, start, 4)
         declare(mut f, source, "local", "work", IT_FUNCTION, 0, 4)
         refer(mut f, caller, "work", IT_CALL, 0, 0)
-        type_fact(mut f, caller, IT_TS_MODULE, "./worker", "work", 0, 4)
+        type_fact(mut f, caller, kind, target, "work", 0, 4)
         let file = stored(f, "src/main.ts", "typescript", source)?
         if start == 1 {
             assert edge_rows(file) == ["run calls work 0..4"]
             assert file.references.is_empty() && file.types.is_empty()
         } else {
             assert file.edges.is_empty() && open_rows(file) == ["run calls work 0..4"]
-            assert file.types.len() == 1 && file.types[0].kind == IT_TS_MODULE
-            assert std.bytes.eq(fact_bytes(file.text, file.types[0].name), "./worker")
+            assert file.types.len() == 1 && file.types[0].kind == kind
+            assert std.bytes.eq(fact_bytes(file.text, file.types[0].name), target)
             assert std.bytes.eq(fact_bytes(file.text, file.types[0].imported), "work")
         }
     }
