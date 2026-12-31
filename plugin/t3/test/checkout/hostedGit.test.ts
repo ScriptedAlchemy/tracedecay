@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { createWorker } from '../../engine.mjs';
+import { createWorker } from '../../engine.ts';
 import { HostGit, readHostGit } from '../../src/core/hostGit.ts';
 import { HostFiles, hostReader } from '../../src/core/hostFiles.ts';
 import { nativeAddon } from '../engineResources.mjs';

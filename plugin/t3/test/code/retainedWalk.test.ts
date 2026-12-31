@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { rs, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { codeAnswer } from './replies.ts';
 import type { ProjectCodeQuery } from '../../src/core/projectCode.ts';
 import { sample } from '../../src/core/workerSources.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -47,8 +48,8 @@ async function checkout(t: TestContext, files: Record<string, string>) {
   git('commit', '-qm', 'start');
   const opened = reader = createReader({ projectId: 'retained-walk', workspaceRoot: root }, nativeAddon);
   const query = async (projectCode: Query): Promise<ProjectCodeAnswer> => {
-    const reply = await opened.query(null, { projectCode });
-    assert.equal(reply?.operation, projectCode.operation, JSON.stringify(reply));
+    const reply = codeAnswer(await opened.query(null, { projectCode }));
+    assert.equal(reply.operation, projectCode.operation, JSON.stringify(reply));
     return reply;
   };
   return { reader: opened, query, write, remove: (path: string) => rm(join(root, path)) };

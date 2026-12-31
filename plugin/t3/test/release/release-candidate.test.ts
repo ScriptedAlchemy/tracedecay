@@ -507,7 +507,7 @@ test('the worker bundle does not depend on where the T3 packages were unpacked',
   const copy = join(root, 'checkout');
   const [effect, contracts] = await Promise.all(['effect', '@t3tools/contracts']
     .map(name => realpath(join(checkout, 'plugin/t3/node_modules', name))));
-  for (const path of ['plugin/t3/src', 'plugin/t3/engine.mjs', 'plugin/t3/bundleWorker.ts', 'dashboard/scripts', 'dashboard/package.json'])
+  for (const path of ['plugin/t3/src', 'plugin/t3/engine.ts', 'plugin/t3/bundleWorker.ts', 'dashboard/scripts', 'dashboard/package.json'])
     await cp(join(checkout, path), join(copy, path), { recursive: true });
   await symlink(await realpath(join(checkout, 'dashboard/node_modules')), join(copy, 'dashboard/node_modules'), 'junction');
   await mkdir(join(copy, 'plugin/t3/node_modules/@t3tools'), { recursive: true });

@@ -158,7 +158,7 @@ test('a worker finds every user of a declaration in its first answer and reads n
   await Promise.all([put('edited.ts', user), put('untracked.ts', user), put('dropped.ts', '\n')]);
 
   const callers = async (offer: object) => {
-    const child = spawn(process.execPath, [join(plugin, 'engine.mjs')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
+    const child = spawn(process.execPath, [join(plugin, 'engine.ts')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
     const kinds = new Set<string>(), read = new Set<string>(), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
     send({ format: 1, project: { projectId: 'hosted-search', workspaceRoot } });
     send({ id: 1, worktreePath: null, checkoutGit: 1, ...offer, input: { projectCode: { operation: 'callers', symbol: { name: 'target', filePath: 'lib.ts' } } } });

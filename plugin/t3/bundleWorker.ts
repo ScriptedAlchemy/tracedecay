@@ -16,7 +16,7 @@ export async function bundleWorker({ externalEffect = false, resources, contract
     await new Promise<void>((done, fail) => {
       rspack.rspack({
         context: packageRoot,
-        entry: "./engine.mjs",
+        entry: "./engine.ts",
         mode: "none",
         target: "node",
         devtool: false,

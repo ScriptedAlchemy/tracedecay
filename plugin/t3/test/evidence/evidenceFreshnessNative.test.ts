@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { codeAnswer } from '../code/replies.ts';
 import { checkEvidence, readFileBytes } from '../../src/core/evidenceFreshness.ts';
 import type { ProjectCodeQuery } from '../../src/core/projectCode.ts';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
@@ -32,7 +33,7 @@ async function fixture(t: TestContext) {
   const opened = reader = createReader({ projectId: 'evidence-freshness', workspaceRoot: root }, nativeAddon);
   return {
     root,
-    query: (projectCode: typeof ProjectCodeQuery.Type): Promise<ProjectCodeAnswer> => opened.query(null, { projectCode }),
+    query: (projectCode: typeof ProjectCodeQuery.Type): Promise<ProjectCodeAnswer> => opened.query(null, { projectCode }).then(codeAnswer),
     check: (result: ProjectCodeAnswer) => Effect.runPromise(checkEvidence({ checkoutPath: root, readFile: readFileBytes })(result)),
   };
 }

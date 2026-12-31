@@ -10,7 +10,7 @@ import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
 import { districtSurvey, inStreetOrder } from '../../../../dashboard/scripts/bramblewick-index/districts.mjs';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { StandaloneSurvey } from '../../src/core/survey.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';

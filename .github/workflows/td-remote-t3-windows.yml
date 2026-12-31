@@ -31,7 +31,7 @@ on:
       - "plugin/t3/build.ts"
       - "plugin/t3/companion-release.ts"
       - "plugin/t3/distribution.ts"
-      - "plugin/t3/npm/launcher.mjs"
+      - "plugin/t3/npm/launcher.ts"
       - "plugin/t3/package-npm.ts"
       - "plugin/t3/prepare-contracts.ts"
       - "plugin/t3/qualification.ts"

@@ -16,12 +16,12 @@ const denied = queryFailure('unreadable');
 export const workerSource = Effect.fn('TraceDecay.workerSource')(function* (
   root: string, checkoutPath: string, input: typeof WorkerSourceQuery.Type,
   projectCode: Parameters<typeof makeSourceLookup>[0]['projectCode'],
-  confirmSample: (head: string | undefined, files: { path: string; stamp: string }[]) => Effect.Effect<boolean, unknown>,
+  confirmSample: (head: string | undefined, files: { path: string; stamp: string; sha: string }[]) => Effect.Effect<boolean, unknown>,
 ) {
   if (!(yield* sourceHost(root))) return denied;
   const head = yield* readHead(root);
   const policy = yield* makeReadPolicy(root);
-  let observed: { path: string; stamp: string; source: Uint8Array } | null | undefined;
+  let observed: { path: string; stamp: string; sha: string; source: Uint8Array } | null | undefined;
   const readFile = Effect.fnUntraced(function* (path: string) {
     const file = join(root, path);
     const physical = yield* Effect.tryPromise(() => realpath(file));

@@ -7,11 +7,13 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, test, rs, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
+import * as Schema from 'effect/Schema';
 import { sharedRegions } from '../../../../dashboard/src/workspaces/agents/squad/village/worldPlan.ts';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { dashboardLand } from '../../src/core/dashboardLand.ts';
 import { dashboardProjectMethods, type DashboardReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
+import { Survey } from '../../src/core/survey.ts';
 import * as lastingMap from '../../src/core/lastingMap.ts';
 import type { LandClaim } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
 import { decisionHistory } from '../../src/standaloneDecisions.ts';
@@ -140,13 +142,20 @@ test('a restart keeps the lots inside a project after its history has moved on',
   const doors = async (file?: string, roots = [root]) => {
     const unsaved: string[] = [];
     const lots = file ? dashboardLand({ history: file }, roots.map(root => ({ root, placeId: '', mapId: 'a'.repeat(64) })), reason => { unsaved.push(reason); }).lots : undefined;
-    const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, { map: 'a'.repeat(64), lots: lots ?? { previous: async () => undefined, save: async () => {} } });
+    const reader = createReader({ workspaceRoot: root, projectId: 'fixture' }, adapter, undefined, { map: 'a'.repeat(64), lots: lots ?? { previous: async () => undefined, save: async () => true } });
     try {
       const found = new Map();
       for (let offset = 0, total = 1; offset < total; offset += 12) {
-        const page = await reader.query(null, { survey: { directory: '', offset, branches: false, environmentId: 'standalone' } });
+        const page = Schema.decodeUnknownSync(Survey)(
+          await reader.query(null, { survey: { directory: '', offset, branches: false, environmentId: 'standalone' } }));
         total = page.total;
-        for (const { path, parcel, entrance } of page.entries) found.set(path, parcel ?? 'row ' + entrance.row);
+        for (const { path, parcel, entrance } of page.entries) {
+          if (parcel !== undefined) found.set(path, parcel);
+          else {
+            assert.ok(entrance, path);
+            found.set(path, 'row ' + entrance.row);
+          }
+        }
       }
       return { found, unsaved };
     } finally { await reader.close(); }

@@ -18,14 +18,14 @@ import { traceDecayRelease } from '../../src/release.ts';
 import { coverage } from '../../../../dashboard/scripts/bramblewick-index/coverage.mjs';
 import { scriptProgram } from '../../../../dashboard/scripts/bramblewick-index/scripts.mjs';
 import { directoryFor, programSchema } from '../../../../dashboard/src/workspaces/agents/squad/village/program.ts';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { dashboardProjectMethods, type DashboardReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
 import { openStandaloneQueries } from '../../standalone.ts';
-import type { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
-import type { Analysis } from '../../src/core/impact.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
+import { Analysis } from '../../src/core/impact.ts';
 import { loadNativeEngine, type NativeEngine } from '../nativeFixture.ts';
-import { Places } from '../../src/core/survey.ts';
+import { Places, RepositoryGraph, Survey } from '../../src/core/survey.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 type Place = typeof Places.Type;
@@ -59,7 +59,8 @@ async function fixture(t: TestContext, files: Record<string, string | Buffer>, c
     git('commit', '-qm', 'seed');
   }
   const opened = reader = createReader({ projectId: 'places-test', workspaceRoot: root }, nativeAddon);
-  const { checkoutId, head } = await opened.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } });
+  const { checkoutId, head } = Schema.decodeUnknownSync(Survey)(
+    await opened.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } }));
   const identity = { environmentId, checkoutId, head };
   async function query(input: object, worktree: string | null = null) {
     const result = await opened.query(worktree, { worldPlaces: { ...identity, ...input } });
@@ -224,7 +225,11 @@ test('a qualified selector separates a top-level function from a same-named meth
   const { reader } = await fixture(t, {
     'a.ts': 'export function run() {}\nexport class Reader { run() {} }\nexport function useMethod() { new Reader().run(); }\n',
   });
-  const inspect = (symbol: string): Promise<Ready> => reader.query(null, { path: 'a.ts', symbol });
+  const inspect = async (symbol: string): Promise<Ready> => {
+    const result = Schema.decodeUnknownSync(Analysis)(await reader.query(null, { path: 'a.ts', symbol }));
+    assert.equal(result.state, 'ready');
+    return result;
+  };
   assert.equal((await inspect('run')).selection, 'symbol_ambiguous');
   const free = await inspect('a.ts::run');
   assert.deepEqual([free.selection, free.symbols.map(row => row.line)], ['symbol', [1]]);
@@ -565,8 +570,9 @@ test('different map samples and file visits preserve the active agent index and 
   const { reader, identity, program, write } = await fixture(t, { ...scripts, 'pkg/lib.ts': 'export function other() {}' });
   const { CodeEngine }: { CodeEngine: { prototype: NativeEngine } } = createRequire(import.meta.url)(nativeAddon);
   const calls = rs.spyOn(CodeEngine.prototype, 'index');
-  const symbols = (): Promise<typeof ProjectCodeQueryResult.Type> => reader.query(null, { projectCode: { operation: 'symbols', filePath: 'src/main.ts' } });
-  const map = () => reader.query(null, { worldGraph: { ...identity, paths: ['pkg'] } });
+  const code = (projectCode: object) => reader.query(null, { projectCode }).then(Schema.decodeUnknownSync(ProjectCodeQueryResult));
+  const symbols = () => code({ operation: 'symbols', filePath: 'src/main.ts' });
+  const map = () => reader.query(null, { worldGraph: { ...identity, paths: ['pkg'] } }).then(Schema.decodeUnknownSync(RepositoryGraph));
   const first = await symbols();
   assert.ok(first.nodes.some(node => node.name === 'outer'));
   const graph = await map();
@@ -581,7 +587,7 @@ test('different map samples and file visits preserve the active agent index and 
   assert.equal(calls.mock.calls.length, 2);
   await write('pkg/lib.ts', 'export function changed() {}');
   assert.notEqual((await map()).generation, graph.generation);
-  const freshness = await reader.query(null, { projectCode: { operation: 'freshness' } });
+  const freshness = await code({ operation: 'freshness' });
   assert.equal(freshness.index.generation, first.index.generation);
   assert.notEqual((await symbols()).index.generation, first.index.generation);
 });
@@ -653,7 +659,11 @@ test('file impact shows verified importing modules separately from callers and t
     'src/unrelated.ts': 'export const text = "./port.ts";',
   };
   const { reader, write } = await fixture(t, contents);
-  const inspect = () => reader.query(null, { path: 'src/port.ts' });
+  const inspect = async () => {
+    const result = Schema.decodeUnknownSync(Analysis)(await reader.query(null, { path: 'src/port.ts' }));
+    assert.equal(result.state, 'ready');
+    return result;
+  };
   const impact = await inspect();
   assert.equal(impact.state, 'ready');
   const callerModule = { path: 'src/use.ts', line: 1, sha256: hash(contents['src/use.ts']) };

@@ -5,6 +5,7 @@
 // can be added beside the glibc one. Uses Node built-ins and npm only.
 import { execFile } from 'node:child_process';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -51,7 +52,7 @@ try {
 
   const main = join(stage, 'main');
   await mkdir(join(main, dirname(bin)), { recursive: true });
-  await copyFile(join(plugin, 'npm/launcher.mjs'), join(main, bin));
+  await writeFile(join(main, bin), stripTypeScriptTypes(await readFile(join(plugin, 'npm/launcher.ts'), 'utf8')));
   await chmod(join(main, bin), 0o755);
   await copyFile(join(plugin, 'npm/README.md'), join(main, 'README.md'));
   await copyFile(join(checkout, 'LICENSE'), join(main, 'LICENSE'));

@@ -5,14 +5,15 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
-import { createReader, createWorker } from '../../engine.mjs';
+import * as Schema from 'effect/Schema';
+import { createReader, createWorker } from '../../engine.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import {
   builtInTour, checkGraphReads, hasSource, placeProgram, plant, sha256, street, streetLandings, streetSize, tourWorkshops, workshopFolders as readWorkshopFolders,
 } from '../projectTravelWorld.mjs';
 
 import type { Program } from '../../../../dashboard/src/workspaces/agents/squad/village/program.ts';
-import type { Places, RepositoryGraph, Survey } from '../../src/core/survey.ts';
+import { Places, RepositoryGraph, Survey } from '../../src/core/survey.ts';
 
 type Project = {
   id: string; paths: string[]; sources?: Record<string, string>; destination?: { path: string; definition: string };
@@ -21,8 +22,11 @@ type Project = {
 type PlacePage = Extract<typeof Places.Type, { state: 'page' }>;
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 type Edge = Mutable<typeof RepositoryGraph.Type.edges[number]>;
-type Graph = Mutable<Omit<typeof RepositoryGraph.Type, 'edges'>> & { edges: Edge[] };
-type SurveyPage = typeof Survey.Type;
+type Graph = typeof RepositoryGraph.Type;
+type MutableGraph = Mutable<Omit<Graph, 'edges'>> & { edges: Edge[] };
+const decodeSurvey = Schema.decodeUnknownSync(Survey);
+const decodeGraph = Schema.decodeUnknownSync(RepositoryGraph);
+const decodePlaces = Schema.decodeUnknownSync(Places);
 type TravelTour = { projects: Project[] };
 const plantedTour: TravelTour = builtInTour;
 const workshopFolders = (tour: { projects: object[]; listedOnly?: object[] }) =>
@@ -50,14 +54,15 @@ async function world(t: TestContext, project: Project) {
   git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', project.id]);
   const opened = reader = createReader({ projectId: project.id, workspaceRoot: root }, nativeAddon);
   await opened.ready;
-  const survey = (directory: string, offset = 0): Promise<SurveyPage> => opened.query(null, { survey: { environmentId, directory, offset, branches: false } });
+  const survey = (directory: string, offset = 0) =>
+    opened.query(null, { survey: { environmentId, directory, offset, branches: false } }).then(decodeSurvey);
   const { checkoutId, head } = await survey('');
   assert.equal(head, git(root, ['rev-parse', 'HEAD']));
   const address = { environmentId, checkoutId, head };
   async function graph(directory: string) {
     const value = await survey(directory);
     const paths = value.entries.map(entry => entry.path);
-    const graph: Graph = await opened.query(null, { worldGraph: { ...address, paths } });
+    const graph = decodeGraph(await opened.query(null, { worldGraph: { ...address, paths } }));
     return { paths, input: { ...address, paths }, graph };
   }
   async function program(path: string): Promise<Program> {
@@ -65,7 +70,9 @@ async function world(t: TestContext, project: Project) {
     let generation: string | undefined;
     let offset: number | null = 0;
     do {
-      const page: PlacePage = await opened.query(null, { worldPlaces: { ...address, path, ...(generation && { generation, offset }) } });
+      const page = decodePlaces(await opened.query(null, {
+        worldPlaces: { ...address, path, ...(generation && { generation, offset }) },
+      }));
       assert.equal(page.state, 'page');
       assert.ok(page.next === null || page.next > offset, 'each page advances the continuation');
       pages.push(page);
@@ -228,8 +235,9 @@ test('graph reads keep each planted relation in its direction and refuse a rever
   // The root and src streets are complete samples. Each shows the import and the call from main.ts.
   assert.deepEqual(reads.map(({ result: { value } }) => value.coverage.truncated), [false, false, true]);
   const pathOf = (value: Graph, id: string) => value.nodes.find(node => node.id === id)?.path;
-  const changed = (change: (value: Graph, index: number, input: Awaited<ReturnType<typeof graph>>['input']) => void) => reads.map((read, index) => {
-    const copy = structuredClone(read);
+  const changed = (change: (value: MutableGraph, index: number, input: Awaited<ReturnType<typeof graph>>['input']) => void) => reads.map((read, index) => {
+    const value = read.result.value;
+    const copy = { input: { ...read.input }, result: { ...read.result, value: { ...value, edges: value.edges.map(edge => ({ ...edge })) } } };
     change(copy.result.value, index, copy.input);
     return copy;
   });
@@ -295,13 +303,14 @@ test('a folder without Git keeps its tracked sibling repositories as separate ch
   }
   const api = createRequire(import.meta.url)(nativeAddon);
   const opened = worker = createWorker({ projectId: 'siblings', workspaceRoot: workspace }, api);
-  let id = 0;
-  type Answers = { survey: SurveyPage; worldGraph: Graph; worldPlaces: typeof Places.Type };
-  const ask = <Name extends keyof Answers>(input: Record<Name, object>, repositoryRoot?: string): Promise<Answers[Name]> => opened.query({ id: ++id, worktreePath: null, input, ...(repositoryRoot && { repositoryRoot }) });
+  const ask = (input: object, repositoryRoot?: string) => opened.query({ worktreePath: null, input, repositoryRoot });
+  const survey = (input: object, repositoryRoot?: string) => ask({ survey: input }, repositoryRoot).then(decodeSurvey);
+  const graph = (input: object, repositoryRoot?: string) => ask({ worldGraph: input }, repositoryRoot).then(decodeGraph);
+  const places = (input: object, repositoryRoot?: string) => ask({ worldPlaces: input }, repositoryRoot).then(decodePlaces);
   const root = { environmentId, directory: '', offset: 0, branches: false };
 
   // The project folder is surveyed as a folder. It has no commit, so its source has no graph.
-  const folder = await ask({ survey: root });
+  const folder = await survey(root);
   assert.equal(folder.source, 'workspace');
   assert.equal(folder.head, null);
   // Each nested repository occupies one address alongside the loose files.
@@ -309,13 +318,13 @@ test('a folder without Git keeps its tracked sibling repositories as separate ch
   assert.deepEqual(folder.entries.map(entry => entry.path), workspaceStreet.first.map((entry: { path: string }) => entry.path));
   assert.deepEqual(folder.entries.filter(entry => entry.repository).map(entry => entry.path).sort(), ['api', 'web']);
   const folderInput = { checkoutId: folder.checkoutId, head: null, paths: folder.entries.map(entry => entry.path) };
-  const folderGraph = await ask({ worldGraph: { environmentId, ...folderInput } });
+  const folderGraph = await graph({ environmentId, ...folderInput });
   assert.ok(hasSource(loose.paths, folderInput.paths), 'loose.ts is source, but a folder without Git has no graph');
   checkGraphReads({ ...loose, head: null }, [{ input: folderInput, result: { ok: true, value: folderGraph } }]);
 
   const checkouts = new Set([folder.checkoutId]);
   for (const repository of repositories) {
-    const map = await ask({ survey: root }, repository.root);
+    const map = await survey(root, repository.root);
     assert.equal(map.source, undefined, repository.id + ' is surveyed from Git');
     assert.equal(map.head, repository.head);
     assert.equal(map.branch, 'main');
@@ -323,10 +332,10 @@ test('a folder without Git keeps its tracked sibling repositories as separate ch
     checkouts.add(map.checkoutId);
     const reads = [];
     for (const directory of new Set(['', ...repository.paths.map(path => path.split('/').slice(0, -1).join('/'))])) {
-      const census = directory ? await ask({ survey: { ...root, directory } }, repository.root) : map;
+      const census = directory ? await survey({ ...root, directory }, repository.root) : map;
       assert.equal(census.checkoutId, map.checkoutId);
       const input = { checkoutId: map.checkoutId, head: map.head, paths: census.entries.map(entry => entry.path) };
-      reads.push({ input, result: { ok: true, value: await ask({ worldGraph: { environmentId, ...input } }, repository.root) } });
+      reads.push({ input, result: { ok: true, value: await graph({ environmentId, ...input }, repository.root) } });
     }
     checkGraphReads({ ...repository }, reads);
     if (!repository.destination) continue;
@@ -334,8 +343,8 @@ test('a folder without Git keeps its tracked sibling repositories as separate ch
     let generation: string | undefined;
     let offset: number | null = 0;
     do {
-      const page: typeof Places.Type = await ask({ worldPlaces: { environmentId, checkoutId: map.checkoutId, head: map.head,
-        path: repository.destination, ...(generation && { generation, offset }) } }, repository.root);
+      const page: typeof Places.Type = await places({ environmentId, checkoutId: map.checkoutId, head: map.head,
+        path: repository.destination, ...(generation && { generation, offset }) }, repository.root);
       assert.equal(page.state, 'page');
       pages.push(page);
       ({ generation, next: offset } = page);
@@ -351,11 +360,11 @@ test('a folder without Git keeps its tracked sibling repositories as separate ch
   // Same path, different repositories: an address from one never reads through another.
   const [apiRepository, webRepository] = repositories;
   assert.ok(apiRepository && webRepository);
-  const apiMap = await ask({ survey: root }, apiRepository.root);
-  const crossed = await ask({ worldGraph: { environmentId, checkoutId: apiMap.checkoutId, head: apiMap.head,
-    paths: ['src'] } }, webRepository.root);
+  const apiMap = await survey(root, apiRepository.root);
+  const crossed = await graph({ environmentId, checkoutId: apiMap.checkoutId, head: apiMap.head,
+    paths: ['src'] }, webRepository.root);
   assert.deepEqual([crossed.state, crossed.nodes, crossed.edges], ['unavailable', [], []]);
-  const crossedPlaces = await ask({ worldPlaces: { environmentId, checkoutId: apiMap.checkoutId, head: apiMap.head,
-    path: 'src/load.ts' } }, webRepository.root);
+  const crossedPlaces = await places({ environmentId, checkoutId: apiMap.checkoutId, head: apiMap.head,
+    path: 'src/load.ts' }, webRepository.root);
   assert.equal(crossedPlaces.state, 'unavailable');
 });

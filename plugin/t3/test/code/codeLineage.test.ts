@@ -14,7 +14,8 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
 import { bundleWorker } from '../../bundleWorker.ts';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { frame, lineageProof } from './replies.ts';
 import { CodeLineageResult, readCodeLineage } from '../../src/lineage/definition.ts';
 import { codeLineage, queryCodeLineage } from '../../src/lineage/host.ts';
 import { patchHunks } from '../../src/lineage/patch.ts';
@@ -111,7 +112,7 @@ test.skipIf(!process.env.T3_ROOT)('the lineage operation joins canonical T3 edit
     assert.deepEqual([workerId, resourceId], ['project', 'engine']);
     assert.ok(repository === undefined || repository === 'registered-folder');
     assert.doesNotMatch(JSON.stringify(request), /older|separate|prompt/);
-    return await reader.query(null, request);
+    return frame(await reader.query(null, request));
   });
   const patchWithOnlyAdjacentEdit = '@@ -3,4 +3,4 @@\n }\n export function adjacent() {\n-  return "earlier";\n+  return "separate";\n }\n';
   const wrongFile = 'src/other.ts';
@@ -286,11 +287,11 @@ test('native proof distinguishes duplicated, shifted and absent saved lines', as
     { startLine: 2, lineCount: 1, digest: digest('export const final = "🧪";') },
     { startLine: 3, lineCount: 1, digest: digest('export const final = "🧪";') },
   ] } };
-  const proved = await reader.query(null, request);
+  const proved = lineageProof(await reader.query(null, request));
   assert.equal(proved.state, 'verified');
   assert.deepEqual(proved.postimages, ['ambiguous', 'historical', 'historical', 'matched']);
   await unlink(path);
-  assert.equal((await reader.query(null, request)).state, 'missing');
+  assert.equal(lineageProof(await reader.query(null, request)).state, 'missing');
 });
 
 

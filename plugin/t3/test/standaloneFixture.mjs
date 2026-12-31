@@ -87,7 +87,7 @@ export async function installStandalone(scratch, { withAddon = true } = {}) {
       copyFile(join(source, 'src', name), join(plugin, 'src', name))),
     ...['plan.ts', 'read.ts', 'standalone.ts', 'standaloneConversation.ts'].map(name =>
       copyFile(join(source, 'src/lcm', name), join(plugin, 'src/lcm', name))),
-    copyFile(join(resources || source, 'engine.mjs'), join(plugin, 'engine.mjs')),
+    copyFile(join(resources || source, resources ? 'engine.mjs' : 'engine.ts'), join(plugin, 'engine.ts')),
     cp(join(source, 'src/core'), join(plugin, 'src/core'), { recursive: true, dereference: true }),
     stageEffectRuntime(require.resolve('effect/package.json'), join(modules, 'effect')),
     stageContracts(plugin),

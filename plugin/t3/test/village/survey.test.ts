@@ -9,14 +9,17 @@ import * as Schema from 'effect/Schema';
 import { checkoutLandings } from '../../../../dashboard/src/workspaces/agents/squad/village/checkoutLandings.ts';
 import type { Actor } from '../../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { currentHomes, neighbors } from '../../../../dashboard/src/workspaces/agents/squad/village/history.ts';
-import { createReader } from '../../engine.mjs';
-import { Survey } from '../../src/schema.ts';
+import { createReader } from '../../engine.ts';
+import { QueryFailure } from '../../src/core/queryFailure.ts';
+import { Survey, RepositoryGraph } from '../../src/schema.ts';
 import { threadCheckout } from '../../src/threadWork.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 const standing = {
   name: 'resident', provider: 'codex', parentId: null, link: 'root', status: null, startedAt: null, endedAt: null,
 } as const;
+
+const failure = Schema.decodeUnknownSync(QueryFailure);
 
 type Query = Record<string, string | number | boolean>;
 
@@ -41,7 +44,7 @@ async function surveyFixture(t: TestContext, { gitRoot = true } = {}) {
       env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
     });
   if (gitRoot) git('init', '-q', '-b', 'main');
-  const reader = createReader({ workspaceRoot: root }, nativeAddon);
+  const reader = createReader({ projectId: 'fixture', workspaceRoot: root }, nativeAddon);
   t.onTestFinished(() => reader.close());
   const environmentId = 'fixture';
   const query = (args: Query = {}, path: string | null = null) =>
@@ -77,16 +80,16 @@ test('a registered folder has visible doors without Git history, source or graph
   assert.deepEqual(nested.entries.map(e => e.path), ['garden/rose.py']);
   assert.ok(!JSON.stringify(nested).includes('unpublished body'));
   for (const directory of ['..', '.private', 'node_modules', 'link', 'garden/../link']) {
-    assert.equal((await query({ directory })).state, 'unavailable');
+    assert.equal(failure(await query({ directory })).state, 'unavailable');
   }
-  assert.equal((await query({ branches: true })).state, 'unavailable');
-  assert.equal((await query({}, temp)).state, 'unavailable');
-  assert.equal((await reader.query(null, { path: 'map.txt' })).state, 'unavailable');
+  assert.equal(failure(await query({ branches: true })).state, 'unavailable');
+  assert.equal(failure(await query({}, temp)).state, 'unavailable');
+  assert.equal(failure(await reader.query(null, { path: 'map.txt' })).state, 'unavailable');
   const worldGraph = { environmentId, checkoutId: page.checkoutId, head: null, paths: ['map.txt'] };
-  assert.equal((await reader.query(null, { worldGraph })).state, 'unavailable');
+  assert.equal(Schema.decodeUnknownSync(RepositoryGraph)(await reader.query(null, { worldGraph })).state, 'unavailable');
   await rename(root, join(temp, 'previous'));
   await mkdir(root);
-  assert.equal((await query()).state, 'unavailable');
+  assert.equal(failure(await query()).state, 'unavailable');
 });
 
 test('the Git survey sizes visible non-code files without opening linked targets or publishing bodies', async t => {
@@ -111,7 +114,7 @@ test('folder pages stay bounded and lose admission when the folder becomes a che
   assert.equal(next.entries.length, 1);
   assert.equal(new Set([...first.entries, ...next.entries].map(e => e.path)).size, 13);
   git('init', '-q', '-b', 'main');
-  assert.equal((await query()).state, 'unavailable');
+  assert.equal(failure(await query()).state, 'unavailable');
 });
 
 for (const gitRoot of [true, false]) {
@@ -369,5 +372,5 @@ test('locating a working file returns its real street without reordering the dir
   const at = page.entries.findIndex(entry => entry.path === 'lib/36.ts');
   assert.equal(page.entries[at]?.ordinal, 24 + at);
   for (const locate of ['lib/absent.ts', 'lib/nested/x.ts', '../outside', 'other/36.ts'])
-    assert.equal((await query({ directory: 'lib', locate })).state, 'unavailable');
+    assert.equal(failure(await query({ directory: 'lib', locate })).state, 'unavailable');
 });

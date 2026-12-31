@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { cases } from '../fixtures/useCases.mjs';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { RepositoryGraph } from '../../src/core/survey.ts';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';

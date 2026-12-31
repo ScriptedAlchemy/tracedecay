@@ -10,7 +10,7 @@ import * as Effect from 'effect/Effect';
 import { captureWalk, nameScorer, sample, source } from '../../src/core/workerSources.ts';
 import { gitIndex, openWords, wordIndex, type AddonWords, type WordAddon } from '../../src/core/wordIndex.ts';
 import { HostSources, type SourceQuery, type SourceRow } from '../../src/core/hostFiles.ts';
-import type { UsesEngine } from '../../src/core/nameUses.mjs';
+import type { UsesEngine } from '../../src/core/nameUses.ts';
 import type { NativeEngine } from '../nativeFixture.ts';
 import { nativeAddon } from '../engineResources.mjs';
 

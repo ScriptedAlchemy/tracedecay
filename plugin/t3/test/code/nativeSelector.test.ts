@@ -6,7 +6,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rs, test, type TestContext } from '@rstest/core';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { codeAnswer, failure, lineageProof } from './replies.ts';
 import { nativeAddon } from '../engineResources.mjs';
 import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
@@ -53,7 +54,7 @@ async function fixture(t: TestContext, sources: Record<string, string>) {
   await Promise.all(Object.entries(sources).map(([path, source]) => write(path, source)));
   const reader = createReader({ projectId: 'selector-fixture', workspaceRoot: root }, nativeAddon);
   t.onTestFinished(() => reader.close());
-  return { root, write, run: (projectCode: object): Promise<ProjectCodeAnswer> => reader.query(null, { projectCode }) };
+  return { root, write, reader, run: (projectCode: object): Promise<ProjectCodeAnswer> => reader.query(null, { projectCode }).then(codeAnswer) };
 }
 
 test('warm selectors return bounded native rows and rebuild after an equal-length caller edit', async t => {
@@ -126,7 +127,7 @@ test('warm selectors return bounded native rows and rebuild after an equal-lengt
 });
 
 test('a saved edit to an unselected file invalidates a warm response before publication', async t => {
-  const { root, run, write } = await fixture(t, {
+  const { root, run, write, reader } = await fixture(t, {
     'defs.ts': definition, 'use.ts': caller, 'quiet.ts': 'export function idle() {}',
   });
   const quiet = join(root, 'quiet.ts');
@@ -140,14 +141,14 @@ test('a saved edit to an unselected file invalidates a warm response before publ
     await utimes(quiet, 1_700_000_000, 1_700_000_000);
     return result;
   });
-  assert.deepEqual(await run(query), { state: 'unavailable', cause: 'stale', retryable: true });
+  assert.deepEqual(await reader.query(null, { projectCode: query }), { state: 'unavailable', cause: 'stale', retryable: true });
   const next = await run(query);
   assert.deepEqual(next.edges, baseline.edges);
   assert.equal(next.index.generation, baseline.index.generation + 1);
 });
 
 test('cold and edited status reads transfer only the native census and still verify their sources', async t => {
-  const { run, write } = await fixture(t, { 'defs.ts': definition, 'use.ts': caller });
+  const { run, write, reader } = await fixture(t, { 'defs.ts': definition, 'use.ts': caller });
   const { selectProjectCodeV1 } = CodeEngine.prototype;
   const transfers: [operation: string, ...sizes: number[]][] = [];
   let editDuringRead = false;
@@ -177,7 +178,7 @@ test('cold and edited status reads transfer only the native census and still ver
   assert.deepEqual(transfers.at(-1), ['status']);
   await write('use.ts', caller);
   editDuringRead = true;
-  assert.deepEqual(await run(query), { state: 'unavailable', cause: 'stale', retryable: true });
+  assert.deepEqual(await reader.query(null, { projectCode: query }), { state: 'unavailable', cause: 'stale', retryable: true });
   const verified = await run(query);
   assert.equal(verified.stats?.edges, 1);
   assert.equal(verified.index.generation, edited.index.generation + 2);
@@ -409,11 +410,9 @@ test('lineage proves unique complete lines against the native declaration withou
   t.onTestFinished(() => reader.close());
   const navigation = () => reader.query(null, { projectCode: { operation: 'symbols', filePath: 'sample.ts' } });
   const before = await navigation();
-  type Proof = {
-    state: string; digest: string; symbolsComplete: boolean; postimages: string[];
-    symbols: { name: string; startLine: number; endLine: number }[];
-  };
-  const prove = (filePath: string, postimages: object[], symbol = 'load'): Promise<Proof> => reader.query(null, { codeLineage: { filePath, postimages, symbol } });
+  const request = (filePath: string, postimages: object[], symbol = 'load') =>
+    reader.query(null, { codeLineage: { filePath, postimages, symbol } });
+  const prove = (...args: Parameters<typeof request>) => request(...args).then(lineageProof);
   const line = (startLine: number, value: string, lineCount = 1) => ({ startLine, lineCount, digest: digest(value) });
   const requests = [line(1, lines[0]!), line(2, lines.slice(1, 4).join(''), 3), line(5, lines[4]!),
     line(6, lines[5]!), line(7, ''), line(1, '// é\n'), line(4, lines[2]!)];
@@ -424,9 +423,9 @@ test('lineage proves unique complete lines against the native declaration withou
   assert.deepEqual(proof.postimages, ['ambiguous', 'matched', 'ambiguous', 'matched', 'historical', 'historical', 'historical']);
   assert.deepEqual((await prove('sample.ts', [], 'missing')).symbols, []);
   assert.deepEqual(await navigation(), before);
-  assert.equal((await prove('../sample.ts', [])).state, 'unavailable');
+  assert.equal(failure(await request('../sample.ts', [])).state, 'unavailable');
   assert.equal((await prove('absent.ts', [])).state, 'missing');
-  assert.equal((await prove('sample.ts', Array(65).fill(requests[0]))).state, 'unavailable');
+  assert.equal(failure(await request('sample.ts', Array(65).fill(requests[0]))).state, 'unavailable');
   await write('sample.ts', content.replace('1', '2'));
   assert.equal((await prove('sample.ts', requests)).postimages[1], 'historical');
 });

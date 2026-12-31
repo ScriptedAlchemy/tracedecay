@@ -15,5 +15,5 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "react"]
   },
-  "include": ["src", "*.ts", "test/*/*.test.ts", "test/benchmarks/*.bench.ts", "test/*.ts"]
+  "include": ["src", "*.ts", "npm/*.ts", "test/*/*.test.ts", "test/benchmarks/*.bench.ts", "test/*.ts"]
 }

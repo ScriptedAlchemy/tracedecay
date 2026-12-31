@@ -8,11 +8,12 @@ import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { afterAll, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { createReader } from '../../engine.mjs';
+import * as Schema from 'effect/Schema';
+import { createReader } from '../../engine.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { listNames } from '../../src/core/checkoutListing.ts';
 import { HostFiles } from '../../src/core/hostFiles.ts';
 import { nativeAddon } from '../engineResources.mjs';
-import type { ProjectCodeAnswer } from '../nativeFixture.ts';
 
 const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', ...args],
@@ -202,7 +203,8 @@ test('a question sees each change to the checkout, and an unchanged one is not l
   const reader = createReader({ projectId: 'listing', workspaceRoot: root }, nativeAddon);
   t.onTestFinished(() => reader.close());
   const holders = async (name: string, at?: string) => {
-    const answer: ProjectCodeAnswer = await reader.query(at, { projectCode: { operation: 'search', text: name, limit: 10 } });
+    const answer = Schema.decodeUnknownSync(ProjectCodeQueryResult)(
+      await reader.query(at ?? null, { projectCode: { operation: 'search', text: name, limit: 10 } }));
     assert.notEqual(answer.coverage.state, 'unavailable', name);
     return answer.nodes.filter(node => node.name === name).map(node => node.path);
   };

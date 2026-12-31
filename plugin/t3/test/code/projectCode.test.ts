@@ -18,7 +18,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import type * as Scope from 'effect/Scope';
 import * as TestClock from 'effect/testing/TestClock';
-import { createReader, createWorker } from '../../engine.mjs';
+import { createReader, createWorker } from '../../engine.ts';
 import { codeQuery, readCode } from '../../src/codeQuery.ts';
 import { makeLspFeatures, responseError } from '../../src/core/lspFeatures.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';

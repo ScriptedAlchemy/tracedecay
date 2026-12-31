@@ -26,7 +26,7 @@ const run = promisify(execFile);
 async function bundle(directory: string, version: string, names: readonly string[], { externals = [], ...options }: Pick<Rspack.Configuration, 'resolve' | 'optimization'> & {
   readonly externals?: readonly Rspack.ExternalItem[];
 }) {
-  const separate = new Map([[join(plugin, 'engine.mjs'), './engine.mjs'],
+  const separate = new Map([[join(plugin, 'engine.ts'), './engine.mjs'],
     ...entries.map(name => [join(plugin, `${name}.ts`), `./${name}.mjs`] as const)]);
   const stats = await new Promise<Rspack.StatsCompilation>((done, fail) => {
     rspack.rspack({
