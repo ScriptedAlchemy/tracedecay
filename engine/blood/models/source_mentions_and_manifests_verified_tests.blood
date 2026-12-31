@@ -47,8 +47,7 @@ test "text mentions and reference spans agree with token boundaries" {
     verify_text(.Mentions, 4681, "ignore right neighbor")
 }
 
-test "KNOWN BUG: a same-line re-export loses the whole module label" {
-    // The released engine also skips a bare use on the same line as its import.
+test "a re-export keeps the whole module label across statement layouts" {
     let stmt = "import * as x from 'm';"
     for gap in ["", "\n"] {
         let output = ""
@@ -56,7 +55,7 @@ test "KNOWN BUG: a same-line re-export loses the whole module label" {
             output.push(std.text.from_utf8_lossy(bytes))
             true
         })
-        assert output == (if gap.is_empty() { "" } else { "whole module m" })
+        assert output == "whole module m"
     }
 }
 

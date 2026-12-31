@@ -173,7 +173,7 @@ priv fn module_stem(module: [u8]) -> [u8] {
 priv fn whole_modules(path: [u8], text: [u8], emit: ([u8]) -> bool) -> bool {
     let len = text.len()
     if !exports_modules(path) ||
-       std.bytes.find(text, 0, len, b"* as ") == len ||
+       std.bytes.find_byte(text, 0, len, '*') == len ||
        std.bytes.find(text, 0, len, b"export") == len { return true }
     let keyword = b"import"
     let label = std.bytes.Bytes.new()
@@ -201,7 +201,9 @@ priv fn whole_modules(path: [u8], text: [u8], emit: ([u8]) -> bool) -> bool {
         while end < len && text[end] != 34 && text[end] != 39 && text[end] != '\n' { end += 1 }
         if end == quote + 1 || end == len || text[end] == '\n' { continue }
         at = end + 1
-        if !bare_module(text, text[name..name_end]) { continue }
+        // Exclude the declaration itself, even when it spans several lines.
+        let binding = text[name..name_end]
+        if !bare_module(text[at..], binding) && !bare_module(text[0..first], binding) { continue }
         label.clear()
         label.push_str("whole module ")
         label.push_bytes(module_stem(text[(quote + 1)..end]))
