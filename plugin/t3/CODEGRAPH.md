@@ -250,9 +250,11 @@ they differ later is read instead of trusted. A deleted file that is still delet
 again. `tla/heldSearch.tla.ts` checks this rule.
 
 Free text can be any part of a name, which T3 cannot search for. The first such search reads
-every source file once, over as many questions as T3's limits require. The project's own files
-come first. Once they are complete the search answers, and a note says how many vendored files
-are still to come.
+every source file once, over as many questions as T3's limits require. A checkout with more
+source than T3 sends for one question can never finish in the first, so each search answers from
+the files read so far and a note says how many are still to come. Files whose path holds the text
+come first, then the project's other files, and vendored ones last. A question about uses still
+fails until every file is read, because a missing user would look like no user.
 
 When T3 cancels a query, it sends `{"id":<request id>,"cancel":true}`. The
 worker interrupts the matching read and stops its Git subprocess before

@@ -73,6 +73,13 @@ export EVENT_NAME HEAD_SHA BASE_SHA BEFORE_SHA DEFAULT_BRANCH=master
 export GITHUB_WORKSPACE=$PWD GITHUB_SHA
 GITHUB_SHA=$(git rev-parse HEAD)
 
+# The protected runner also tests revisions that retired the Cargo workspace.
+# The Blood addon alone is not enough to tell: some revisions have both.
+rust_workspace=true
+if [[ -f engine/node/BUILD.bazel && ! -e Cargo.toml && ! -e rust-toolchain.toml ]]; then
+  rust_workspace=false
+fi
+
 install_tools() {
   # The event runs on the same worker as t3linux and commonly has these already.
   local node_version=26.15.1 pnpm_version node_archive bazelisk_url
@@ -201,8 +208,13 @@ repository_scripts() {
   node plugin/t3/tla/checkModels.mjs
   scripts/check-release-pr-integrity.sh HEAD HEAD
   local test
-  for test in lint-commit-range pre-commit-hook commit-msg-hook checkout-bytes worktree-gc bazel-workspace-status \
-    prune-superseded-actions-caches rust-cache-lineage build-mcpb package-release-archive plan-release-recovery \
+  if [[ $rust_workspace == true ]]; then
+    for test in pre-commit-hook prune-superseded-actions-caches rust-cache-lineage; do
+      python3 "scripts/test-$test.py"
+    done
+  fi
+  for test in lint-commit-range commit-msg-hook checkout-bytes worktree-gc bazel-workspace-status \
+    build-mcpb package-release-archive plan-release-recovery \
     check-release-artifacts generate-release-inventory release-draft npm-release-packages check-dev-skill-mirrors; do
     python3 "scripts/test-$test.py"
   done
@@ -219,14 +231,22 @@ repository_scripts() {
 }
 
 repository_bazel() {
-  build test //:rustfmt_check //scripts:gen_builds_test //scripts:unused_tool_context_measure_test \
-    //scripts:configure_ci_fleet_test //scripts:release_pr_refresh_test
-  build run //scripts:gen_builds -- --check
+  local targets=(//scripts:unused_tool_context_measure_test //scripts:configure_ci_fleet_test //scripts:release_pr_refresh_test)
+  if [[ $rust_workspace == true ]]; then
+    targets+=(//:rustfmt_check //scripts:gen_builds_test)
+  fi
+  build test "${targets[@]}"
+  if [[ $rust_workspace == true ]]; then
+    build run //scripts:gen_builds -- --check
+  fi
 }
 
 linux_tests() {
-  local targets=(//... -//dashboard:all -//scripts:gen_builds_test
+  local targets=(//... -//dashboard:all
     -//scripts:unused_tool_context_measure_test -//scripts:configure_ci_fleet_test)
+  if [[ $rust_workspace == true ]]; then
+    targets+=(-//scripts:gen_builds_test)
+  fi
   build build -- "${targets[@]}"
   build test -- "${targets[@]}"
 }
@@ -244,11 +264,12 @@ standalone() {
   checksum=$(sha256sum "$addon" | cut -d ' ' -f1)
   mkdir -p "$output"
   pack=$output/package
-  node plugin/t3/package-standalone.mjs "$pack" --addon "$addon" --addon-sha256 "$checksum"
+  # Master's copy of this script tests every revision, so the plugin's scripts can end in `.mjs` or `.ts`.
+  node plugin/t3/package-standalone.*s "$pack" --addon "$addon" --addon-sha256 "$checksum"
   filename=$(cd "$pack" && npm pack --ignore-scripts --offline --silent --pack-destination "$output")
   [[ $filename =~ ^tracedecay-standalone-[0-9][0-9A-Za-z.+-]*\.tgz$ ]]
   mv "$output/$filename" "$output/tracedecay-standalone.tgz"
-  node plugin/t3/package-npm.mjs "$output/tracedecay-standalone.tgz" "$output/npm"
+  node plugin/t3/package-npm.*s "$output/tracedecay-standalone.tgz" "$output/npm"
   test -z "$(git status --porcelain --untracked-files=normal)"
   TMPDIR=$package_tmp TD_STANDALONE_TARBALL=$output/tracedecay-standalone.tgz TD_NPM_PACKAGES=$output/npm \
     TD_STANDALONE_PLATFORM=x86_64-linux TEST_JOBS=1 node .github/tools/remote-canary/run-tests.mjs \
@@ -313,7 +334,9 @@ if [[ ${draft:-false} != true ]]; then
   if [[ ${benchmarks:-false} == true ]]; then
     step "Validate engine benchmark inputs" index_benchmark
   fi
-  step Clippy build build --config=clippy //...
+  if [[ $rust_workspace == true ]]; then
+    step Clippy build build --config=clippy //...
+  fi
   step "Build debug CLI" standalone fastbuild
   step "Claude Code + OpenCode integration (stock)" stock_hosts
   if [[ $EVENT_NAME == push || ${head_ref:-} == release-please--* ]]; then
