@@ -52,10 +52,30 @@ priv fn py_scoped_caller(mut pen: ToyPen, imported: bool) -> u64 {
     at
 }
 
+// `h = lambda: g()`, which captures what the bodies around it bind.
+priv fn py_scoped_lambda(mut pen: ToyPen) -> u64 {
+    let row = toy_open(mut pen, "assignment", "", true)
+    toy_leaf(mut pen, "identifier", "left", "h")
+    let lambda = toy_open(mut pen, "lambda", "right", true)
+    pen.source.push_str("lambda: ")
+    let call = toy_open(mut pen, "call", "body", true)
+    let at = pen.source.len()
+    toy_leaf(mut pen, "identifier", "function", "g")
+    toy_leaf(mut pen, "argument_list", "arguments", "()")
+    toy_close(mut pen, call)
+    toy_close(mut pen, lambda)
+    toy_close(mut pen, row)
+    at
+}
+
+priv fn py_scoped_calling(mut pen: ToyPen, lambda: bool, imported: bool) -> u64 {
+    if lambda { py_scoped_lambda(mut pen) } else { py_scoped_caller(mut pen, imported) }
+}
+
 // Around the caller: nothing, a function that assigns `g`, a function whose
 // parameter is `g`, a class body that assigns `g`, or a function that leaves
-// `g` alone.
-priv fn py_scoped_case(around: u64, imported: bool, proven: bool) -> bool {
+// `g` alone. The caller is a function, which can import `g`, or a lambda.
+priv fn py_scoped_case(around: u64, lambda: bool, imported: bool, proven: bool) -> bool {
     let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
     let root = toy_open(mut pen, "module", "", true)
     let start = pen.source.len()
@@ -64,7 +84,7 @@ priv fn py_scoped_case(around: u64, imported: bool, proven: bool) -> bool {
     pen.source.push_byte(' ')
     let called = 0u64
     if around == 0 {
-        called = py_scoped_caller(mut pen, imported)
+        called = py_scoped_calling(mut pen, lambda, imported)
     } else {
         let item = toy_open(mut pen, if around == 3 { "class_definition" } else { "function_definition" }, "", true)
         toy_leaf(mut pen, "identifier", "name", if around == 3 { "C" } else { "outer" })
@@ -75,13 +95,13 @@ priv fn py_scoped_case(around: u64, imported: bool, proven: bool) -> bool {
         }
         let body = toy_open(mut pen, "block", "body", true)
         if around == 1 || around == 3 { toy_assign(mut pen, "g") }
-        called = py_scoped_caller(mut pen, imported)
+        called = py_scoped_calling(mut pen, lambda, imported)
         toy_close(mut pen, body)
         toy_close(mut pen, item)
     }
     toy_close(mut pen, root)
     let f = toy_file(.Python, toy_syntax(move pen))
-    // A class body is no scope of the methods inside it.
+    // A class body is no scope of the methods or lambdas inside it.
     let seen = !imported && (around == 0 || around == 3 || around == 4)
     scoped_agrees(scoped_facts(mut f, called, proven, site), seen, proven)
 }
@@ -89,8 +109,9 @@ priv fn py_scoped_case(around: u64, imported: bool, proven: bool) -> bool {
 // Subjects: draw_rooms
 test "a Python call sees the file's function unless a body around it or an import inside rebinds the name" {
     for around in 0..5u64 {
-        for imported in [false, true] {
-            for proven in [false, true] { assert py_scoped_case(around, imported, proven) }
+        for proven in [false, true] {
+            for imported in [false, true] { assert py_scoped_case(around, false, imported, proven) }
+            assert py_scoped_case(around, true, false, proven)
         }
     }
 }
@@ -104,9 +125,31 @@ priv fn rs_item(mut pen: ToyPen, kind: str, name: str) {
     pen.source.push_byte(' ')
 }
 
-// `fn name() { [let g = 1;] [use m::g;] [nested] g(); }`. The result is where
-// the called name stands.
-priv fn rs_function(mut pen: ToyPen, name: str, local: bool, imported: bool, nested: bool) -> u64 {
+// `let c = |[g]| g();`, which captures the locals around it.
+priv fn rs_closure(mut pen: ToyPen, parameter: bool) -> u64 {
+    let row = toy_open(mut pen, "let_declaration", "", true)
+    toy_leaf(mut pen, "identifier", "pattern", "c")
+    let closure = toy_open(mut pen, "closure_expression", "value", true)
+    let list = toy_open(mut pen, "closure_parameters", "parameters", true)
+    pen.source.push_byte('|')
+    if parameter { toy_leaf(mut pen, "identifier", "", "g") }
+    pen.source.push_byte('|')
+    toy_close(mut pen, list)
+    let call = toy_open(mut pen, "call_expression", "body", true)
+    let at = pen.source.len()
+    toy_leaf(mut pen, "identifier", "function", "g")
+    toy_leaf(mut pen, "arguments", "arguments", "()")
+    toy_close(mut pen, call)
+    toy_close(mut pen, closure)
+    toy_close(mut pen, row)
+    pen.source.push_byte(';')
+    at
+}
+
+// `fn name() { [let g = 1;] [use m::g;] [nested item | closure] g(); }`. The
+// result is where the called name stands. `closure` is 0 for none, 1 for a
+// closure without parameters and 2 for one whose parameter is `g`.
+priv fn rs_function(mut pen: ToyPen, name: str, local: bool, imported: bool, nested: bool, closure: u64) -> u64 {
     let item = toy_open(mut pen, "function_item", "", true)
     toy_leaf(mut pen, "identifier", "name", name)
     toy_leaf(mut pen, "parameters", "parameters", "()")
@@ -129,7 +172,9 @@ priv fn rs_function(mut pen: ToyPen, name: str, local: bool, imported: bool, nes
         pen.source.push_byte(';')
     }
     let at = 0u64
-    if nested { at = rs_function(mut pen, "f", false, false, false) } else {
+    if nested { at = rs_function(mut pen, "f", false, false, false, 0) } else if closure > 0 {
+        at = rs_closure(mut pen, closure == 2)
+    } else {
         let statement = toy_open(mut pen, "expression_statement", "", true)
         let call = toy_open(mut pen, "call_expression", "", true)
         at = pen.source.len()
@@ -146,28 +191,31 @@ priv fn rs_function(mut pen: ToyPen, name: str, local: bool, imported: bool, nes
 }
 
 // Beside `fn g`: nothing, an enum, a module or a constant named `g`. The
-// caller is plain, holds a local `g`, imports `g` from a module, or is an item
-// nested in another function. A local `g` around a nested item would not
-// compile, so that case is left out.
+// caller is plain, holds a local `g`, imports `g` from a module, is an item
+// nested in another function, or is a closure in another function that
+// captures nothing, captures a local `g` or takes `g` as its parameter. A
+// local `g` around a nested item would not compile, so that case is left out.
 priv fn rs_scoped_case(other: u64, caller: u64, proven: bool) -> bool {
     let pen = ToyPen { source: std.bytes.Bytes.new(), table: syntax_table() }
     let root = toy_open(mut pen, "source_file", "", true)
     let start = pen.source.len()
-    let _ = rs_function(mut pen, "g", false, false, false)
+    let _ = rs_function(mut pen, "g", false, false, false, 0)
     let site = NativeSite { id: "s0", name: "g", start, end: pen.source.len() - 1 }
     if other > 0 { rs_item(mut pen, ["enum_item", "mod_item", "const_item"][other - 1], "g") }
-    let called = rs_function(mut pen, if caller == 3 { "outer" } else { "f" }, caller == 1, caller == 2, caller == 3)
+    let closure = if caller == 6 { 2u64 } else if caller >= 4 { 1u64 } else { 0 }
+    let called = rs_function(mut pen, if caller >= 3 { "outer" } else { "f" }, caller == 1 || caller == 5, caller == 2,
+        caller == 3, closure)
     toy_close(mut pen, root)
     let f = toy_file(.Rust, toy_syntax(move pen))
     // A type or a module is no function, and a constant is another value of the name.
-    let seen = other < 3 && (caller == 0 || caller == 3)
+    let seen = other < 3 && (caller == 0 || caller == 3 || caller == 4)
     scoped_agrees(scoped_facts(mut f, called, proven, site), seen, proven)
 }
 
 // Subjects: draw_rooms
-test "a Rust call sees the file's function beside a type or module of its name, and from a nested item" {
+test "a Rust call sees the file's function beside a type or module of its name, from a nested item and through closures" {
     for other in 0..4u64 {
-        for caller in 0..4u64 {
+        for caller in 0..7u64 {
             for proven in [false, true] { assert rs_scoped_case(other, caller, proven) }
         }
     }

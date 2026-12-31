@@ -9,11 +9,13 @@ namespace engine
 // so a lost path, an invented one and a finalizer that is skipped all differ.
 // Conditions can go either way. The parsers are outside this model.
 
+// The shape of the toy programs of each language.
 @derive(Copy)
-priv enum FlowStudy { Python, Rust, Go, Script, Calls, Budget }
+priv enum FlowStudy { Python, Rust, Go, Script }
 
-@derive(Copy)
-priv struct FlowCases { study: FlowStudy, count: u64, mutant: bool }
+// Each test passes its own case, so the compiler sees which engine code it
+// checks.
+priv struct FlowCases { study: fn(u64, bool) -> bool, count: u64, mutant: bool }
 
 impl verify.Model<u64, u64> for FlowCases {
     fn init(_m: Self, mut out: Vec<u64>) { out.push(0) }
@@ -21,12 +23,8 @@ impl verify.Model<u64, u64> for FlowCases {
         if state == 0 { for i in 0..m.count { out.push(i) } }
     }
     fn step(m: Self, _state: u64, i: u64) -> Option<u64> {
-        let ok = match m.study {
-            .Python | .Rust | .Go | .Script => toy_agrees(m.study, i, m.mutant),
-            .Calls => toy_call_agrees(i, m.mutant),
-            .Budget => toy_budget_agrees(i, m.mutant),
-        }
-        .Some(if ok { i + 1 } else { std.u64.MAX - i })
+        let study = m.study
+        .Some(if study(i, m.mutant) { i + 1 } else { std.u64.MAX - i })
     }
     fn check(m: Self, state: u64, mut broken: Vec<verify.FailureId>) {
         if state > m.count {
@@ -35,12 +33,11 @@ impl verify.Model<u64, u64> for FlowCases {
     }
 }
 
-priv fn verify_flow(study: FlowStudy, count: u64, fault: str) needs { std.test.Asserts } {
+priv fn verify_flow(study: fn(u64, bool) -> bool, count: u64, fault: str) needs { std.test.Asserts } {
     let m = FlowCases { study, count, mutant: false }
-    let space = verify.spec<FlowCases, u64, u64>(m).explore(.{ max_states: .Some(count + 1) })
+    let space = verify.spec<FlowCases, u64, u64>(move m).explore(.{ max_states: .Some(count + 1) })
     assert space.is_exhausted() && space.states_len() == count + 1 && space.generated_edges() == count
-    m.mutant = true
-    let bad = verify.spec<FlowCases, u64, u64>(m).try_explore(.{ max_states: .Some(count + 1) })
+    let bad = verify.spec<FlowCases, u64, u64>(FlowCases { study, count, mutant: true }).try_explore(.{ max_states: .Some(count + 1) })
     verify.breaks(fault, bad.verdict, op: .Some("flow")).assert_caught()
 }
 
@@ -479,7 +476,8 @@ priv fn script_room(move t: FlowSyntax) -> FlowRoom {
 
 priv fn flow_empty_room() -> FlowRoom { FlowRoom { id: "", name: "", kind: "", owner: "", line: 0, end_line: 0 } }
 
-priv fn toy_agrees(study: FlowStudy, code: u64, mutant: bool) -> bool {
+// `draw` is the engine's way from the rows to the room.
+priv fn toy_agrees(study: FlowStudy, code: u64, mutant: bool, draw: (move FlowSyntax) -> FlowRoom) -> bool {
     let program: Vec<ToyNode> = []
     let node = toy_program(study, code, 2, mut program)
     let t = toy_function(study, mut program, node)
@@ -487,7 +485,7 @@ priv fn toy_agrees(study: FlowStudy, code: u64, mutant: bool) -> bool {
     for at in 0..t.source.len() {
         if t.source[at] == 't' && at + 1 < t.source.len() && t.source[at + 1] == '(' { let _ = guards.insert(at) }
     }
-    let room = if study is .Script { script_room(move t) } else { flow_room(study, move t) }
+    let room = draw(move t)
     let starts = Map.new<u64, u64>()
     for i in 0..program.len() { if program[i].first == 0 && program[i].second == 0 { starts.insert(program[i].start, i) } }
     if mutant { for block in mut room.blocks { block.exits.retain { exit => exit.kind != .Throw && exit.kind != .Repeat } } }
@@ -497,24 +495,40 @@ priv fn toy_agrees(study: FlowStudy, code: u64, mutant: bool) -> bool {
     toy_same(returned, ends.returned) && toy_same(thrown, ends.raised)
 }
 
+priv fn python_agrees(code: u64, mutant: bool) -> bool {
+    toy_agrees(.Python, code, mutant, { move t => flow_room(.Python, move t) })
+}
+
+priv fn rust_agrees(code: u64, mutant: bool) -> bool {
+    toy_agrees(.Rust, code, mutant, { move t => flow_room(.Rust, move t) })
+}
+
+priv fn go_agrees(code: u64, mutant: bool) -> bool {
+    toy_agrees(.Go, code, mutant, { move t => flow_room(.Go, move t) })
+}
+
+priv fn script_agrees(code: u64, mutant: bool) -> bool {
+    toy_agrees(.Script, code, mutant, { move t => script_room(move t) })
+}
+
 // Subjects: find_rooms, draw_rooms
 test "Python bodies of two levels run as their programs do" {
-    verify_flow(.Python, toy_count(.Python, 2), "forget failures and repeats")
+    verify_flow(python_agrees, toy_count(.Python, 2), "forget failures and repeats")
 }
 
 // Subjects: find_rooms, draw_rooms
 test "Rust bodies of two levels run as their programs do" {
-    verify_flow(.Rust, toy_count(.Rust, 2), "forget repeats")
+    verify_flow(rust_agrees, toy_count(.Rust, 2), "forget repeats")
 }
 
 // Subjects: script_definitions, script_file_rooms
 test "script bodies of two levels run as their programs do" {
-    verify_flow(.Script, toy_count(.Script, 2), "forget failures and repeats")
+    verify_flow(script_agrees, toy_count(.Script, 2), "forget failures and repeats")
 }
 
 // Subjects: find_rooms, draw_rooms
 test "Go bodies of two levels run as their programs do" {
-    verify_flow(.Go, toy_count(.Go, 2), "forget repeats")
+    verify_flow(go_agrees, toy_count(.Go, 2), "forget repeats")
 }
 
 // What a caller binds the name of a call to, what the file does with the name
@@ -575,7 +589,7 @@ priv fn toy_call_agrees(code: u64, mutant: bool) -> bool {
 
 // Subjects: find_rooms, draw_rooms
 test "a call claims a target only where the reader of the source sees one" {
-    verify_flow(.Calls, 288, "resolve without proof")
+    verify_flow(toy_call_agrees, 288, "resolve without proof")
 }
 
 // `def name(parameter): called()`. The result is where the called name stands.
@@ -649,5 +663,5 @@ priv fn toy_budget_agrees(code: u64, mutant: bool) -> bool {
 
 // Subjects: find_rooms, draw_rooms
 test "a body that repeats too much source is emptied alone" {
-    verify_flow(.Budget, 216, "charge an emptied body")
+    verify_flow(toy_budget_agrees, 216, "charge an emptied body")
 }
