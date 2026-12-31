@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
+import { folderSurvey } from './core/folderSurvey.ts';
 import { isQueryFailure, queryFailure } from './core/queryFailure.ts';
 import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
 import { FeatureEvidence, FeatureEvidenceError, FeatureProjectEvidence } from '@t3tools/plugin-api/feature-evidence';
@@ -11,7 +14,7 @@ import {
 import {
   FeatureDomainReadError, FeatureInvocation, implementFeatureOperation, type ServerFeaturePlugin,
 } from '@t3tools/plugin-api/feature-server';
-import { FeatureServiceError, FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
+import { FeatureServiceError, FeatureServiceInvocation, type FeatureProjectFolder } from '@t3tools/plugin-api/feature-services';
 import * as Clock from 'effect/Clock';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
@@ -60,7 +63,7 @@ import {
   askedSince, currentOutsideWindow, isUnattended, lookAgain, parentHolds, partialPosition, resumedWindow,
   revisionSequence, rowsHoldThrough, savedStart, threadCurrent, type SavedRow, type Scan,
 } from './core/scanRules.ts';
-import { activeWorkspace, registeredWorkspace, repositoryChoice } from './workspaceScope.ts';
+import { activeWorkspace, hasGit, registeredWorkspace, repositoryChoice } from './workspaceScope.ts';
 
 const PREFIX = 'thread/';
 const CHECKPOINT_KEY = 'checkpoint';
@@ -1085,9 +1088,37 @@ const landReader = implementFeatureOperation(projectLand, Effect.fn('TraceDecay.
 }));
 // T3 resolves a repository ID it registered for this thread and rechecks it when the worker
 // returns. An unknown or withdrawn ID fails there. The plugin never receives or sends a path.
+/**
+ * The map of a thread's project folder when that folder is no checkout. T3 lets no worker read it, so the page is
+ * built from T3's listing and names only what that lists. T3 offers the listing only to a thread working in the
+ * folder, and checks the thread and project before and after it reads.
+ */
+const folderMap = Effect.fn('TraceDecay.folderMap')(function* (
+  listing: FeatureProjectFolder, input: typeof threadSurvey.input.Type, cwd: string,
+) {
+  const page = folderSurvey(listing, input);
+  if (page.state === 'refused') return yield* Effect.fail(queryFailure(page.cause));
+  const { state: _page, ...census } = page;
+  return yield* decodeSurvey({
+    source: 'workspace', checkoutId: createHash('sha256').update(resolve(cwd)).digest('hex'),
+    branch: null, head: null, baseline: null, shallow: false, partial: true, observedAt: Date.parse(listing.observedAt),
+    tips: [], largest: [], changes: [], ...census,
+  }).pipe(Effect.mapError(unavailableMap));
+});
+
 const checkoutMap = implementFeatureOperation(threadSurvey, Effect.fn('TraceDecay.checkoutMap')(function* ({ repository, ...input }) {
   const { queryProjectWorker, scope } = yield* FeatureInvocation;
   if (!queryProjectWorker) return yield* refuseFiles;
+  const { readProjectFolder } = yield* FeatureServiceInvocation;
+  if (repository === undefined && readProjectFolder) {
+    const workspace = yield* (yield* FeatureEvidence).readWorkspace.pipe(Effect.mapError(unavailableMap));
+    if (!activeWorkspace(workspace, scope)) return yield* unavailableMap();
+    // A checkout is mapped by the worker below. T3 would refuse to list it anyway.
+    if (!(yield* hasGit(workspace.cwd))) {
+      const listed = yield* readProjectFolder.pipe(Effect.mapError(unavailableMap));
+      return yield* folderMap(listed, input, workspace.cwd);
+    }
+  }
   // A thread names a repository by an ID of its own, which says nothing about the member of the project.
   return yield* readPlaced(scope, repository === undefined ? 'project' : undefined, { ...input, environmentId: scope.environmentId },
     input => queryProjectWorker('project', 'engine', input, repository),
