@@ -1,8 +1,0 @@
-diff --git a/rust/private/rustc.bzl b/rust/private/rustc.bzl
---- a/rust/private/rustc.bzl
-+++ b/rust/private/rustc.bzl
-@@ -993,3 +993,3 @@
-     # Whether this action runs the linker. One which only produces an rlib or
-     # metadata does not.
--    links = crate_info.type not in ("lib", "rlib") or include_linker_inputs
-+    links = (not depend_on_metadata and crate_info.type not in ("lib", "rlib")) or include_linker_inputs
