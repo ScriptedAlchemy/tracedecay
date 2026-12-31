@@ -108,11 +108,12 @@ step coverage node .github/tools/remote-canary/check-test-coverage.mjs
 ok=0; wait $e || ok=1; wait $a || ok=1; wait $b || ok=1; [[ $ok == 0 ]] || exit 1
 export PATH=$TOOLS/pnpm-$t3_pnpm/node_modules/.bin:$base
 target=linux-x64-glibc
-remotes() { node plugin/t3/build.mjs "$T3_ROOT" --engine --target $target --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"; }
+# Master's copy of this script tests every revision, so the plugin's scripts can end in `.mjs` or `.ts`.
+remotes() { node plugin/t3/build.*s "$T3_ROOT" --engine --target $target --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"; }
 step build-remotes remotes
 companion() {
   mkdir "$RUNNER_TEMP/verified"; local d=$RUNNER_TEMP/verified/companion
-  node plugin/t3/package.mjs "$T3_ROOT" "$d" --target $target
+  node plugin/t3/package.*s "$T3_ROOT" "$d" --target $target
   local p; p=$(sha256sum "$d/federation-artifacts.json" | cut -d' ' -f1)
   bash .github/tools/remote-canary/qualify.sh "$d" "$p" "$RUNNER_TEMP/verified"; printf '%s\n' "$p" > "$RUNNER_TEMP/verified/manifest.sha256"
 }
@@ -136,12 +137,12 @@ offline_companion() {
   unset TRACEDECAY_ENGINE_ADDON
   install_td
   (install_t3)
-  node plugin/t3/build.mjs "$T3_ROOT" --prepare
+  node plugin/t3/build.*s "$T3_ROOT" --prepare
   test ! -e plugin/t3/dist
   test ! -e bazel-bin
 
-  bash "$launcher" --xyops node plugin/t3/distribution.mjs install "$T3_ROOT" "$installed" "$pin" "$companion"
-  bash "$launcher" --xyops node plugin/t3/qualification.mjs smoke "$installed" "$pin"
+  bash "$launcher" --xyops node plugin/t3/distribution.*s install "$T3_ROOT" "$installed" "$pin" "$companion"
+  bash "$launcher" --xyops node plugin/t3/qualification.*s smoke "$installed" "$pin"
   export TD_CANDIDATE_DISTRIBUTION=$companion TD_CANDIDATE_SHA256=$pin TD_QUALIFY_SHA256=$pin
   export T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE=$installed/plugin-artifacts
   xargs bash "$launcher" --xyops bash .github/tools/remote-canary/node-test.sh \
