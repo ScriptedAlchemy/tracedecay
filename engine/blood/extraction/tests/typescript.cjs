@@ -907,6 +907,86 @@ test('test_requires_resolve_only_the_bound_call', async () => {
   ]);
 });
 
+test('awaited_literal_imports_bind_the_calls_in_their_scope', async () => {
+  const source = `
+    async function first() {
+      const { run } = await import("./a")
+      run(1)
+      { const run = () => 3; run() }
+      return () => run(2)
+    }
+    async function second() { const { run: exec, "odd-name": odd } = await import('./b'); exec(2); odd() }
+    async function space() { const mod = await import("./c"); mod.run(1); (await import("./d")).stop() }
+    async function other() { run(1) }
+    async function path(name) { const { run } = await import(name); run(1) }
+    async function pending() { const { run } = import("./e"); run(1) }
+    async function mutable() { let { run } = await import("./e"); run(1) }
+    async function reassigned() { const { run } = await import("./e"); run = other; run(1) }
+    async function early() { run(1); const { run } = await import("./e") }
+    async function twice() { const { run } = await import("./e"); const { run } = await import("./f"); run(1) }
+    async function fallback() { const { run = other, ...rest } = await import("./e"); run(1); rest.run() }
+    async function parameter(mod) { mod.run(1) }
+`;
+  const file = await extract('src/lazy.ts', source);
+  const module = (name, imported = 'run') => ({ by: 'module', name, imported });
+  const sorted = rows => rows.map(row => JSON.stringify(row)).sort();
+  assert.deepEqual(sorted(receivers(file, source)), sorted([
+    ['first', 'run', module('./a')], ['first', 'run', module('./a')],
+    ['second', 'exec', module('./b')], ['second', 'odd', module('./b', 'odd-name')],
+    ['space', 'mod.run', module('./c')], ['space', 'stop', module('./d', 'stop')],
+  ]));
+  // A row for the file would let every function in it claim a name that only one body sees.
+  assert.deepEqual(file.imports.filter(row => row.local !== null), []);
+});
+
+test('awaited_imports_at_module_scope_reach_later_functions', async () => {
+  const source = 'const { run } = await import("./a");\nconst mod = await import("./b");\n' +
+    'export function use() { run(1); mod.stop(); }\nexport const now = run(2);\nfunction own(run) { run(3); }\n';
+  assert.deepEqual(receivers(await extract('src/top.mjs', source), source).map(row => JSON.stringify(row)).sort(), [
+    ['now', 'run', { by: 'module', name: './a', imported: 'run' }],
+    ['use', 'mod.stop', { by: 'module', name: './b', imported: 'stop' }],
+    ['use', 'run', { by: 'module', name: './a', imported: 'run' }],
+  ].map(row => JSON.stringify(row)));
+});
+
+// Runs every small program of a grammar and compares the calls that reach the module with the calls that extraction
+// binds to it. The program is the oracle, so no rule about scopes is stated twice.
+test('awaited_imports_agree_with_running_every_small_program', async () => {
+  const BIND = 'const { run } = await load("./a");', RENAMED = 'const { stop: run } = await load("./a");';
+  const SPACE = 'const mod = await load("./a");', OWN = 'const run = own;', CALL = 'try { run(#) } catch {}', MEMBER = 'try { mod.run(#) } catch {}';
+  const items = [BIND, RENAMED, SPACE, OWN, CALL, MEMBER];
+  const lists = (from, length) => length === 0 ? [[]] : [[], ...from.flatMap(item => lists(from, length - 1).map(rest => [item, ...rest]))];
+  const distinct = rows => [...new Map(rows.map(row => [JSON.stringify(row), row])).values()];
+  const inner = distinct(lists(items, 2)).filter(list => list.some(item => item === CALL || item === MEMBER));
+  const nested = inner.flatMap(list => [`{ ${list.join(' ')} }`, `await (async () => { ${list.join(' ')} })();`]);
+  const programs = distinct(lists([...items, '@'], 3)).filter(list => list.filter(item => item === '@').length < 2)
+    .flatMap(list => list.includes('@') ? nested.map(block => list.map(item => item === '@' ? block : item)) : [list]);
+
+  let checked = 0, bound = 0;
+  const check = async list => {
+    let sites = 0;
+    const body = list.join(' ').replaceAll('#', () => ++sites);
+    if (!sites) return;
+    const reached = new Set();
+    const own = () => {}, run = site => { reached.add(site); };
+    let program;
+    try {
+      program = new Function('load', 'own', `return (async () => { ${body} })()`);
+    } catch { return; } // The language refuses a name that is declared twice.
+    await program(async () => ({ run, stop: run }), own);
+    const source = `async function main() { ${body.replaceAll('await load(', 'await import(')} }\n`;
+    const file = await extract('src/main.mjs', source);
+    const bytes = Buffer.from(source);
+    const found = file.types.filter(row => row.kind === 'receiver' && row.by === 'module')
+      .map(row => Number(/^\((\d+)/.exec(bytes.toString('utf8', row.endByte))[1])).sort((a, b) => a - b);
+    assert.deepEqual(found, [...reached].sort((a, b) => a - b), source);
+    checked += 1;
+    bound += found.length;
+  };
+  for (let at = 0; at < programs.length; at += 256) await Promise.all(programs.slice(at, at + 256).map(check));
+  assert.deepEqual([checked, bound], [4118, 1610], 'every program of the grammar was read');
+});
+
 test('require_destructure_is_a_named_import_row', async () => {
   const file = await extract('factory.js', 'const { URLImportPlugin: Plugin } = require("./webpack");\n');
   assert.deepEqual(imports(file), [['./webpack', 'URLImportPlugin', 'Plugin', 'value', '8-31', '0:8', relative]]);

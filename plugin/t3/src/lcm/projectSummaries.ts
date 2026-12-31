@@ -24,6 +24,7 @@ import { sameProviderChoice } from '../generationModel.ts';
 import { digest, readRunSources, readSummaryRun, scopeKey, threadActivity, workspaceFor } from './turnEvidence.ts';
 import { halveSummarySources, promptMessage, selectSummarySources, summaryExcerpt } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
+import { afterRefusal } from './summaryRefusal.ts';
 import {
   conversationSummariesScreen, deleteProjectSummaries, maxFailuresInRow, prepareProjectSummary, ProjectSummaryChange,
   projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, ProjectSummaryRecord, saveConversationSummaries, SummaryCleanupIds,
@@ -349,21 +350,18 @@ const writeTurn = defineFeatureTask({
         });
         return once(retry === 'retry' || undefined);
       }
-      if (outcome.state === 'refused' && !outcome.claimed) return yield* stop('model-failed');
-      if (outcome.state === 'uncertain' && code !== undefined && code !== 'stale') return yield* skip('failed', { stop: 'model-failed' });
-      // T3 dropped an answer because the thread changed. The model did nothing wrong.
-      if (outcome.state === 'uncertain' && sentAt) return yield* skip('no-answer');
-      // Nothing was sent. Remove this task's mark if it got that far.
-      yield* commit(id, mutation('unsend-'), ({ record: saved }) => {
+      const after = afterRefusal(outcome, { reserved: sentAt > 0, again: again === true, lastAttempt });
+      if (after.kind === 'stop') return yield* stop('model-failed');
+      if (after.kind === 'failed') return yield* skip('failed', { stop: 'model-failed' });
+      if (after.kind === 'no-answer') return yield* skip('no-answer');
+      yield* commit(id, mutation('unsend-'), ({ record: saved, usage }) => {
         if (saved?.status !== 'prepared' || saved.sentBy !== claim.taskId) return undefined;
         const { sentBy: _sent, sentSettings: _settings, ...rest } = saved;
-        return { record: rest };
+        const counted = after.refund ? usage.sent.indexOf(sentAt) : -1;
+        return { record: rest, ...(counted >= 0 && { usage: { ...usage, sent: usage.sent.filter((_, index) => index !== counted) } }) };
       });
-      if (outcome.state === 'refused') {
-        const retry = summaryRetry({ sent: 'no', code: outcome.code, retryable: true, retried: again });
-        return retry === 'retry' ? once(true) : wait;
-      }
-      return lastAttempt || outcome.state === 'uncertain' ? wait : yield* stale();
+      if (after.next === 'again') return once(true);
+      return after.next === 'wait' ? wait : yield* stale();
     })).pipe(modelSlot.withPermits(1));
   }),
 });

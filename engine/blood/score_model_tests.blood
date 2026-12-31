@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: score_candidate
+
 // Exhaustively checks score_candidate on a finite grid only:
 //   trust   = -1, 0, 0.5, 1, 2        (clamped by the real function)
 //   cosine  = -1, 0, 1

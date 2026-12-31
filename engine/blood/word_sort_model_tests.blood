@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: translate_words
+
 // The smallest evidence bits that a stream holds for an id, or 8.
 priv fn least_evidence(words: [u32], id: u32) -> u8 {
     let found = 8u8

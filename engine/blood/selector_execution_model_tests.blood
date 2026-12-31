@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: admit_group, admit_path, collect_members, connect, count_namesakes, resolve_endpoint, walk_plan
+
 priv fn call_edge(source: u64, target: u64, ordinal: u64) -> GraphEdge {
     GraphEdge { source, target, evidence: RELATION_EVIDENCE, ordinal, start: 0, name: .None }
 }
@@ -56,6 +58,7 @@ priv fn sound_selection(out: Picked, limit: u64, sources: [u64], targets: [u64])
     true
 }
 
+// Subjects: connect
 test "admitted evidence is complete, unique, bounded and reports every cap" {
     for input in 0..375 { assert selection_case(input) }
 }
@@ -107,6 +110,7 @@ priv fn admission_case(input: u64) -> bool {
     true
 }
 
+// Subjects: connect
 test "result admission matches direct membership for three consecutive edges" {
     for input in 0..375 { assert admission_case(input) }
 }
@@ -119,6 +123,7 @@ priv fn chain(count: u64) -> Map<u64, Discovery> {
     seen
 }
 
+// Subjects: admit_path
 test "a route that does not fit publishes no path result" {
     let anchors = one_file(2, 9)
     for limit in [1u64, 2] {
@@ -131,6 +136,7 @@ test "a route that does not fit publishes no path result" {
 
 // Symbol 2 calls symbol 1, which calls the seed. Both are tests, and only
 // the longer route fails to fit two nodes.
+// Subjects: admit_group
 test "a group lists direct callers first and only tests whose whole route fits" {
     let anchors = one_file(3, 9)
     let callers = [0u64]
@@ -149,6 +155,7 @@ test "a group lists direct callers first and only tests whose whole route fits" 
     }
 }
 
+// Subjects: admit_group
 test "only calls count as direct callers and each is listed once" {
     let anchors = one_file(3, 9)
     let out = nothing_picked(5)
@@ -161,6 +168,7 @@ test "only calls count as direct callers and each is listed once" {
     assert out.groups[0].callers == [2u64, 4] && out.relations.len() == 3
 }
 
+// Subjects: admit_path
 test "an empty route reaches its own seed" {
     let out = nothing_picked(1)
     assert admit_path(0, 0, chain(1), false, { id => call_edge(0, 0, id) }, one_file(1, 9), mut out)?
@@ -168,6 +176,7 @@ test "an empty route reaches its own seed" {
     assert path.found && path.visited == 1 && !path.truncated && path.open is .None
 }
 
+// Subjects: resolve_endpoint
 test "one hidden candidate withholds an endpoint and a cap keeps the total" {
     let anchors = one_file(4, 3)
     let out = nothing_picked(2)
@@ -181,6 +190,7 @@ test "one hidden candidate withholds an endpoint and a cap keeps the total" {
     assert out.candidates.len() == 0
 }
 
+// Subjects: walk_plan
 test "each operation follows its own view" {
     for depth in 1..3u32 {
         for op in [Operation.Callers, .Callees, .References, .Impact, .Tests] {
@@ -193,6 +203,7 @@ test "each operation follows its own view" {
     }
 }
 
+// Subjects: count_namesakes
 test "only methods of the same name are namesakes" {
     let files = Vec.new<StoredFile>()
     for kind in ["method", "method", "function"] {
@@ -219,6 +230,7 @@ test "only methods of the same name are namesakes" {
     assert refused
 }
 
+// Subjects: collect_members
 test "member calls match the receiver pattern and list each source once" {
     let first = covering_file("a.rs", 1)
     let second = covering_file("b.rs", 2)
@@ -240,6 +252,7 @@ test "member calls match the receiver pattern and list each source once" {
     assert out.member_sites.items_view() == [0u64, 1, 5]
 }
 
+// Subjects: collect_members
 test "member calls stop at their cap and at an interruption" {
     let file = covering_file("a.rs", 1)
     for _ in 0..201 { add_reference(mut file, 0, "box.run", RELATION_CALLS, 10) }

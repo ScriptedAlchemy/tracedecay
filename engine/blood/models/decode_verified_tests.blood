@@ -1,5 +1,7 @@
 namespace engine
 
+// Subjects: checkout_bytes, checkout_text, locate_places, scan_words, token_scan
+
 // All byte strings up to four bytes over NUL, CR, LF, identifier, BOM,
 // UTF-8 and UTF-16 bytes, with and without each BOM, plus checkout_bytes
 // on every short payload and output length. Exhaustive over 162,723 strings
@@ -79,6 +81,7 @@ impl verify.Model<u64, u64> for WordsDecode {
     }
 }
 
+// Subjects: checkout_bytes, checkout_text, locate_places, scan_words, token_scan
 test "words byte strings cover decoding, slicing, locations and CRLF reconstruction" {
     let run = verify.spec<WordsDecode, u64, u64>(WordsDecode { bug: .None }).explore(.{})
     assert run.is_exhausted() && run.states_len() == 162723

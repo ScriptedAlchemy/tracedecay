@@ -374,6 +374,43 @@ test('a TypeScript import by emitted .js name is evidence without a reaching cal
   assert.deepEqual(groupNames(await run({ operation: 'tests', symbol }), 'tests'), []);
 });
 
+test('dependencies join each related file to the queried one', async t => {
+  const { root, run } = await fixture(t);
+  const use = 'src/use.ts';
+  await writeFile(join(root, use), 'import { greet } from "./defs";\nimport { separate } from "./defs";\n' + caller + '\nexport const other = separate();\n');
+  const file = (path: string) => 'file:' + path;
+  const joined = (answer: Answer) => answer.edges.map(edge => [edge.source, edge.target, edge.kind, edge.line, edge.referenceName]);
+  const outgoing = await run({ operation: 'dependencies', filePath: use, direction: 'imports' });
+  // One edge per statement, from the file that imports to the file it names, and one for the calls between them.
+  assert.deepEqual(joined(outgoing), [
+    [file(use), file(symbol.filePath), 'imports', 1, './defs'], [file(use), file(symbol.filePath), 'imports', 2, './defs'],
+    [file(use), file(symbol.filePath), 'calls', 3, 'greet'],
+  ]);
+  const incoming = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by' });
+  assert.deepEqual(joined(incoming), joined(outgoing));
+  for (const answer of [outgoing, incoming]) {
+    assert.ok(answer.edges.every(edge => edge.evidenceGrade === 'static-candidate'));
+    assert.deepEqual(answer.nodes.filter(node => node.kind === 'file').map(node => node.path).sort(), [symbol.filePath, use]);
+  }
+
+  // A call within one package needs no import. Its first site stands for the relation.
+  await writeFile(join(root, 'go.mod'), 'module example.invalid/app\n\ngo 1.22\n');
+  await writeFile(join(root, 'a.go'), 'package app\n\nfunc A() { B(); B() }\n');
+  await writeFile(join(root, 'b.go'), 'package app\n\nfunc B() {}\n');
+  const call = [file('a.go'), file('b.go'), 'calls', 3, 'B'];
+  assert.deepEqual(joined(await run({ operation: 'dependencies', filePath: 'a.go', direction: 'imports' })), [call]);
+  assert.deepEqual(joined(await run({ operation: 'dependencies', filePath: 'b.go', direction: 'imported-by' })), [call]);
+  assert.deepEqual((await run({ operation: 'dependencies', filePath: 'b.go', direction: 'imports' })).edges, []);
+
+  // A list that is cut still joins every file it shows.
+  await Promise.all(Array.from({ length: 12 }, (_, i) => writeFile(join(root, 'src/many' + i + '.ts'), 'import { greet } from "./defs";\ngreet();\n')));
+  const cut = await run({ operation: 'dependencies', filePath: symbol.filePath, direction: 'imported-by', limit: 5 });
+  assert.equal(cut.coverage.resultLimitReached, true);
+  const shown = cut.nodes.filter(node => node.kind === 'file' && node.path !== symbol.filePath).map(node => node.path);
+  assert.ok(shown.length > 0);
+  assert.deepEqual([...new Set(cut.edges.map(edge => edge.source))].sort(), shown.map(file).sort());
+});
+
 test('a literal dynamic import links files without claiming a call and disappears on edit', async t => {
   const { root, run } = await fixture(t);
   const page = 'src/page.tsx';

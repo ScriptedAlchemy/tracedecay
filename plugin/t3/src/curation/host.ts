@@ -7,10 +7,11 @@ import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { codeAnalysis, validateCitation } from '../citation.ts';
+import { citedAnalysis, validateCitation } from '../citation.ts';
 import { Decision, decisions, CodeAnalysis, DecisionHistory, inspect } from '../impact.ts';
 import { decisionKey, prefix, projectDecisionHistory } from '../impactHost.ts';
 import { reviewVerdicts } from '../recall/memory.ts';
+import { selectableWorkspace } from '../workspaceScope.ts';
 import {
   DecisionFeedback, decisionCurationDomain, decisionFeedbackCollection, maxFeedbackRows,
   readDecisionCuration, recordDecisionFeedback,
@@ -71,7 +72,8 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
     const { scope, queryProjectWorker } = yield* FeatureInvocation;
     const service = yield* FeatureServiceInvocation;
     const evidence = yield* FeatureEvidence;
-    const before = yield* evidence.readWorkspace;
+    const readWorkspace = selectableWorkspace(evidence);
+    const before = yield* readWorkspace;
     if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !active(before, scope))
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
 
@@ -99,14 +101,16 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
       verdicts.set(item.revision, saved.verdict);
     }
     const result = yield* inspect({ path: input.path }).pipe(
-      Effect.provideService(CodeAnalysis, codeAnalysis(queryProjectWorker)),
+      Effect.provideService(CodeAnalysis, CodeAnalysis.of({
+        read: query => citedAnalysis(queryProjectWorker, before, query, input.worktree),
+      })),
       Effect.provideService(DecisionHistory, { read: () => Effect.succeed(decided) }),
     );
     const revisionQuery = { prefix: prefix(input.path), limit: 1 };
     const { revision: currentFeedbackRevision } = yield* storage.scan(collectionId, revisionQuery);
     const { revision: currentDecisionRevision } = yield* storage.list(decisions.localId, revisionQuery);
     if (!validRevision(currentFeedbackRevision) || !validRevision(currentDecisionRevision)) return yield* invalid();
-    const after = yield* evidence.readWorkspace;
+    const after = yield* readWorkspace;
     if (!active(after, scope) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
       before.revision !== after.revision || currentDecisionRevision !== decided.revision ||
       (feedbackRevision !== undefined && feedbackRevision !== currentFeedbackRevision)) return { state: 'stale' } as const;
