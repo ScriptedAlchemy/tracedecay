@@ -104,11 +104,25 @@ test "a subpath table keeps patterns, their fallbacks and the entry points" {
         r#""main": { "nested": "./ignored.js" }"#,
         r#""types": "index.d.ts""#,
         r#""scripts": { "build": "babel src -d dist", "odd": { "deep": "babel lib -d ignored" } }"#,
-    ]) == "index.d.ts;.=./index.js;./hidden=;./é/*=./types/*.d.ts;dist<src"
+    ]) == "index.d.ts;.=./index.js;./hidden=;./é/*=./types/*.d.ts,./dist/*.js;dist<src"
 }
 
 test "conditional exports without a subpath are entry points in the order of their keys" {
     assert shown_package([r#""exports": { "node": { "import": "./a.js" }, "default": "./b.js" }"#]) == ";.=./a.js"
     assert shown_package([r#""exports": { "default": "./b.js", "import": "./a.js" }"#]) == ";.=./b.js"
     assert shown_package([r#""exports": "./only.js""#, r#""main": ["./ignored.js"]"#]) == ";.=./only.js"
+}
+
+test "missing generated types allow the runtime export to reach workspace source" {
+    let modules = ts_modules()
+    declare_manifest(mut modules, "lib", true, [
+        r#""name": "kit""#,
+        r#""exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js", "default": "./other.js" } }"#,
+    ])
+    modules.sources.insert("lib/other.ts", 0)
+    assert ts_resolve_path(modules, "app.ts", "kit").is_none()
+    modules.sources.insert("lib/src/index.ts", 1)
+    assert ts_resolve_path(modules, "app.ts", "kit") == .Some(1)
+    modules.sources.insert("lib/dist/index.d.ts", 2)
+    assert ts_resolve_path(modules, "app.ts", "kit") == .Some(2)
 }

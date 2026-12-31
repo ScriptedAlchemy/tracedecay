@@ -57,16 +57,22 @@ priv fn ts_export_targets(value: std.json.DocNode, mut targets: Vec<str>) -> boo
         if ts_export_targets(item, mut targets) { selected = true }
     }
     if selected { return true }
+    let before = targets.len()
     let fields = value.fields()
     while fields.next(value) is .Some(field) {
         match field.key_str() {
-            "default" | "import" | "node" | "types" => {
+            // Generated declarations may be absent from a source checkout.
+            // Keep their priority, then try the first applicable runtime branch.
+            "types" => {
+                if ts_export_targets(field.value, mut targets) && targets.len() == before { return true }
+            },
+            "default" | "import" | "node" => {
                 if ts_export_targets(field.value, mut targets) { return true }
             },
             _ => {},
         }
     }
-    false
+    targets.len() > before
 }
 
 priv fn ts_export_rule(mut modules: TsModules, id: u64, pattern: str, value: std.json.DocNode) {
