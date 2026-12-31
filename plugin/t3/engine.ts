@@ -118,13 +118,13 @@ function internalFailure(operation: string, kind: string) {
   return unavailable;
 }
 
-function failedRead(input: ReaderInput, error: unknown) {
+// T3 knows a fixed list of causes and takes any other for a broken plugin, so only a standalone answer says that the engine was slow.
+function failedRead(input: ReaderInput, error: unknown, standalone = false) {
   const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error;
   const fields = errorFields(cause);
   const code = fields?.code;
   let failure;
-  // A room only says that it was slow. Every other answer names what was.
-  if (slowPlace(cause) || slowPlace(error)) failure = (overBudget(cause) || overBudget(error)) && !input?.worldPlaces ? engineTimedOut : timedOut;
+  if (slowPlace(cause) || slowPlace(error)) failure = standalone && (overBudget(cause) || overBudget(error)) ? engineTimedOut : timedOut;
   else if (cause instanceof CheckoutExclusionsUnavailable) failure = unavailable;
   else if (fields?.reason === 'out-of-range' || fields?.reason === 'invalid-input') failure = invalidInput;
   else if (code === 'ESTALE') failure = checkoutChanged;
@@ -1170,7 +1170,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       Boolean(input?.codeSource || input?.projectCode || input?.codeLineage || input?.worldGraph || input?.worldPlaces || input?.survey),
       cause => Effect.sync(() => {
         const error = Cause.squash(cause);
-        return isQueryFailure(error) ? error : failedRead(input, error);
+        return isQueryFailure(error) ? error : failedRead(input, error, standalone);
       })));
   const answer = Effect.fn('TraceDecay.workerQuery')(function* (worktreePath: string | null | undefined, input: ReaderInput, editorDocuments?: EditorDocuments, replans = 8): Effect.fn.Return<unknown, unknown> {
     const graph = input?.worldGraph;
@@ -1261,7 +1261,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
           (worktreePath != null && worktreePath !== workspaceRoot)) return missingFile;
       return yield* localExclusions(projectFolder).pipe(
         Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, request)),
-        Effect.catch(error => Effect.succeed(failedRead(input, error))));
+        Effect.catch(error => Effect.succeed(failedRead(input, error, standalone))));
     }
     yield* engines.releaseWhere(({ current }) => !current || !present(current.checkout as Checkout));
     const checkoutPath = resolve(worktreePath ?? workspaceRoot);
@@ -2449,7 +2449,7 @@ function unavailableGraph(query: GraphQuery, failure: Failure, filesListed = 0, 
   return { checkoutId: query.checkoutId, head: query.head, generation: null, observedAt: Date.now(),
     state, cause: failure.cause, retryable: failure.retryable, nodes: [], edges: [], coverage: { filesListed, filesIndexed: 0, unresolved: 0, truncated: false,
       ...(noCode && { noCode: true as const }),
-      limitations: [failure === timedOut ? 'Git did not finish reading this checkout in time.' :
+      limitations: [failure === timedOut ? 'This checkout could not be read in time.' :
         failure === engineTimedOut ? 'The code engine used up its work budget before this map was ready.' : noCode ? 'These paths hold no code the engine can read.' :
         state === 'stale' ? 'The checkout changed before graph evidence could be verified.' :
         'TraceDecay graph evidence is unavailable for this checkout.'] } };
