@@ -7,7 +7,6 @@ export type ScriptEntry = {
   readonly path: string; readonly text?: string | undefined; readonly digest?: string | undefined;
   readonly status?: SourceFile['status'] | undefined; readonly limitation?: string | undefined;
 };
-/** What the rooms of scripts ask of the native engine. */
 export type ScriptEngine = {
   program(files: { path: string; source: string }[], entry?: string, names?: boolean): Promise<string[]>;
 };

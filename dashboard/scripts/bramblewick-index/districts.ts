@@ -63,12 +63,10 @@ export type DistrictSurvey = {
   readonly freed: readonly Readonly<Run>[];
   /** The most files ever present together. It bounds `gone`. */
   readonly peak: number;
-  /** Only a saved survey is. */
   readonly keyed?: never;
 };
 /** A survey read back from storage, which names every path by its `key` and leaves entrances to be found again. */
 export type SavedDistrictSurvey = Omit<DistrictSurvey, 'entrances' | 'posts' | 'keyed'> & { readonly keyed: true };
-/** What stands at the entrance of one folder's own street. */
 export type Neighbourhood = {
   readonly row: number; readonly post?: boolean; readonly begins: readonly string[]; readonly district: string; readonly civic: boolean;
   readonly ways: readonly { readonly path: string; readonly entrance: Entrance }[]; readonly further: number;
@@ -84,17 +82,15 @@ export type SurveyOptions = {
   readonly held?: (name: string) => boolean;
 };
 
-/** A street while it is planned. */
 type Lane = Omit<DistrictStreet, 'gate' | 'end' | 'land' | 'runs' | 'free'> & { gate?: number; end?: Sides; land?: Run; runs?: Run[]; free?: number[] };
-/** A folder and the files that are its own. */
 type Owner = { readonly prefix: string; readonly files: Set<string>; total: number };
 type Frontage = { readonly lots: readonly { readonly name: string; readonly row: number; readonly door: number }[]; readonly row: number; readonly end: Sides };
-/** What one folder needs in this round: lots on its street, and `rows` past the ones it has to `spare`. */
+/** `rows` counts only those past the ones it has to `spare`. */
 type Estate = {
   readonly prefix: string; readonly street: Lane | undefined; readonly square: PackageSquare | undefined;
   readonly plan: Frontage; readonly spare: number; readonly rows: number; gap?: number; from?: number | undefined;
 };
-/** New land of a package, with the rows each folder took on it. An annex knows its `end`. */
+/** Only an annex has an `end`. */
 type Ground = { readonly root: string; readonly placed: (readonly [prefix: string, from: number, to: number])[]; readonly end?: number };
 
 // Hidden names stand after the others at every level, as each folder lists them.
