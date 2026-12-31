@@ -4,9 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { test } from '@rstest/core';
-import { ServerFeaturePlugin } from '@t3tools/contracts/plugins';
 import * as Effect from 'effect/Effect';
-import * as Schema from 'effect/Schema';
 import { identity } from '../../src/schema.ts';
 import { hostCode, symbol } from '../hostCodeFixture.mjs';
 import { openPanel } from '../openPanel.mjs';
@@ -25,7 +23,6 @@ declare const window: Window & {
 };
 
 const contributionId = `${identity.pluginId}/file-relationships`;
-const encodeCatalogEntry = Schema.encodeUnknownSync(ServerFeaturePlugin);
 
 // A phone opens a file's actions in T3's plugin runtime page. Everything here is T3's production code
 // for that path except the WebView between host and page: the composed registry and the runtime surface
@@ -44,16 +41,23 @@ test.skipIf(!runtimeHost)('a phone’s file actions read through T3’s runtime 
       const entry = join(root, 'fileActions.mjs');
       const runtime = (name: string) => JSON.stringify('@t3tools/client-runtime/pluginRuntime/' + name);
       await writeFile(entry, `
+        import ${JSON.stringify(join(web, 'src/i18n/initializeI18n.ts'))};
+        import { I18nProvider } from ${JSON.stringify(join(web, 'src/i18n/I18nProvider.tsx'))};
+        import { startI18n, whenLocaleReady } from ${JSON.stringify(join(web, 'src/i18n/runtime.ts'))};
+        import { SharedTooltipProvider } from ${JSON.stringify(join(web, 'src/components/ui/shared-tooltip.tsx'))};
         import { createElement } from 'react';
         import { createRoot } from 'react-dom/client';
         import { createPluginRuntimeClient } from ${runtime('client')};
         import { createPluginRuntimeHost } from ${runtime('host')};
-        import { decodePluginRuntimeInbound } from ${runtime('protocol')};
+        import { decodePluginRuntimeInbound, PluginRuntimeInbound } from ${runtime('protocol')};
+        import { ServerFeaturePlugin } from '@t3tools/contracts/plugins';
+        import * as Schema from 'effect/Schema';
         import { filePreviewActionsHandlers, filePreviewActionsScreen } from ${runtime('filePreviewActions')};
         import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
         import { initializeFederatedFeaturePlugins } from ${JSON.stringify(join(web, 'src/federation/featurePlugins.ts'))};
         import { getUiComposition } from ${JSON.stringify(join(web, 'src/federation/uiComposition.ts'))};
         import { PluginRuntimeSurface } from ${JSON.stringify(join(web, 'src/pluginRuntime/PluginRuntimeSurface.tsx'))};
+        startI18n();
         window.mountFileActions = async ({ release, config, scope, file, session, contributionId }) => {
           // Parallel reads can start in the same millisecond. Record dispatch and completion order.
           let eventOrder = 0;
@@ -63,7 +67,9 @@ test.skipIf(!runtimeHost)('a phone’s file actions read through T3’s runtime 
           await initializeFederatedFeaturePlugins(undefined, { format: 1, plugins: [{ enabled: true, release }] },
             () => loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' }));
           const registry = getUiComposition();
-          const screen = filePreviewActionsScreen({ config, scope, session, initialLine: null,
+          // The catalog as the server's config sends it, encoded with the candidate's own schema.
+          config = { ...config, featurePlugins: config.featurePlugins.map(Schema.encodeUnknownSync(ServerFeaturePlugin)) };
+          const screen = filePreviewActionsScreen({ view: 'file.preview.actions', config, scope, session, initialLine: null,
             contribution: { id: contributionId, pluginId: release.pluginId, releaseId: release.releaseId },
             read: { status: 'read', file } });
           if (screen.status !== 'mounted') return screen.status;
@@ -86,15 +92,20 @@ test.skipIf(!runtimeHost)('a phone’s file actions read through T3’s runtime 
             send: message => {
               const raw = JSON.stringify(message);
               // The page drops a message it cannot decode. Keep that visible.
-              if (decodePluginRuntimeInbound(raw) === null) window.hostStates.push({ status: 'undecodable', reason: message._tag });
+              if (decodePluginRuntimeInbound(raw) === null) {
+                const issue = Schema.decodeUnknownExit(PluginRuntimeInbound, { onExcessProperty: 'error' })(message);
+                window.hostStates.push({ status: 'undecodable', reason: message._tag + ': ' + String(issue).slice(0, 1500) });
+              }
               page.receive(raw);
             },
             onState: state => window.hostStates.push(state),
           });
           page = createPluginRuntimeClient(message => host.receive(JSON.stringify(message)));
           // As the runtime page's entry does: wait for the mount, then render the surface it names.
-          page.onMount(message => createRoot(document.getElementById('root')).render(
-            createElement(PluginRuntimeSurface, { bridge: page, mount: message.mount, registry, locale: message.locale })));
+          // As the runtime page's entry renders a mount: inside its translations and tooltips.
+          page.onMount(message => void whenLocaleReady().then(() => createRoot(document.getElementById('root')).render(
+            createElement(I18nProvider, null, createElement(SharedTooltipProvider, null,
+              createElement(PluginRuntimeSurface, { bridge: page, mount: message.mount, registry, locale: message.locale }))))));
           page.post({ _tag: 'ready' });
           return screen.status;
         };
@@ -132,8 +143,7 @@ test.skipIf(!runtimeHost)('a phone’s file actions read through T3’s runtime 
     yield* Effect.promise(async () => {
       const status = await page.evaluate(input => window.mountFileActions(input), {
         release, scope, contributionId,
-        // The catalog as the server's config sends it to a client.
-        config: { environment: { environmentId: host.environmentId }, featurePlugins: runtime.catalog.map(encodeCatalogEntry) },
+        config: { environment: { environmentId: host.environmentId }, featurePlugins: runtime.catalog },
         session: { authenticated: true, scopes: host.principal.scopes },
         file: { relativePath: symbol.filePath, contents: text, byteLength: Buffer.byteLength(text), truncated: false },
       } as never);
