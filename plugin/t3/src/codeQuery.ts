@@ -7,7 +7,7 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { queryResultBytes } from './core/queryFrame.ts';
 import { HostedEngineCodeResult } from './core/projectCode.ts';
-import { activeWorkspace, registeredWorkspace, repositoryChoice, repositoryRoot } from './workspaceScope.ts';
+import { activeWorkspace, heldCheckout, registeredWorkspace, repositoryChoice, repositoryRoot } from './workspaceScope.ts';
 import { readCodeSource } from './codeSourceDefinition.ts';
 import { HostedSourceResult, matchesSource } from './core/hostedSource.ts';
 import { readCode, readRepositories } from './codeQueryDefinition.ts';
@@ -36,7 +36,7 @@ export const codeQuery = implementFeatureOperation(readCode, Effect.fn('TraceDec
   if (!read) return yield* unavailable();
   const value = yield* read;
   const after = yield* readWorkspace;
-  if (!activeWorkspace(after, scope, before) || repositoryRoot(after, repository) !== checkout)
+  if (!heldCheckout(before, after, scope, repository))
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   if (isQueryFailure(value)) return yield* Effect.fail(value);
   const result = yield* decodeResult(value).pipe(Effect.mapError(unavailable));
@@ -89,8 +89,7 @@ export const codeSource = implementFeatureOperation(readCodeSource, Effect.fn('T
   const value = yield* queryProjectWorker('project', 'engine', { codeSource: source }, selected)
     .pipe(Effect.mapError(unavailable));
   const after = yield* workspace;
-  if (!activeWorkspace(after, scope, before) || before.revision !== after.revision ||
-      repositoryRoot(after, selected) !== checkout)
+  if (!heldCheckout(before, after, scope, selected))
     return yield* new FeatureEvidenceError({ reason: 'stale' });
   if (isQueryFailure(value)) return yield* Effect.fail(value);
   const result = yield* decodeSource(value).pipe(Effect.mapError(unavailable));
