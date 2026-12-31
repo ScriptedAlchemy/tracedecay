@@ -76,6 +76,24 @@ public class Foo {
   ]);
 });
 
+test('java_visibility_and_abstractness_follow_modifier_tokens', async () => {
+  const file = await extract('Hidden.java', `
+@Flag("public") class Hidden {}
+abstract class Example {
+    @Flag("public") protected native void run();
+    @Flag(" abstract ") native void load();
+    @Flag("private") public abstract void read();
+}
+`);
+  assert.equal(file.node('Hidden', 'class').visibility, 'private');
+  assert.deepEqual(file.all('method').map(node => [node.name, node.visibility]), [
+    ['run', 'pub_crate'], ['load', 'private'],
+  ]);
+  assert.deepEqual(file.all('abstract_method').map(node => [node.name, node.visibility]), [
+    ['read', 'public'],
+  ]);
+});
+
 test('test_java_extract_constructor', async () => {
   const file = await extract('Person.java', `
 public class Person {

@@ -5,15 +5,26 @@ needs { SyntaxWalkTree } {
     let kind = complexity_child_kind(node)
     match kind {
         "function_definition" => {
+            let body = cpp_field(node, "body")
+            let declared = cpp_field(node, "declarator")
+            // The grammar only recognizes cbuffer_specifier inside statement blocks.
+            if recovery_kind(declared, "identifier") && hlsl_buffer_type(source, node) {
+                return hlsl_buffer(s, source, node, declared, body)
+            }
             let declarator = item_descendant(s.cursor, node, "function_declarator")
             let ident = item_child(declarator, "identifier")
             if ident.id == 0 { ident = item_child(declarator, "qualified_identifier") }
             let name = item_name(source, ident)
             shader_function(s, source, node, name, item_header(source[cpp_start(node)..cpp_end(node)]),
-                            cpp_field(node, "body"), "call_expression")
+                            body, "call_expression")
         },
-        "struct_specifier" | "cbuffer_specifier" => {
-            hlsl_struct(s, source, node, kind == "cbuffer_specifier")
+        "struct_specifier" => {
+            let name = item_name(source, cpp_field(node, "name"))
+            item_emit(s, node, IT_STRUCT, IT_SCOPE, name, "", "") &&
+                hlsl_members(s, source, node, cpp_field(node, "body"))
+        },
+        "cbuffer_specifier" => {
+            hlsl_buffer(s, source, node, cpp_field(node, "name"), cpp_field(node, "body"))
         },
         "declaration" => hlsl_declaration(s, source, node),
         "preproc_def" => c_identifier_leaf(s, source, node, IT_CONST),
@@ -22,19 +33,30 @@ needs { SyntaxWalkTree } {
     }
 }
 
-priv fn hlsl_struct(s: ItemSink, source: [u8], node: TSNode, cbuffer: bool) -> bool
-needs { SyntaxWalkTree } {
-    let name = item_name(source, cpp_field(node, "name"))
-    let flags: u32 = if cbuffer { IT_SIGNATURE } else { 0 }
-    let signature = if cbuffer { "cbuffer" } else { "" }
-    if !item_emit(s, node, IT_STRUCT, IT_SCOPE | flags, name, signature, "") { return false }
+priv fn hlsl_buffer_type(source: [u8], node: TSNode) -> bool needs { SyntaxWalkTree } {
+    cpp_text(source, cpp_field(node, "type")) == "cbuffer"
+}
 
-    let member_kind = if cbuffer { "declaration" } else { "field_declaration" }
-    let body = cpp_field(node, "body")
+priv fn hlsl_buffer(s: ItemSink, source: [u8], node: TSNode, ident: TSNode, body: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let name = item_name(source, ident)
+    let end = if body.id != 0 { body } else { node }
+    item_spanned(s, node, end, IT_STRUCT, IT_SCOPE | IT_SIGNATURE | IT_END_BODY, name, "cbuffer", "") &&
+        hlsl_members(s, source, node, body)
+}
+
+priv fn hlsl_members(s: ItemSink, source: [u8], node: TSNode, body: TSNode) -> bool
+needs { SyntaxWalkTree } {
+    let compound = recovery_kind(body, "compound_statement")
+    let member_kind = if compound { "declaration" } else { "field_declaration" }
     for member in item_children(s, body) {
         if !recovery_kind(member, member_kind) { continue }
-        let ident = item_descendant(s.cursor, member, "field_identifier")
-        if ident.id == 0 { ident = item_descendant(s.cursor, member, "identifier") }
+        let ident = if compound {
+            hlsl_declaration_name(member)
+        } else {
+            let field = item_descendant(s.cursor, member, "field_identifier")
+            if field.id != 0 { field } else { item_descendant(s.cursor, member, "identifier") }
+        }
         let field = item_name(source, ident)
         if !item_emit(s, member, IT_FIELD, IT_SIGNATURE, field, item_statement(source, member), "") { return false }
     }
@@ -44,12 +66,22 @@ needs { SyntaxWalkTree } {
 priv fn hlsl_declaration(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
     if item_descendant(s.cursor, node, "function_declarator").id != 0 { return true }
-    if item_child(node, "struct_specifier").id != 0 ||
-       item_child(node, "cbuffer_specifier").id != 0 {
+    if item_child(node, "struct_specifier").id != 0 {
         return item_each_child(node) { child => shader_hlsl(s, source, child) }
     }
 
-    let name = item_name(source, hlsl_declaration_name(node))
+    let ident = hlsl_declaration_name(node)
+    // With a register binding, the grammar ends the header at a missing semicolon
+    // and parses the buffer body as the next sibling.
+    if ident.id != 0 && hlsl_buffer_type(source, node) && cpp_missing(item_child(node, ";")) {
+        let body = cpp_next(node)
+        while recovery_kind(body, "comment") { body = cpp_next(body) }
+        if recovery_kind(body, "compound_statement") {
+            return hlsl_buffer(s, source, node, ident, body)
+        }
+    }
+
+    let name = item_name(source, ident)
     let text = cpp_text(source, node)
     let signature = item_statement(source, node)
     if text.contains("const ") || text.starts_with("static const") {
@@ -59,6 +91,6 @@ needs { SyntaxWalkTree } {
 }
 
 priv fn hlsl_declaration_name(node: TSNode) -> TSNode needs { SyntaxWalkTree } {
-    let nested = glsl_declarator(cpp_field(node, "declarator"), false)
-    if nested.id != 0 { nested } else { item_child(node, "identifier") }
+    let ident = shader_declarator_name(cpp_field(node, "declarator"))
+    if recovery_kind(ident, "identifier") { ident } else { item_child(node, "identifier") }
 }

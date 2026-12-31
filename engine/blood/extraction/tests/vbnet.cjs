@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { extract, fixture, readsInPlace } = require('../support.cjs');
+const { extract, fixture, read, readsInPlace } = require('../support.cjs');
 
 const vb = source => extract('test.vb', source);
 
@@ -128,11 +128,10 @@ End Class
   assert.deepEqual(file.refs('annotates'), ['Serializable', 'Obsolete', 'TestMethod']);
 });
 
-test('skipped_vb_field_does_not_hide_the_next_declaration', async () => {
+test('a field whose name begins with erializable is a field', async () => {
   const file = await extract('holder.vb',
-    'Class Holder\n    Private erializable As Integer\n    Public kept As Integer\nEnd Class\n');
-  // Fields whose names start with `erializable` are skipped.
-  assert.deepEqual(file.names('field'), ['kept']);
+    'Class Holder\n    Private erializable As Integer\n    Public erializableValue As Integer\nEnd Class\n');
+  assert.deepEqual(file.names('field'), ['erializable', 'erializableValue']);
 });
 
 test('test_fixture_vbnet', async () => {
@@ -236,9 +235,7 @@ End Module
       // The attributes are outside of the class, and no modifier of a type counts.
       // A declaration ends after its last line.
       ['class', 'Box.vb::Box', 'Box', 'public', '6:0-34:0', 'Public Class Box'],
-      // The grammar does not know `Inherits` and `Implements`, and takes a list of interfaces for fields.
-      ['field', 'Box.vb::Box::IDisposable', 'IDisposable', 'private', '8:15-9:0', 'IOpener, IDisposable'],
-      ['field', 'Box.vb::Box::IOpener', 'IOpener', 'private', '8:15-9:0', 'IOpener, IDisposable'],
+      // The grammar takes the interfaces for fields, which have no rows.
       [
         'field', 'Box.vb::Box::count', 'count', 'private', '10:4-11:0',
         'Private Shared count As Integer = 0, total As Integer',
@@ -277,8 +274,6 @@ End Module
       ['annotates', 'Box.vb::@Serializable', 'Box.vb::Box', 3],
       ['annotates', 'Box.vb::@Obsolete', 'Box.vb::Box', 4],
       ['contains', 'Box.vb', 'Box.vb::Box', 6],
-      ['contains', 'Box.vb::Box', 'Box.vb::Box::IDisposable', 8],
-      ['contains', 'Box.vb::Box', 'Box.vb::Box::IOpener', 8],
       ['contains', 'Box.vb::Box', 'Box.vb::Box::count', 10],
       ['contains', 'Box.vb::Box', 'Box.vb::Box::total', 10],
       ['contains', 'Box.vb::Box', 'Box.vb::Box::lid', 11],
@@ -346,4 +341,37 @@ Class Lid
 End Class
 `);
   assert.deepEqual(file.names('field'), ['lid']);
+});
+
+// Damaged parses are expected here, so these read without requiring a complete one.
+const damaged = source => read('Kit.vb', source);
+
+test('a class name keeps its letters outside ASCII', async () => {
+  const file = await damaged('Class Café\nEnd Class\n');
+  assert.deepEqual(file.names('class'), ['Café']);
+});
+
+test('implemented interfaces are relations and not fields', async () => {
+  const file = await damaged('Class Box\n  Implements IRun, IStop\nEnd Class\n');
+  assert.deepEqual(file.refs('implements'), ['IRun', 'IStop']);
+  assert.deepEqual(file.names('field'), []);
+});
+
+test('a nested class keeps its base from the outer class', async () => {
+  const file = await damaged('Class Outer\n  Class Nested\n    Inherits Base\n  End Class\nEnd Class\n');
+  assert.deepEqual(file.names('class'), ['Outer']);
+  assert.deepEqual(file.refs('extends'), []);
+  assert.deepEqual(file.names('field'), []);
+});
+
+test('delegates are declarations', async () => {
+  const file = await vb('Public Delegate Sub Handler()\nClass Box\n  Delegate Function Read() As Integer\nEnd Class\n');
+  assert.deepEqual(file.names('delegate'), ['Handler', 'Read']);
+  assert.deepEqual(file.pairs('contains').filter(([, name]) => name === 'Read'), [['Box', 'Read']]);
+});
+
+test('an interface extends its bases', async () => {
+  const file = await damaged('Interface Child\n  Inherits Parent, Other\nEnd Interface\n');
+  assert.deepEqual(file.refs('extends'), ['Other', 'Parent']);
+  assert.deepEqual(file.names('field'), []);
 });

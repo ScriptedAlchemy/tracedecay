@@ -29,6 +29,11 @@ test('test_kt_class', async () => {
   assert.deepEqual(file.names('class'), ['MyClass']);
 });
 
+test('kotlin_delegated_supertype_names_the_type', async () => {
+  const file = await kotlin('class Box(d: View) : View by d');
+  assert.deepEqual(file.refs('extends', file.node('Box', 'class')), ['View']);
+});
+
 test('test_kt_data_class', async () => {
   const file = await kotlin('data class Person(val name: String, val age: Int)');
   assert.deepEqual(file.names('data_class'), ['Person']);
@@ -73,6 +78,14 @@ test('test_kt_property_val', async () => {
   assert.deepEqual(file.all('property').map(node => [node.name, node.signature]), [['name', 'val name: String']]);
 });
 
+test('kotlin_destructuring_emits_each_bound_property', async () => {
+  const file = await kotlin('val (a, b) = pair\nval (_, label) = other');
+  assert.deepEqual(file.all('property').map(node => [node.name, node.signature]), [
+    ['b', 'val (a, b)'], ['a', 'val (a, b)'], ['label', 'val (_, label)'],
+  ]);
+  assert.deepEqual(file.members('test.kt'), ['b', 'a', 'label']);
+});
+
 test('test_kt_constructor', async () => {
   const file = await kotlin('class Foo(x: Int) {\n  constructor(x: Int, y: Int) : this(x)\n}');
   assert.deepEqual(file.names('constructor'), ['constructor']);
@@ -84,6 +97,13 @@ test('test_kt_annotation', async () => {
   const file = await kotlin(DEPRECATED);
   assert.deepEqual(file.names('annotation_usage'), ['Deprecated']);
   assert.deepEqual(file.pairs('annotates'), [['Deprecated', 'oldFunc']]);
+});
+
+test('kotlin_qualified_annotation_names_the_annotation_type', async () => {
+  const file = await kotlin('@pkg.Mark class Box');
+  assert.equal(file.node('Mark', 'annotation_usage').signature, '@pkg.Mark');
+  assert.deepEqual(file.pairs('annotates'), [['Mark', 'Box']]);
+  assert.deepEqual(file.refs('annotates'), ['Mark']);
 });
 
 test('kotlin_extractor_emits_annotation_usage', async () => {
@@ -139,6 +159,13 @@ test('test_kt_method_inside_class', async () => {
 test('test_kt_abstract_method_in_interface', async () => {
   const file = await kotlin('interface Greeter {\n  fun greet(name: String): String\n}');
   assert.deepEqual(file.names('abstract_method'), ['greet']);
+});
+
+test('kotlin_abstract_class_distinguishes_abstract_and_implemented_methods', async () => {
+  const file = await kotlin('abstract class Box {\n  abstract fun read()\n  fun write() {}\n}');
+  assert.deepEqual(file.names('abstract_method'), ['read']);
+  assert.deepEqual(file.names('method'), ['write']);
+  assert.deepEqual(file.members('Box'), ['read', 'write']);
 });
 
 test('test_kt_suspend_function', async () => {
@@ -339,8 +366,8 @@ internal fun <R> make(block: () -> R): R { block(); return build<R>() }
       // whose calls have no rows.
       ['property', 'Box.kt::LIMIT', 'LIMIT', 'public', '6:0-6:19', 'val const val LIMIT'],
       ['property', 'Box.kt::count', 'count', 'private', '7:0-7:31', 'var private var count: Int'],
-      // Several names in one declaration are one property.
-      ['property', 'Box.kt::(low, high)', '(low, high)', 'public', '8:0-8:26', 'val (low, high)'],
+      ['property', 'Box.kt::high', 'high', 'public', '8:0-8:26', 'val (low, high)'],
+      ['property', 'Box.kt::low', 'low', 'public', '8:0-8:26', 'val (low, high)'],
       ['annotation_usage', 'Box.kt::@Deprecated', 'Deprecated', 'private', '10:0-10:18', '@Deprecated("old")'],
       // The properties of a primary constructor have no rows. A declaration starts below its annotations.
       [
@@ -357,16 +384,14 @@ internal fun <R> make(block: () -> R): R { block(); return build<R>() }
         'constructor', 'Box.kt::Box::constructor', 'constructor', 'public', '15:4-15:44',
         'constructor(side: Side) : this(side, "")',
       ],
-      // A qualified annotation has the name of its first package.
-      ['annotation_usage', 'Box.kt::Box::@kotlin', 'kotlin', 'private', '17:4-17:34', '@kotlin.jvm.Throws(Jam::class)'],
+      ['annotation_usage', 'Box.kt::Box::@Throws', 'Throws', 'private', '17:4-17:34', '@kotlin.jvm.Throws(Jam::class)'],
       [
         'method', 'Box.kt::Box::open', 'open', 'public', '18:4-21:5',
         '@kotlin.jvm.Throws(Jam::class)\n    override suspend fun open(name: String, lids: List<Lid>): Edge',
         { async: true, attrsLine: 17 },
       ],
       ['method', 'Box.kt::Box::open', 'open', 'public', '23:4-23:66', 'override fun open(name: String)'],
-      // Only interfaces have abstract methods. An abstract function of a class is a method.
-      ['method', 'Box.kt::Box::shut', 'shut', 'public', '25:4-25:23', 'abstract fun shut()'],
+      ['abstract_method', 'Box.kt::Box::shut', 'shut', 'public', '25:4-25:23', 'abstract fun shut()'],
       ['inner_class', 'Box.kt::Box::Hinge', 'Hinge', 'public', '27:4-27:21', 'inner class Hinge'],
       // A companion has its first line as its signature.
       ['companion_object', 'Box.kt::Box::Companion', 'Companion', 'public', '28:4-30:5', 'companion object {'],
@@ -404,12 +429,13 @@ internal fun <R> make(block: () -> R): R { block(); return build<R>() }
       ['contains', 'Box.kt', 'Box.kt::com.example.Side', 4],
       ['contains', 'Box.kt', 'Box.kt::LIMIT', 6],
       ['contains', 'Box.kt', 'Box.kt::count', 7],
-      ['contains', 'Box.kt', 'Box.kt::(low, high)', 8],
+      ['contains', 'Box.kt', 'Box.kt::high', 8],
+      ['contains', 'Box.kt', 'Box.kt::low', 8],
       ['annotates', 'Box.kt::@Deprecated', 'Box.kt::Box', 10],
       ['contains', 'Box.kt', 'Box.kt::Box', 11],
       ['contains', 'Box.kt::Box', 'Box.kt::Box::lid', 13],
       ['contains', 'Box.kt::Box', 'Box.kt::Box::constructor', 15],
-      ['annotates', 'Box.kt::Box::@kotlin', 'Box.kt::Box::open@18:4', 17],
+      ['annotates', 'Box.kt::Box::@Throws', 'Box.kt::Box::open@18:4', 17],
       ['contains', 'Box.kt::Box', 'Box.kt::Box::open@18:4', 18],
       ['contains', 'Box.kt::Box', 'Box.kt::Box::open@23:4', 23],
       ['contains', 'Box.kt::Box', 'Box.kt::Box::shut', 25],
@@ -444,7 +470,7 @@ internal fun <R> make(block: () -> R): R { block(); return build<R>() }
       // Types are named without their arguments.
       ['extends', 'Box.kt::Box', 'Base', '11:55'],
       ['extends', 'Box.kt::Box', 'Opener', '11:70'],
-      ['annotates', 'Box.kt::Box::@kotlin', 'kotlin', '17:4'],
+      ['annotates', 'Box.kt::Box::@Throws', 'Throws', '17:4'],
       // Only parameters and results name types. `String`, `List` and other built-in types are left out.
       ['uses', 'Box.kt::Box::open@18:4', 'Lid', '18:55'],
       ['uses', 'Box.kt::Box::open@18:4', 'Edge', '18:62'],

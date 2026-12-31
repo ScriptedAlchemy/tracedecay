@@ -204,7 +204,6 @@ needs { SyntaxWalkTree } {
         23 => item_vbnet(s, source, node),
         24 => item_pascal(s, source, node),
         25 => item_c(s, source, node),
-        26 => item_csharp(s, source, node),
         27 => item_java(s, source, node),
         28 => item_ruby(s, source, node),
         30 => item_cpp(s, source, node),
@@ -221,6 +220,7 @@ priv fn item_document(s: ItemSink, document: u64, root: TSNode, source: [u8], pa
 needs { std.Unsafe, HostTree } {
     let file: view str = path[after_last(path, "/")..path.len()]
     match s.dialect {
+        26 => item_csharp(s, source, root),
         29 => {
             let modules: u64 = 0
             if !item_roots(s, document, { node => item_cobol(s, source, node, mut modules) }) { return false }

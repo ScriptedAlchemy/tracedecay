@@ -24,6 +24,22 @@ test('test_glsl_function_signatures', async () => {
   assert.equal(file.node('distributionGGX').signature, 'float distributionGGX(vec3 N, vec3 H, float roughness)');
 });
 
+test('multidimensional arrays use the declarator name at every scope', async () => {
+  const file = await extract('arrays.glsl', `uniform float a[2][N];
+float data[2][3];
+struct Box { float field[2][3]; };
+`);
+  assert.deepEqual(file.nodes.slice(1).map(node => [node.kind, node.name, node.signature]), [
+    ['const', 'a', 'uniform float a[2][N]'],
+    ['static', 'data', 'float data[2][3]'],
+    ['struct', 'Box', 'struct Box { float field[2][3]; }'],
+    ['field', 'field', 'float field[2][3]'],
+  ]);
+  assert.deepEqual(file.pairs('contains'), [
+    ['arrays.glsl', 'a'], ['arrays.glsl', 'data'], ['arrays.glsl', 'Box'], ['Box', 'field'],
+  ]);
+});
+
 test('test_glsl_contains_edges', async () => {
   const file = await fixture('sample.glsl');
   assert.deepEqual(file.pairs('contains').filter(([owner]) => owner !== 'sample.glsl'), [

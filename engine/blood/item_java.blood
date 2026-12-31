@@ -24,9 +24,10 @@ needs { SyntaxWalkTree } {
     item_emit(s, node, IT_IMPORT_NAMED, flags, qualified[0..split - 1], imported, imported)
 }
 
-priv fn java_visibility(modifiers: str) -> u32 {
-    if modifiers.contains("public") { 0 }
-    else if modifiers.contains("protected") { IT_PUB_CRATE }
+priv fn java_visibility(s: ItemSink, modifiers: TSNode) -> u32 needs { SyntaxWalkTree } {
+    let access = item_find_child(s, modifiers, ["public", "protected", "private"])
+    if recovery_kind(access, "public") { 0 }
+    else if recovery_kind(access, "protected") { IT_PUB_CRATE }
     else { IT_PRIVATE }
 }
 
@@ -136,8 +137,7 @@ needs { SyntaxWalkTree } {
 priv fn java_declaration(s: ItemSink, source: [u8], node: TSNode, kind: u32, scope: JavaScope) -> bool
 needs { SyntaxWalkTree } {
     let modifier_list = item_find_child(s, node, ["modifiers"])
-    let modifiers = cpp_text(source, modifier_list)
-    let flags = IT_ANNOTATED | IT_SIGNATURE | java_visibility(modifiers)
+    let flags = IT_ANNOTATED | IT_SIGNATURE | java_visibility(s, modifier_list)
     let text = source[cpp_start(node)..cpp_end(node)]
     if kind == IT_FIELD {
         let signature = item_trim(text)
@@ -154,7 +154,7 @@ needs { SyntaxWalkTree } {
     if kind == IT_METHOD || kind == IT_CONSTRUCTOR {
         let has_body = cpp_field(node, "body").id != 0
         let abstract_method = kind == IT_METHOD &&
-            (item_has_word(modifiers, "abstract") || (scope == .Interface && !has_body))
+            (item_find_child(s, modifier_list, ["abstract"]).id != 0 || (scope == .Interface && !has_body))
         let callable = if abstract_method { IT_ABSTRACT_METHOD } else { kind }
         return item_emit(s, node, callable, flags, name, signature, "") &&
             java_arity(s, node) && (kind == IT_CONSTRUCTOR || java_annotations(s, source, modifier_list)) &&
@@ -222,10 +222,4 @@ needs { SyntaxWalkTree } {
         }
     }
     true
-}
-
-test "Java visibility checks substrings" {
-    assert java_visibility("@A(\"public\") protected") == 0
-    assert java_visibility("protected") == IT_PUB_CRATE
-    assert java_visibility("static") == IT_PRIVATE
 }

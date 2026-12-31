@@ -1,17 +1,14 @@
 namespace engine
 
-priv fn glsl_identifier(node: TSNode, member: bool) -> TSNode needs { SyntaxWalkTree } {
-    if member {
-        let field = item_child(node, "field_identifier")
-        if field.id != 0 { return field }
-    }
-    item_child(node, "identifier")
-}
-
 priv fn glsl_declarator(node: TSNode, member: bool) -> TSNode needs { SyntaxWalkTree } {
-    let direct = glsl_identifier(node, member)
-    if direct.id != 0 { return direct }
-    glsl_identifier(item_child(node, "array_declarator"), member)
+    let init = item_child(node, "init_declarator")
+    let declarator = if init.id != 0 { init } else { cpp_field(node, "declarator") }
+    let ident = shader_declarator_name(declarator)
+    if recovery_kind(ident, "identifier") || (member && recovery_kind(ident, "field_identifier")) {
+        return ident
+    }
+    // An interface block's name is a direct identifier with no declarator field.
+    item_child(node, "identifier")
 }
 
 priv fn glsl_public_kind(node: TSNode) -> Option<u32> needs { SyntaxWalkTree } {
@@ -28,8 +25,7 @@ priv fn glsl_public_kind(node: TSNode) -> Option<u32> needs { SyntaxWalkTree } {
 
 priv fn glsl_global(s: ItemSink, source: [u8], node: TSNode) -> bool
 needs { SyntaxWalkTree } {
-    let ident = glsl_declarator(item_child(node, "init_declarator"), false)
-    if ident.id == 0 { ident = glsl_declarator(node, false) }
+    let ident = glsl_declarator(node, false)
     if ident.id == 0 { return true }
 
     let flags = IT_SIGNATURE
