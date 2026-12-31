@@ -4,8 +4,10 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
-import { createWorker } from '../../engine.mjs';
+import * as Schema from 'effect/Schema';
+import { createWorker } from '../../engine.ts';
 
+const impact = Schema.decodeUnknownSync(Schema.Struct({ reused: Schema.Boolean }));
 const input = { path: 'lib.rs', symbol: 'target' };
 
 // A worker serves the registered project and host-selected repositories.
@@ -85,12 +87,12 @@ test('registered and selected repositories share two retained engines across the
   git('-C', registered, 'worktree', 'add', '-q', '--detach', linked);
   const alpha = await repository('alpha');
   const beta = await repository('beta');
-  assert.equal((await ask({})).reused, false);
-  assert.equal((await ask({ worktreePath: linked })).reused, false);
-  assert.equal((await ask({ repositoryRoot: alpha })).reused, false);
-  assert.equal((await ask({ repositoryRoot: beta })).reused, false);
-  assert.equal((await ask({ repositoryRoot: alpha })).reused, true);
-  assert.equal((await ask({})).reused, false);
+  assert.equal(impact(await ask({})).reused, false);
+  assert.equal(impact(await ask({ worktreePath: linked })).reused, false);
+  assert.equal(impact(await ask({ repositoryRoot: alpha })).reused, false);
+  assert.equal(impact(await ask({ repositoryRoot: beta })).reused, false);
+  assert.equal(impact(await ask({ repositoryRoot: alpha })).reused, true);
+  assert.equal(impact(await ask({})).reused, false);
   assert.equal(api.owners.length, 5);
   assert.equal(api.peak, 2);
   assert.equal(api.live, 2);
@@ -115,7 +117,7 @@ test('registered and selected repositories share two retained engines across the
 
 test('a selected repository reuses the engine the registered reader retained for the same checkout', async t => {
   const { registered, api, ask } = await fixture(t);
-  assert.equal((await ask({})).reused, false);
-  assert.equal((await ask({ repositoryRoot: registered })).reused, true);
+  assert.equal(impact(await ask({})).reused, false);
+  assert.equal(impact(await ask({ repositoryRoot: registered })).reused, true);
   assert.equal(api.owners.length, 1);
 });

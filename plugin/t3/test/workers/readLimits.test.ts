@@ -11,12 +11,14 @@ import * as Duration from 'effect/Duration';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
+import * as Schema from 'effect/Schema';
 import * as TestClock from 'effect/testing/TestClock';
-import { createReader, createWorker } from '../../engine.mjs';
+import { createReader, createWorker } from '../../engine.ts';
 import { deadlineState } from '../../src/core/deadline.ts';
 import { makeReads, ReaderBusy, standaloneReads, workerReads, type ReadLimits } from '../../src/core/readLimits.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
 import { acquireQueryReader, acquireReader, openRetained, openStandaloneQuerySession, readerIdleTime } from '../../src/core/standaloneQuerySession.ts';
+import { Survey } from '../../src/core/survey.ts';
 
 afterEach(() => { rs.restoreAllMocks(); });
 
@@ -152,7 +154,9 @@ for (const [name, limits] of [['default', undefined], ['configured', { deadlineM
     }));
     assert.deepEqual(api.log, ['index', 'cancel', 'close']);
     api.hold = false;
-    assert.equal((await worker.query({ worktreePath: null, input })).state, 'ready');
+    const answer = await worker.query({ worktreePath: null, input });
+    const { state } = Schema.decodeUnknownSync(Schema.Struct({ state: Schema.String }))(answer);
+    assert.equal(state, 'ready');
   });
 }
 
@@ -163,7 +167,9 @@ test('a room that runs out of time says so', async t => {
   t.onTestFinished(() => worker.close());
   await worker.ready;
   const environmentId = 'slow';
-  const { checkoutId, head } = await worker.query({ worktreePath: null, input: { survey: { environmentId, directory: '', offset: 0, branches: false } } });
+  const { checkoutId, head } = Schema.decodeUnknownSync(Survey)(await worker.query({
+    worktreePath: null, input: { survey: { environmentId, directory: '', offset: 0, branches: false } },
+  }));
   const ask = { worktreePath: null, input: { worldPlaces: { environmentId, checkoutId, head, path: input.path } } };
   const late = { state: 'unavailable', cause: 'timeout', retryable: true };
   const started = hold();

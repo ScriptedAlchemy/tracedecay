@@ -15,17 +15,17 @@ import * as Schema from 'effect/Schema';
 import type { Scope } from 'effect/Scope';
 import { featurePlugin } from '../../src/server.ts';
 import { traceDecayRelease } from '../../src/release.ts';
-import { analyze } from '../../../../dashboard/scripts/bramblewick-index/analyze.mjs';
 import { coverage } from '../../../../dashboard/scripts/bramblewick-index/coverage.mjs';
+import { scriptProgram } from '../../../../dashboard/scripts/bramblewick-index/scripts.mjs';
 import { directoryFor, programSchema } from '../../../../dashboard/src/workspaces/agents/squad/village/program.ts';
-import { createReader } from '../../engine.mjs';
-import { dashboardProjectMethods } from '../../src/core/dashboardProjectData.mjs';
+import { createReader } from '../../engine.ts';
+import { dashboardProjectMethods, type DashboardReader } from '../../src/core/dashboardProjectData.ts';
 import { openDashboardProjects } from '../../src/core/dashboardProjects.ts';
-import { openStandaloneQueries } from '../../standalone.mjs';
-import type { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
-import type { Analysis } from '../../src/core/impact.ts';
-import type { NativeEngine } from '../nativeFixture.ts';
-import { Places } from '../../src/core/survey.ts';
+import { openStandaloneQueries } from '../../standalone.ts';
+import { ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
+import { Analysis } from '../../src/core/impact.ts';
+import { loadNativeEngine, type NativeEngine } from '../nativeFixture.ts';
+import { Places, RepositoryGraph, Survey } from '../../src/core/survey.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 type Place = typeof Places.Type;
@@ -59,7 +59,8 @@ async function fixture(t: TestContext, files: Record<string, string | Buffer>, c
     git('commit', '-qm', 'seed');
   }
   const opened = reader = createReader({ projectId: 'places-test', workspaceRoot: root }, nativeAddon);
-  const { checkoutId, head } = await opened.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } });
+  const { checkoutId, head } = Schema.decodeUnknownSync(Survey)(
+    await opened.query(null, { survey: { environmentId, directory: '', offset: 0, branches: false } }));
   const identity = { environmentId, checkoutId, head };
   async function query(input: object, worktree: string | null = null) {
     const result = await opened.query(worktree, { worldPlaces: { ...identity, ...input } });
@@ -117,7 +118,10 @@ test('places use offline definitions, captured bindings and resolved nearby call
   const contents = { ...scripts, 'src/plain.js': 'throw Error("never evaluate"); export function mine() {}' };
   const { program, identity, query, search, git, root } = await fixture(t, contents);
   const actual = await program({ path: 'src/main.ts' });
-  const expected = analyze(Object.entries(contents).map(([path, text]) => ({ path, text })), undefined);
+  const engine = new (loadNativeEngine(nativeAddon))('places', 'expected');
+  t.onTestFinished(() => engine.close());
+  const expected = await scriptProgram(engine, Object.entries(contents).map(([path, text]) => ({ path, text })),
+    { engineRevision: actual.analyzer.replace('TraceDecay ', '') });
   assert.equal(actual.analyzer, expected.analyzer);
   assert.equal(actual.configuration, expected.configuration);
   assert.equal(actual.revision, identity.head);
@@ -166,7 +170,7 @@ test('source spans verify file bytes, scope and path before returning verbatim l
   assert.notEqual((await query(range)).state, 'source');
 });
 
-test('source previews identify the compiler line after a verified terminal newline', async t => {
+test('source previews identify the parser line after a verified terminal newline', async t => {
   const lf = 'export function f() {\n  return 1;\n';
   const crlf = lf.replaceAll('\n', '\r\n');
   const unterminated = lf.trimEnd();
@@ -177,7 +181,7 @@ test('source previews identify the compiler line after a verified terminal newli
   for (const [path, bytes, ending] of [['lf.ts', lf, '\n'], ['crlf.ts', crlf, '\r\n']] as const) {
     const { files } = await program({ path });
     assert.deepEqual(files.find(file => file.path === path)?.diagnostics, [
-      { line: 3, source: 'TS1005', message: "'}' expected." },
+      { line: 3, source: 'TraceDecay', message: 'The parser could not read this syntax.' },
     ]);
     const base = { path, digest: hash(bytes), source: true };
     const eof = { ...base, startLine: 3, endLine: 3 };
@@ -221,7 +225,11 @@ test('a qualified selector separates a top-level function from a same-named meth
   const { reader } = await fixture(t, {
     'a.ts': 'export function run() {}\nexport class Reader { run() {} }\nexport function useMethod() { new Reader().run(); }\n',
   });
-  const inspect = (symbol: string): Promise<Ready> => reader.query(null, { path: 'a.ts', symbol });
+  const inspect = async (symbol: string): Promise<Ready> => {
+    const result = Schema.decodeUnknownSync(Analysis)(await reader.query(null, { path: 'a.ts', symbol }));
+    assert.equal(result.state, 'ready');
+    return result;
+  };
   assert.equal((await inspect('run')).selection, 'symbol_ambiguous');
   const free = await inspect('a.ts::run');
   assert.deepEqual([free.selection, free.symbols.map(row => row.line)], ['symbol', [1]]);
@@ -306,7 +314,7 @@ test('Go declarations name their receiver and are not called static', async t =>
 });
 
 test('a deeply nested script costs its own room, not the rooms of the scripts beside it', async t => {
-  const levels = 900;
+  const levels = 5000;
   const { query, program } = await fixture(t, {
     'plain.ts': 'export function plain() { return 1; }\nexport function other() { return plain(); }\n',
     'deep.ts': `export function deep() { return ${'('.repeat(levels)}1${' + 1)'.repeat(levels)}; }\n`,
@@ -437,14 +445,14 @@ test.skipIf(process.platform === 'win32')('the dashboard names a link but keeps 
   git('init', '-q', 'vendor');
   await symlink('inside.ts', join(root, 'vendor/link.ts'));
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
-    type DashboardReader = { worldPlaces(input: unknown): Effect.Effect<Place, unknown> };
     assert.ok(openStandaloneQueries);
     const reader = yield* openStandaloneQueries({ root }) as Effect.Effect<DashboardReader, unknown, Scope>;
     const projects = yield* openDashboardProjects(root);
-    const { places } = dashboardProjectMethods(projects, (_root: string, use: (reader: DashboardReader) => Effect.Effect<Place, unknown>) => use(reader),
-      (operation: (input: unknown) => Effect.Effect<Place, unknown>) => operation, () => new Error('invalid'), undefined);
+    // Without a run of its own, each method is the effect that it would run.
+    const { places } = dashboardProjectMethods(projects, (_place, use) => use(reader),
+      (<A>(operation: A) => operation) as unknown as Parameters<typeof dashboardProjectMethods>[2], () => new Error('invalid'), undefined);
     const { projectId, checkoutId } = projects.main;
-    const ask = (input: object): Effect.Effect<Place, unknown> => places({ projectId, checkoutId, head, ...input });
+    const ask = (input: object) => places({ projectId, checkoutId, head, ...input }) as unknown as Effect.Effect<Place, unknown>;
     for (const input of [{ path: 'vendor/inside.ts' }, { path: 'vendor/link.ts' }, { path: 'dist/out.js' },
       { path: 'vendor/inside.ts', source: true, digest: hash(text), startLine: 1, endLine: 1 }]) {
       const answer = yield* ask(input);
@@ -471,7 +479,7 @@ test('repeat visits reuse the verified program but refresh after an edit or a ne
   const path = 'src/main.ts';
   const { page, write, program } = await fixture(t, scripts);
   const { CodeEngine }: { CodeEngine: { prototype: NativeEngine } } = createRequire(import.meta.url)(nativeAddon);
-  const calls = rs.spyOn(CodeEngine.prototype, 'index');
+  const calls = rs.spyOn(CodeEngine.prototype, 'program');
   const first = await page({ path });
   assert.deepEqual(await page({ path }), first);
   assert.equal(calls.mock.calls.length, 1);
@@ -507,10 +515,10 @@ test('unborn and dirty files, stale hits, checkout identity, publication races a
   const current = await page({ head, path });
   assert.equal(JSON.parse(Buffer.from(current.data, 'base64').toString('utf8')).dirty, true);
   const { CodeEngine }: { CodeEngine: { prototype: NativeEngine } } = createRequire(import.meta.url)(nativeAddon);
-  const facts = CodeEngine.prototype.facts;
+  const read = CodeEngine.prototype.program;
   await write(path, 'function editing() {}');
-  const save = rs.spyOn(CodeEngine.prototype, 'facts').mockImplementationOnce(async function (this: NativeEngine, ...args) {
-    const result = await facts.apply(this, args);
+  const save = rs.spyOn(CodeEngine.prototype, 'program').mockImplementationOnce(async function (this: NativeEngine, ...args) {
+    const result = await read.apply(this, args);
     await write(path, 'function saved() {}');
     return result;
   });
@@ -562,8 +570,9 @@ test('different map samples and file visits preserve the active agent index and 
   const { reader, identity, program, write } = await fixture(t, { ...scripts, 'pkg/lib.ts': 'export function other() {}' });
   const { CodeEngine }: { CodeEngine: { prototype: NativeEngine } } = createRequire(import.meta.url)(nativeAddon);
   const calls = rs.spyOn(CodeEngine.prototype, 'index');
-  const symbols = (): Promise<typeof ProjectCodeQueryResult.Type> => reader.query(null, { projectCode: { operation: 'symbols', filePath: 'src/main.ts' } });
-  const map = () => reader.query(null, { worldGraph: { ...identity, paths: ['pkg'] } });
+  const code = (projectCode: object) => reader.query(null, { projectCode }).then(Schema.decodeUnknownSync(ProjectCodeQueryResult));
+  const symbols = () => code({ operation: 'symbols', filePath: 'src/main.ts' });
+  const map = () => reader.query(null, { worldGraph: { ...identity, paths: ['pkg'] } }).then(Schema.decodeUnknownSync(RepositoryGraph));
   const first = await symbols();
   assert.ok(first.nodes.some(node => node.name === 'outer'));
   const graph = await map();
@@ -574,10 +583,11 @@ test('different map samples and file visits preserve the active agent index and 
   const next = await symbols();
   assert.deepEqual(next.nodes, first.nodes);
   assert.equal(next.index.generation, first.index.generation);
-  assert.equal(calls.mock.calls.length, 3);
+  // The rooms of scripts need no index at all.
+  assert.equal(calls.mock.calls.length, 2);
   await write('pkg/lib.ts', 'export function changed() {}');
   assert.notEqual((await map()).generation, graph.generation);
-  const freshness = await reader.query(null, { projectCode: { operation: 'freshness' } });
+  const freshness = await code({ operation: 'freshness' });
   assert.equal(freshness.index.generation, first.index.generation);
   assert.notEqual((await symbols()).index.generation, first.index.generation);
 });
@@ -649,7 +659,11 @@ test('file impact shows verified importing modules separately from callers and t
     'src/unrelated.ts': 'export const text = "./port.ts";',
   };
   const { reader, write } = await fixture(t, contents);
-  const inspect = () => reader.query(null, { path: 'src/port.ts' });
+  const inspect = async () => {
+    const result = Schema.decodeUnknownSync(Analysis)(await reader.query(null, { path: 'src/port.ts' }));
+    assert.equal(result.state, 'ready');
+    return result;
+  };
   const impact = await inspect();
   assert.equal(impact.state, 'ready');
   const callerModule = { path: 'src/use.ts', line: 1, sha256: hash(contents['src/use.ts']) };
@@ -693,7 +707,7 @@ test('checkout coverage counts only rooms the game can furnish and names the fir
   assert.deepEqual(at('unreadFolders'), [0, undefined]);
   assert.deepEqual(at('refused'), [0, undefined]);
   assert.deepEqual(at('failed'), [1, 'broken.ts']);
-  assert.match(report.categories.failed.first.reason, /^TS1109 L1/);
+  assert.match(report.categories.failed.first.reason, /^TraceDecay L1/);
   assert.deepEqual(at('unsupported'), [15, 'alias.ts']);
   assert.deepEqual(at('partial'), [1, 'census.py']);
   assert.deepEqual(at('withoutDeclarations'), [1, 'types.ts']);

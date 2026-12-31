@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, test, rs, type TestContext } from '@rstest/core';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
+import { readyAnalysis } from './replies.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { untracedTests } from '../../src/core/projectCode.ts';
 import type { Analysis } from '../../src/core/impact.ts';
@@ -39,7 +40,7 @@ async function fixture(t: TestContext, sources: Record<string, string>) {
     for (const edge of decoded.edges) assert.ok(ids.has(edge.source) && ids.has(edge.target));
     return decoded;
   }
-  return { run, impact: (path: string, symbol?: string): Promise<Extract<typeof Analysis.Type, { state: 'ready' }>> => reader.query(null, { path, symbol }) };
+  return { run, impact: (path: string, symbol?: string): Promise<Extract<typeof Analysis.Type, { state: 'ready' }>> => reader.query(null, { path, symbol }).then(readyAnalysis) };
 }
 
 const labels = (result: ProjectCodeAnswer) => {

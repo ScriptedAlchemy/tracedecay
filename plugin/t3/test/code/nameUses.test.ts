@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import * as Schema from 'effect/Schema';
-import { createReader } from '../../engine.mjs';
+import { createReader } from '../../engine.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult } from '../../src/core/projectCode.ts';
 import { label } from '../callRemoval.ts';
 import { nativeAddon } from '../engineResources.mjs';
@@ -72,6 +72,18 @@ const cases = [
     'src/one.ts': rename + "export { howdy as helloAgain } from './two';\n",
     'src/two.ts': "export { hello as howdy } from './one';\n", 'src/use.ts': user('helloAgain', './one'),
   }) },
+  { name: 'a comment in front of a module', files: script({
+    'src/use.ts': "import { greet } from /* the only one */ './defs';\nexport function user() { return greet(); }\n" }) },
+  { name: 'a comment in a list of renamed exports', files: script({
+    'src/one.ts': "export {\n  // The short one.\n  greet as hello,\n} from './defs';\n", 'src/use.ts': user('hello', './one') }) },
+  { name: 'a list of exports over several lines', files: {
+    'src/defs.js': 'function greet() { return 1; }\nmodule.exports = {\n  greet,\n};\n',
+    'src/use.js': "const { greet } = require('./defs');\nfunction user() { return greet(); }\n",
+  }, definition: 'src/defs.js', caller: 'src/use.js' },
+  { name: 'a component that an import names with its ending', files: {
+    'src/defs.svelte': '<script context="module">\nexport function greet() { return 1; }\n</script>\n',
+    'src/use.ts': user('greet', './defs.svelte'),
+  }, definition: 'src/defs.svelte' },
   { name: 'two Python import aliases', files: {
     'p/__init__.py': '', 'p/defs.py': 'def greet():\n    return 1\n', 'p/one.py': 'from p.defs import greet as hello\n',
     'p/two.py': 'from p.one import hello as howdy\n', 'p/use.py': 'from p.two import howdy\n\ndef user():\n    return howdy()\n',

@@ -86,7 +86,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C "$T3_ROOT" rev-parse HEAD)" = "$T3_PIN_SHA"
-          test -f plugin/t3/build.mjs
+          test -f plugin/t3/build.ts
           test -f engine/node/BUILD.bazel
           echo "TraceDecay $GITHUB_SHA and T3 $T3_PIN_SHA"
           # A test in the browser keeps about three cores busy.
@@ -151,7 +151,7 @@ jobs:
 
       - name: Build and type-check the Node and web remotes
         run: |
-          node plugin/t3/build.mjs "$FEATURE_SDK" --engine
+          node plugin/t3/build.ts "$FEATURE_SDK" --engine
           dashboard/node_modules/.bin/tsc --noEmit -p plugin/t3
           node -e 'const resources = require("./plugin/t3/dist/resources.json")
             for (const id of ["engine", "addon"]) {
@@ -162,7 +162,7 @@ jobs:
         # Tests import the running host and compare its singleton identity with the installed remote.
         # This only relinks source imports. It leaves the SDK-built artifacts intact.
         run: |
-          node plugin/t3/build.mjs "$T3_ROOT" --prepare
+          node plugin/t3/build.ts "$T3_ROOT" --prepare
           bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/release-candidate.test.ts
 
       - name: Test native reads, packaging, and offline activation
@@ -423,7 +423,7 @@ jobs:
         run: |
           # Artifacts lose their file modes, and the worker refuses an engine that can be written.
           chmod 555 "$TRACEDECAY_ENGINE_ADDON"
-          node plugin/t3/build.mjs "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
+          node plugin/t3/build.ts "$T3_ROOT" --engine --target linux-x64-glibc --addon "$TRACEDECAY_ENGINE_ADDON" \
             --addon-sha256 "$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)"
 
       - name: Build PR Lens against the pinned host API
@@ -569,9 +569,9 @@ jobs:
       - name: Verify exact inventories and assemble immutable assets
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          node plugin/t3/build.mjs "$T3_ROOT" --prepare
+          node plugin/t3/build.ts "$T3_ROOT" --prepare
           mkdir "$RUNNER_TEMP/candidate"
-          node plugin/t3/release-candidate.mjs assemble "$T3_ROOT" "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/candidate"
+          node plugin/t3/release-candidate.ts assemble "$T3_ROOT" "$RUNNER_TEMP/inputs" "$RUNNER_TEMP/candidate"
 
       - name: Retain the reviewed release inputs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

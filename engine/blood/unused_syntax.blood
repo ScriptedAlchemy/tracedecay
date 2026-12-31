@@ -1,0 +1,207 @@
+namespace engine
+
+// Uses that the facts of a file do not show. A decorator, a lifecycle
+// attribute or an escaped spelling can use a function that seems unused. Only
+// files where that can matter are parsed again.
+
+// How many bytes the space at `at` takes, or 0.
+priv fn space_length(text: [u8], at: u64) -> u64 {
+    if at >= text.len() { return 0 }
+    if text[at] < 128 { return if std.bytes.is_space(text[at]) { 1 } else { 0 } }
+    let end = std.num.min(at + 3, text.len())
+    let last = at + 1
+    while last < end && utf8_tail(text[last]) { last += 1 }
+    let next = std.text.from_utf8_slice(text[at..last]) catch { std.Malformed { .. } => return 0 }
+    if script_space(std.text.decode_char(next, 0).c) { last - at } else { 0 }
+}
+
+priv fn past_space(text: [u8], from: u64) -> u64 {
+    let at = from
+    loop {
+        let length = space_length(text, at)
+        if length == 0 { return at }
+        at += length
+    }
+}
+
+// Where `mark` ends after optional space, or none when something else follows.
+priv fn past_mark(text: [u8], from: u64, mark: str) -> Option<u64> {
+    let at = past_space(text, from)
+    if std.bytes.starts_with(text[at..], mark) { .Some(at + mark.len()) } else { .None }
+}
+
+// The end of `__attribute__((..))`, which can start at `at`.
+priv fn gnu_attribute(text: [u8], at: u64) -> Option<u64> {
+    if !std.bytes.starts_with(text[at..], "__attribute") { return .None }
+    let named = at + 11
+    if std.bytes.starts_with(text[named..], "__") { named += 2 }
+    let from = past_mark(text, past_mark(text, named, "(")?, "(")?
+    for close in from..text.len() {
+        if text[close] == ')' && past_mark(text, close + 1, ")") is .Some(end) { return .Some(end) }
+    }
+    .None
+}
+
+// The end of `[[gnu::..]]` or `[[clang::..]]`.
+priv fn standard_attribute(text: [u8], at: u64) -> Option<u64> {
+    if !std.bytes.starts_with(text[at..], "[[") { return .None }
+    for vendor in ["gnu", "clang"] {
+        let .Some(named) = past_mark(text, at + 2, vendor) else { continue }
+        let .Some(from) = past_mark(text, named, "::") else { continue }
+        let close = std.bytes.find(text, from, text.len(), "]]")
+        return if close < text.len() { .Some(close + 2) } else { .None }
+    }
+    .None
+}
+
+// Whether an attribute makes the runtime call the function at startup or
+// shutdown. GCC accepts every attribute name between double underscores too.
+priv fn lifecycle_attribute(signature: [u8]) -> bool {
+    let at = 0u64
+    while at < signature.len() {
+        let end = gnu_attribute(signature, at) ?? (standard_attribute(signature, at) ?? 0)
+        if end == 0 { at += 1; continue }
+        let list = signature[at..end]
+        for word in ["constructor", "destructor", "__constructor", "__destructor", "constructor__", "destructor__", "__constructor__", "__destructor__"] {
+            if holds_word(list, word) { return true }
+        }
+        at = end
+    }
+    false
+}
+
+// The value of one escape that starts at `at`, and where it ends.
+priv fn unicode_escape(token: [u8], at: u64) -> Option<(u64, u64)> {
+    if !std.bytes.starts_with(token[at..], "\\u") { return .None }
+    let braced = at + 2 < token.len() && token[at + 2] == '{'
+    let first = if braced { at + 3 } else { at + 2 }
+    let last = first
+    let value = 0u64
+    while last < token.len() && (braced || last < first + 4) {
+        let .Some(digit) = std.enc.hex_nibble(token[last]) else { break }
+        value = std.num.min(value * 16 + digit.to_u64(), 0x110000)
+        last += 1
+    }
+    if braced { return if last > first && last < token.len() && token[last] == '}' { .Some((value, last + 1)) } else { .None } }
+    if last == first + 4 { .Some((value, last)) } else { .None }
+}
+
+// An identifier as its language reads it. Only ASCII can spell a candidate, so
+// other escapes stay.
+priv fn unescaped_identifier(token: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    let at = 0u64
+    while at < token.len() {
+        if unicode_escape(token, at) is .Some((value, end)) && value < 128 {
+            out.push(value.to_u8())
+            at = end
+        } else {
+            out.push(token[at])
+            at += 1
+        }
+    }
+    out
+}
+
+// Which spellings of a tree satisfy a rule, by their number.
+priv fn spelling_marks(read: SyntaxRead, rule: [u8] -> bool) -> Vec<bool> {
+    let start = 0u64
+    let out = Vec.with_capacity<bool>(read.ends.len())
+    for end in read.ends {
+        out.push(rule(read.names[start..end]))
+        start = end
+    }
+    out
+}
+
+// The one-based lines of the functions below a decorator.
+priv fn decorated_lines(read: SyntaxRead, source: [u8]) -> Set<u32> {
+    let lines = line_starts(source)
+    let functions = spelling_marks(read, { name => std.bytes.eq(name, "function_definition") })
+    let bodies = spelling_marks(read, { name => std.bytes.eq(name, "definition") })
+    let found = Set.new<u32>()
+    for row in 0..read.nodes.len() / SYNTAX_COLUMNS {
+        let at = row * SYNTAX_COLUMNS
+        if functions[(read.nodes[at] >> 1).to_u64()] && bodies[read.nodes[at + 1].to_u64()] {
+            found.insert(place_at(source, lines, read.nodes[at + 2].to_u64()).line)
+        }
+    }
+    found
+}
+
+priv fn holds_escape(text: [u8]) -> bool { std.bytes.find(text, 0, text.len(), "\\u") < text.len() }
+
+// The identifiers that a script spells with an escape.
+priv fn escaped_names(read: SyntaxRead, source: [u8]) -> Set<Vec<u8>> {
+    let identifiers = spelling_marks(read, { name => std.bytes.ends_with(name, "identifier") })
+    let found = Set.new<Vec<u8>>()
+    for row in 0..read.nodes.len() / SYNTAX_COLUMNS {
+        let at = row * SYNTAX_COLUMNS
+        if !identifiers[(read.nodes[at] >> 1).to_u64()] { continue }
+        let token = source[read.nodes[at + 2].to_u64()..read.nodes[at + 3].to_u64()]
+        if holds_escape(token) { found.insert(unescaped_identifier(token)) }
+    }
+    found
+}
+
+priv fn drop_candidates(view: SealedView, file: Option<u64>, mut ids: Vec<u64>, uses: (StoredFile, StoredSymbol) -> bool) {
+    ids.retain { id =>
+        if file is .Some(place) && view.anchors[id].file.to_u64() != place { return true }
+        let at = view.symbols[id]
+        !Shared.with(view.records[at.file.to_u64()], { held => uses(held, held.symbols[at.row.to_u64()]) })
+    }
+}
+
+priv fn stored_language(file: StoredFile) -> [u8] from { file } { fact_bytes(file.text, file.language) }
+
+// Drops the candidates that the syntax of one file uses. False when the file
+// matters and has no whole tree.
+priv fn drop_implicit(view: SealedView, source: SourceFile, place: u64, scripts: bool, job: u64, mut ids: Vec<u64>) -> bool
+needs { std.Unsafe, GrammarTable, ParseHost } fails { ParseRefusal } {
+    let language = std.text.from_utf8_slice(source.language) ?? ""
+    if language == "c" || language == "cpp" {
+        drop_candidates(view, .Some(place), mut ids, { file, row =>
+            row.signature is .Some(span) && lifecycle_attribute(fact_bytes(file.text, span))
+        })
+        return true
+    }
+    let decorated = language == "python" && std.slice.any(ids, { id => view.anchors[id].file.to_u64() == place }) &&
+        std.bytes.find_byte_opt(source.text, '@').is_some()
+    let escaped = language == "typescript" && scripts && holds_escape(source.text)
+    if !decorated && !escaped { return true }
+    let read = read_syntax(language, source.path, source.text, SYNTAX_STATEMENTS, job)?
+    if read.state != "rows" { return false }
+    if decorated {
+        let lines = decorated_lines(read, source.text)
+        drop_candidates(view, .Some(place), mut ids, { _, row => lines.contains(row.start_line + 1) })
+    } else {
+        let names = escaped_names(read, source.text)
+        drop_candidates(view, .None, mut ids, { file, row =>
+            std.bytes.eq(stored_language(file), "typescript") && names.contains(std.slice.to_vec(fact_bytes(file.text, row.name)))
+        })
+    }
+    true
+}
+
+// The candidates without those that a file uses implicitly, or a withheld
+// review when a file that matters cannot be read.
+priv fn explicit_review(view: SealedView, sources: [Shared<SourceFile>], move review: UnusedReview, job: u64) -> Result<UnusedReview, str>
+needs { std.Unsafe, GrammarTable, ParseHost } {
+    let scripts = std.slice.any(review.ids, { id =>
+        Shared.with(view.records[view.symbols[id].file.to_u64()], { file => std.bytes.eq(stored_language(file), "typescript") })
+    })
+    for place in 0..sources.len() {
+        if !file_shown(view.files, place) { continue }
+        let whole = Shared.with(sources[place], { source =>
+            match try drop_implicit(view, source, place, scripts, job, mut review.ids) {
+                .Ok(read) => Result<bool, str>.Ok(read),
+                .Err(refusal) => Result<bool, str>.Err(refusal_text(std.text.from_utf8_slice(source.language) ?? "", refusal)),
+            }
+        })
+        match move whole {
+            .Ok(read) => if !read { return .Ok(UnusedReview { ids: [], limited: review.limited, withheld: true }) },
+            .Err(reason) => return .Err(move reason),
+        }
+    }
+    .Ok(move review)
+}

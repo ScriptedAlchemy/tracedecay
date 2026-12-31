@@ -162,7 +162,7 @@ test.skipIf(!await addonAvailable())('hosted worker restarts and re-enables with
   t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
   const staged = await installStandalone(scratch);
   const plugin = join(staged.root, 'plugin/t3');
-  const install = { ...staged, worker: join(plugin, 'engine.mjs') };
+  const install = { ...staged, worker: join(plugin, 'engine.ts') };
   await copyFile(checkoutAddon(install.root), join(plugin, 'engine.node'));
 
   // Point every legacy discovery input at an empty or missing location. A
@@ -216,7 +216,7 @@ test.skipIf(!await addonAvailable())('hosted and standalone runs leave an existi
   t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
   const staged = await installStandalone(scratch);
   const plugin = join(staged.root, 'plugin/t3');
-  const install = { ...staged, worker: join(plugin, 'engine.mjs') };
+  const install = { ...staged, worker: join(plugin, 'engine.ts') };
   await copyFile(checkoutAddon(install.root), join(plugin, 'engine.node'));
 
   // The operator's profile is the default location under HOME and also the one

@@ -8,9 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
 import * as Effect from 'effect/Effect';
-import { createWorker } from '../../engine.mjs';
-import { HostGit, readHostGit } from '../../src/core/hostGit.mjs';
-import { HostFiles, hostReader } from '../../src/core/hostFiles.mjs';
+import { createWorker } from '../../engine.ts';
+import { HostGit, readHostGit } from '../../src/core/hostGit.ts';
+import { HostFiles, hostReader } from '../../src/core/hostFiles.ts';
 import { nativeAddon } from '../engineResources.mjs';
 
 test('Git and file reads share a scoped worker channel', async () => {
@@ -21,7 +21,7 @@ test('Git and file reads share a scoped worker channel', async () => {
     sent.push(frame);
     channel.receive({ id: frame.id - 1, read: { state: 'stale' } });
     channel.receive({ id: frame.id, read: 'checkoutFiles' in frame.read ? { state: 'starting' } :
-      'base' in frame.read.checkoutGit ? { state: 'ready', kind: 'compare', base: oid, tip: oid,
+      'base' in frame.read.checkoutGit! ? { state: 'ready', kind: 'compare', base: oid, tip: oid,
         after: { path: 'another.txt', blob: oid, mode: '100644' }, before: null, directBase: null, index: [] } :
         { state: 'ready', kind: 'snapshot', revision: 'bound', refs: [], changes: [], partial: false } });
   }));
@@ -29,7 +29,7 @@ test('Git and file reads share a scoped worker channel', async () => {
     const files = yield* HostFiles;
     const host = yield* HostGit;
     assert.equal((yield* files!.read({})).state, 'starting');
-    const evidence = yield* readHostGit(host, root);
+    const evidence = yield* readHostGit(host!, root);
     return yield* evidence.compare('requested.txt', oid, oid);
   });
   const result = await Effect.runPromise(Effect.result(channel.during(2, root, use as Effect.Effect<unknown, unknown>, 1)));
@@ -106,7 +106,7 @@ test('scoped surveys and change comparisons consume T3 evidence without worker G
       return;
     }
     assert.deepEqual(Object.keys(read), ['checkoutGit']);
-    const query = read.checkoutGit;
+    const query = read.checkoutGit!;
     requests.push(query);
     let reply;
     if (query.kind === 'snapshot') {

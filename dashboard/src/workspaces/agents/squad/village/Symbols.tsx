@@ -728,7 +728,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
         {!program && workspace && <p>This workspace lists names only. Visit a Git checkout to explore declarations.</p>}
         {!program && !offline && !workspace && !connected && <p>Source analysis is unavailable for this checkout.</p>}
         {!program && offline && <p>From the TraceDecay dashboard directory, generate a local index for your checkout.
-          <code>node scripts/bramblewick-index/index.mjs /path/to/repo world.json</code>
+          <code>node scripts/bramblewick-index/index.mjs /path/to/repo world.json --addon engine.node</code>
           Choose world.json here. Source expressions stay in this window.</p>}
         {program && directory && !results && <section aria-label="Indexed symbols" className="td-place-file">
           {live && fileHere && <>

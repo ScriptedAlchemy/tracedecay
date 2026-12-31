@@ -1,4 +1,4 @@
-// The hosts whose events a hook accepts. hook.mjs reads this before it loads
+// The hosts whose events a hook accepts. hook.ts reads this before it loads
 // anything else, so this module imports nothing.
 export const hookProviders = ['claude', 'codex', 'cursor', 'kiro', 'kimi_code', 'droid', 'pi', 'opencode'] as const;
 export type HookProvider = typeof hookProviders[number];

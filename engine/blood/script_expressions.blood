@@ -1,0 +1,276 @@
+namespace engine
+
+// Expressions of a script, see `script_lowering`.
+
+// The kind of a keyword or an operator.
+priv fn script_token(text: [u8]) -> u16 {
+    match std.text.from_utf8_lossy(text) {
+        "abstract" => TS_ABSTRACT_KEYWORD,
+        "accessor" => TS_ACCESSOR_KEYWORD,
+        "async" => TS_ASYNC_KEYWORD,
+        "const" => TS_CONST_KEYWORD,
+        "declare" => TS_DECLARE_KEYWORD,
+        "default" => TS_DEFAULT_KEYWORD,
+        "export" => TS_EXPORT_KEYWORD,
+        "in" => TS_IN_KEYWORD,
+        "instanceof" => TS_INSTANCE_OF_KEYWORD,
+        "let" => TS_LET_KEYWORD,
+        "out" => TS_OUT_KEYWORD,
+        "override" => TS_OVERRIDE_KEYWORD,
+        "private" => TS_PRIVATE_KEYWORD,
+        "protected" => TS_PROTECTED_KEYWORD,
+        "public" => TS_PUBLIC_KEYWORD,
+        "readonly" => TS_READONLY_KEYWORD,
+        "static" => TS_STATIC_KEYWORD,
+        "using" => TS_USING_KEYWORD,
+        "await" => TS_AWAIT_KEYWORD,
+        "var" => TS_VAR_KEYWORD,
+        "+" => TS_PLUS_TOKEN,
+        "-" => TS_MINUS_TOKEN,
+        "*" => TS_ASTERISK_TOKEN,
+        "**" => TS_ASTERISK_ASTERISK_TOKEN,
+        "/" => TS_SLASH_TOKEN,
+        "%" => TS_PERCENT_TOKEN,
+        "++" => TS_PLUS_PLUS_TOKEN,
+        "--" => TS_MINUS_MINUS_TOKEN,
+        "<<" => TS_LESS_THAN_LESS_THAN_TOKEN,
+        ">>" => TS_GREATER_THAN_GREATER_THAN_TOKEN,
+        ">>>" => TS_GREATER_THAN_GREATER_THAN_GREATER_THAN_TOKEN,
+        "&" => TS_AMPERSAND_TOKEN,
+        "|" => TS_BAR_TOKEN,
+        "^" => TS_CARET_TOKEN,
+        "!" => TS_EXCLAMATION_TOKEN,
+        "~" => TS_TILDE_TOKEN,
+        "&&" => TS_AMPERSAND_AMPERSAND_TOKEN,
+        "||" => TS_BAR_BAR_TOKEN,
+        "??" => TS_QUESTION_QUESTION_TOKEN,
+        "<" => TS_LESS_THAN_TOKEN,
+        ">" => TS_GREATER_THAN_TOKEN,
+        "<=" => TS_LESS_THAN_EQUALS_TOKEN,
+        ">=" => TS_GREATER_THAN_EQUALS_TOKEN,
+        "==" => TS_EQUALS_EQUALS_TOKEN,
+        "!=" => TS_EXCLAMATION_EQUALS_TOKEN,
+        "===" => TS_EQUALS_EQUALS_EQUALS_TOKEN,
+        "!==" => TS_EXCLAMATION_EQUALS_EQUALS_TOKEN,
+        "=" => TS_EQUALS_TOKEN,
+        "+=" => TS_PLUS_EQUALS_TOKEN,
+        "-=" => TS_MINUS_EQUALS_TOKEN,
+        "*=" => TS_ASTERISK_EQUALS_TOKEN,
+        "**=" => TS_ASTERISK_ASTERISK_EQUALS_TOKEN,
+        "/=" => TS_SLASH_EQUALS_TOKEN,
+        "%=" => TS_PERCENT_EQUALS_TOKEN,
+        "<<=" => TS_LESS_THAN_LESS_THAN_EQUALS_TOKEN,
+        ">>=" => TS_GREATER_THAN_GREATER_THAN_EQUALS_TOKEN,
+        ">>>=" => TS_GREATER_THAN_GREATER_THAN_GREATER_THAN_EQUALS_TOKEN,
+        "&=" => TS_AMPERSAND_EQUALS_TOKEN,
+        "|=" => TS_BAR_EQUALS_TOKEN,
+        "^=" => TS_CARET_EQUALS_TOKEN,
+        "&&=" => TS_AMPERSAND_AMPERSAND_EQUALS_TOKEN,
+        "||=" => TS_BAR_BAR_EQUALS_TOKEN,
+        "??=" => TS_QUESTION_QUESTION_EQUALS_TOKEN,
+        "," => TS_COMMA_TOKEN,
+        _ => TS_UNKNOWN,
+    }
+}
+
+priv fn number_kind(text: [u8]) -> u16 {
+    if text.len() > 0 && text[text.len() - 1] == 'n' { TS_BIG_INT_LITERAL } else { TS_NUMERIC_LITERAL }
+}
+
+// One expression with its parts, which `fill` writes.
+priv fn lower_around(t: FlowSyntax, mut p: ScriptPen, node: u64, kind: u16, role: ScriptRole, parts: [Option<u64>]) fails { ScriptDeep } {
+    let outer = pen_open(mut p, kind, role, flow_start(t, node))?
+    for part in parts { if part is .Some(value) { lower_expression(t, mut p, value, .Expression)? } }
+    pen_close(mut p, outer, flow_end(t, node))
+}
+
+// `a, b, c` is `(a, b), c` to the compiler.
+priv fn lower_sequence(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let items: Vec<u64> = []
+    let commas: Vec<u64> = []
+    let rest: Option<u64> = .Some(node)
+    while rest is .Some(list) {
+        rest = .None
+        for part in flow_parts(t, list) {
+            if flow_kind(t, part) == "sequence_expression" { rest = .Some(part) }
+            else if flow_named(t, part) { items.push(part) }
+            else { commas.push(part) }
+        }
+    }
+    let open: Vec<u64> = []
+    for i in 1..items.len() { open.push(pen_open(mut p, TS_BINARY_EXPRESSION, if i == 1 { role } else { .Left }, flow_start(t, node))?) }
+    for i in 0..items.len() {
+        if i > 0 && i <= commas.len() { lower_leaf(t, mut p, commas[i - 1], TS_COMMA_TOKEN, .Token)? }
+        lower_expression(t, mut p, items[i], if i == 0 { .Left } else { .Right })?
+        if i > 0 { pen_close(mut p, open[open.len() - i], flow_end(t, items[i])) }
+    }
+}
+
+// `a++` or `++a`.
+priv fn lower_update(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let argument = flow_child(t, node, "argument") ?? node
+    let operator = flow_child(t, node, "operator") ?? node
+    let behind = flow_start(t, argument) < flow_start(t, operator)
+    let update = pen_open(mut p, if behind { TS_POSTFIX_UNARY_EXPRESSION } else { TS_PREFIX_UNARY_EXPRESSION }, role, flow_start(t, node))?
+    p.nodes[update].detail = script_token(flow_text(t, operator))
+    lower_expression(t, mut p, argument, .Expression)?
+    pen_close(mut p, update, flow_end(t, node))
+}
+
+// The text between two substitutions belongs to the literal behind the first
+// one, together with the braces around it.
+priv fn lower_template(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole, typed: bool) fails { ScriptDeep } {
+    let start = flow_start(t, node)
+    let end = flow_end(t, node)
+    let parts = [child for child in flow_children(t, node) if match flow_kind(t, child) {
+        "template_substitution" | "template_type" => true,
+        _ => false,
+    }]
+    if parts.is_empty() { return pen_leaf(mut p, TS_NO_SUBSTITUTION_TEMPLATE_LITERAL, role, start, end)? }
+    let template = pen_open(mut p, if typed { TS_TEMPLATE_LITERAL_TYPE } else { TS_TEMPLATE_EXPRESSION }, role, start)?
+    pen_leaf(mut p, TS_TEMPLATE_HEAD, .Token, start, flow_start(t, parts[0]) + 2)?
+    for i in 0..parts.len() {
+        let inner = flow_at(t, parts[i], 0)
+        let close = flow_end(t, parts[i]) - 1
+        let last = i + 1 == parts.len()
+        let next = if last { end } else { flow_start(t, parts[i + 1]) + 2 }
+        let span = pen_open(mut p, if typed { TS_TEMPLATE_LITERAL_TYPE_SPAN } else { TS_TEMPLATE_SPAN }, .Element,
+            if inner is .Some(value) { flow_start(t, value) } else { close })?
+        if inner is .Some(value) { if typed { lower_type(t, mut p, value, .Type)? } else { lower_expression(t, mut p, value, .Expression)? } }
+        pen_leaf(mut p, if last { TS_TEMPLATE_TAIL } else { TS_TEMPLATE_MIDDLE }, .Token, close, next)?
+        pen_close(mut p, span, next)
+    }
+    pen_close(mut p, template, end)
+}
+
+priv fn lower_array(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let array = pen_open(mut p, TS_ARRAY_LITERAL_EXPRESSION, role, flow_start(t, node))?
+    let filled = false
+    let before = flow_start(t, node)
+    for part in flow_parts(t, node) {
+        if flow_named(t, part) {
+            lower_expression(t, mut p, part, .Element)?
+            filled = true
+        } else if flow_kind(t, part) == "," {
+            if !filled { pen_leaf(mut p, TS_OMITTED_EXPRESSION, .Element, before, before)? }
+            filled = false
+        }
+        before = flow_end(t, part)
+    }
+    pen_close(mut p, array, flow_end(t, node))
+}
+
+priv fn lower_property(t: FlowSyntax, mut p: ScriptPen, node: u64) fails { ScriptDeep } {
+    match flow_kind(t, node) {
+        "pair" | "pair_pattern" => {
+            let property = pen_open(mut p, TS_PROPERTY_ASSIGNMENT, .Element, flow_start(t, node))?
+            if flow_child(t, node, "key") is .Some(key) { lower_name(t, mut p, key, .Name)? }
+            if flow_child(t, node, "value") is .Some(value) { lower_expression(t, mut p, value, .Initializer)? }
+            pen_close(mut p, property, flow_end(t, node))
+        },
+        "shorthand_property_identifier" | "shorthand_property_identifier_pattern" | "object_assignment_pattern" => {
+            let property = pen_open(mut p, TS_SHORTHAND_PROPERTY_ASSIGNMENT, .Element, flow_start(t, node))?
+            lower_name(t, mut p, flow_child(t, node, "left") ?? node, .Name)?
+            lower_mark(t, mut p, node, "=", TS_EQUALS_TOKEN)?
+            if flow_child(t, node, "right") is .Some(value) { lower_expression(t, mut p, value, .Initializer)? }
+            pen_close(mut p, property, flow_end(t, node))
+        },
+        "spread_element" | "rest_pattern" => lower_around(t, mut p, node, TS_SPREAD_ASSIGNMENT, .Element, [flow_at(t, node, 0)])?,
+        "method_definition" => {
+            lower_function(t, mut p, node, method_kind(t, node, false, TS_METHOD_DECLARATION), .Element, [], flow_end(t, node))?
+        },
+        _ => lower_unread(t, mut p, node, .Element)?,
+    }
+}
+
+priv fn lower_object(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    let object = pen_open(mut p, TS_OBJECT_LITERAL_EXPRESSION, role, flow_start(t, node))?
+    for child in flow_children(t, node) { lower_property(t, mut p, child)? }
+    pen_close(mut p, object, flow_end(t, node))
+}
+
+// The import that a name of its length stands for, see `script_fitting`.
+priv fn fitted_import(t: FlowSyntax, node: u64) -> Option<ImportSpan> {
+    match flow_kind(t, node) { "identifier" | "type_identifier" => {}, _ => return .None }
+    let text = flow_text(t, node)
+    if text.len() < 10 || (text[0] != 'i' && text[0] != 't') { return .None }
+    let span = import_span(t.source, flow_start(t, node))?
+    if span.end == flow_end(t, node) { .Some(span) } else { .None }
+}
+
+priv fn lower_dynamic_import(t: FlowSyntax, mut p: ScriptPen, node: u64, span: ImportSpan, role: ScriptRole) fails { ScriptDeep } {
+    let start = flow_start(t, node)
+    let asked = span.from > start
+    let outer = if asked { pen_open(mut p, TS_TYPE_OF_EXPRESSION, role, start)? } else { 0 }
+    let call = pen_open(mut p, TS_CALL_EXPRESSION, if asked { .Expression } else { role }, span.from)?
+    pen_leaf(mut p, TS_IMPORT_KEYWORD, .Expression, span.from, span.from + 6)?
+    pen_leaf(mut p, TS_STRING_LITERAL, .Argument, span.path.start, span.path.end)?
+    pen_close(mut p, call, span.end)
+    if asked { pen_close(mut p, outer, span.end) }
+}
+
+// An expression that no operator beside it can reach into, see `script_operators`.
+priv fn lower_operand(t: FlowSyntax, mut p: ScriptPen, node: u64, role: ScriptRole) fails { ScriptDeep } {
+    if fitted_import(t, node) is .Some(span) { return lower_dynamic_import(t, mut p, node, span, role)? }
+    match flow_kind(t, node) {
+        "identifier" | "undefined" | "property_identifier" | "statement_identifier" | "type_identifier" |
+        "shorthand_property_identifier" | "shorthand_property_identifier_pattern" => lower_leaf(t, mut p, node, TS_IDENTIFIER, role)?,
+        "private_property_identifier" => lower_leaf(t, mut p, node, TS_PRIVATE_IDENTIFIER, role)?,
+        "this" => lower_leaf(t, mut p, node, TS_THIS_KEYWORD, role)?,
+        "super" => lower_leaf(t, mut p, node, TS_SUPER_KEYWORD, role)?,
+        "true" => lower_leaf(t, mut p, node, TS_TRUE_KEYWORD, role)?,
+        "false" => lower_leaf(t, mut p, node, TS_FALSE_KEYWORD, role)?,
+        "null" => lower_leaf(t, mut p, node, TS_NULL_KEYWORD, role)?,
+        "import" => lower_leaf(t, mut p, node, TS_IMPORT_KEYWORD, role)?,
+        "number" => lower_leaf(t, mut p, node, number_kind(flow_text(t, node)), role)?,
+        "string" => lower_leaf(t, mut p, node, TS_STRING_LITERAL, role)?,
+        "regex" => lower_leaf(t, mut p, node, TS_REGULAR_EXPRESSION_LITERAL, role)?,
+        "template_string" => lower_template(t, mut p, node, role, false)?,
+        "new_expression" => {
+            let made = pen_open(mut p, TS_NEW_EXPRESSION, role, flow_start(t, node))?
+            if flow_child(t, node, "constructor") is .Some(class) { lower_expression(t, mut p, class, .Expression)? }
+            lower_given(t, mut p, node)?
+            pen_close(mut p, made, flow_end(t, node))
+        },
+        // A default value in a pattern that is assigned to.
+        "assignment_pattern" => {
+            let binary = pen_open(mut p, TS_BINARY_EXPRESSION, role, flow_start(t, node))?
+            if flow_child(t, node, "left") is .Some(left) { lower_expression(t, mut p, left, .Left)? }
+            lower_mark(t, mut p, node, "=", TS_EQUALS_TOKEN)?
+            if flow_child(t, node, "right") is .Some(right) { lower_expression(t, mut p, right, .Right)? }
+            pen_close(mut p, binary, flow_end(t, node))
+        },
+        "yield_expression" => lower_leaf(t, mut p, node, TS_YIELD_EXPRESSION, role)?,
+        "sequence_expression" => lower_sequence(t, mut p, node, role)?,
+        "update_expression" => lower_update(t, mut p, node, role)?,
+        "spread_element" | "rest_pattern" => lower_around(t, mut p, node, TS_SPREAD_ELEMENT, role, [flow_at(t, node, 0)])?,
+        "parenthesized_expression" | "arguments" => lower_around(t, mut p, node, TS_PARENTHESIZED_EXPRESSION, role, [flow_at(t, node, 0)])?,
+        "type_assertion" => {
+            let asserted = pen_open(mut p, TS_TYPE_ASSERTION_EXPRESSION, role, flow_start(t, node))?
+            if flow_at(t, node, 0) is .Some(given) && flow_at(t, given, 0) is .Some(kind) { lower_type(t, mut p, kind, .Type)? }
+            if flow_at(t, node, 1) is .Some(value) { lower_expression(t, mut p, value, .Expression)? }
+            pen_close(mut p, asserted, flow_end(t, node))
+        },
+        "meta_property" => {
+            let meta = pen_open(mut p, TS_META_PROPERTY, role, flow_start(t, node))?
+            let dot = std.bytes.find_byte(t.source, flow_start(t, node), flow_end(t, node), '.')
+            let name = token_trim_start(t.source, std.num.min(dot + 1, flow_end(t, node)), flow_end(t, node))
+            pen_leaf(mut p, TS_IDENTIFIER, .Name, name, flow_end(t, node))?
+            pen_close(mut p, meta, flow_end(t, node))
+        },
+        "arrow_function" => {
+            let arrow = pen_open(mut p, TS_ARROW_FUNCTION, role, flow_start(t, node))?
+            lower_arrow_head(t, mut p, node)?
+            if flow_child(t, node, "body") is .Some(body) { lower_statement(t, mut p, body, [], .Body)? }
+            pen_close(mut p, arrow, flow_end(t, node))
+        },
+        "function_expression" | "generator_function" | "function" => {
+            lower_function(t, mut p, node, TS_FUNCTION_EXPRESSION, role, [], flow_end(t, node))?
+        },
+        "class" => lower_class(t, mut p, node, TS_CLASS_EXPRESSION, role, [])?,
+        "object" | "object_pattern" => lower_object(t, mut p, node, role)?,
+        "array" | "array_pattern" => lower_array(t, mut p, node, role)?,
+        "jsx_element" | "jsx_self_closing_element" | "jsx_fragment" => lower_markup(t, mut p, node, role)?,
+        _ => lower_unread(t, mut p, node, role)?,
+    }
+}

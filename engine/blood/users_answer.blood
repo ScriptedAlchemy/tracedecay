@@ -1,0 +1,85 @@
+namespace engine
+
+// The jobs that find the files for a question about uses. None of them needs a
+// generation: the host asks before it knows what to index.
+
+// Rows of texts, whose lists the host keeps like texts.
+priv fn lent_lists(request: EngineRequest) -> Vec<Vec<Vec<u8>>> needs { std.Unsafe } {
+    [lent_texts(list.address, list.length) for list in lent_rows<ReportText>(request.others, request.other_count)]
+}
+
+// The leads of each file as one text, in the order of the files.
+@export("td_job_leads")
+pub fn job_leads(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, JobCell } {
+        let name = lent_argument(request.source.name) ?? []
+        let tape = new_tape()
+        let rows = new_list()
+        for file in lent_lists(request) {
+            if !job_running(grant.control) { return false }
+            if file.len() != 2 { return leave_answer(.None, "a source has a path and a text", grant.control, mut answer) }
+            put_cell(mut rows, text_cell(mut tape, lead_text(file_leads(std.text.from_utf8_lossy(file[0]), file[1], name))))
+        }
+        let root = list_cell(mut tape, move rows)
+        tape.root.push(root)
+        leave_answer(.Some(move tape), QUERY_FAULT, grant.control, mut answer)
+    }
+}
+
+priv fn put_paths(mut tape: Tape, paths: [str]) -> u64 {
+    let rows = new_list()
+    for path in paths { put_cell(mut rows, text_cell(mut tape, path)) }
+    list_cell(mut tape, move rows)
+}
+
+// What the search found, or what it has to know before it can go on.
+priv fn users_tape(found: Option<FoundUsers>, asked: Asked) -> Tape {
+    let tape = new_tape()
+    let root = Vec.new<u64>()
+    if found is .Some(users) {
+        let files = [path.clone() for path in users.files.items_view() if !users.support.contains(path)]
+        push_record(mut root, SHAPE_USERS, [CELL_ABSENT, put_paths(mut tape, files), put_paths(mut tape, users.direct.items_view()),
+            put_paths(mut tape, users.support.items_view())])
+    } else {
+        let row = Vec.new<u64>()
+        push_record(mut row, SHAPE_ASKED, [put_paths(mut tape, asked.paths), put_paths(mut tape, asked.words), put_paths(mut tape, asked.ahead),
+            put_paths(mut tape, asked.files)])
+        root.push(CELL_RECORD | (SHAPE_USERS << 3))
+        root.append_move(move row)
+        for _ in 0..3 { root.push(CELL_ABSENT) }
+    }
+    tape.root = move root
+    tape
+}
+
+priv fn lent_inquiry(request: EngineRequest, mut wanted: Vec<WantedName>) -> Inquiry needs { std.Unsafe } {
+    let rows = [[std.text.from_utf8_lossy(text) for text in list] for list in lent_lists(request)]
+    read_inquiry(rows, mut wanted)
+}
+
+@export("td_job_users")
+pub fn job_users(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, JobCell } {
+        let wanted = Vec.new<WantedName>()
+        let inquiry = lent_inquiry(request, mut wanted)
+        let found = (try find_users(wanted, mut inquiry)).ok()
+        leave_answer(.Some(users_tape(found, inquiry.asked)), QUERY_FAULT, grant.control, mut answer)
+    }
+}
+
+@export("td_job_loaders")
+pub fn job_loaders(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, JobCell } {
+        let wanted = Vec.new<WantedName>()
+        let inquiry = lent_inquiry(request, mut wanted)
+        if wanted.len() != 1 { return leave_answer(.None, "loaders belong to one declaration", grant.control, mut answer) }
+        let loaders = (try find_loaders(wanted[0], request.omitted, mut inquiry)).ok()
+        let found: Option<FoundUsers> = .None
+        if loaders is .Some(paths) {
+            let files = Set.new<str>()
+            for path in paths { let _new = files.insert(path.clone()) }
+            found = .Some(FoundUsers { files: move files, direct: Set.new(), support: Set.new() })
+        }
+        leave_answer(.Some(users_tape(found, inquiry.asked)), QUERY_FAULT, grant.control, mut answer)
+    }
+}

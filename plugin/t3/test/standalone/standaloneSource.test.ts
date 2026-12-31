@@ -9,7 +9,7 @@ import { describeOperations } from '../../src/core/cliOperations.ts';
 
 // Caller-level checks for the standalone source operations that replace the
 // retired Rust find_exact_symbol and source_body routes, and for discovery.
-const cli = resolve(import.meta.dirname, '../../standalone.mjs');
+const cli = resolve(import.meta.dirname, '../../standalone.ts');
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 const declaration = 'export function greet(name: string) {\n  return `hello ${name}`;\n}\n';
 const defs = `// Greeting helpers.\n${declaration}`;

@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as TestClock from 'effect/testing/TestClock';
-import { standaloneAutomation, standaloneConversation } from '../../standalone.mjs';
+import { standaloneAutomation, standaloneConversation } from '../../standalone.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
 import { AutomationError } from '../../src/automation/contracts.ts';
 import type { SummaryQueueShape } from '../../src/automation/summaryQueue.ts';
@@ -201,7 +201,7 @@ test('an erased archive prefix committed inside the tick fences dispatch before 
     const gap = await standaloneConversation({ root: f.root, history: origin, request: {
       ...key, operation: 'capture-gap', runId: `gap-${i}`, revision: null,
       consentRevision: grant.consentRevision, cursor, gap: 'source-unavailable',
-    } });
+    } }) as { cursor: number };
     cursor = gap.cursor;
   }
   assert.equal(f.conversation({ operation: 'import', archive: live }, { file: origin }).inserted, 1);

@@ -1,0 +1,96 @@
+namespace engine
+
+// What a question about a whole file adds to its impact: the files that import
+// it, and the names that tell declarations of one spelling apart.
+
+@derive(Copy)
+priv struct Importer { file: u64, line: u32 }
+
+// The first line on which each file imports `subject`, in the order in which
+// the host sorts paths.
+priv fn module_importers(view: SealedView, sources: [Shared<SourceFile>], targets: [ImportTarget], listed: PageFiles, subject: u64,
+                         check: () -> bool) -> Option<Vec<Importer>> {
+    let first = Map.new<u64, u64>()
+    let found = Vec.new<Importer>()
+    for i in 0..view.imports.len() {
+        if i % 1024 == 0 && !check() { return .None }
+        let .Some(record) = targets[i].file else { continue }
+        let file = view.places[view.imports[i].file.to_u64()].to_u64()
+        if view.places[record.to_u64()].to_u64() != subject || file == subject || !listed.admitted[file] { continue }
+        let .Some(span) = import_shown(view, i, targets[i]) else { continue }
+        if span.start >= span.end { continue }
+        if first.lookup(file) is .Some(known) {
+            if known > span.start { first.insert(file, span.start) }
+        } else {
+            first.insert(file, span.start)
+            found.push(Importer { file, line: 0 })
+        }
+    }
+    for row in mut found {
+        let start = first.lookup(row.file) ?? 0
+        row.line = Shared.with(sources[row.file], { source => source_line(source.text, start) })
+    }
+    found.sort_by { a, b => view.files[a.file].rank.cmp(view.files[b.file].rank) }
+    .Some(move found)
+}
+
+priv fn source_line(text: [u8], offset: u64) -> u32 {
+    let line = 1u32
+    for byte in text[0..offset] { if byte == '\n' { line += 1 } }
+    line
+}
+
+// The qualified name of the only declaration of `name` on a line, when the file
+// declares that name more than once.
+priv fn telling_name(file: StoredFile, name: [u8], line: u32) -> Option<FactText> {
+    let same = 0u64
+    let here = 0u64
+    let found: Option<FactText> = .None
+    for row in file.symbols {
+        if !std.bytes.eq(fact_bytes(file.text, row.name), name) { continue }
+        same += 1
+        if row.start_line + 1 != line { continue }
+        here += 1
+        found = .Some(row.qualified)
+    }
+    if same > 1 && here == 1 { found } else { .None }
+}
+
+// Where an impact tape keeps its list of symbols, and the cells of an entry.
+priv const IMPACT_SYMBOLS: u64 = 4
+priv const ENTRY_CELLS: u64 = 5
+
+priv fn qualify_entries(view: SealedView, file: u64, mut tape: Tape) {
+    let list = tape.root[IMPACT_SYMBOLS] >> 3
+    for row in 0..tape.lists[list].count {
+        let at = row * ENTRY_CELLS
+        let name = std.slice.to_vec(cell_text(tape.text, tape.lists[list].cells[at + 2]))
+        let line = (tape.lists[list].cells[at + 3] >> 3).to_u32()
+        let told = Shared.with(view.records[file_record(view, file)], { held =>
+            telling_name(held, name, line).map({ move span => std.slice.to_vec(fact_bytes(held.text, span)) })
+        })
+        if told is .Some(text) {
+            let cell = text_cell(mut tape, text)
+            tape.lists[list].cells[at + 4] = cell
+        }
+    }
+}
+
+// Completes the tape of a question about `subject`. False is an interruption.
+priv fn add_module(view: SealedView, sources: [Shared<SourceFile>], subject: u64, mut tape: Tape, check: () -> bool) -> bool {
+    let .Some(targets) = view_targets(view, check) else { return false }
+    let .Some(listed) = page_files(view, targets, check) else { return false }
+    let last = tape.root.len()
+    if !listed.left.is_empty() { tape.root[last - 1] = unread_list(view, listed.left, mut tape) }
+    if !listed.admitted[subject] { return true }
+    qualify_entries(view, subject, mut tape)
+    let .Some(found) = module_importers(view, sources, targets, listed, subject, check) else { return false }
+    let rows = new_list()
+    for row in found {
+        let path = file_path_cell(mut tape, view, row.file)
+        let digest = Shared.with(view.records[file_record(view, row.file)], { held => text_cell(mut tape, fact_bytes(held.text, held.digest)[DIGEST_TAG.len()..]) })
+        put_record(mut rows, SHAPE_IMPORTER, [path, digest, number_cell(row.line)])
+    }
+    tape.root[last - 2] = list_cell(mut tape, move rows)
+    true
+}

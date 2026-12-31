@@ -1,0 +1,467 @@
+namespace engine
+
+// What the nodes of the Go grammar do, in evaluation order.
+
+priv fn flow_go_list(t: FlowSyntax, node: Option<u64>) -> Vec<u64> {
+    let .Some(found) = node else { return [] }
+    if flow_kind(t, found) == "expression_list" { flow_children(t, found) } else { [found] }
+}
+
+priv fn flow_go_names(t: FlowSyntax, node: Option<u64>, mut names: Vec<str>) {
+    for child in flow_go_list(t, node) {
+        if flow_kind(t, child) == "identifier" && flow_word(t, child) != "_" { names.push(flow_word(t, child)) }
+    }
+}
+
+priv fn flow_go_statements(t: FlowSyntax, node: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for child in flow_children(t, node) {
+        if flow_kind(t, child) == "statement_list" { found.append_copy(flow_children(t, child)) } else { found.push(child) }
+    }
+    found
+}
+
+// The package that a path names: its last part, less a major version.
+priv fn flow_go_package(path: str) -> str {
+    let parts = path.split("/")
+    let last = parts[parts.len() - 1]
+    let version = parts.len() > 1 && last.len() > 1 && last.byte(0) == 'v'
+    for i in 1..last.len() { version = version && std.text.is_ascii_digit(last.byte(i)) }
+    if version { parts[parts.len() - 2].clone() } else { last.clone() }
+}
+
+priv fn flow_go_import(t: FlowSyntax, node: u64, mut found: Map<str, FlowImport>) {
+    let .Some(quoted) = flow_child(t, node, "path") else { return }
+    let text = flow_word(t, quoted)
+    if text.len() < 2 { return }
+    let path = text[1..text.len() - 1].clone()
+    let name = if flow_child(t, node, "name") is .Some(given) { flow_word(t, given) } else { flow_go_package(path) }
+    if name != "_" && name != "." { found.insert(move name, FlowImport { path: path.clone(), module: move path }) }
+}
+
+priv fn flow_go_imports(t: FlowSyntax) -> Map<str, FlowImport> {
+    let found = Map.new<str, FlowImport>()
+    for node in flow_children(t, 0) {
+        if flow_kind(t, node) != "import_declaration" { continue }
+        flow_scan(t, node, { row =>
+            let spec = flow_kind(t, row) == "import_spec"
+            if spec { flow_go_import(t, row, mut found) }
+            !spec
+        })
+    }
+    found
+}
+
+priv fn flow_go_path(t: FlowSyntax, callee: u64) -> Option<Vec<str>> {
+    if flow_kind(t, callee) != "selector_expression" { return .None }
+    let operand = flow_child(t, callee, "operand")?
+    if flow_kind(t, operand) != "identifier" { return .None }
+    .Some([flow_word(t, operand), flow_word(t, flow_child(t, callee, "field")?)])
+}
+
+priv fn flow_go_holder(path: str) -> Option<FlowRole> {
+    if path.starts_with("sync/atomic.") { return .Some(.State) }
+    match path {
+        "context.WithCancel" | "context.WithTimeout" | "context.WithDeadline" | "context.WithValue" |
+        "context.Background" | "context.TODO" => .Some(.Context),
+        "sync.OnceFunc" | "sync.OnceValue" | "sync.OnceValues" => .Some(.Memo),
+        "sync.NewCond" => .Some(.Lock),
+        _ => .None,
+    }
+}
+
+priv fn flow_go_room(t: FlowSyntax, node: u64) -> Option<RoomSpec> {
+    let name = flow_child(t, node, "name")
+    let kind = flow_kind(t, node)
+    match kind {
+        "function_declaration" | "method_declaration" => .Some(RoomSpec {
+            kind: if kind == "method_declaration" { "method" } else { "function" }, name: flow_word(t, name?), at: name,
+            body: flow_child(t, node, "body")?, closed: true,
+        }),
+        "func_literal" => .Some(RoomSpec { kind: "closure", body: flow_child(t, node, "body") ?? node }),
+        "var_spec" | "const_spec" => {
+            let _ = flow_child(t, node, "value")?
+            let top = flow_parent(t, node)?
+            while flow_kind(t, top).ends_with("_declaration") || flow_kind(t, top).ends_with("_list") { top = flow_parent(t, top)? }
+            if flow_kind(t, top) != "source_file" { return .None }
+            .Some(RoomSpec { kind: kind[0..kind.len() - 5].clone(), name: flow_word(t, name?), at: name, body: node, closed: true })
+        },
+        _ => .None,
+    }
+}
+
+priv fn flow_go_binds(t: FlowSyntax, node: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    match flow_kind(t, node) {
+        "short_var_declaration" | "range_clause" | "receive_statement" => flow_go_names(t, flow_child(t, node, "left"), mut names),
+        "type_switch_statement" => flow_go_names(t, flow_child(t, node, "alias"), mut names),
+        "var_spec" | "const_spec" | "parameter_declaration" | "variadic_parameter_declaration" => {
+            for name in flow_all(t, node, "name") { names.push(flow_word(t, name)) }
+        },
+        "function_declaration" => if flow_child(t, node, "name") is .Some(name) { names.push(flow_word(t, name)) },
+        _ => {},
+    }
+    names
+}
+
+// Runs what the targets need before they are assigned.
+priv fn flow_go_place(f: FlowFile, mut d: FlowDraw, left: Option<u64>, at: Option<u64>, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let t = f.syntax
+    let here = at
+    for target in flow_go_list(t, left) {
+        match flow_kind(t, target) {
+            "selector_expression" | "unary_expression" => here = visit(f, mut d, flow_child(t, target, "operand"), here, context)?,
+            "index_expression" => here = visit_children(f, mut d, target, here, context)?,
+            _ => {},
+        }
+    }
+    here
+}
+
+priv fn flow_go_assign(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let left = flow_child(t, node, "left")
+    let right = flow_child(t, node, "right")
+    // A compound assignment reads its target, which already runs the target's own operands.
+    let operator = flow_child(t, node, "operator")
+    let compound = operator is .Some(token) && flow_kind(t, token) != "="
+    // A plain one runs them too, before the value on its right.
+    let placed = if compound { visit(f, mut d, left, .Some(at), context)? } else { flow_go_place(f, mut d, left, .Some(at), context)? }
+    let here = visit(f, mut d, right, placed, context)?
+    let targets = flow_go_list(t, left)
+    draw_write(f, mut d, here, node, if targets.len() == 1 { .Some(targets[0]) } else { left }, until_value(t, node, right))?
+}
+
+priv fn flow_go_spec(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let value = flow_child(f.syntax, node, "value")
+    if value.is_none() { return whole(f, mut d, node, .Some(at))? }
+    let here = visit(f, mut d, value, .Some(at), context)?
+    draw_write(f, mut d, here, node, flow_child(f.syntax, node, "name"), until_value(f.syntax, node, value))?
+}
+
+priv fn flow_go_operands(f: FlowFile, mut d: FlowDraw, call: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let here: Option<u64> = .Some(at)
+    if flow_child(t, call, "function") is .Some(callee) {
+        match flow_kind(t, callee) {
+            "selector_expression" => here = visit(f, mut d, flow_child(t, callee, "operand"), here, context)?,
+            "identifier" => {},
+            _ => here = visit(f, mut d, .Some(callee), here, context)?,
+        }
+    }
+    let .Some(given) = flow_child(t, call, "arguments") else { return here }
+    for argument in flow_children(t, given) {
+        let kind = flow_kind(t, argument)
+        if !kind.ends_with("_type") && !kind.starts_with("type_") { here = visit(f, mut d, .Some(argument), here, context)? }
+    }
+    here
+}
+
+// `go` and `defer` evaluate the call's operands now and run it elsewhere.
+priv fn flow_go_later(f: FlowFile, mut d: FlowDraw, node: u64, role: FlowRole, at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    if role == .Deferred {
+        room_limit(mut d.g, "Deferred calls run as the function leaves, last first. They are shown where they are registered.")
+    }
+    let call = flow_at(f.syntax, node, 0) ?? node
+    if flow_kind(f.syntax, call) != "call_expression" {
+        return draw_unknown(f, mut d, at, node, "A deferred or concurrent expression is an unresolved boundary.")?
+    }
+    let here = flow_go_operands(f, mut d, call, at, context)?
+    draw_call(f, mut d, here, node, flow_child(f.syntax, call, "function"), context, .Some(role))?
+}
+
+priv fn flow_go_case(kind: str) -> bool { kind.ends_with("_case") }
+
+priv fn flow_go_label(t: FlowSyntax, node: u64) -> Option<u64> {
+    let around = flow_parent(t, node)?
+    if flow_kind(t, around) == "labeled_statement" { flow_child(t, around, "label") } else { .None }
+}
+
+// The value of a switch and then its cases in order. A match enters the case,
+// and what no case matches goes on to the default one.
+priv fn flow_go_tests(f: FlowFile, mut d: FlowDraw, node: u64, cases: [u64], entries: [u64], at: u64, context: FlowContext)
+    -> (Option<u64>, Option<u64>) fails { RoomLimit } {
+    let t = f.syntax
+    let typed = flow_kind(t, node) == "type_switch_statement"
+    let here: Option<u64> = .Some(at)
+    let fallback: Option<u64> = .None
+    for i in 0..cases.len() {
+        if flow_kind(t, cases[i]) == "default_case" {
+            fallback = .Some(entries[i])
+            continue
+        }
+        let tests = if typed { [part for part in flow_all(t, cases[i], "type") if flow_named(t, part)] }
+                    else { flow_go_list(t, flow_child(t, cases[i], "value")) }
+        for asked in tests {
+            if !typed { here = visit(f, mut d, .Some(asked), here, context)? }
+            let .Some(tested) = here else { return (.None, fallback) }
+            draw_node(f, mut d, tested, .Branch, asked)?
+            room_edge(mut d.g, tested, entries[i], .True)
+            let next = room_block(mut d.g)?
+            room_edge(mut d.g, tested, next, .False)
+            here = .Some(next)
+        }
+    }
+    (here, fallback)
+}
+
+// Only an explicit fallthrough enters the next case.
+priv fn flow_go_switch(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let opened = visit(f, mut d, flow_child(t, node, "initializer"), .Some(at), context)?
+    let .Some(here) = visit(f, mut d, flow_child(t, node, "value"), opened, context)? else { return .None }
+    let cases = [child for child in flow_children(t, node) if flow_go_case(flow_kind(t, child))]
+    let entries = Vec.with_capacity<u64>(cases.len())
+    for _ in cases { entries.push(room_block(mut d.g)?) }
+    let done = room_wait(mut d.g)
+    let (last, fallback) = flow_go_tests(f, mut d, node, cases, entries, here, context)?
+    let inner = FlowContext { break_to: done, ..context }
+    if flow_go_label(t, node) is .Some(label) { inner = room_label(mut d.g, inner, flow_word(t, label), done, context.continue_to) }
+    let ends: Vec<Option<u64>> = []
+    for i in 0..cases.len() {
+        let values = flow_all(t, cases[i], "value")
+        values.append_copy(flow_all(t, cases[i], "type"))
+        let body = [child for child in flow_go_statements(t, cases[i]) if !values.contains(child)]
+        if flow_child(t, node, "alias") is .Some(alias) && !body.is_empty() {
+            let _ = draw_whole_write(f, mut d, .Some(entries[i]), alias, .Some(alias))?
+        }
+        let next = if i + 1 < entries.len() { room_place(mut d.g, entries[i + 1]) } else { 0 }
+        ends.push(visit_all(f, mut d, body, .Some(entries[i]), FlowContext { fall_to: next, ..inner })?)
+    }
+    if fallback is .Some(entry) { if last is .Some(from) { room_edge(mut d.g, from, entry, .Next) } } else { ends.push(last) }
+    ends.push(room_reached(d.g, done))
+    room_merge(mut d.g, ends)?
+}
+
+// Every channel and value of a select is evaluated before it waits.
+priv fn flow_go_ready(f: FlowFile, mut d: FlowDraw, cases: [u64], at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let here: Option<u64> = .Some(at)
+    for clause in cases {
+        let .Some(step) = flow_child(t, clause, "communication") else { continue }
+        let received: Option<u64> = .Some(step)
+        match flow_kind(t, step) {
+            "send_statement" => {
+                here = visit(f, mut d, flow_child(t, step, "channel"), here, context)?
+                here = visit(f, mut d, flow_child(t, step, "value"), here, context)?
+            },
+            "receive_statement" => received = flow_child(t, step, "right"),
+            "expression_statement" => received = flow_at(t, step, 0),
+            _ => {},
+        }
+        if received is .Some(receive) && flow_kind(t, receive) == "unary_expression" {
+            here = visit(f, mut d, flow_child(t, receive, "operand"), here, context)?
+        }
+    }
+    here
+}
+
+priv fn flow_go_select(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let cases = [child for child in flow_children(t, node) if flow_go_case(flow_kind(t, child))]
+    let .Some(here) = flow_go_ready(f, mut d, cases, at, context)? else { return .None }
+    let end = if cases.is_empty() { flow_end(t, node) } else { flow_start(t, cases[0]) }
+    draw_span(f, mut d, here, .Await, node, end, node, StepFacts { role: .Some(.Channel) })?
+    let done = room_wait(mut d.g)
+    let inner = FlowContext { break_to: done, ..context }
+    if flow_go_label(t, node) is .Some(label) { inner = room_label(mut d.g, inner, flow_word(t, label), done, 0) }
+    let ends: Vec<Option<u64>> = []
+    for clause in cases {
+        let entry = room_block(mut d.g)?
+        room_edge(mut d.g, here, entry, if flow_kind(t, clause) == "default_case" { .Next } else { .Resolve })
+        let step = flow_child(t, clause, "communication")
+        if step is .Some(ready) {
+            let left = flow_child(t, ready, "left")
+            if left.is_some() { let _ = draw_whole_write(f, mut d, .Some(entry), ready, left)? }
+            else {
+                let kind: StepKind = if flow_kind(t, ready) == "send_statement" { .Write } else { .Read }
+                draw_span(f, mut d, entry, kind, ready, flow_end(t, ready), ready, StepFacts { role: .Some(.Channel) })?
+            }
+        }
+        let body = [child for child in flow_go_statements(t, clause) if child != (step ?? 0)]
+        ends.push(visit_all(f, mut d, body, .Some(entry), inner)?)
+    }
+    ends.push(room_reached(d.g, done))
+    room_merge(mut d.g, ends)?
+}
+
+priv fn flow_go_for(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let body = flow_child(t, node, "body")
+    let clause = flow_first(t, node, { child => flow_named(t, child) && child != (body ?? 0) })
+    let classic = flow_is(t, clause, "for_clause")
+    let range = flow_is(t, clause, "range_clause")
+    let head = clause ?? node
+    let start: Option<u64> = .Some(at)
+    if classic { start = visit(f, mut d, flow_child(t, head, "initializer"), start, context)? }
+    if range { start = visit(f, mut d, flow_child(t, head, "right"), start, context)? }
+    let .Some(before) = start else { return .None }
+    let condition: Option<u64> = if classic { flow_child(t, head, "condition") } else if range { .None } else { clause }
+    let update: Option<u64> = if classic { flow_child(t, head, "update") } else { .None }
+    let l = open_loop(f, mut d, before, flow_go_label(t, node), update.is_some(), context)?
+    let end = if body is .Some(block) { flow_start(t, block) } else { flow_end(t, node) }
+    let enter: Option<u64> = .None
+    let stop: Option<u64> = .None
+    if condition.is_none() && !range {
+        draw_until(f, mut d, l.head, .Loop, node, end)?
+        let inside = room_block(mut d.g)?
+        room_edge(mut d.g, l.head, inside, .Next)
+        enter = .Some(inside)
+    } else if visit(f, mut d, condition, .Some(l.head), context)? is .Some(tested) {
+        let (yes, no) = draw_fork(f, mut d, tested, .Loop, node, end)?
+        enter = .Some(yes)
+        stop = .Some(no)
+        let left: Option<u64> = if range { flow_child(t, head, "left") } else { .None }
+        if left is .Some(target) {
+            let placed = flow_go_place(f, mut d, left, enter, context)?
+            enter = draw_whole_write(f, mut d, placed, target, left)?
+        }
+    }
+    let last = visit(f, mut d, body, enter, l.inner)?
+    repeat_loop(mut d, l, last)
+    if update.is_some() && visit(f, mut d, update, .Some(l.next), context)? is .Some(again) {
+        room_edge(mut d.g, again, l.head, .Repeat)
+    }
+    close_loop(mut d, l, stop)?
+}
+
+priv fn flow_go_target(mut d: FlowDraw, name: str) -> u64 fails { RoomLimit } {
+    if d.gotos.lookup(name) is .Some(block) { return block }
+    let block = room_block(mut d.g)?
+    d.gotos.insert(name.clone(), block)
+    block
+}
+
+priv fn flow_go_enter(f: FlowFile, mut d: FlowDraw, at: u64) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let node = f.frames[d.frame].node
+    let body = f.frames[d.frame].spec.body
+    if node == body {
+        let _ = flow_go_spec(f, mut d, node, at, FlowContext {})?
+        return .None
+    }
+    for list in [flow_child(t, node, "receiver"), flow_child(t, node, "parameters")] {
+        if list is .Some(parameters) { for input in flow_children(t, parameters) { draw_node(f, mut d, at, .Input, input)? } }
+    }
+    visit(f, mut d, .Some(body), .Some(at), FlowContext {})?
+}
+
+priv fn flow_go_call(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let callee = flow_child(t, node, "function")
+    let builtin = ""
+    if callee is .Some(called) && flow_kind(t, called) == "identifier" {
+        let name = flow_word(t, called)
+        if !name_declared(f, d, name) { builtin = move name }
+    }
+    let .Some(here) = flow_go_operands(f, mut d, node, at, context)? else { return .None }
+    if builtin == "panic" { return draw_exit(f, mut d, here, node, .Throw, context)? }
+    let first: Option<u64> = if flow_child(t, node, "arguments") is .Some(given) { flow_at(t, given, 0) } else { .None }
+    let made = builtin == "make" && flow_is(t, first, "channel_type")
+    draw_call(f, mut d, .Some(here), node, callee, context, if made { .Some(.Channel) } else { .None })?
+}
+
+priv fn flow_go_if(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let opened = visit(f, mut d, flow_child(t, node, "initializer"), .Some(at), context)?
+    let asked = flow_child(t, node, "condition")
+    let .Some(here) = visit(f, mut d, asked, opened, context)? else { return .None }
+    let (yes, no) = draw_branch(f, mut d, here, asked ?? node)?
+    let then = visit(f, mut d, flow_child(t, node, "consequence"), .Some(yes), context)?
+    let otherwise = visit(f, mut d, flow_child(t, node, "alternative"), .Some(no), context)?
+    room_merge(mut d.g, [then, otherwise])?
+}
+
+priv fn flow_go_labeled(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let label = either(flow_child(t, node, "label"), flow_at(t, node, 0)) ?? node
+    let entry = flow_go_target(mut d, flow_word(t, label))?
+    room_edge(mut d.g, at, entry, .Next)
+    visit(f, mut d, flow_first(t, node, { child => flow_named(t, child) && child != label }), .Some(entry), context)?
+}
+
+// A field name is not evaluated. A map or index key can be.
+priv fn flow_go_keyed(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let key = flow_at(t, node, 0)
+    let name = if flow_is(t, key, "literal_element") && key is .Some(element) { flow_at(t, element, 0) } else { key }
+    let here: Option<u64> = .Some(at)
+    if !flow_is(t, name, "identifier") { here = visit(f, mut d, key, here, context)? }
+    visit(f, mut d, flow_at(t, node, 1), here, context)?
+}
+
+priv fn flow_go_send(f: FlowFile, mut d: FlowDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = f.syntax
+    let channel = flow_child(t, node, "channel")
+    let sent = visit(f, mut d, channel, .Some(at), context)?
+    let .Some(here) = visit(f, mut d, flow_child(t, node, "value"), sent, context)? else { return .None }
+    draw_span(f, mut d, here, .Write, node, flow_end(t, node), channel ?? node, StepFacts { role: .Some(.Channel) })?
+    .Some(here)
+}
+
+priv fn flow_go_step(f: FlowFile, mut d: FlowDraw, node: u64, kind: str, at: u64, context: FlowContext) -> Option<u64>
+fails { RoomLimit } {
+    let t = f.syntax
+    let here: Option<u64> = .Some(at)
+    match kind {
+        "type_declaration" | "empty_statement" => here,
+        "block" | "statement_list" | "expression_statement" | "expression_list" | "var_declaration" |
+        "const_declaration" | "var_spec_list" | "literal_value" => visit_children(f, mut d, node, here, context)?,
+        "parenthesized_expression" | "literal_element" | "variadic_argument" => {
+            visit(f, mut d, flow_at(t, node, 0), here, context)?
+        },
+        "int_literal" | "float_literal" | "imaginary_literal" | "rune_literal" | "interpreted_string_literal" |
+        "raw_string_literal" | "true" | "false" | "nil" | "iota" => whole(f, mut d, node, here)?,
+        "identifier" | "type_instantiation_expression" => read_whole(f, mut d, node, here)?,
+        "slice_expression" => compose_children(f, mut d, node, at, context)?,
+        "var_spec" | "const_spec" => flow_go_spec(f, mut d, node, at, context)?,
+        "inc_statement" | "dec_statement" => {
+            let target = flow_at(t, node, 0)
+            let end = visit(f, mut d, target, here, context)?
+            draw_whole_write(f, mut d, end, node, target)?
+        },
+        "short_var_declaration" | "assignment_statement" => flow_go_assign(f, mut d, node, at, context)?,
+        "return_statement" => leave_with(f, mut d, node, .Return, at, context)?,
+        "expression_switch_statement" | "type_switch_statement" => flow_go_switch(f, mut d, node, at, context)?,
+        "select_statement" => flow_go_select(f, mut d, node, at, context)?,
+        "for_statement" => flow_go_for(f, mut d, node, at, context)?,
+        "go_statement" => flow_go_later(f, mut d, node, .Task, at, context)?,
+        "defer_statement" => flow_go_later(f, mut d, node, .Deferred, at, context)?,
+        "selector_expression" => {
+            let end = visit(f, mut d, flow_child(t, node, "operand"), here, context)?
+            read_whole(f, mut d, node, end)?
+        },
+        "index_expression" => {
+            let end = visit_children(f, mut d, node, here, context)?
+            read_whole(f, mut d, node, end)?
+        },
+        "type_assertion_expression" | "type_conversion_expression" => {
+            compose(f, mut d, node, [flow_child(t, node, "operand")], at, context)?
+        },
+        "composite_literal" => compose(f, mut d, node, [flow_child(t, node, "body")], at, context)?,
+        "keyed_element" => flow_go_keyed(f, mut d, node, at, context)?,
+        "unary_expression" => {
+            let .Some(end) = visit(f, mut d, flow_child(t, node, "operand"), here, context)? else { return .None }
+            if flow_is(t, flow_child(t, node, "operator"), "<-") { return .Some(draw_pause(f, mut d, end, node, .Some(.Channel))?) }
+            whole(f, mut d, node, .Some(end))?
+        },
+        "binary_expression" => draw_binary(f, mut d, node, at, context)?,
+        "send_statement" => flow_go_send(f, mut d, node, at, context)?,
+        "call_expression" => flow_go_call(f, mut d, node, at, context)?,
+        "if_statement" => flow_go_if(f, mut d, node, at, context)?,
+        "labeled_statement" => flow_go_labeled(f, mut d, node, at, context)?,
+        "goto_statement" => {
+            draw_node(f, mut d, at, .Operation, node)?
+            let label = if flow_at(t, node, 0) is .Some(name) { flow_word(t, name) } else { "" }
+            let target = flow_go_target(mut d, label)?
+            room_edge(mut d.g, at, target, .Next)
+            .None
+        },
+        "fallthrough_statement" => draw_jump(f, mut d, at, node, context.fall_to, .Next)?,
+        "break_statement" => draw_break(f, mut d, at, node, flow_at(t, node, 0), context)?,
+        "continue_statement" => draw_continue(f, mut d, at, node, flow_at(t, node, 0), context)?,
+        _ => draw_boundary(f, mut d, node, kind, at)?,
+    }
+}

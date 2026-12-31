@@ -6,7 +6,7 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writ
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from '@rstest/core';
-import { bundleWorker } from '../../bundleWorker.mjs';
+import { bundleWorker } from '../../bundleWorker.ts';
 import { engineResourceDirectory, nativeAddon, stageFixtureAddon } from '../engineResources.mjs';
 import { hostReadFrames } from '../hostGitFixture.mjs';
 import { mapHost, noRecords } from '../mapHost.mjs';

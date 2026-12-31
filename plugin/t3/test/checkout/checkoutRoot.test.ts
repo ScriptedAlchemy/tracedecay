@@ -76,12 +76,12 @@ test('each refused checkout names the searched path, the problem and a rerun', a
     assert.equal(error.diagnostic.problem, problem, path);
     assert.equal(error.diagnostic.searched, path, path);
     assert.match(error.diagnostic.recovery, /^[^.]*(?:\.[^. ][^.]*)*\.$/, 'one sentence');
-    assert.match(error.diagnostic.recovery, /standalone\.mjs|git /);
+    assert.match(error.diagnostic.recovery, /standalone\.ts|git /);
   }
 
   const inside = await fails(resolveCheckout(nested));
   assert.equal(inside.diagnostic.root, repo, 'the enclosing root is reported, never used');
-  assert.ok(inside.diagnostic.recovery.includes(`standalone.mjs ${JSON.stringify(repo)}`));
+  assert.ok(inside.diagnostic.recovery.includes(`standalone.ts ${JSON.stringify(repo)}`));
   assert.equal((await fails(resolveCheckout(plain))).diagnostic.root, undefined);
 
   for (const argument of ['', 'a\0b', 'x'.repeat(4097), 42]) {

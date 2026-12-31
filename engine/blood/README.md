@@ -66,7 +66,8 @@ released. A header names three Blood boxes: the roster, the sealed generation
 with its index and charge, and the report. Addresses never leave the native
 engine or serve as snapshot identities.
 
-A sample holds navigation aside. Cancellation and failed builds leave both
+An outline has a slot of its own. It stands in for the graph until the next
+index, and a sample hides both. A sample holds navigation aside. Cancellation and failed builds leave both
 live generations unchanged. Ending a sample restores navigation before
 releasing the sample.
 
@@ -376,6 +377,19 @@ the previous generation. A stale retained digest refuses the job.
 on the shared task pool. A trap leaves only its own file without names. Blood
 then limits the names to a shared budget and marks files partial in path order.
 
+A question about uses starts before there is a generation, because the host
+has to know which files to index. The [search for users](name_users.blood)
+runs from the start each time with everything the host has said so far. Where
+it needs more, it [ends and says what](inquiry.blood). For
+[scripts](script_users.blood) a file has to import the declaration, directly or
+through files that pass it on, under any name that one of them gives it. For
+[Rust](rust_users.blood) a crate or a module has to lead there. What a file
+says about other modules, its [leads](file_leads.blood), is
+[read from its words](source_leads.blood). A parser would miss a type that a
+comment imports and code inside a text. A declaration can also be used
+[without its name](unnamed_uses.blood), through a mark or by a file that loads
+its whole module.
+
 The [file roster](roster.blood) holds the captured files with their ranks, the
 unread files with their reasons and the content identity of the snapshot.
 Generations share the source of an unchanged file, so replacing one keeps its
@@ -395,7 +409,7 @@ Names, kinds and signatures are read from the record of the symbol, and a query
 borrows both through one `SealedView`. Its bytes are charged to the generation
 until retirement.
 
-The [read entries](read_entries.blood) answer facts, selections, reach,
+The [read entries](read_entries.blood) answer facts, selections, places, reach,
 impact and accounts for the Node host. Each takes the grant and the request
 of its job and leaves one tape. A stopped entry leaves nothing, and
 [settlement](settlement.blood) finds out why it stopped. An entry holds
@@ -425,6 +439,29 @@ bitmap then names potential tests, which select no route.
   [impact](impact_query.blood) and [reports](report_render.blood) store cells in
   an owned [tape](result_tape.blood). [Node delivery](result_values.blood)
   converts those records to JavaScript on the calling thread.
+- [Pages](declaration_page.blood) list declarations of a whole generation. They
+  read the same budget of facts, so a file that does not fit is left out whole.
+  A [search](search_answer.blood) scores names in lower case. The
+  [neighbors of a file](dependency_answer.blood) come from resolved imports and
+  proven calls and uses. A [review](unused_candidates.blood) names private
+  functions without a use, and [parses](unused_syntax.blood) a file again only
+  where a decorator, an attribute or an escaped spelling could use one.
+  [Rows](answer_rows.blood) carry what a reader sees. Their
+  [places](source_places.blood) count UTF-16 units behind the UTF-8 signature.
+  A page knows the [size of its JSON](json_size.blood) and is cut until it fits
+  the frame that it shares with its host. The models compare sizes with written
+  JSON, places with a walk over the characters, scores with a list of rules and
+  every small frame with arithmetic.
+- A [map](map_answer.blood) shows up to 200 nodes and edges of a sample. Edges
+  between files come first, in the order of their digests, and then the files
+  take turns with their declarations. A frame takes edges before nodes. A
+  review of unused functions takes the room of calls inside one file and is
+  left out before a connection between files is. The models compare the choice
+  with sets as bit masks and the cut with a list of all states.
+- [`places`](places_answer.blood) lists declarations of a file. An opened file also
+  gives every call between its own declarations, and the host draws the
+  statements around them. The models compare the owner of a Go method with runs
+  of characters and the listed calls with every kind, authority and span.
 - [Impact selection](impact.blood) decides whether to walk incoming calls.
   [Impact queries](impact_query.blood) project calls, walk incoming callers and
   list symbols, callers and tests separately, keeping the first 256 distinct
@@ -433,7 +470,8 @@ bitmap then names potential tests, which select no route.
   membership oracle checks all four-row streams over three keys with two slots.
   Query tests cover ambiguity, duplicate callers, limits, interruption and a
   limited attribution. Node covers duplicate calls at capacity and late
-  insertions.
+  insertions. A question about a [whole file](module_impact.blood) adds its
+  importers and the qualified names that tell its declarations apart.
 - [Queries](query.blood) validates bounded selectors and filters.
   [Selection](selector_execution.blood) resolves path endpoints in order, picks
   the traversal view and admits results. Ambiguous or missing endpoints stop
@@ -442,9 +480,13 @@ bitmap then names potential tests, which select no route.
   calls in the order of admission. New edges require both endpoints. A visible
   source can still be returned if the target does not fit. The bounded model
   compares all three-edge streams from five example edges at limits one through
-  three with independent sets. The finished selection is
-  [written](result_selection.blood) from the records, with each path and
-  identifier stored once.
+  three with independent sets.
+- The [answer of a selection](selection_answer.blood) places every edge and open
+  reference for an editor. Calls through a receiver named after a Rust type can
+  join it as guesses. In a small frame it first gives up what a reader misses
+  least, and then selects fewer rows. Each path and identifier is stored once.
+  The models check receiver names, guesses at every limit, short identifiers and
+  the form that every frame shows.
 - [Reference selection](reference_budget.blood) emits member sites first, sorts
   the other open references by source order and budgets related and supplemental
   evidence independently. Equal keys keep their extraction order. Blood checks
@@ -509,6 +551,33 @@ bitmap then names potential tests, which select no route.
   The [item graph](item_graph.blood) tracks declaration ordinals and scope.
   C and C++ share the [iterative call walk](shader_calls.blood) with shaders.
 
+- [Rooms](flow_rooms.blood) show what each body of an opened file runs. The
+  [syntax rows](flow_syntax.blood) of the walk get a parent each, and the
+  parser's tree is gone before anything reads them. Each grammar states what its
+  nodes do in evaluation order: [Rust](flow_rust.blood),
+  [Python](flow_python.blood) and [Go](flow_go.blood). A node without a rule is
+  drawn as an explicit unknown. All of them draw through one
+  [graph](flow_graph.blood) of blocks, steps and exits. People keep notes under
+  the addresses of steps and bodies, so these are digests of the text and its
+  binding, never of a position. A body is drawn whole or not at all. The nesting
+  of a visit is counted, because a tree can be deeper than any stack.
+- [`roomProgram`](flow_entries.blood) joins those rooms with the [declarations
+  and call edges](native_places.blood) of the index. An edge resolves a bare call only when the caller leaves
+  the name alone and the file binds it once.
+- [Script programs](script_program.blood) draw the rooms of JavaScript and
+  TypeScript files that are read together. They need no index. The addresses
+  under which people keep notes were first made from the tree of the TypeScript
+  compiler, so the parser's rows are [lowered](script_lowering.blood) to a
+  [tree of the same shape](script_tree.blood), with
+  [its operators grouped again](script_operators.blood).
+  [A text of the same length](script_fitting.blood) hides syntax that the
+  grammar lacks. [Scopes](script_scopes.blood) bind the names of one file and
+  [modules](script_modules.blood) follow them through relative imports. A call
+  through a member is only ever a candidate, and only when the
+  [value](script_values.blood) in front of it is written in the project.
+  A file with a gap in its syntax keeps the rooms of the rest, and no call into
+  it is sure. [Shapes](script_shape.blood) give each file its house on the
+  street.
 - [Inheritance](inheritance.blood) selects owners, base links and same-name
   candidates from sealed endpoint pairs. Structural flags share the class
   byte with the public traversal mask but never authorize a public edge.
@@ -739,6 +808,17 @@ has to fail for a wrong variant of itself. Its file says what the space is.
   after every two edits, for TypeScript, Rust, Go, Python, Java and Ruby.
 - **Resolution:** exports, imports, method sets, visibility and walks over all
   small projects of a given shape.
+- **Rooms:** every body of up to two levels of nesting in Python, Rust, Go and
+  scripts is drawn, and all its runs of up to six steps are compared with an
+  interpreter of the same program. Further models cover what a call may claim
+  and the budget that bodies share. For scripts they also cover every grouping
+  of three operators, each way to shadow or rebind a called name, and a name
+  that three modules pass on to each other.
+- **Answers:** pages, maps and selections, their order, their places and the cut to
+  a frame, and every history of outlines, indexes and samples.
+- **Users:** every way to export, pass on and import a declaration in small
+  checkouts that the model answers for like a host. A search may name a file too
+  many, and never one too few, and it asks for nothing twice.
 - **Text:** byte positions, repairs, queries, budgets and the transfer of an
   answer to JavaScript.
 

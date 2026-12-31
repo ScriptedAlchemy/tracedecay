@@ -1,0 +1,70 @@
+namespace engine
+
+// The words and marks of a source in any language, and the few shapes in which
+// they name a module. Comments and texts are read like code.
+
+// A word or a single mark.
+@derive(Copy)
+priv struct CodeToken { start: u64, end: u64, word: bool }
+
+// Where a word of any language ends that starts at `from`.
+priv fn code_word_end(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() {
+        if text[at] < 128 {
+            if !text_part(text[at], true) { return at }
+            at += 1
+            continue
+        }
+        let next = std.bytes.decode_utf8_at(text, at) catch { std.Malformed { .. } => return at }
+        if !continues_identifier(next.c) { return at }
+        at += next.len
+    }
+    at
+}
+
+// The next word or mark, from which `at` moves on.
+priv fn next_token(text: [u8], mut at: u64) -> Option<CodeToken> {
+    let start = past_space(text, at)
+    if start == text.len() { return .None }
+    let end = code_word_end(text, start)
+    at = if end > start { end } else { scalar_end(text, start) }
+    .Some(CodeToken { start, end: at, word: end > start })
+}
+
+// Past white space and comments.
+priv fn past_gaps(text: [u8], from: u64) -> u64 {
+    let at = from
+    loop {
+        at = past_space(text, at)
+        let rest = text[at..]
+        if std.bytes.starts_with(rest, "/*") { at = grammar_comment_end(text, at + 2) }
+        else if std.bytes.starts_with(rest, "//") { at = grammar_line_end(text, at) }
+        else { return at }
+    }
+}
+
+// The word at `from`, or an empty one.
+priv fn code_word(text: [u8], from: u64) -> [u8] { text[from..code_word_end(text, from)] }
+
+// The text between two quotes on one line, and where it ends. A template that
+// takes in a value has no text of its own.
+priv fn quoted_text(text: [u8], from: u64) -> Option<(str, u64)> {
+    let mark = grammar_at(text, from)
+    if !(mark is '"' | '\'' | '`') { return .None }
+    let at = from + 1
+    while at < text.len() && text[at] != '\n' && !(text[at] is '"' | '\'' | '`') {
+        if mark == '`' && std.bytes.starts_with(text[at..], "$${") { return .None }
+        at += 1
+    }
+    if grammar_at(text, at) != mark || at == from + 1 { return .None }
+    .Some((std.text.from_utf8_lossy(text[from + 1..at]), at + 1))
+}
+
+// The text that a call takes first, behind the word that ends at `from`.
+priv fn called_with(text: [u8], from: u64) -> Option<str> {
+    let open = past_gaps(text, from)
+    if grammar_at(text, open) != '(' { return .None }
+    let (given, _) = quoted_text(text, past_gaps(text, open + 1))?
+    .Some(given)
+}

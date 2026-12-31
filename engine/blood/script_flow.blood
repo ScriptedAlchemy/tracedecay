@@ -1,0 +1,467 @@
+namespace engine
+
+// What a body of a script runs, in evaluation order. Optional chains, labels
+// and destructuring assignments stay explicit boundaries.
+priv struct ScriptDraw {
+    g: FlowGraph
+    values: ScriptValues
+    file: u64
+    // The function that is drawn, or the file itself.
+    owner: u64
+    // How much source the steps of the file repeat so far.
+    spent: u64
+}
+
+// Finalizers in finalizers and long texts deep in an expression repeat without
+// end. These limits only keep them from filling the memory.
+priv const SCRIPT_STEPS: u64 = 1_000_000
+priv const SCRIPT_TEXT: u64 = 128 * 1024 * 1024
+
+priv fn script_step(w: ScriptWorld, mut d: ScriptDraw, at: u64, kind: StepKind, node: u64, end: u64, move facts: StepFacts) fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    d.spent += end - script_start(t, node)
+    if d.spent > SCRIPT_TEXT { fail .Text }
+    if kind == .Read || kind == .Write {
+        let (reference, module) = script_reference(w, d.file, d.owner, node)
+        facts.reference = .Some(reference)
+        facts.module = move module
+    }
+    room_step(mut d.g, at, FlowText { source: t.source, lines: t.lines }, kind, script_start(t, node), end, move facts)?
+}
+
+priv fn script_emit(w: ScriptWorld, mut d: ScriptDraw, at: u64, kind: StepKind, node: u64) fails { RoomLimit } {
+    script_step(w, mut d, at, kind, node, script_end(w.files[d.file].tree, node), StepFacts {})?
+}
+
+priv fn script_opaque(w: ScriptWorld, mut d: ScriptDraw, at: u64, node: u64, limitation: str) -> u64 fails { RoomLimit } {
+    script_emit(w, mut d, at, .Unknown, node)?
+    room_beyond(mut d.g, at, limitation)?
+}
+
+priv fn script_fork(w: ScriptWorld, mut d: ScriptDraw, at: u64, node: u64) -> (u64, u64) fails { RoomLimit } {
+    script_emit(w, mut d, at, .Branch, node)?
+    room_fork(mut d.g, at)?
+}
+
+priv fn script_join(mut d: ScriptDraw, first: u64, second: u64) -> u64 fails { RoomLimit } {
+    room_merge(mut d.g, [.Some(first), .Some(second)])? ?? first
+}
+
+priv fn script_suspend(w: ScriptWorld, mut d: ScriptDraw, at: u64, node: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    script_emit(w, mut d, at, .Await, node)?
+    room_resume(mut d.g, at, context, true)?
+}
+
+priv fn evaluate_all(w: ScriptWorld, mut d: ScriptDraw, nodes: [u64], at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let here = at
+    for node in nodes { here = evaluate(w, mut d, .Some(node), here, context)? }
+    here
+}
+
+// Runs what a place needs before it is read or written.
+priv fn script_place(w: ScriptWorld, mut d: ScriptDraw, at: u64, syntax: u64, context: FlowContext, read: bool) -> u64 fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let place = script_unwrap(t, syntax)
+    let kind = script_kind(t, place)
+    let here = at
+    if kind == TS_PROPERTY_ACCESS_EXPRESSION || kind == TS_ELEMENT_ACCESS_EXPRESSION {
+        here = evaluate(w, mut d, script_child(t, place, .Expression), here, context)?
+        if kind == TS_ELEMENT_ACCESS_EXPRESSION { here = evaluate(w, mut d, script_child(t, place, .Argument), here, context)? }
+    }
+    if read { script_emit(w, mut d, here, .Read, place)? }
+    here
+}
+
+// The default values inside a pattern.
+priv fn script_defaults(w: ScriptWorld, mut d: ScriptDraw, name: Option<u64>, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let .Some(pattern) = name else { return at }
+    let kind = script_kind(t, pattern)
+    if kind != TS_OBJECT_BINDING_PATTERN && kind != TS_ARRAY_BINDING_PATTERN { return at }
+    room_enter(mut d.g)?
+    let here = at
+    for item in script_children(t, pattern, .Element) {
+        if script_kind(t, item) != TS_BINDING_ELEMENT { continue }
+        if script_child(t, item, .PropertyName) is .Some(key) && script_kind(t, key) == TS_COMPUTED_PROPERTY_NAME {
+            here = evaluate(w, mut d, script_child(t, key, .Expression), here, context)?
+        }
+        if script_child(t, item, .Initializer) is .Some(initial) { here = script_default(w, mut d, item, initial, here, context)? }
+        here = script_defaults(w, mut d, script_child(t, item, .Name), here, context)?
+    }
+    room_leave(mut d.g)
+    here
+}
+
+priv fn script_default(w: ScriptWorld, mut d: ScriptDraw, bound: u64, initial: u64, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let (missing, present) = script_fork(w, mut d, at, bound)?
+    let given = evaluate(w, mut d, .Some(initial), missing, context)?
+    script_join(mut d, given, present)?
+}
+
+priv fn script_declare(w: ScriptWorld, mut d: ScriptDraw, at: u64, node: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let given = evaluate(w, mut d, script_child(t, node, .Initializer), at, context)?
+    let here = script_defaults(w, mut d, script_child(t, node, .Name), given, context)?
+    script_emit(w, mut d, here, .Write, node)?
+    here
+}
+
+// Whether the right side runs when the left one is true. None always runs it.
+priv fn script_shortcut(operator: u16) -> Option<bool> {
+    match operator {
+        TS_AMPERSAND_AMPERSAND_TOKEN | TS_QUESTION_QUESTION_TOKEN | TS_AMPERSAND_AMPERSAND_EQUALS_TOKEN | TS_QUESTION_QUESTION_EQUALS_TOKEN => .Some(true),
+        TS_BAR_BAR_TOKEN | TS_BAR_BAR_EQUALS_TOKEN => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn evaluate_binary(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let operator = if script_child(t, node, .Token) is .Some(token) { script_kind(t, token) } else { TS_UNKNOWN }
+    let assigns = script_assigns(operator)
+    let left = script_unwrap(t, script_child(t, node, .Left) ?? node)
+    let right = script_child(t, node, .Right)
+    let kind = script_kind(t, left)
+    if assigns && (kind == TS_ARRAY_LITERAL_EXPRESSION || kind == TS_OBJECT_LITERAL_EXPRESSION) {
+        let here = evaluate(w, mut d, right, at, context)?
+        return script_opaque(w, mut d, here, node, "Destructuring assignment targets and their default values are an unresolved boundary.")?
+    }
+    let here = if assigns { script_place(w, mut d, at, left, context, operator != TS_EQUALS_TOKEN)? } else { evaluate(w, mut d, .Some(left), at, context)? }
+    if script_shortcut(operator) is .Some(on_true) {
+        let (yes, no) = script_fork(w, mut d, here, node)?
+        let end = evaluate(w, mut d, right, if on_true { yes } else { no }, context)?
+        if assigns { script_emit(w, mut d, end, .Write, node)? }
+        return script_join(mut d, end, if on_true { no } else { yes })?
+    }
+    let end = evaluate(w, mut d, right, here, context)?
+    script_emit(w, mut d, end, if assigns { .Write } else { .Operation }, node)?
+    end
+}
+
+priv fn evaluate_object(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let here = at
+    for property in script_children(t, node, .Element) {
+        let name = script_child(t, property, .Name)
+        if name is .Some(key) && script_kind(t, key) == TS_COMPUTED_PROPERTY_NAME { here = evaluate(w, mut d, script_child(t, key, .Expression), here, context)? }
+        match script_kind(t, property) {
+            TS_PROPERTY_ASSIGNMENT => here = evaluate(w, mut d, script_child(t, property, .Initializer), here, context)?,
+            TS_SHORTHAND_PROPERTY_ASSIGNMENT => {
+                if name is .Some(key) { script_emit(w, mut d, here, .Read, key)? }
+                if script_child(t, property, .Initializer).is_some() {
+                    here = script_opaque(w, mut d, here, property, "A shorthand object assignment initializer could not be analyzed.")?
+                }
+            },
+            TS_SPREAD_ASSIGNMENT => {
+                here = evaluate(w, mut d, script_child(t, property, .Expression), here, context)?
+                script_emit(w, mut d, here, .Operation, property)?
+            },
+            _ => script_closure(w, mut d, here, property)?,
+        }
+    }
+    here
+}
+
+// A function that is made here and runs elsewhere.
+priv fn script_closure(w: ScriptWorld, mut d: ScriptDraw, at: u64, node: u64) fails { RoomLimit } {
+    let target = room_id(w, ScriptRef { file: d.file, node })
+    if !target.is_empty() { script_step(w, mut d, at, .Closure, node, script_end(w.files[d.file].tree, node), StepFacts { target: move target })? }
+}
+
+priv fn evaluate(w: ScriptWorld, mut d: ScriptDraw, syntax: Option<u64>, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let .Some(written) = syntax else { return at }
+    room_enter(mut d.g)?
+    let node = script_unwrap(w.files[d.file].tree, written)
+    let end = evaluate_node(w, mut d, node, at, context)?
+    room_leave(mut d.g)
+    end
+}
+
+priv fn evaluate_node(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    if w.files[d.file].rooms.contains(node) {
+        script_closure(w, mut d, at, node)?
+        return at
+    }
+    if script_chained(t, node) { return script_opaque(w, mut d, at, node, "Optional-chain short-circuiting is an unresolved boundary.")? }
+    let inner = script_child(t, node, .Expression)
+    match script_kind(t, node) {
+        TS_BINARY_EXPRESSION => evaluate_binary(w, mut d, node, at, context)?,
+        TS_CONDITIONAL_EXPRESSION => {
+            let tested = script_child(t, node, .Condition) ?? node
+            let here = evaluate(w, mut d, .Some(tested), at, context)?
+            let (yes, no) = script_fork(w, mut d, here, tested)?
+            let then = evaluate(w, mut d, script_child(t, node, .Then), yes, context)?
+            let other = evaluate(w, mut d, script_child(t, node, .Else), no, context)?
+            script_join(mut d, then, other)?
+        },
+        TS_CALL_EXPRESSION | TS_NEW_EXPRESSION => {
+            let called = evaluate(w, mut d, inner, at, context)?
+            let here = evaluate_all(w, mut d, script_children(t, node, .Argument), called, context)?
+            let facts = script_call(w, mut d.values, d.file, node)
+            script_step(w, mut d, here, .Call, node, script_end(t, node), move facts)?
+            room_may_throw(mut d.g, here, context)?
+        },
+        TS_AWAIT_EXPRESSION => {
+            let here = evaluate(w, mut d, inner, at, context)?
+            script_suspend(w, mut d, here, node, context)?
+        },
+        TS_IDENTIFIER | TS_PROPERTY_ACCESS_EXPRESSION | TS_ELEMENT_ACCESS_EXPRESSION | TS_THIS_KEYWORD | TS_SUPER_KEYWORD => {
+            script_place(w, mut d, at, node, context, true)?
+        },
+        TS_PREFIX_UNARY_EXPRESSION | TS_POSTFIX_UNARY_EXPRESSION => {
+            let updates = script_updates(t.nodes[node].detail)
+            let here = if updates { script_place(w, mut d, at, inner ?? node, context, true)? } else { evaluate(w, mut d, inner, at, context)? }
+            script_emit(w, mut d, here, if updates { .Write } else { .Operation }, node)?
+            here
+        },
+        TS_DELETE_EXPRESSION => {
+            let place = inner ?? node
+            if script_chained(t, script_unwrap(t, place)) { return script_opaque(w, mut d, at, node, "Optional-chain deletion is an unresolved boundary.")? }
+            let here = script_place(w, mut d, at, place, context, false)?
+            script_emit(w, mut d, here, .Write, node)?
+            here
+        },
+        TS_TYPE_OF_EXPRESSION | TS_VOID_EXPRESSION | TS_SPREAD_ELEMENT => {
+            let here = evaluate(w, mut d, inner, at, context)?
+            script_emit(w, mut d, here, .Operation, node)?
+            here
+        },
+        TS_TEMPLATE_EXPRESSION => {
+            let here = at
+            for span in script_children(t, node, .Element) { here = evaluate(w, mut d, script_child(t, span, .Expression), here, context)? }
+            script_emit(w, mut d, here, .Operation, node)?
+            here
+        },
+        TS_ARRAY_LITERAL_EXPRESSION => {
+            let here = evaluate_all(w, mut d, script_children(t, node, .Element), at, context)?
+            script_emit(w, mut d, here, .Operation, node)?
+            here
+        },
+        TS_OBJECT_LITERAL_EXPRESSION => {
+            let here = evaluate_object(w, mut d, node, at, context)?
+            script_emit(w, mut d, here, .Operation, node)?
+            here
+        },
+        TS_NUMERIC_LITERAL | TS_BIG_INT_LITERAL | TS_STRING_LITERAL | TS_REGULAR_EXPRESSION_LITERAL | TS_NO_SUBSTITUTION_TEMPLATE_LITERAL |
+        TS_TRUE_KEYWORD | TS_FALSE_KEYWORD | TS_NULL_KEYWORD | TS_OMITTED_EXPRESSION | TS_META_PROPERTY => {
+            script_emit(w, mut d, at, .Operation, node)?
+            at
+        },
+        TS_UNKNOWN => script_opaque(w, mut d, at, node, "The parser could not read some of this syntax.")?,
+        kind => script_opaque(w, mut d, at, node, "'${script_kind_name(kind)}' expression evaluation is an unresolved boundary.")?,
+    }
+}
+
+priv fn script_declarations(w: ScriptWorld, mut d: ScriptDraw, list: u64, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let here = at
+    for item in script_children(w.files[d.file].tree, list, .Element) { here = script_declare(w, mut d, here, item, context)? }
+    here
+}
+
+// What each pass of a `for … of` or `for … in` loop writes first.
+priv fn script_iteration(w: ScriptWorld, mut d: ScriptDraw, first: u64, at: u64, context: FlowContext) -> u64 fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    if script_kind(t, first) == TS_VARIABLE_DECLARATION_LIST { return script_declarations(w, mut d, first, at, context)? }
+    let place = script_unwrap(t, first)
+    let kind = script_kind(t, place)
+    if kind == TS_ARRAY_LITERAL_EXPRESSION || kind == TS_OBJECT_LITERAL_EXPRESSION {
+        return script_opaque(w, mut d, at, place, "A destructured iteration assignment is an unresolved boundary.")?
+    }
+    let here = script_place(w, mut d, at, place, context, false)?
+    script_emit(w, mut d, here, .Write, place)?
+    here
+}
+
+priv fn script_loop(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let kind = script_kind(t, node)
+    let head = room_block(mut d.g)?
+    let done = room_block(mut d.g)?
+    let classic = kind == TS_FOR_STATEMENT
+    let each = kind == TS_FOR_IN_STATEMENT || kind == TS_FOR_OF_STATEMENT
+    let after = kind == TS_DO_STATEMENT
+    let first = script_child(t, node, .Initializer)
+    let here = at
+    if classic && first is .Some(initial) {
+        here = if script_kind(t, initial) == TS_VARIABLE_DECLARATION_LIST { script_declarations(w, mut d, initial, here, context)? }
+               else { evaluate(w, mut d, first, here, context)? }
+    }
+    if each { here = evaluate(w, mut d, script_child(t, node, .Expression), here, context)? }
+    let update = script_child(t, node, .Step)
+    let step = if classic && update.is_some() { room_block(mut d.g)? } else { head }
+    let inner = FlowContext { break_to: room_place(mut d.g, done), continue_to: room_place(mut d.g, step), ..context }
+    let start = room_block(mut d.g)?
+    room_edge(mut d.g, here, if after { start } else { head }, .Next)
+    let condition: Option<u64> = if classic { script_child(t, node, .Condition) } else if each { .None } else { script_child(t, node, .Expression) }
+    let tested = evaluate(w, mut d, condition, head, context)?
+    let body = script_child(t, node, .Statement)
+    if script_child(t, node, .Token) is .Some(wait) { tested = script_suspend(w, mut d, tested, wait, context)? }
+    let marker = if after { condition ?? node } else { node }
+    script_step(w, mut d, tested, .Loop, marker, if after || body.is_none() { script_end(t, marker) } else { script_start(t, body ?? node) }, StepFacts {})?
+    if classic && condition.is_none() { room_edge(mut d.g, tested, start, .Next) }
+    else {
+        room_edge(mut d.g, tested, start, .True)
+        room_edge(mut d.g, tested, done, .False)
+    }
+    let entry = start
+    if each && first is .Some(given) { entry = script_iteration(w, mut d, given, entry, context)? }
+    let end = script_statement(w, mut d, body, entry, inner)?
+    if end is .Some(last) { room_edge(mut d.g, last, step, if step == head { .Repeat } else { .Next }) }
+    if step != head {
+        let stepped = evaluate(w, mut d, update, step, context)?
+        room_edge(mut d.g, stepped, head, .Repeat)
+    }
+    .Some(done)
+}
+
+priv fn script_switch(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let dispatch = evaluate(w, mut d, script_child(t, node, .Expression), at, context)?
+    let done = room_block(mut d.g)?
+    let clauses = if script_child(t, node, .Body) is .Some(block) { script_children(t, block, .Clause) } else { [] }
+    let entries = Vec.with_capacity<u64>(clauses.len())
+    for _ in clauses { entries.push(room_block(mut d.g)?) }
+    let fallback = done
+    for i in 0..clauses.len() {
+        if script_kind(t, clauses[i]) == TS_DEFAULT_CLAUSE {
+            fallback = entries[i]
+            continue
+        }
+        let tested = script_child(t, clauses[i], .Expression)
+        dispatch = evaluate(w, mut d, tested, dispatch, context)?
+        script_emit(w, mut d, dispatch, .Branch, tested ?? clauses[i])?
+        room_edge(mut d.g, dispatch, entries[i], .True)
+        let next = room_block(mut d.g)?
+        room_edge(mut d.g, dispatch, next, .False)
+        dispatch = next
+    }
+    room_edge(mut d.g, dispatch, fallback, .Next)
+    let inner = FlowContext { break_to: room_place(mut d.g, done), ..context }
+    for i in 0..clauses.len() {
+        let end = script_statements(w, mut d, script_children(t, clauses[i], .Statement), entries[i], inner)?
+        if end is .Some(last) { room_edge(mut d.g, last, if i + 1 < entries.len() { entries[i + 1] } else { done }, .Next) }
+    }
+    .Some(done)
+}
+
+priv fn script_guarded(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let body = script_child(t, node, .Body)
+    let .Some(catcher) = script_child(t, node, .Clause) else { return script_statement(w, mut d, body, at, context)? }
+    let caught = room_block(mut d.g)?
+    let handled = FlowContext { throw_to: room_place(mut d.g, caught), ..context }
+    let normal = script_statement(w, mut d, body, at, handled)?
+    let entry = if script_child(t, catcher, .Element) is .Some(binding) { script_declare(w, mut d, caught, binding, context)? } else { caught }
+    let handler = script_statement(w, mut d, script_child(t, catcher, .Body), entry, context)?
+    room_merge(mut d.g, [normal, handler])?
+}
+
+priv fn script_try(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let last = script_child(w.files[d.file].tree, node, .Else)
+    if last.is_none() { return script_guarded(w, mut d, node, at, context)? }
+    let (guard, inner) = room_guard(mut d.g, context)
+    let end = script_guarded(w, mut d, node, at, inner)?
+    let normal: Option<u64> = .None
+    if end is .Some(here) { normal = script_statement(w, mut d, last, here, context)? }
+    let place = 0u64
+    while room_deferred(d.g, guard, place) is .Some(deferred) {
+        let left: Option<u64> = .None
+        if deferred.block is .Some(here) { left = script_statement(w, mut d, last, here, context)? }
+        room_onward(mut d.g, left, deferred)?
+        place += 1
+    }
+    normal
+}
+
+priv fn script_statement(w: ScriptWorld, mut d: ScriptDraw, syntax: Option<u64>, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let .Some(node) = syntax else { return .Some(at) }
+    room_enter(mut d.g)?
+    let end = script_statement_node(w, mut d, node, at, context)?
+    room_leave(mut d.g)
+    end
+}
+
+priv fn script_statement_node(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let kind = script_kind(t, node)
+    let inner = script_child(t, node, .Expression)
+    match kind {
+        TS_BLOCK => script_statements(w, mut d, script_children(t, node, .Statement), at, context)?,
+        TS_IF_STATEMENT => {
+            let here = evaluate(w, mut d, inner, at, context)?
+            let (yes, no) = script_fork(w, mut d, here, inner ?? node)?
+            let then = script_statement(w, mut d, script_child(t, node, .Then), yes, context)?
+            let other = script_statement(w, mut d, script_child(t, node, .Else), no, context)?
+            room_merge(mut d.g, [then, other])?
+        },
+        TS_DO_STATEMENT | TS_WHILE_STATEMENT | TS_FOR_STATEMENT | TS_FOR_IN_STATEMENT | TS_FOR_OF_STATEMENT => script_loop(w, mut d, node, at, context)?,
+        TS_SWITCH_STATEMENT => script_switch(w, mut d, node, at, context)?,
+        TS_RETURN_STATEMENT | TS_THROW_STATEMENT => {
+            let here = evaluate(w, mut d, inner, at, context)?
+            script_leave(w, mut d, here, node, if kind == TS_RETURN_STATEMENT { .Return } else { .Throw }, context)?
+            .None
+        },
+        TS_BREAK_STATEMENT | TS_CONTINUE_STATEMENT => {
+            let to = if kind == TS_BREAK_STATEMENT { context.break_to } else { context.continue_to }
+            if to == 0 || script_child(t, node, .Name).is_some() {
+                return .Some(script_opaque(w, mut d, at, node, "A labeled or invalid control transfer is an unresolved boundary.")?)
+            }
+            script_emit(w, mut d, at, .Operation, node)?
+            let block = room_reach(mut d.g, to)?
+            room_edge(mut d.g, at, block, if kind == TS_CONTINUE_STATEMENT { .Repeat } else { .Next })
+            .None
+        },
+        TS_TRY_STATEMENT => script_try(w, mut d, node, at, context)?,
+        TS_VARIABLE_STATEMENT => {
+            let list = script_child(t, node, .Element) ?? node
+            let here = script_declarations(w, mut d, list, at, context)?
+            if t.nodes[list].detail != TS_USING_KEYWORD { return .Some(here) }
+            .Some(script_opaque(w, mut d, here, node, "Scope-exit resource disposal is an unresolved boundary.")?)
+        },
+        TS_EXPRESSION_STATEMENT | TS_EXPORT_ASSIGNMENT => .Some(evaluate(w, mut d, inner, at, context)?),
+        TS_FUNCTION_DECLARATION | TS_INTERFACE_DECLARATION | TS_TYPE_ALIAS_DECLARATION => {
+            script_closure(w, mut d, at, node)?
+            .Some(at)
+        },
+        TS_EMPTY_STATEMENT | TS_DEBUGGER_STATEMENT => {
+            script_emit(w, mut d, at, .Operation, node)?
+            .Some(at)
+        },
+        TS_UNKNOWN => .Some(script_opaque(w, mut d, at, node, "The parser could not read some of this syntax.")?),
+        _ => .Some(script_opaque(w, mut d, at, node, "'${script_kind_name(kind)}' statement control flow is an unresolved boundary.")?),
+    }
+}
+
+priv fn script_leave(w: ScriptWorld, mut d: ScriptDraw, at: u64, node: u64, kind: StepKind, context: FlowContext) fails { RoomLimit } {
+    script_emit(w, mut d, at, kind, node)?
+    let returns = kind == .Return
+    let to = if returns { room_returned(mut d.g, context)? } else { room_thrown(mut d.g, context)? }
+    room_edge(mut d.g, at, to, if returns { .Return } else { .Throw })
+}
+
+priv fn script_statements(w: ScriptWorld, mut d: ScriptDraw, body: [u64], at: u64, context: FlowContext) -> Option<u64> fails { RoomLimit } {
+    let here: Option<u64> = .Some(at)
+    for statement in body {
+        let .Some(start) = here else { break }
+        here = script_statement(w, mut d, .Some(statement), start, context)?
+    }
+    here
+}
+
+// A function from its parameters on.
+priv fn script_function_body(w: ScriptWorld, mut d: ScriptDraw, node: u64, at: u64) -> Option<u64> fails { RoomLimit } {
+    let t = w.files[d.file].tree
+    let entry = at
+    let context = FlowContext {}
+    for parameter in script_children(t, node, .Parameter) {
+        script_emit(w, mut d, entry, .Input, parameter)?
+        if script_child(t, parameter, .Initializer) is .Some(initial) { entry = script_default(w, mut d, parameter, initial, entry, context)? }
+        entry = script_defaults(w, mut d, script_child(t, parameter, .Name), entry, context)?
+    }
+    let .Some(body) = script_child(t, node, .Body) else { return .Some(entry) }
+    if script_kind(t, body) == TS_BLOCK { return script_statement(w, mut d, .Some(body), entry, context)? }
+    let end = evaluate(w, mut d, .Some(body), entry, context)?
+    script_leave(w, mut d, end, body, .Return, context)?
+    .None
+}

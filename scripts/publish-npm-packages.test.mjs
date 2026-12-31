@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { advertisedTargets, packageName } from '../plugin/t3/companion-release.mjs';
+import { advertisedTargets, packageName } from '../plugin/t3/companion-release.ts';
 import { npmEnvironment, runNpm, startRegistry } from './npm-registry-fixture.mjs';
 
 const run = promisify(execFile);
