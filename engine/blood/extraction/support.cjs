@@ -105,7 +105,7 @@ function type({ node, kind, name, imported, flag, startByte, endByte }) {
   switch (kind) {
     case 109: return { node, kind: 'instance_method' };
     case 110: return { node, kind: 'returns', name, promise: flag };
-    case 111: return { node, kind: 'receiver', by: 'named', name, constructor: flag, startByte, endByte };
+    case 111: return { node, kind: 'receiver', by: 'named', name, constructor: flag, ...(imported === 'this' && { this: true }), startByte, endByte };
     case 112: return { node, kind: 'receiver', by: 'factory', name, startByte, endByte };
     case 113: return { node, kind: 'receiver', by: 'module', name, imported, startByte, endByte };
     default: throw new Error(`unknown TypeScript row ${kind}`);

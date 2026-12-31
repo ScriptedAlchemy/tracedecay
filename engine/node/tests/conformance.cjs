@@ -2386,3 +2386,32 @@ test('references show the file only when there is no enclosing declaration', asy
     assert.deepEqual(parents(inner), [['contains', 'syntax_exact', outer.symbols[0].id]]);
   }
 });
+
+test('a this call reaches the member of its own module object and nothing else', async t => {
+  const engine = open(t);
+  const response = [
+    'var res = Object.create(proto);',
+    'module.exports = res;',
+    'res.status = function status (code) { this.statusCode = code; return this; };',
+    'res.sendStatus = function sendStatus (code) { this.status(code); };',
+    'res.contentType = res.type = function contentType (type) { return this.status(200); };',
+    'res.later = function later () { setImmediate(function () { this.status(500); }); };',
+    'res.arrow = function arrow () { return () => this.status(204); };',
+    'function stray () { status(); other.status(); this.status(); }',
+  ].join('\n');
+  const request = [
+    'var req = {};',
+    'req.status = function status () { return 1; };',
+    'req.check = function check () { return this.status(); };',
+  ].join('\n');
+  await engine.index(files({ 'lib/response.js': response, 'lib/request.js': request }));
+  const result = await engine.selectProjectCodeV1('callers', 20, 1, 'lib/response.js', 'status');
+  const names = new Map(result.symbols.map(row => [row.id, row.name]));
+  assert.equal(names.get(result.relations[0]?.target), 'status');
+  // A nested function has a `this` of its own, and a bare or foreign name is no call of the member.
+  assert.deepEqual(result.relations.filter(edge => edge.kind === 'calls').map(edge => names.get(edge.source)).sort(),
+    ['arrow', 'contentType', 'sendStatus']);
+  const own = await engine.selectProjectCodeV1('callers', 20, 1, 'lib/request.js', 'status');
+  const ownNames = new Map(own.symbols.map(row => [row.id, row.name]));
+  assert.deepEqual(own.relations.filter(edge => edge.kind === 'calls').map(edge => ownNames.get(edge.source)), ['check']);
+});
