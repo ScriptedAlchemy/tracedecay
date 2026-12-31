@@ -16,6 +16,8 @@ export interface NativeEngine {
     ranges?: { start: number; end: number }[];
     to?: { path?: string; name: string; line?: number };
   }): Promise<unknown>;
+  program(files: Sample[], entry?: string, names?: boolean): Promise<string[]>;
+  shapes(files: Sample[]): Promise<string[]>;
   impact(path: string): Promise<Pick<Impact, 'symbols'> & { generation: number }>;
   cancel(): boolean;
   close(): void;

@@ -17,6 +17,7 @@ import { graphInput, RepositoryGraph } from '../../src/core/survey.ts';
 import { traceDecayRelease } from '../../src/release.ts';
 import { featurePlugin } from '../../src/server.ts';
 import { nativeAddon } from '../engineResources.mjs';
+import { loadNativeEngine } from '../nativeFixture.ts';
 
 const require = createRequire(import.meta.url);
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -51,6 +52,7 @@ type GraphAddon = {
   partialPaths?: string[];
   beforeFacts?: () => Promise<void>;
   readFacts: (rows: Source[]) => Facts;
+  shapes: (files: Source[]) => Promise<string[]>;
 };
 function canonicalFacts(rows: Source[]): Facts {
   const byPath = new Map(rows.map(file => [file.path, file]));
@@ -111,12 +113,17 @@ async function fixture(t: TestContext, contents: Record<string, string> = files)
         await exports.beforeFacts?.();
         return exports.readFacts([...this.rows.values()]);
       }
+      shapes(files) { return exports.shapes(files); }
       cancel() {}
       close() {}
     };
   `);
   const api: GraphAddon = require(adapter);
   api.readFacts = canonicalFacts;
+  // What a file looks like comes from its text alone, so the real engine says it.
+  const engine = new (loadNativeEngine(nativeAddon))('fixture-project', 'shapes');
+  t.onTestFinished(() => engine.close());
+  api.shapes = sources => engine.shapes(sources);
   const reader = createReader({ workspaceRoot: root, projectId: 'fixture-project' }, adapter);
   t.onTestFinished(() => reader.close());
   await reader.ready;

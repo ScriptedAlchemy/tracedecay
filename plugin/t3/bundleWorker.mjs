@@ -28,7 +28,7 @@ export async function bundleWorker({ externalEffect = false, resources, contract
         },
         experiments: { outputModule: true },
         module: {
-          parser: { javascript: { importMeta: false, url: false, dynamicImportMode: "eager" } },
+          parser: { javascript: { importMeta: false, url: false } },
           rules: [{
             test: /\.ts$/,
             loader: "builtin:swc-loader",

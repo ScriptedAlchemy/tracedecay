@@ -127,7 +127,7 @@ async function visit(places, address, path) {
   return row;
 }
 
-// Each player process owns one native reader and compiler heap.
+// Each player process owns one native reader.
 function invite(count, root, addon) {
   const team = Array.from({ length: count }, () => {
     const player = fork(import.meta.filename, ['--player'], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });

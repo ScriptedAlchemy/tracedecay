@@ -16,6 +16,7 @@ import * as Queue from 'effect/Queue';
 import * as Schema from 'effect/Schema';
 import { staticAuthorities } from '../../dashboard/scripts/bramblewick-index/callLink.mjs';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.mjs';
+import { scriptProgram } from '../../dashboard/scripts/bramblewick-index/scripts.mjs';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.mjs';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.mjs';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.mjs';
@@ -1557,7 +1558,11 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const checked = yield* verify;
     if (!checked) return unavailableGraph(graph, checkoutChanged);
     if (unused?.ids.size) yield* excludeImplicitUses(native, facts, checked, unused);
-    return yield* Effect.tryPromise(() => repositoryGraph(graph, facts, checked, coverage, unused));
+    const shown = new Set(graph.paths);
+    const scripts = checked.files.filter(({ path, source }) => shown.has(path) && scriptPath.test(path) && !source.includes(0));
+    const shapes = yield* native(engine => engine.shapes(scripts.map(({ path, source }) => ({ path, source: source.toString('utf8') }))));
+    return yield* Effect.try(() => repositoryGraph(graph, facts, checked, coverage, unused,
+      new Map(scripts.map(({ path }, i) => [path, JSON.parse(shapes[i])]))));
   });
 
   // Panning to a different sample must not replace the agent's retained index
@@ -1653,7 +1658,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       if (!(yield* confirmSample(snapshot.head, checked.files))) return staleRead;
       const readLines = (startLine, endLine) => readSourceRange({ path, startLine, endLine, maxBytes: 4096 },
         () => Effect.succeed(file.source));
-      // A compiler point after the final newline has no physical source line.
+      // A point after the final newline has no physical source line.
       const { range, eofLine } = yield* readLines(startLine, endLine).pipe(
         Effect.map(range => ({ range })),
         Effect.catchIf(error => error.reason === 'out-of-range' && error.totalLines > 0
@@ -1666,7 +1671,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
         ...(eofLine !== undefined && { eofLine }) };
     }
 
-    // Retain one encoded program, never compiler state or original source.
+    // Retain one encoded program, never the original source.
     // Revalidate every dependency even when only a later byte slice is requested.
     let page = placePage?.checkoutId === checkoutId && placePage.path === path &&
       sameCheckout(placePage.checkout, checkout) ? placePage : undefined;
@@ -1949,18 +1954,21 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
   if (request.path && !inputs.some(file => file.path === request.path)) {
     native.push({ path: request.path, digest: files[0].sha, status: 'unsupported', definitions: [], diagnostics: [],
       limitations: ['No supported source analyzer is available for this file type or encoding.'] });
-  } else if (inputs.length) {
-    const { coverage } = yield* runNative(engine => engine.index(inputs.map(({ path, source, pathRank }) =>
-      ({ path, source: source.toString('utf8'), pathRank })), head));
-    const unread = new Map(coverage.notRead?.map(({ path, reason }) => [path, reason]));
+  } else {
     const script = file => scripts.has(placeSuffix(file.path));
-    const described = inputs.every(script) ? [] : yield* runNative(engine => engine.places(request.search ? undefined : request.path));
-    const places = new Map(described.map(text => JSON.parse(text)).map(file => [file.path, file]));
-    for (const file of inputs) {
-      if (unread.has(file.path)) native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
-        limitations: [unread.get(file.path)] });
-      else if (script(file)) entries.push({ path: file.path, text: file.source.toString('utf8') });
-      else if (places.has(file.path)) native.push(places.get(file.path));
+    for (const { path, source } of inputs.filter(script)) entries.push({ path, text: source.toString('utf8') });
+    const parsed = inputs.filter(file => !script(file));
+    if (parsed.length) {
+      const { coverage } = yield* runNative(engine => engine.index(parsed.map(({ path, source, pathRank }) =>
+        ({ path, source: source.toString('utf8'), pathRank })), head));
+      const unread = new Map(coverage.notRead?.map(({ path, reason }) => [path, reason]));
+      const described = yield* runNative(engine => engine.places(request.search ? undefined : request.path));
+      const places = new Map(described.map(text => JSON.parse(text)).map(file => [file.path, file]));
+      for (const file of parsed) {
+        if (unread.has(file.path)) native.push({ path: file.path, digest: file.sha, read: false, status: 'failed', definitions: [], diagnostics: [],
+          limitations: [unread.get(file.path)] });
+        else if (places.has(file.path)) native.push(places.get(file.path));
+      }
     }
   }
   if (entries.length + native.length < files.length || snapshot.failed) {
@@ -1976,17 +1984,17 @@ const collectPlaces = Effect.fn('TraceDecay.collectPlaces')(function* (root, sna
       analyzer: 'TraceDecay ' + revision, configuration: 'Native symbols, call edges and syntax from verified working files. ' +
         'Operations are possible static flow.' }));
   }
-  const { analyze } = yield* Effect.tryPromise(() => import('../../dashboard/scripts/bramblewick-index/analyze.mjs'));
   const entryPath = request.path && snapshot.omitted ? request.path : undefined;
   if (entryPath) limitations.push('Only this file and its relative imports available in the sample are included.');
-  const compile = inputs => analyze(inputs, { ...metadata, entryPath });
-  const program = compile(entries);
+  const read = inputs => runNative(engine =>
+    scriptProgram(engine, inputs, { ...metadata, engineRevision: revision, entryPath, names: Boolean(request.search) }));
+  const program = yield* read(entries);
   if (request.search) return searchPlaces([...program.files, ...native], request);
   const bytes = Buffer.from(JSON.stringify(program));
   if (bytes.length <= maxProgramBytes || entries.length === 1) return bytes;
   // Dropping files after analysis would leave apparently resolved calls to absent definitions.
   limitations.push('Nearby files exceeded the program size limit. Only the selected file was analyzed.');
-  return Buffer.from(JSON.stringify(compile(entries.filter(file => file.path === request.path))));
+  return Buffer.from(JSON.stringify(yield* read(entries.filter(file => file.path === request.path))));
 });
 
 function searchPlaces(files, { checkoutId, head, search, offset = 0 }) {
@@ -2291,27 +2299,21 @@ function nativeStructure(path, file, nodes, edges) {
   };
 }
 
+const scriptPath = /\.[cm]?[jt]sx?$/i;
+
 // Only exact file doors need individual profiles. A folder's verified native
 // declarations are projected by the world using its visible ownership tree.
-async function streetBuildings(paths, sources, indexed, nodes, edges) {
+function streetBuildings(paths, shapes, sources, indexed, nodes, edges) {
   const buildings = [];
   for (const path of new Set(paths)) {
     if (!indexed.has(path)) continue;
-    const file = sources.get(path);
-    if (!/\.[cm]?[jt]sx?$/i.test(path)) {
-      buildings.push(nativeStructure(path, file, nodes, edges));
-      continue;
-    }
-    const text = file.source.toString('utf8');
-    if (text.includes('\0')) continue;
-    const { sourceStructure } = await import('../../dashboard/scripts/bramblewick-index/structure.mjs');
-    const profile = sourceStructure(path, text);
-    if (profile) buildings.push({ path, ...profile });
+    if (!scriptPath.test(path)) buildings.push(nativeStructure(path, sources.get(path), nodes, edges));
+    else if (shapes.get(path)) buildings.push({ path, ...shapes.get(path) });
   }
   return buildings;
 }
 
-async function repositoryGraph(query, facts, snapshot, coverage, unused) {
+function repositoryGraph(query, facts, snapshot, coverage, unused, shapes) {
   const indexed = sourceEvidence(facts.files, snapshot);
   if (!indexed.size) {
     const graph = unavailableGraph(query, unreadable, snapshot.listed);
@@ -2408,7 +2410,7 @@ async function repositoryGraph(query, facts, snapshot, coverage, unused) {
     limitations.push('Dynamic, heuristic, and unsupported relation authorities are excluded.');
   }
   if (facts.imports.some(row => row.moduleChecked !== true)) limitations.push('Unresolved imports are excluded.');
-  const buildings = await streetBuildings(query.paths, sources, indexed, nodes, ordered);
+  const buildings = streetBuildings(query.paths, shapes, sources, indexed, nodes, ordered);
   const result = { checkoutId: query.checkoutId, head: snapshot.head ?? null, generation: snapshot.fingerprint,
     ...(buildings.length && { buildings }),
     observedAt: Date.now(), state: 'partial', nodes: [...visible.values()].map(node =>
