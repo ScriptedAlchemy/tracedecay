@@ -82,10 +82,14 @@ jobs:
           path: .release-automation
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: plugin/t3/distribution.ts
+          sparse-checkout: |
+            plugin/t3/distribution.ts
+            plugin/t3/test/release/installedHost.test.ts
 
       - name: Use those checks
-        run: cp .release-automation/plugin/t3/distribution.ts plugin/t3/distribution.ts
+        run: |
+          cp .release-automation/plugin/t3/distribution.ts plugin/t3/distribution.ts
+          cp .release-automation/plugin/t3/test/release/installedHost.test.ts plugin/t3/test/release/installedHost.test.ts
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
