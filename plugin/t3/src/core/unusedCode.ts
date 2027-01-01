@@ -58,8 +58,9 @@ const pythonSetup = /(?:^|\/)(?:setup\.(?:py|cfg)|pyproject\.toml)$/;
 const aliasWords = ['paths', 'baseUrl', 'alias', 'imports', 'moduleNameMapper', 'modules', 'modulePaths', 'moduleDirectories', 'root'];
 /** Keys whose folders and patterns a tool loads by itself, see `unused_settings.blood`. */
 const loadedWords = ['schema', 'schemas', 'documents', 'entities', 'migrations', 'subscribers', 'models', 'dirs', 'loaders', 'resolvers', 'commands', 'jobs', 'tasks', 'functions', 'plugins', 'routes'];
-/** What an import calls the module of a file. */
-const moduleName = (path: string) => posix.basename(path.replace(/\/mod\.rs$/, '').replace(/\.[^./]+$/, '').replace(/\.(?:ios|android|native|web)$/, '').replace(/\/(?:index|__init__)$/, ''));
+/** What an import calls the module of a file. `./button` can mean `button.ios.ts`, see `plain_form` in `unused_exports.blood`. */
+const moduleName = (path: string) => posix.basename(path.replace(/\/mod\.rs$/, '').replace(/\.[^./]+$/, '')
+  .replace(/\.(?:ios|android|native|web|macos|windows|desktop|mobile|browser|node|server|client)$/, '').replace(/\/(?:index|__init__)$/, ''));
 /** What the engine follows in a manifest or the setting of a compiler, or what only lists files there. */
 const followed = ['main', 'module', 'types', 'typings', 'browser', 'react-native', 'source', 'bin', 'exports', 'typesVersions', 'publishConfig', 'files', 'sideEffects', 'include', 'exclude',
   'dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies', 'workspaces', 'imports'];
