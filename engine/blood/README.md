@@ -99,6 +99,19 @@ The decision model checks three job states and two invalid codes with and
 without expiry. The competing-task test uses Blood atomics. Node tests
 exercise the atomic operations of the host. Neither verifies every thread schedule.
 
+On Linux x86-64, run `bazel build //engine/blood:prove_job_outcome` to check
+the [publication rule](job_outcome.blood) with [Bloath](https://github.com/komplexkonjugat/bloath).
+The [proof](job_outcome.proof) covers all eight combinations of claim, expiry
+and success. Status 1 requires all three conditions to permit publication,
+and every eligible job gets status 1. A counterexample or an inconclusive
+verdict fails the build. Read the result in
+`bazel-bin/engine/blood/job_outcome.json`.
+
+This optional source proof uses Bloath 0.8.0's embedded Blood 0.0.28 frontend.
+It covers the decision after the clock and atomic operations have supplied
+their inputs. The shipped addon uses stock Blood 0.0.29 and its machine code
+is outside the proof.
+
 [Building a generation](generation_build.blood) shares every file whose
 occurrence and language the parent has and reads the others in windows as wide
 as the job. The first failed file in the order of the roster is the error, and

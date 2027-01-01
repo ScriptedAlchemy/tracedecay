@@ -91,6 +91,16 @@ http_archive(
     build_file_content = """filegroup(name = "sources", srcs = glob(["**/*.blood"]), visibility = ["//visibility:public"])""",
 )
 
+# Bloath ships its own Blood frontend and standard store for source proofs.
+http_archive(
+    name = "bloath_linux_x86_64",
+    urls = ["https://github.com/komplexkonjugat/bloath/releases/download/v0.8.0/bloath-0.8.0-blood-0.0.28-x86_64-unknown-linux-gnu.tar.gz"],
+    sha256 = "6d074c4d4726604f2149b977405208c31354f31da3c8ffba41eeb985760efb87",
+    strip_prefix = "bloath",
+    build_file_content = """exports_files(["bin/bloath"])
+filegroup(name = "store", srcs = glob(["bin/std-store-oath/**"]), visibility = ["//visibility:public"])""",
+)
+
 # The Node-API declarations alone. The host process supplies the functions.
 http_archive(
     name = "node_api_headers",
