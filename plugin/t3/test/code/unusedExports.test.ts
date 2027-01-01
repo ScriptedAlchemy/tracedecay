@@ -217,6 +217,8 @@ const table: readonly Row[] = [
   ['a file for one platform', { 'btn.ios.ts': text, 'anchor.ts': "import { anchor } from './btn.ios';\nanchor();\n", 'use.ts': "import * as btn from './btn';\nbtn[name]();\n" }, []],
   ['a file for one platform beside a plain one', { 'btn.ios.ts': text, 'btn.ts': 'export const other = 1;\n', 'anchor.ts': "import { anchor } from './btn.ios';\nanchor();\n",
     'use.ts': "import { hit } from './btn';\nhit();\n" }, ['btn.ts other']],
+  ...['ios', 'desktop', 'server'].map((platform): Row => [`a file for ${platform} that a page takes by its plain name`, { [`btn.${platform}.ts`]: text,
+    'anchor.ts': `import { anchor } from './btn.${platform}';\nanchor();\n`, 'page.mdx': "import * as btn from './btn'\n" }, []]),
   ['the folder itself', { 'all/index.ts': text, 'all/anchor.ts': "import { anchor } from './index';\nanchor();\n", 'all/use.ts': "import * as all from '.';\nall[name]();\n" }, []],
   ['the folder above', { 'all/index.ts': text, 'all/anchor.ts': "import { anchor } from './index';\nanchor();\n", 'all/in/use.ts': "import * as all from '..';\nall[name]();\n" }, []],
   ['dead twin: the folder above', { 'all/index.ts': text, 'all/in/anchor.ts': "import { anchor } from '..';\nanchor();\n" }, ['all/index.ts hit']],
@@ -311,6 +313,10 @@ const table: readonly Row[] = [
   ...["for (const name of ['shop', 'cart']) all(require(name));", "const names = ['shop'];\nnames.map(name => all(require(name)));", "const names = { a: 'shop' };\nall(require(names[where]));", "function load(name) { return require(name); }\nall(load('shop'));", "const load = (name: string) => import(name);\nall(load('shop'));",
     "class Loader { load(name) { return require(name); } }\nall(new Loader().load('shop'));", "const loader = { load: name => import(name) };\nall(loader.load('shop'));", "const load = (name = 'shop') => import(name);\nall(load());", "let name = './lib/';\nname += 'shop';\nall(require(name));"]
     .map((use, at): Row => [`computed: a name from a list or a call ${at}`, { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': use + '\n' }, []]),
+  // A script that its parser gave up on still loads what its texts name.
+  ...["for (const name of ['shop']) all(require(name));", "for (const name of readdirSync('lib')) all(require(name));"].flatMap((use, at): Row[] => ['', 'const = ;\n'].map(broken =>
+    [`computed: a name from a list in a ${broken ? 'broken' : 'whole'} file ${at}`, { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': `${use}\n${broken}` }, []])),
+  ['dead twin: a name from a list in a broken file', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'use.ts': "for (const name of ['cart']) all(require(name));\nconst = ;\n" }, ['lib/shop.ts hit']],
   ...["globSync('./lib/*.ts')", "globSync('lib/**/*.ts')"].map((glob): Row => [`computed: files of \`${glob}\``, { 'one/lib/shop.ts': text, 'one/lib/anchor.ts': anchor, 'one/use.ts': `for (const file of ${glob}) all(await import(file));\n` }, []]),
   ['dead twin: a glob of files in a text or of another project', { 'one/lib/shop.ts': text, 'one/lib/anchor.ts': anchor, 'one/lint.ts': "all(['**/*.ts', 'lib/*.ts']);\n", 'one/late.ts': "all('*', '**/*.ts', await import(where));\n", 'two/use.ts': "for (const file of globSync('lib/**/*.ts')) all(await import(file + '.ts'));\n" }, ['one/lib/shop.ts hit']],
   ['dead twin: computed paths to other files', { 'lib/shop.ts': text, 'lib/anchor.ts': anchor, 'other/x.ts': '', 'use.ts':

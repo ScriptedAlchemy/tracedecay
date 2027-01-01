@@ -394,10 +394,11 @@ priv fn tree_leads(path: str, text: [u8], tree: SyntaxTree, broken: bool) -> Vec
 }
 
 // Those of a script that its parser gave up on. It can import whatever it quotes
-// besides, but an alias that nobody can place keeps nothing here.
+// besides, but an alias that nobody can place keeps nothing here. What it finds
+// by a pattern or by its texts stays.
 priv fn broken_leads(move r: LeadReader, text: [u8]) -> Vec<Lead> {
     if lead_family(r.path) == .Script {
-        for lead in mut r.leads { if lead.kind == .Open && !(lead.name == START || lead.name == PATTERN || lead.name == COMPUTED) && !lead.module.starts_with("./") { lead.name = EXACT.clone() } }
+        for lead in mut r.leads { if lead.kind == .Open && (lead.name.is_empty() || lead.name == DEFAULT) && !lead.module.starts_with("./") { lead.name = EXACT.clone() } }
         add_mentions(mut r, text, 0, text.len(), ["from", "import", "import(", "require("])
     }
     std.mem.take(mut r.leads)
