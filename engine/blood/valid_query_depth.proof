@@ -1,0 +1,16 @@
+attach entry := fn(depth,path,fits_depth) =>
+    cases same(depth,0) {
+        True(a) => rw(a, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),False)),0,refl,refl))
+        False(a) => rw(a, cases path {
+            True(b) => rw(b, cases le(depth,8) {
+                True(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),True)),1,refl,refl))
+                False(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),False)),0,refl,refl))
+            })
+            False(b) => rw(b, cases le(depth,4) {
+                True(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),True)),1,refl,refl))
+                False(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),False)),0,refl,refl))
+            })
+        })
+    }
+
+attach live := pair(refl,refl)

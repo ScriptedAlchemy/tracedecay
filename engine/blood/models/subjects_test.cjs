@@ -136,6 +136,32 @@ function copies(files) {
 const shipped = file => file !== FIXTURE;
 const fixture = file => file === FIXTURE;
 
+// The compiler supplies each definition separately, including the contract.
+// An inline postcondition needs a proof or an explicit account of why
+// Bloath cannot check it. Removing the contract must remove its entry too.
+test('every production postcondition is accounted for and proofs have production callers', () => {
+  const contracts = process.env.BLOATH_CONTRACTS.split(' ');
+  const safety = process.env.BLOATH_SAFETY.split(' ');
+  const unproved = [
+    // More than 64 input bits for the scalar contract checker.
+    'add_charge', 'complete', 'mark', 'next_capacity', 'width',
+    // Tagged results, mutable records, effects or function arguments.
+    'decide_impact', 'detach_closed', 'intern_exact', 'refuse_parse', 'word_evidence',
+    // Arithmetic guards are inferred, but the quotient postcondition remains open.
+    'word_count',
+  ];
+  const declared = definitions
+    .filter(d => production.has(d.name) && /^\s*ensures\s*\{/m.test(d.text))
+    .map(d => short(d.name));
+  assert.deepEqual(declared.sort(), [...contracts, ...unproved].sort());
+  for (const name of [...contracts, ...safety]) {
+    const target = `engine.${name}`;
+    assert.ok(production.has(target), `${name} is absent from the engine`);
+    assert.ok(callers.some(row => row.target === target && row.callers.some(c => production.has(c.name))),
+      `${name} has no production caller`);
+  }
+});
+
 test('every model file names production subjects that its tests name', () => {
   const files = new Set(tests.map(entry => basename(entry.file)));
   assert.ok(files.size > 1, 'the compiler listed no model test');

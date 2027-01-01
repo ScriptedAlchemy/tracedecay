@@ -76,7 +76,6 @@ priv fn resident_publish(mut pressure: ResidentPressure, reading: MemoryReading)
 // time cannot stay below the floor. Only the additional bytes need headroom:
 // the live ones are already in the measurement.
 priv fn resident_pressure_refuses(pressure: ResidentPressure, total: u64, additional: u64) -> bool {
-    if pressure.state == .Unobserved || total <= RESIDENT_FLOOR_BYTES { return false }
-    pressure.state == .OverBudget ||
-        additional > pressure.limit.saturating_sub(pressure.observed)
+    pressure_blocks(pressure.state != .Unobserved, total > RESIDENT_FLOOR_BYTES,
+                    pressure.state == .OverBudget, additional > pressure.limit.saturating_sub(pressure.observed))
 }

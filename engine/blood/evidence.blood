@@ -18,10 +18,6 @@ ensures { role => role <= 5 }
 priv const MEMBER_LINK: u8 = 8
 priv const BASE_LINK: u8 = 16
 
-// Exact syntax, name resolution and compiler resolution prove a relation. Any
-// other authority is a guess.
-priv fn proven_authority(authority: u32) -> bool { authority >= 1 && authority <= 3 }
-
 priv fn proven(edge: StoredEdge) -> bool { proven_authority(edge.authority) }
 
 // Only a proven relation authorizes a walk. An annotation binds sites but is

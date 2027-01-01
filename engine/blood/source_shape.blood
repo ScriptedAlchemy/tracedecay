@@ -1,7 +1,9 @@
 namespace engine
 
 // Recovery must preserve UTF-8 boundaries and both bytes of CRLF.
-priv fn replaceable_byte(byte: u8) -> bool {
+priv fn replaceable_byte(byte: u8) -> bool
+ensures { allowed => allowed == (byte < 128 && byte != 13 && byte != 10) }
+{
     byte < 128 && byte != '\r' && byte != '\n'
 }
 

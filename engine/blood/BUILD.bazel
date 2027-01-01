@@ -68,24 +68,81 @@ _CHECK = """
     "$$compiler" test --release --all-reaching --engine native engine
 """
 
+# The same entry points feed the compiler coverage check below. Only settle
+# and accept_repair have attachments named after the original source file.
+_CONTRACTS = [
+    "accept_repair",
+    "accepts_tape",
+    "call_reaches",
+    "complete_extraction",
+    "expired",
+    "job_admission",
+    "pressure_blocks",
+    "proven_authority",
+    "query_arguments",
+    "relation_role",
+    "replaceable_byte",
+    "settle",
+    "valid_query_depth",
+    "valid_query_limit",
+]
+
+_PROOFS = {name: {"settle": "job_outcome", "accept_repair": "repair_decision"}.get(name, name) for name in _CONTRACTS}
+
+# Local proofs of arithmetic and indexing in the linked package. A safety
+# verdict says nothing about the intended result or termination.
+_SAFETY = [
+    "accepts_arguments",
+    "chunk_length",
+    "grammar_at",
+    "number_cell",
+    "occurrence_digits",
+    "skip_blanks",
+    "span_key",
+    "token_byte",
+    "token_ends_line",
+    "word_capacity",
+]
+
 genrule(
-    name = "prove_job_outcome",
+    name = "proofs",
     testonly = True,
-    srcs = ["job_outcome.blood", "job_outcome.proof"],
-    outs = ["job_outcome.json"],
+    srcs = [":production"] + [proof + ".proof" for proof in _PROOFS.values()],
+    outs = [name + ".json" for name in _PROOFS.values() + _SAFETY],
+    # Share one isolated compiler cache across the package. As with the
+    # release archive, leave out the verify dependency used only by tests.
     cmd = """
-    HOME=$$(mktemp -d)
-    export HOME
-    trap 'rm -rf "$$HOME"' EXIT
-    unset BLOOD_STD_STORE
-    "$(location @bloath_linux_x86_64//:bin/bloath)" prove $(location job_outcome.blood) engine.settle --proof $(location job_outcome.proof) --json > "$@" || {
-        cat "$@" >&2
-        exit 1
-    }
-    """,
+        HOME=$$(mktemp -d)
+        export HOME
+        trap 'rm -rf "$$HOME"' EXIT
+        unset BLOOD_STD_STORE BLOOD_CACHE_DIR
+        package="$$HOME/pkg/engine"
+        mkdir -p "$$package"
+        cp $(locations :production) "$$package/"
+        sed '/^[[:space:]]*test_deps:/d' "$$package/package.blood" > "$$HOME/release.blood"
+        mv -f "$$HOME/release.blood" "$$package/package.blood"
+        echo 'Workspace { members: ["pkg/engine"] }' > "$$HOME/workspace.blood"
+        prove() {
+            local report="$(RULEDIR)/$$2.json"
+            "$(location @bloath_linux_x86_64//:bin/bloath)" prove "$$package" "engine.$$1" "$${@:3}" --json > "$$report" || {
+                cat "$$report" >&2
+                exit 1
+            }
+        }
+    """ + "\n".join([
+        "prove %s %s --proof $(location %s.proof)" % (name, proof, proof)
+        for name, proof in _PROOFS.items()
+    ] + ["prove %s %s --safety" % (name, name) for name in _SAFETY]),
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
     tools = ["@bloath_linux_x86_64//:bin/bloath", "@bloath_linux_x86_64//:store"],
+)
+
+filegroup(
+    name = "prove_job_outcome",
+    testonly = True,
+    srcs = ["job_outcome.json"],
+    tags = ["manual"],
 )
 
 # The formal models take longer than the tests beside the code and no archive
@@ -148,7 +205,11 @@ js_test(
     name = "model_subjects_test",
     data = ["models/" + name for name in _MODEL_REACH],
     entry_point = "models/subjects_test.cjs",
-    env = {variable: "$(rootpath models/%s)" % name for name, variable in _MODEL_REACH.items()},
+    env = dict(
+        {variable: "$(rootpath models/%s)" % name for name, variable in _MODEL_REACH.items()},
+        BLOATH_CONTRACTS = " ".join(_CONTRACTS),
+        BLOATH_SAFETY = " ".join(_SAFETY),
+    ),
     node_options = ["--test"],
 )
 

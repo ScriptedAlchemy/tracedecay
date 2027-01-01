@@ -1,0 +1,13 @@
+attach entry := fn(clean,cpp,same_suffix) =>
+    cases clean {
+        True(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),True)),1,refl,refl))
+        False(c) => rw(c, cases cpp {
+            True(p) => rw(p, cases same_suffix {
+                True(s) => rw(s, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),True)),1,refl,refl))
+                False(s) => rw(s, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),0,refl,refl))
+            })
+            False(p) => rw(p, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),0,refl,refl))
+        })
+    }
+
+attach live := pair(refl,refl)

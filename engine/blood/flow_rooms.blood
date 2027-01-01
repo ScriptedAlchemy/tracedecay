@@ -272,11 +272,6 @@ priv fn declared_as(f: FlowFile, name: str, site: NativeSite) -> bool {
     site.name == name && site.start <= flow_start(f.syntax, named) && flow_end(f.syntax, named) <= site.end
 }
 
-// Whether one edge of the index can be real. It matches a bare name across the
-// whole file, so the name must be free in the caller and the file must declare
-// it as this target. A call through a receiver or a path is the index's to name.
-priv fn call_reaches(bare: bool, hidden: bool, declared: bool) -> bool { !bare || (!hidden && declared) }
-
 // A call resolves only to one target, and only with static proof.
 priv fn call_binding(targets: u64, proven: bool) -> FlowBinding {
     if targets != 1 { .Unresolved } else if proven { .Resolved } else { .Candidate }

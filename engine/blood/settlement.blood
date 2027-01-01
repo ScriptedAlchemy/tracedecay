@@ -29,7 +29,7 @@ priv fn settlement_failure(status: u32) -> Tape {
 
 // Whether a job may settle with what its entry left. An answer must come with
 // success and a failure with a refusal. No other status takes either.
-priv fn settles(status: u32, tape: Tape) -> bool { status == (if failed(tape) { 4 } else { 1 }) }
+priv fn settles(status: u32, tape: Tape) -> bool { accepts_tape(status, failed(tape)) }
 
 // The result is a napi_status.
 @export("td_settle_job")

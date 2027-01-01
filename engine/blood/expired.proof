@@ -1,0 +1,7 @@
+attach entry := fn(elapsed,fits_elapsed) =>
+    cases le(30000,elapsed) {
+        True(a) => rw(a, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),True)),1,refl,refl))
+        False(a) => rw(a, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),False)),0,refl,refl))
+    }
+
+attach live := pair(refl,refl)

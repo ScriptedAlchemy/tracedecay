@@ -1291,6 +1291,28 @@ function run() { receiver.push(); const receiver = new Worker(); receiver.push()
 
 // Repairs of the parser.
 
+test('generic calls with import type queries keep the runtime call and original positions', async () => {
+  for (const path of ['example.ts', 'example.tsx']) {
+    for (const comma of ['', ',']) {
+      const source = `function run() { return rs.requireActual<typeof import("./a")>(\r\n  "./a"${comma}\r\n); }\r\n` +
+        `function next() { return pick<typeof  import("./b").default>("b"${comma}); }`;
+      const file = await read(path, source);
+      assert.equal(file.lost, null, source);
+      assert.deepEqual(file.imports, [], source);
+      assert.deepEqual(file.references.filter(row => row.kind === 'calls')
+        .map(row => [file.owner(row.source).name, row.name, row.line, row.column]),
+        [['run', 'rs.requireActual', 0, 24], ['next', 'pick', 3, 25]], source);
+    }
+    for (const args of ['"a",,', '"a",,x', '"a",+']) {
+      const malformed = `function broken() { pick<typeof import("./a")>(${args}); }`;
+      assert.notEqual((await read(path, malformed)).lost, null, malformed);
+    }
+    const runtime = await read(path, 'function load(x) { return x < typeof import("./live") > (x); }');
+    assert.deepEqual(runtime.imports.map(row => row.module), ['./live']);
+    assert.deepEqual(runtime.references.filter(row => row.kind === 'calls'), []);
+  }
+});
+
 const overloads = 'interface P {\n  <A>(r: R): Promise<A>\n  <B>(r: R): Promise<B>\n}\nexport function after() { return run(); }\n';
 
 test('generic_signatures_preserve_interface_and_following_function', async () => {

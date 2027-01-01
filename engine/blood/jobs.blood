@@ -30,9 +30,6 @@ priv fn job_elapsed(address: u64) -> u64 needs { std.Unsafe } {
     elapsed_ms(started, std.perf.now_ns())
 }
 
-// Whole milliseconds since admission.
-priv fn expired(elapsed: u64) -> bool { elapsed >= 30000 }
-
 priv fn job_checkpoint(address: u64) -> u32 needs { JobCell, std.Unsafe } {
     checkpoint_with({ => JobCell.state(address) }, expired(job_elapsed(address)))
 }
