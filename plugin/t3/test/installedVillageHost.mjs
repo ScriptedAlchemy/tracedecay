@@ -210,7 +210,7 @@ export async function withVillageHost(t, visit, { links = {}, claimLinkedWorktre
     const projection = yield* host.Projection.ProjectionStoreV2;
     const execute = Effect.runPromiseWith(yield* Effect.context());
     let reads = 0;
-    const read = async (localId, input, project = projectId) => {
+    const read = async (localId, input, project = projectId, principal = host.principal) => {
       const operation = release.operations.find(row => row.localId === localId);
       assert.equal(operation?.access, 'read', localId);
       const result = await execute(runtime.invoke({
@@ -218,7 +218,7 @@ export async function withVillageHost(t, visit, { links = {}, claimLinkedWorktre
         operationId: localId, operationVersion: operation.version, requestId: 'village-' + ++reads,
         scope: operation.scope === 'project' ? { type: 'project', environmentId, projectId: project } : scope,
         input, deadlineMs: 30000,
-      }, host.principal));
+      }, principal));
       return result.value;
     };
     const readProjection = async () => Schema.encodeSync(OrchestrationV2ThreadProjectionJson)(
@@ -288,6 +288,7 @@ export async function withVillageHost(t, visit, { links = {}, claimLinkedWorktre
       assert.deepEqual(analysis.symbols, [{ path, line: target.line, name: target.name, sha256: target.sha256 }]);
       return visit({
         scope, workspaceRoot, otherRoot, otherProjectRoot, destination, release, entry: active, read, advance, expire,
+        writeActivity: events => execute(sink.write({ events })),
         addNeighbour, renameNeighbour, archiveNeighbour,
         target, planted, request, requestStatus, readProjection, moveToLinkedWorktree, permissions: host.principal.scopes,
         readFileAt: input => execute(source.readFile(input)),

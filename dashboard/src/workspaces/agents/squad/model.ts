@@ -449,6 +449,8 @@ export interface ProjectWork {
   readSource?: (query: IndexedAddress & { path: string }, signal: AbortSignal) => Promise<VerifiedSource>;
   readPlaces?: (query: PlaceQuery, signal: AbortSignal) => Promise<PlaceResult>;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
+  /** Verified doors for observed work on a host that sends snapshots and cannot request streets. */
+  readonly residentSurvey?: RepositorySurvey;
   readBench?: (actor: Actor, path: string, signal: AbortSignal) => Promise<SymbolBench | undefined>;
   readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readIssues?(signal: AbortSignal): Promise<OpenIssues>;

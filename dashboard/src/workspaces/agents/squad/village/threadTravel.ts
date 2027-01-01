@@ -137,17 +137,19 @@ export function roadPosition(pose: WalkPose, site?: DistrictSite): Position {
   return { pose: { ...pose, path: lane.key }, lane };
 }
 
-export function observedDestination(resident: Resident, head?: string | null) {
+type LocationResident = Pick<Resident, 'actor' | 'active' | 'home'>;
+type Observation = { at: number; reason: string; path: string | null | undefined; revision?: string };
+
+function locationEvidence(resident: LocationResident) {
   const actor = resident.actor;
   if (!actor.checkout) return;
   const checkoutId = actor.checkout.id;
-  type Observation = { at: number; reason: string; path: string | null | undefined; revision?: string };
   // A call still running at a file outranks finished work, even when older history has holes.
   const running: Observation[] = resident.active.flatMap(({ kind, target }) =>
     target?.checkoutId === checkoutId && Number.isFinite(Date.parse(target.at)) ? [{
       at: Date.parse(target.at), reason: kind === 'file_change' ? 'Editing now' : 'Reading now', path: target.path,
     }] : []);
-  if (!running.length && actor.historyIncomplete) return;
+  if (actor.historyIncomplete) return { running, finished: [] };
   const edits: Observation[] = observations(actor).filter(file => completed(file) && file.checkoutId === checkoutId)
     .map(file => ({
       at: Date.parse(file.at), reason: 'Last edit',
@@ -163,7 +165,10 @@ export function observedDestination(resident: Resident, head?: string | null) {
     return [{ at: Date.parse(tool.at), reason: access.kind === 'read' ? 'Last read' : 'Last search match',
       path: access.paths.length === 1 ? access.paths[0] : null }];
   });
-  const events = (running.length ? running : [...edits, ...reads]).sort((a, b) => b.at - a.at);
+  return { running, finished: [...edits, ...reads] };
+}
+
+function destination(events: readonly Observation[], head?: string | null) {
   const latest = events[0];
   if (!latest) return;
   const tied = events.filter(event => event.at === latest.at);
@@ -172,6 +177,24 @@ export function observedDestination(resident: Resident, head?: string | null) {
   if (head !== undefined && tied.some(event => event.revision !== undefined && event.revision !== head))
     return { at: latest.at, path: null, reason: 'Work was observed at a different revision' };
   return { at: latest.at, path: latest.path, reason: latest.reason };
+}
+
+export function observedDestination(resident: LocationResident, head?: string | null) {
+  const evidence = locationEvidence(resident);
+  if (!evidence) return;
+  return destination((evidence.running.length ? evidence.running : evidence.finished).sort((a, b) => b.at - a.at), head);
+}
+
+/** The current door and one distinct departure door to verify together, even across directories. */
+export function recentDestinationPaths(resident: LocationResident) {
+  const evidence = locationEvidence(resident);
+  if (!evidence) return [];
+  const finished = evidence.finished.sort((a, b) => b.at - a.at);
+  const current = destination(evidence.running.length ? evidence.running.sort((a, b) => b.at - a.at) : finished);
+  if (!current?.path) return [];
+  const priorAt = finished.find(event => event.at <= current.at && event.path !== current.path)?.at;
+  const prior = priorAt === undefined ? undefined : destination(finished.filter(event => event.at === priorAt));
+  return prior?.path ? [current.path, prior.path] : [current.path];
 }
 
 // A path must identify one gate regardless of survey or road order.

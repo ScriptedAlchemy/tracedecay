@@ -1,9 +1,14 @@
 import { defineFeatureScreenOperation, type PluginScreenItem, type PluginScreenParameters, type PluginScreenView } from '@t3tools/plugin-api/feature';
+import * as Schema from 'effect/Schema';
 import * as Struct from 'effect/Struct';
 import {
   actorLabel, actorStatus, sessionDiscriminators,
-  type Actor, type AttentionRequest, type FileObservation, type LinkedWork, type Operation, type Squad, type ToolObservation,
+  type Actor, type AttentionRequest, type FileObservation, type LinkedWork, type Operation, type RepositorySurvey, type Squad, type ToolObservation,
 } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { isActive } from '../../../dashboard/src/workspaces/agents/squad/village/residents.ts';
+import { recentDestinationPaths } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
+import { codePath } from './core/path.ts';
+import type { workerSurveyInput } from './core/survey.ts';
 import { runOutcomes, squadForProject, threadKey } from './projection.ts';
 import type { readSquad } from './schema.ts';
 
@@ -93,7 +98,7 @@ function sectionsWithin(bytes: number, place: PluginScreenParameters, only: { li
 
 /** The build sets this when the release has the world's script. */
 declare const __TRACEDECAY_SQUAD_VISUAL_SHA256__: string | undefined;
-const visualSha256 = () => typeof __TRACEDECAY_SQUAD_VISUAL_SHA256__ === 'string' ? __TRACEDECAY_SQUAD_VISUAL_SHA256__ : '';
+export const visualSha256 = () => typeof __TRACEDECAY_SQUAD_VISUAL_SHA256__ === 'string' ? __TRACEDECAY_SQUAD_VISUAL_SHA256__ : '';
 const visualCharacters = 32_768;
 /** The visual's most of `answerBytes`, as JSON inside JSON. The list gets the rest and links to what it cannot show. */
 const visualBytes = 30_000;
@@ -114,7 +119,31 @@ function largest(max: number, fits: (count: number) => boolean) {
  * The squad as JSON for the 3D world. What does not fit is left out and named in its coverage.
  * `ranked` has the agents to keep first.
  */
-function visualData(squad: Squad, ranked: readonly Actor[]) {
+export type PortableSquad = Squad & { readonly residentSurvey?: RepositorySurvey };
+type ResidentTarget = NonNullable<typeof workerSurveyInput.Type.residentTargets>[number];
+const canLocate = Schema.is(codePath);
+
+export function residentTargets(squad: Squad) {
+  const active = Map.groupBy(squad.operations.filter(({ status }) => isActive(status)), ({ actorId }) => actorId);
+  const actors = squad.actors.filter(({ threadId, retained, checkout }) => threadId && !retained && checkout)
+    .sort((a, b) => Number(active.has(b.id) || isActive(b.status)) - Number(active.has(a.id) || isActive(a.status)));
+  const candidates = actors.flatMap(actor => {
+    if (!actor.checkout) return [];
+    const paths = recentDestinationPaths({ actor, active: active.get(actor.id) ?? [] }).filter(canLocate);
+    return paths.length ? [{ checkout: actor.checkout, paths }] : [];
+  }).slice(0, 6);
+  const targets = new Map<string, ResidentTarget>();
+  for (const index of [0, 1]) {
+    // Include the two ends of a walk before spending the whole budget on other residents.
+    for (const { checkout, paths } of candidates) {
+      const path = paths[index];
+      if (path) targets.set(JSON.stringify([checkout.id, checkout.branch, path]), { checkoutId: checkout.id, branch: checkout.branch, path });
+    }
+  }
+  return [...targets.values()];
+}
+
+function visualData(squad: Squad, ranked: readonly Actor[], residentSurvey: RepositorySurvey | undefined) {
   const known = new Set(ranked.map(({ id }) => id));
   const firsts = new Set<AttentionRequest | Operation>();
   const claim = (row: AttentionRequest | Operation, actorId: string | null | undefined, seen: Set<string>) => {
@@ -123,13 +152,14 @@ function visualData(squad: Squad, ranked: readonly Actor[]) {
     firsts.add(row);
   };
   const [asking, busy] = [new Set<string>(), new Set<string>()];
-  const operations = [...squad.operations].sort((a, b) => Number(toneOf(b.status) === 'active') - Number(toneOf(a.status) === 'active'));
+  const priority = (row: Operation) => isActive(row.status) ? (row.target ? 2 : 1) : 0;
+  const operations = [...squad.operations].sort((a, b) => priority(b) - priority(a));
   for (const request of squad.requests) claim(request, request.implicated?.actorId, asking);
   for (const operation of operations) claim(operation, operation.actorId, busy);
   const others = [...squad.requests, ...operations].filter(row => !firsts.has(row));
   const sent = Map.groupBy(squad.deliveries ?? [], ({ senderThreadId }) => threadKey(senderThreadId));
 
-  const build = (keep: { agents: number; others: number; links: number; events: number }): Squad => {
+  const build = (keep: { agents: number; others: number; links: number; events: number }): PortableSquad => {
     const kept = new Set(ranked.slice(0, keep.agents).map(({ id }) => id));
     const linked = new Set(ranked.slice(0, Math.min(keep.agents, keep.links)).map(({ id }) => id));
     const rows = new Set([...firsts, ...others.slice(0, keep.others)]);
@@ -176,6 +206,7 @@ function visualData(squad: Squad, ranked: readonly Actor[]) {
     const { coverage } = squad;
     return {
       scope: squad.scope, actors, operations: calls, requests, ...(deliveries.length && { deliveries }),
+      ...(residentSurvey && { residentSurvey }),
       coverage: {
         ...coverage,
         ...(lost.agents && { actors: 'partial',
@@ -243,12 +274,15 @@ function notices(page: Page, squad: Squad, whole: boolean): PluginScreenItem[] {
  * `after` is the thread before this page. Links carry it, so an agent is found again when the roster has changed.
  * `only` shows one list of the page or agent, from an offset.
  */
-export function squadView(scope: string, page: Page, { after, agent, only, now, canShowVisual }: {
+export const squadPageModel = (scope: string, page: Page, after?: string) =>
+  squadForProject(scope, page.threads, after !== undefined || !!page.next, undefined, page.lastReplayGap, page.state !== 'ready');
+
+export function squadView(squad: Squad, page: Page, { after, agent, only, now, canShowVisual, residentSurvey }: {
   canShowVisual?: true | undefined;
   after?: string | undefined; agent?: string | undefined; only?: { list: List; offset: number } | undefined; now: number;
+  residentSurvey?: RepositorySurvey | undefined;
 }): PluginScreenView {
   const whole = after === undefined && !page.next;
-  const squad = squadForProject(scope, page.threads, !whole, undefined, page.lastReplayGap, page.state !== 'ready');
   const { actors, requests, operations } = squad;
   const names = sessionDiscriminators(actors);
   const labels = new Map(actors.map(actor => [actor.id, clipName(actorLabel(actor, names), 120) || 'Unnamed agent']));
@@ -265,7 +299,11 @@ export function squadView(scope: string, page: Page, { after, agent, only, now, 
   const sha256 = canShowVisual && agent === undefined && !only && actors.length ? visualSha256() : '';
   const waitingIds = new Set(requests.flatMap(({ owner, implicated }) => [threadKey(owner.threadId), implicated?.actorId]));
   const rank = (actor: Actor) => waitingIds.has(actor.id) ? 0 : isWorking(actor) ? 1 : 2;
-  const data = sha256 ? visualData(squad, [...ordered].sort((a, b) => rank(a) - rank(b))) : undefined;
+  const ranked = sha256 ? [...ordered].sort((a, b) => rank(a) - rank(b)) : [];
+  const data = sha256 ? visualData(squad, ranked, residentSurvey) ?? (residentSurvey
+    ? visualData({ ...squad, coverage: { ...squad.coverage,
+      reasons: [...squad.coverage.reasons, 'File locations did not fit in this view.'] } }, ranked, undefined)
+    : undefined) : undefined;
   const rows = sectionsWithin(answerBytes - (data === undefined ? 0 : bytesOf(data)), place, only);
 
   const open = (id: string, label: string, detail: string, presentation: Presentation): PluginScreenItem => {
