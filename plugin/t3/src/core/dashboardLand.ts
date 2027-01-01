@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, posix, sep, win32 } from 'node:path';
@@ -12,6 +11,7 @@ import * as Semaphore from 'effect/Semaphore';
 import { standingClaims, validClaim, type LandClaim } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
 import { decisionTable, historyFileIdentity, historySql as sql, landProject, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from '../historyFile.ts';
 import { ConversationError } from '../lcm/standaloneConversation.ts';
+import { digest } from './digest.ts';
 import { sha256Hex } from './hex.ts';
 import { claimIn, claimOver } from './landFormat.ts';
 import { broughtMap, MapRefused, packMap, unpackMap, type LastingMap } from './lastingMap.ts';
@@ -99,7 +99,7 @@ const readLots = Effect.fn('TraceDecay.readSavedLots')(function* (db: DatabaseSy
     const saved = yield* recordOf(db, checkout);
     if (saved === undefined) continue;
     const row = Option.getOrUndefined(decodeAllocation(saved));
-    if (!row || row[0] !== checkout || row[1] !== createHash('sha256').update(checkout + row[2]).digest('hex')) return yield* invalidRecord();
+    if (!row || row[0] !== checkout || row[1] !== digest(checkout + row[2])) return yield* invalidRecord();
     own.push([checkout, row[2]]);
   }
   for (const [checkout, allocation] of own) {

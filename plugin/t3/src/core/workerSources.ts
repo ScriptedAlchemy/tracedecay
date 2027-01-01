@@ -4,15 +4,16 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import type { Generation } from './codeEngines.ts';
 import { listNames, type Listing } from './checkoutListing.ts';
+import { jsonDigest } from './digest.ts';
 import { git, type ProcessError } from './git.ts';
-import { manifestsFor, usesOf, type RunNative, type UsesEngine } from './nameUses.ts';
+import { manifestsFor, scriptFamily, usesOf, type RunNative, type UsesEngine } from './nameUses.ts';
 import { isRequested, unreadRequested } from './graphCoverage.ts';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
-import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes, type Read, type SourceFailure } from './sourceReader.ts';
+import { checkSources, readSource, readSources, sourceHost, sourceSizes, type Read, type SourceFailure } from './sourceReader.ts';
 import type { EditorDocuments } from './standaloneQuerySession.ts';
 import { canHold, findWords, nameParts, openWords, searchAhead, starExport, wholeIndex, wordParts, type WordAddon, type Words } from './wordIndex.ts';
 
-export { digest, readSource, sourceStamps } from './sourceReader.ts';
+export { readSource, sourceStamps } from './sourceReader.ts';
 /** An open file with its unsaved text. */
 type EditorFile = { readonly path: string; readonly source: string; readonly sha: string; readonly size: number; readonly editor: true };
 /** A file on disk. Without its text, the engine or an earlier read still has it. */
@@ -304,7 +305,7 @@ export const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
 });
 
 function fingerprint(root: string, head: string | undefined, files: readonly { readonly path: string; readonly sha: string }[]) {
-  return digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
+  return jsonDigest([root, head, files.map(file => [file.path, file.sha]).sort()]);
 }
 
 const missingSource = (error: ProcessError | undefined) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';
@@ -727,7 +728,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
     if (known === undefined) kept.set(path, known = source(path) && listed.has(path) && tier(path) < 2);
     return known;
   };
-  const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy, { tracked, unread }));
+  const sourceWords = (deferSearch = false) => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy, { tracked, unread, deferSearch }));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = (budget: number | undefined) => once('every word', () => findWords(api, root, [...listed, ...odd], editorDocuments, budget, { tracked, unread }));
   return { head, note, once, memo, listed, nested, submodules, sourceWords, everyWord, keep, read, load, prepare, tier, roots, missing };
@@ -736,17 +737,96 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
 /** Lends an engine for as long as `use` runs. */
 type WithEngine = <A, E>(use: (native: RunNative<UsesEngine>) => Effect.Effect<A, E>) => Effect.Effect<A, E>;
 
+// Imports cross directories and packages. Discover their destinations before indexing, using the
+// same checkout and editor text as the graph. A barrel forwards a name without spending a call hop.
+const sampleImports = Effect.fn('TraceDecay.sampleImports')(function* (
+  { listed, keep, tier, load, prepare }: Effect.Success<ReturnType<typeof openUses>>, starts: readonly string[], depth: number,
+  withEngine: WithEngine, own: Own | undefined, by: number | undefined,
+) {
+  const scripts = [...listed].filter(path => scriptFamily.test(path) && keep(path));
+  const settings = new Set(starts.flatMap(path => manifestsFor(path, listed)));
+  for (const path of listed) if ((path === 'package.json' || path.endsWith('/package.json')) && tier(path) < 2) settings.add(path);
+  type TextFile = CapturedFile & { readonly source: string | Buffer };
+  const files = new Map<string, TextFile>(), configs = new Map<string, TextFile>();
+  const seen = new Set<string>();
+  let failed = 0, opens = 0, cut = false, manifests = false;
+  const read = Effect.fnUntraced(function* (paths: Iterable<string>, config: boolean) {
+    const wanted = [...paths].filter(path => listed.has(path) && !seen.has(path));
+    if (!wanted.length) return [];
+    const selected = config ? configs : files, limit = config ? sample.relevant : sample.walk;
+    const room = Math.min(sample.opens - opens, limit.files - selected.size);
+    const rows = wanted.slice(0, room).map(path => ({ path }));
+    const allowed = own ? yield* own(rows) : rows;
+    let bytes = limit.bytes - [...selected.values()].reduce((total, file) => total + file.size, 0);
+    const added: TextFile[] = [];
+    for (let at = 0; at < allowed.length && bytes > 0; at += 32) {
+      if (by && (yield* Clock.currentTimeMillis) >= by && files.size) break;
+      const batch = allowed.slice(at, at + 32);
+      opens += batch.length;
+      yield* prepare(batch.map(row => row.path));
+      for (const { path } of batch) {
+        const file = yield* load(path, bytes);
+        if (file === undefined) failed++;
+        if (!file || file.source === undefined || file.size > bytes) continue;
+        bytes -= file.size;
+        const captured = file.editor ? file : { ...file, source: file.source };
+        selected.set(path, captured);
+        added.push(captured);
+      }
+    }
+    for (const path of wanted) seen.add(path);
+    if (config) manifests ||= added.length < wanted.length;
+    else cut ||= added.length < wanted.length;
+    return added;
+  });
+  const text = (file: TextFile) => [file.path, file.source.toString()];
+  let frontier = yield* read(starts, false);
+  for (let hop = 0; frontier.length; hop++) {
+    if (hop >= depth + 4 || (by && (yield* Clock.currentTimeMillis) >= by)) { cut = true; break; }
+    // Later packages can have their own compiler aliases.
+    yield* read(hop ? new Set(frontier.flatMap(file => manifestsFor(file.path, listed))) : settings, true);
+    const rows = frontier.map(file => hop < depth ? text(file) : [...text(file), 'exports']);
+    const targets = yield* withEngine(native => native(engine => engine.importTargets([scripts, ...configs.values().map(text), ...rows])));
+    frontier = yield* read(targets.filter(keep), false);
+  }
+  // Admit the nearest imports with their manifests before a wide later hop can
+  // fill the sample. A missing manifest can leave every call into a package unbound.
+  const admitted = new Map<string, CapturedFile>();
+  let size = 0;
+  for (const file of files.values()) {
+    const related = [file];
+    for (const path of manifestsFor(file.path, listed)) {
+      if (admitted.has(path)) continue;
+      const config = configs.get(path);
+      if (config) related.push(config);
+      else manifests = true;
+    }
+    const bytes = related.reduce((total, row) => total + row.size, 0);
+    if (admitted.size + related.length > sample.walk.files || size + bytes > sample.walk.bytes) { cut = true; continue; }
+    for (const row of related) admitted.set(row.path, row);
+    size += bytes;
+  }
+  return { files: [...admitted.values()], failed, cut, manifests };
+});
+
 /**
  * The files a walk needs: where it starts, then for each round of declarations
  * it has reached, the files that can use them. `memo` keeps each round's search
  * for the rest of one query. Without `rounds` it needs no more than its start.
  */
 export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
-  root: string, { starts, rounds, bytes = Infinity }: { readonly starts: readonly string[]; readonly rounds?: readonly Round[]; readonly bytes?: number },
+  root: string, { starts, rounds, imports, bytes = Infinity }: { readonly starts: readonly string[]; readonly imports?: number; readonly rounds?: readonly Round[]; readonly bytes?: number },
   { retained, editorDocuments, own, api, wordsBy, withEngine, inspect = false, memo = new Map() }:
     QueryOptions & { readonly retained?: Retained | undefined; readonly own?: Own; readonly withEngine: WithEngine; readonly inspect?: boolean },
 ) {
-  const { head, note, once, listed, sourceWords, keep: project, load, tier, roots, read, prepare, missing } = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
+  const checkout = yield* openUses(root, starts, { editorDocuments, api, wordsBy, memo });
+  const { head, note, once, listed, sourceWords, keep: project, load, tier, roots, read, prepare, missing } = checkout;
+  if (imports) {
+    const { files, failed, cut, manifests } = yield* sampleImports(checkout, starts, imports, withEngine, own, wordsBy);
+    if (!inspect && starts.some(path => !files.some(file => file.path === path))) return null;
+    return { files, head, fingerprint: fingerprint(root, head, files), declarations: retained?.declarations, limited: false, note, tier,
+      omitted: listed.size - files.length, listed: listed.size, candidates: files.length, failed, relevant: { imports: { cut, manifests } } };
+  }
   const available = (path: string) => listed.has(path) && !missing.has(path);
   // Git still lists tracked files after deletion. Check retained declarations
   // once before using their names to look for callers.
@@ -760,16 +840,20 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
     for (const [path, { failure }] of observed) if (missingSource(failure)) missing.add(path);
   }));
   if (!inspect && starts.some(path => !available(path))) return null;
-  const words = rounds?.length ? yield* sourceWords() : undefined;
+  const words = rounds?.length ? yield* sourceWords(true) : undefined;
   const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
   const leads = yield* once('leads', () => Effect.succeed(new Map<string, string>()));
   // Without a round nobody asks for uses, and with one the words are complete.
   const context = { listed, words: words!, keep: project, read, prepare, leads };
   // Later hops and tighter byte allowances replay earlier rounds in the same order.
-  const rankRound = Effect.fn(function* ({ declarations }: Round) {
+  const rankRound = Effect.fn(function* (round: Round) {
+    const { declarations } = round;
     const wanted = declarations.filter(row => available(row.path));
     if (!wanted.length) return { files: [], support: [] };
-    const { files, direct, support } = yield* withEngine(native => usesOf(wanted, { ...context, native }));
+    // Each hop still resolves and ranks its own files. Only T3's word search
+    // can be shared with later rounds in the same walk.
+    const ahead = rounds?.flatMap(other => other !== round && !memo.has(other) ? other.declarations.map(row => row.name) : []) ?? [];
+    const { files, direct, support } = yield* withEngine(native => usesOf(wanted, { ...context, native, ahead }));
     const folders = [...new Set(wanted.map(row => dirname(row.path)))].map(dir => dir.split('/'));
     const distance = (path: string) => {
       const from = dirname(path).split('/');

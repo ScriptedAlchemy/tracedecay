@@ -17,6 +17,8 @@ type Found = { readonly files: string[]; readonly direct: string[]; readonly sup
 
 /** What these searches ask of the addon's `CodeEngine`. */
 export interface UsesEngine {
+  /** Listed scripts, then manifests and scripts to follow. The third field restricts a script to re-exports. */
+  importTargets(rows: Facts): Promise<string[]>;
   /** Either what was found, or what is `asked`. */
   users(facts: Facts): Promise<Found & { readonly asked?: Asked }>;
   loaders(facts: Facts, searched: boolean): Promise<Found & { readonly asked?: Asked }>;
@@ -36,12 +38,13 @@ type Context = {
 
 type Inquiry = Context & {
   readonly words: FoundWords;
+  readonly ahead?: readonly string[];
   readonly keep: (path: string) => boolean;
   readonly leads?: Map<string, string> | undefined;
   readonly name?: string;
 };
 
-const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
+export const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 
 /** Every folder from the file's own up to the root, nearest first. */
 function* foldersAbove(path: string) {
@@ -78,7 +81,7 @@ const declared = ({ path, name, kind = '', visibility = '', qualifiedName = '' }
  */
 const inquire = Effect.fn('TraceDecay.inquire')(function* (
   facts: string[][], search: (facts: Facts) => (engine: UsesEngine) => Promise<Found & { readonly asked?: Asked }>,
-  { listed, words, read, prepare, keep, native, leads = new Map<string, string>(), name }: Inquiry,
+  { listed, words, read, prepare, keep, native, leads = new Map<string, string>(), name, ahead }: Inquiry,
 ) {
   for (;;) {
     const { asked, ...found } = yield* native(search(facts));
@@ -88,7 +91,7 @@ const inquire = Effect.fn('TraceDecay.inquire')(function* (
       // Later lookups of the words ahead ask T3 nothing. Each of its searches takes seconds on a large checkout.
       const wanted = words.known(asked.words) ? asked.words : [...new Set([...asked.words, ...asked.ahead])];
       // The word index returns one entry for each requested word, in order.
-      for (const [i, files] of (yield* words.find(wanted)).entries()) facts.push(['word', wanted[i]!, ...files.keys().filter(keep)]);
+      for (const [i, files] of (yield* words.find(wanted, ahead)).entries()) facts.push(['word', wanted[i]!, ...files.keys().filter(keep)]);
     }
     if (!asked.files.length) continue;
     yield* prepare(asked.files);

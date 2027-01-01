@@ -1,5 +1,4 @@
 import { maxMessageCharacters } from '../core/messageText.ts';
-import { createHash } from 'node:crypto';
 import { toUSVString } from 'node:util';
 import * as Data from 'effect/Data';
 import * as Effect from 'effect/Effect';
@@ -50,7 +49,6 @@ export type ConversationRequest = typeof exchangeRequest.Type;
 const body = Schema.Struct({ previous: Schema.NullOr(conversationDigest), messages, summary: Schema.NullOr(summary) });
 export type ConversationBody = typeof body.Type;
 export const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(body), { onExcessProperty: 'error' });
-export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export interface CurrentRun {
   readonly runId: string;

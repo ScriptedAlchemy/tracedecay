@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { constants, lstatSync, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -6,12 +5,12 @@ import { setImmediate as breathe } from 'node:timers/promises';
 import * as Clock from 'effect/Clock';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
+import { digest } from './digest.ts';
 import { HostSources, hostReadRefused, type SourceHost, type SourceRow } from './hostFiles.ts';
 import type { ProcessError } from './git.ts';
 import { maxSourceBytes } from './path.ts';
 import type { QueryFailure } from './queryFailure.ts';
 
-export const digest = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const text = (bytes: Uint8Array) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 
 /** One file as it was read. With `raw` its text stays bytes. */

@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { jsonDigest } from './digest.ts';
 
 export function surveyCursor(generation: string, offset: number) {
-  const continuation = createHash('sha256').update(JSON.stringify([generation, offset])).digest('hex');
+  const continuation = jsonDigest([generation, offset]);
   return { offset, continuation };
 }

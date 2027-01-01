@@ -11,6 +11,7 @@ export const captureModules = [
   'hookCapture.ts',
   'src/captureSettled.ts',
   'src/core/checkoutRoot.ts',
+  'src/core/digest.ts',
   'src/core/exitStatus.ts',
   'src/core/git.ts',
   'src/core/hookProviders.ts',

@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto';
 import type { FeatureProjectStorageRecord, FeatureProjectStorageWrite } from '@t3tools/plugin-api/feature-project-storage';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from '../core/digest.ts';
 import { decisionReviewReceiptCollection, ReviewBinding, ReviewReceipt } from './assistDefinition.ts';
 
 export type Receipt = typeof ReviewReceipt.Type;
@@ -13,9 +13,9 @@ export const collectionId = decisionReviewReceiptCollection.localId;
 
 // One receipt per reviewed decision revision. Its fields come from the decision record.
 export const receiptKey = (binding: Pick<typeof ReviewBinding.Type, 'path' | 'worktree' | 'digest' | 'decisionRevision'>) =>
-  createHash('sha256').update(JSON.stringify([
+  jsonDigest([
     binding.path, binding.worktree, binding.digest, binding.decisionRevision,
-  ])).digest('hex');
+  ]);
 
 export const storedReceipt = Effect.fn('TraceDecay.readReviewReceipt')(function* <R>(
   read: (id: string, key: string) => Effect.Effect<Row, typeof unavailable, R>, key: string,

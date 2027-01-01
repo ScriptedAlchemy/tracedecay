@@ -3,8 +3,9 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import { physicalPath } from './checkoutRoot.ts';
 import { drain } from './codeEngines.ts';
+import { jsonDigest } from './digest.ts';
 import { git } from './git.ts';
-import { digest, readHead } from './workerSources.ts';
+import { readHead } from './workerSources.ts';
 
 /**
  * The key of a checkout: where it stands in its project. The
@@ -16,14 +17,14 @@ export function memberKey(project: string, root: string) {
   const path = relative(project, root);
   if (!path) return '';
   const outside = path === '..' || path.startsWith('..' + sep) || isAbsolute(path);
-  return digest(JSON.stringify(outside ? ['outside', root] : ['inside', path.split(sep).join('/')]));
+  return jsonDigest(outside ? ['outside', root] : ['inside', path.split(sep).join('/')]);
 }
 
 /** The physical Git folder. It outlives a move on the same disk, and its worktrees share it. */
 export const folderMark = Effect.fn('TraceDecay.folderMark')(function* (commonDirectory: string) {
   // The device number is left out. It can change when a drive is mounted again.
   const { ino, birthtimeNs } = yield* drain(() => lstat(commonDirectory, { bigint: true }));
-  return digest(JSON.stringify(['checkout', String(ino), String(birthtimeNs)]));
+  return jsonDigest(['checkout', String(ino), String(birthtimeNs)]);
 });
 
 /** Whether a repository holds a commit. Only a clear answer counts: a slow or failed read is an error. */

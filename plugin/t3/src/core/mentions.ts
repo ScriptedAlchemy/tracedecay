@@ -32,8 +32,8 @@ type MentionQuery<E> = {
 const mostHolders = 400, placesShown = 10;
 /** Files whose bytes can spell a name only by chance. */
 const media = /\.(?:png|jpe?g|gif|webp|avif|heic|ico|icns|bmp|tiff?|psd|woff2?|ttf|otf|eot|mp[34]|m4[av]|mov|webm|ogg|wav|flac|pdf|zip|gz|tgz|bz2|xz|zst|7z|glb)$/i;
-const short = (path: string) => path.length > 128 ? '…' + path.slice(-127) : path;
-const list = (rows: readonly string[]) => rows.slice(0, 5).map(short).join(', ') + (rows.length > 5 ? `, … and ${rows.length - 5} more` : '');
+export const shortPath = (path: string) => path.length > 128 ? '…' + path.slice(-127) : path;
+const list = (rows: readonly string[]) => rows.slice(0, 5).map(shortPath).join(', ') + (rows.length > 5 ? `, … and ${rows.length - 5} more` : '');
 
 /** What belongs to the folder of the checkout and was not searched. */
 const notSearched = Effect.fn('TraceDecay.notSearched')(function* (root: string, { nested, links, unreadable, skipped, searched }: {
@@ -83,7 +83,7 @@ export const openMentions = Effect.fn('TraceDecay.openMentions')(function* <E>(
   const perFile = Map.groupBy(places, place => place.path).values().flatMap(rows => rows.slice(0, 3));
   // The one-based column tells a place apart from a resolved use on the same line.
   const shown = [...new Set(perFile.map(({ path, line, column, name, form }) =>
-    `${short(path)}${line ? `:${line}:${column + 1}` : ''}${several ? ' ' + name.slice(0, 64) : ''} (${form})`))].slice(0, placesShown);
+    `${shortPath(path)}${line ? `:${line}:${column + 1}` : ''}${several ? ' ' + name.slice(0, 64) : ''} (${form})`))].slice(0, placesShown);
   if (open) reasons.push(`${open} ${open === 1 ? 'place holds' : 'places hold'} ${several ? 'one of the followed names' : 'the name'} and ${open === 1 ? 'was' : 'were'} not resolved: ` +
     shown.join(', ') + (open > shown.length ? `, … and ${open - shown.length} more` : ''));
   if (left) reasons.push(`${left} more files can hold the name and were not looked at`);

@@ -54,21 +54,25 @@ async function holdTopology(root: string) {
     reached: async () => {
       while (!topologyQuery()) await setTimeout(5);
     },
-    // Serve each open of the FIFO until the read settles. A non-blocking
-    // writer opens only while Git is reading, so nothing is written to a
-    // FIFO that no process will read.
+    // Git may reopen HEAD. Restore the regular file before releasing its
+    // first read so later opens need no second (racy) FIFO writer.
     release: async (fifo: string, pending: Promise<unknown>) => {
       let settled = false;
       pending.then(() => { settled = true; }, () => { settled = true; });
       while (!settled) {
-        try {
-          const writer = await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK);
-          await writer.write(content);
-          await writer.close();
-        } catch (error) {
+        const writer = await open(fifo, constants.O_WRONLY | constants.O_NONBLOCK).catch(error => {
           if (errorCode(error) !== 'ENXIO') throw error;
+          return undefined;
+        });
+        if (!writer) { await setTimeout(5); continue; }
+        try {
+          await unlink(fifo);
+          await writeFile(fifo, content);
+          await writer.writeFile(content);
+        } finally {
+          await writer.close();
         }
-        await setTimeout(5);
+        return;
       }
     },
   };

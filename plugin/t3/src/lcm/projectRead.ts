@@ -9,10 +9,11 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from '../core/digest.ts';
 import { readProviderChoices } from '../generationModel.ts';
 import { decisionCandidates, indexTerms, wordTerms } from '../recall/rank.ts';
 import { recordReader } from '../recordReader.ts';
-import { digest, readWhole, workspaceFor } from './turnEvidence.ts';
+import { readWhole, workspaceFor } from './turnEvidence.ts';
 import { omittedRange, summaryExcerpt, visibleParts } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import { continuation, fenceStep, touchedBy } from './summaryPage.ts';
@@ -322,7 +323,7 @@ export const offerProjectSummaries = Effect.fn('TraceDecay.offerProjectSummaries
   const offers: FeatureContextHandoffSummary[] = [];
   if (!(yield* readProjectSettings())?.enabled) return offers;
   const requested = new Set<string>(items.map(({ itemId }) => itemId));
-  const question = digest([scope.environmentId, scope.projectId, scope.threadId, [...requested].sort()]);
+  const question = jsonDigest([scope.environmentId, scope.projectId, scope.threadId, [...requested].sort()]);
   const before = offered.get(question);
   const used: (readonly [string, ThreadId])[] = [];
   yield* Effect.gen(function* () {

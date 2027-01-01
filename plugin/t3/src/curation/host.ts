@@ -1,6 +1,5 @@
-import { PluginOperationScope } from '@t3tools/contracts';
 import { implementValidatedFeatureDomainCommand, type FeatureDomainImplementation } from '@t3tools/plugin-api/feature-domain';
-import { FeatureEvidence, FeatureEvidenceError, type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
+import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
@@ -11,7 +10,7 @@ import { citedAnalysis, validateCitation } from '../citation.ts';
 import { Decision, decisions, CodeAnalysis, DecisionHistory, inspect } from '../impact.ts';
 import { decisionKey, prefix, projectDecisionHistory } from '../impactHost.ts';
 import { reviewVerdicts } from '../recall/memory.ts';
-import { selectableWorkspace } from '../workspaceScope.ts';
+import { activeWorkspace, sameScope, selectableWorkspace } from '../workspaceScope.ts';
 import {
   DecisionFeedback, decisionCurationDomain, decisionFeedbackCollection, maxFeedbackRows,
   readDecisionCuration, recordDecisionFeedback,
@@ -21,16 +20,10 @@ const decodeDecision = Schema.decodeUnknownEffect(Decision, { onExcessProperty: 
 const decodeFeedback = Schema.decodeUnknownEffect(DecisionFeedback, { onExcessProperty: 'error' });
 const validRevision = Schema.is(Decision.fields.revision);
 const invalid = () => new FeatureProjectStorageError({ reason: 'invalid-record' });
-const sameScope = Schema.toEquivalence(PluginOperationScope);
 const emptyState = Schema.Struct({});
 
 function sameCitation(left: typeof readDecisionCuration.input.Type, right: Pick<Decision, 'path' | 'worktree' | 'digest'>) {
   return left.path === right.path && left.worktree === right.worktree && left.digest === right.digest;
-}
-
-function active(workspace: FeatureEvidenceWorkspace, scope: PluginOperationScope) {
-  return sameScope(workspace.scope, scope) && workspace.cwd === (workspace.worktreePath ?? workspace.workspaceRoot) &&
-    !workspace.projectArchived && !workspace.threadArchived && !workspace.projectDeleted && !workspace.threadDeleted;
 }
 
 export const decisionFeedbackStorage = {
@@ -75,7 +68,7 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
     const evidence = yield* FeatureEvidence;
     const readWorkspace = selectableWorkspace(evidence);
     const before = yield* readWorkspace;
-    if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !active(before, scope))
+    if (service.scope.type !== 'thread' || !sameScope(scope, service.scope) || !activeWorkspace(before, scope))
       return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
 
     const storage = yield* FeatureProjectStorage;
@@ -112,7 +105,7 @@ export const decisionCurationReader = implementFeatureOperation(readDecisionCura
     const { revision: currentDecisionRevision } = yield* storage.list(decisions.localId, revisionQuery);
     if (!validRevision(currentFeedbackRevision) || !validRevision(currentDecisionRevision)) return yield* invalid();
     const after = yield* readWorkspace;
-    if (!active(after, scope) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
+    if (!activeWorkspace(after, scope) || before.workspaceRoot !== after.workspaceRoot || before.worktreePath !== after.worktreePath ||
       before.revision !== after.revision || currentDecisionRevision !== decided.revision ||
       (feedbackRevision !== undefined && feedbackRevision !== currentFeedbackRevision)) return { state: 'stale' } as const;
     const { analysis } = result;

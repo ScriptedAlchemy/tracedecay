@@ -16,6 +16,7 @@ import * as Queue from 'effect/Queue';
 import * as Schema from 'effect/Schema';
 import { inStreetOrder, neighbourhood } from '../../dashboard/scripts/bramblewick-index/districts.ts';
 import { scriptProgram } from '../../dashboard/scripts/bramblewick-index/scripts.ts';
+import { digest, jsonDigest } from './src/core/digest.ts';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.ts';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.ts';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.ts';
@@ -35,9 +36,9 @@ import { acquireReader, readerIdleTime } from './src/core/standaloneQuerySession
 import { physicalPath, physicalPathSync } from './src/core/checkoutRoot.ts';
 import { git, worktreeList } from './src/core/git.ts';
 import { readFileChange, readProposal } from './src/core/fileChange.ts';
-import { openMentions } from './src/core/mentions.ts';
+import { openMentions, shortPath } from './src/core/mentions.ts';
 import { reviewLimitations, reviewUnused, shownNotes, spelledOnce } from './src/core/unusedCode.ts';
-import { capture, captureWalk, digest, extensions, impactPath, largerThanSample, logicalPath, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
+import { capture, captureWalk, extensions, impactPath, largerThanSample, logicalPath, openUses, placeSuffix, readHead, readSource, sample, searchTerms,
   source, sourceStamps, stillSample, testPath, verified } from './src/core/workerSources.ts';
 import { CitedPaths } from './src/core/impact.ts';
 import { HostedEngineCodeResult, ProjectCodeQuery, ProjectCodeQueryResult, untracedTests } from './src/core/projectCode.ts';
@@ -63,7 +64,7 @@ import type { Hint, Terms, Retained, Memo, Round, VerifiedFile, Declaration } fr
 import type { DistrictSurvey } from '../../dashboard/scripts/bramblewick-index/districts.ts';
 import type { GitEvidence } from './src/core/hostGit.ts';
 import type { MemberRow, Withheld } from './src/core/memberCheckouts.ts';
-import type { RunNative } from './src/core/nameUses.ts';
+import { scriptFamily, type RunNative } from './src/core/nameUses.ts';
 import type { LineageSymbol, PostimageStatus, WorkerResult } from './src/lineage/definition.ts';
 import type { Postimage } from './src/lineage/patch.ts';
 import type { Success as EffectSuccess } from 'effect/Effect';
@@ -367,7 +368,7 @@ const heldElsewhere = Effect.fn('TraceDecay.heldElsewhere')(function* (worktrees
 /** A file has a lot. A folder has the entrance of its neighbourhood instead. */
 const standing = ({ path, folder }: DirectoryAddress, plan: DistrictSurvey) => folder ? plan.entrances.get(path)?.row : plan.parcels.get(path);
 function directoryRevision(ordered: readonly DirectoryAddress[], plan: DistrictSurvey) {
-  return digest(JSON.stringify(ordered.map(entry => [entry.path, entry.folder, standing(entry, plan)])));
+  return jsonDigest(ordered.map(entry => [entry.path, entry.folder, standing(entry, plan)]));
 }
 
 /** Another checkout has one entrance here. It has a lot of its own among the files, which are neither counted nor listed. */
@@ -488,7 +489,7 @@ const measureEntries = (root: string, entries: readonly SurveyEntry[]) => Effect
 }).pipe(Effect.ignore), { concurrency: sample.concurrency, discard: true });
 
 /** The address a reader gives a checkout. Whoever opens the entrance can check it leads to the same one. */
-const checkoutAddress = (environmentId: string, path: string) => digest(JSON.stringify([environmentId, resolve(path)]));
+const checkoutAddress = (environmentId: string, path: string) => jsonDigest([environmentId, resolve(path)]);
 const memberIndex = (rows: readonly MemberRow[], environmentId: string) => new Map<string, SurveyMember>(rows.map(({ path, kind, checkout, closed }) => [path, {
   kind, ...(checkout && { checkoutId: checkoutAddress(environmentId, checkout.root), generation: checkout.checkoutId }),
   ...(closed && { closed }),
@@ -539,11 +540,11 @@ function workingMoves(changes: GitEvidence['snapshot']['changes']) {
 
 const survey = Effect.fn('TraceDecay.survey')(function* (
   { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land, selection, withheld }: SurveyCheckout,
-  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone, worktreeId }: typeof workerSurveyInput.Type,
+  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone, worktreeId, residentTargets }: typeof workerSurveyInput.Type,
 ) {
   search = search.trim().toLowerCase();
   /** The name that development builds saved this checkout's own map under. */
-  const checkoutName = (id: string) => digest(JSON.stringify([environmentId, land.projectId, id]));
+  const checkoutName = (id: string) => jsonDigest([environmentId, land.projectId, id]);
   const placed = !branches && !search && !filesOnly;
   const home = homeOf(environmentId, land.projectId, commonDirectory);
   // The host says whether this read names a place in the project. A thread's own worktree does not.
@@ -826,11 +827,29 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         planned = { key, home, root, chart, ...placeOn(map, current, { salt, owner, held, name, history: arrivals(current, untracked, recent) }) };
       }
     }
-    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey, members, standalone?.limit);
-    if (!page) return invalidInput;
-    partial ||= page.partial;
-    ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
-    ordering = revision ?? page.orderedFiles;
+    if (residentTargets) {
+      // Use only doors claimed by the same map as an ordinary directory survey.
+      if (!planned || planned.chart.unsure) return unavailable;
+      const targets = new Set(residentTargets.filter(target => target.checkoutId === checkoutId && target.branch === branch)
+        .map(({ path }) => path));
+      for (const path of targets) {
+        const parcel = planned.survey.parcels.get(path);
+        if (parcel === undefined || !paths.has(path) || members.has(path)) continue;
+        entries.push({ path, parcel, folder: false, files: 1, changed: Number(changed.has(path)), extension: extname(path).toLowerCase().slice(0, 16) });
+      }
+      count = paths.size - members.size;
+      total = entries.length;
+      hills = planned.survey.hills;
+      tips = [];
+      changes.splice(0, changes.length, ...recent.changes.filter(({ from, to }) => targets.has(from) || (to !== null && targets.has(to))));
+      partial = true;
+    } else {
+      const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey, members, standalone?.limit);
+      if (!page) return invalidInput;
+      partial ||= page.partial;
+      ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
+      ordering = revision ?? page.orderedFiles;
+    }
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
@@ -841,10 +860,10 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
     const current = yield* (branches ? Effect.all([refsOf, treesOf], { concurrency: sample.concurrency }) : listPaths);
     if (!inventory || inventory.some((snapshot, index) => snapshot !== current[index])) return staleRead;
     // A replacement checkout can have the same path, HEAD and visible entries.
-    const generation = digest(JSON.stringify([
+    const generation = jsonDigest([
       'survey-v1', physicalCheckoutId, head, branch, directory, branches, search, filesOnly, inventory, ordering,
       ...(members?.size ? [[...members]] : []),
-    ]));
+    ]);
     if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleRead;
     const nextOffset = pageOffset + (branches ? tips.length : entries.length);
     pagination = { generation, next: nextOffset < total ? surveyCursor(generation, nextOffset) : null };
@@ -1062,7 +1081,7 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* (
   const paths = new Set([...files, ...members.keys(), ...empty.map(path => path + '/')]);
   let planned: SurveyPlan | undefined;
   if (!search && !filesOnly) {
-    const home = homeOf(environmentId, land.projectId, root), key = digest(JSON.stringify([...paths]));
+    const home = homeOf(environmentId, land.projectId, root), key = jsonDigest([...paths]);
     const choice = yield* land.desk({ home });
     const chart = 'resolve' in choice ? yield* choice.resolve([...paths]) : choice;
     const prior = land.current?.home === home && land.current.map === chart.map ? land.current : undefined;
@@ -1076,7 +1095,7 @@ const workspacePage = Effect.fn('TraceDecay.workspacePage')(function* (
   const { count, total, largest, entries, directoryRevision: revision, orderedFiles, entrance: gate, neighbourhood: quarter, hills } = page;
   let paging: Pick<typeof StandaloneSurvey.Type, 'next' | 'generation'> | undefined;
   if (standalone) {
-    const generation = digest(JSON.stringify(['folder-v1', root, identity, directory, search, filesOnly, revision ?? orderedFiles, [...members]]));
+    const generation = jsonDigest(['folder-v1', root, identity, directory, search, filesOnly, revision ?? orderedFiles, [...members]]);
     if (offset > 0 && standalone.continuation !== surveyCursor(generation, offset).continuation) return staleRead;
     const nextOffset = page.offset + entries.length;
     paging = { generation, next: nextOffset < total ? surveyCursor(generation, nextOffset) : null };
@@ -1257,7 +1276,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     if (!registered) {
       const request = input?.survey;
-      if (!folder || !request ||
+      if (!folder || !request || request.residentTargets ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return missingFile;
       return yield* localExclusions(projectFolder).pipe(
         Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, request)),
@@ -1318,7 +1337,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const code = input.projectCode;
     const graph = input.worldGraph;
     if (graph) {
-      if (graph.checkoutId !== digest(JSON.stringify([graph.environmentId, checkoutPath]))) return invalidInput;
+      if (graph.checkoutId !== jsonDigest([graph.environmentId, checkoutPath])) return invalidInput;
       if (graph.head !== ((yield* readHead(root)) ?? null)) return unavailableGraph(graph, checkoutChanged);
     }
     const previous = yield* retainedSlot(checkout);
@@ -1363,7 +1382,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // checkout fits in one sample, and a bare name has to be found first.
     // The symbols of one file need that file alone, which is a walk that goes nowhere.
     const alone = code?.operation === 'symbols' && path && source(path);
-    const walks = code && (inspect ? retained?.walk !== undefined : alone || (followed.has(code.operation) && path && (!code.to || other)));
+    const outgoing = path && source(path) && scriptFamily.test(path) &&
+      (code?.operation === 'callees' || (code?.operation === 'dependencies' && code.direction !== 'imported-by'));
+    const walks = code && (inspect ? retained?.walk !== undefined : alone || outgoing || (followed.has(code.operation) && path && (!code.to || other)));
     // The impact tool follows the uses of one named declaration as code-query impact does,
     // so that a test that reaches it through other declarations is read as well.
     const reach: Extract<ReaderCode, { operation: 'impact' }> | undefined = !code && !graph && input.symbol !== undefined && path
@@ -1371,7 +1392,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // Every question about one declaration goes on from the last one's walk.
     const walkKey = code ? JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to])
       : reach && JSON.stringify([reach.operation, reach.symbol]);
-    let walk: ReaderWalk | undefined = walks ? (inspect ? retained?.walk : alone ? { starts: [path] } : retained?.walk && retained.walk.key === walkKey ? resumed(retained.walk) :
+    let walk: ReaderWalk | undefined = walks ? (inspect ? retained?.walk : outgoing ?
+      { starts: [path], imports: code.operation === 'callees' ? walkDepth(code) : 1 } : alone ? { starts: [path] } : retained?.walk && retained.walk.key === walkKey ? resumed(retained.walk) :
       { key: walkKey!, starts: [...new Set([path, other].filter((value): value is string => !!value))], rounds: [] }) : undefined;
     const memo: Memo = new Map();
     memo.set('named', [focus, path, other]);
@@ -1384,7 +1406,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const wordsBy = asked + wordMs;
     const sampleWalk = (walk: ReaderWalk) => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, withEngine, inspect });
     const subject = code?.symbol ?? code?.to;
-    if (walk && code && followed.has(code.operation) && path)
+    // For scripts the resolver can ask for the package, module and name in one
+    // search once it has read the manifest. Searching before that costs a full scan.
+    if (walk && code && followed.has(code.operation) && path && !scriptFamily.test(subject?.filePath ?? path))
       yield* Effect.all([largerThanSample(root, memo), searchAhead(root, walkNames({ name: subject?.name, path: subject?.filePath ?? path }), wordMs)], { concurrency: 2 });
     const unfinished = code && scannedFiles(checkout).names;
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, allowMissing: inspect, partial: code?.operation === 'search' && input.partial === true, terms,
@@ -1592,7 +1616,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const review = yield* engines.temporary(root, native => reviewUnused({ root, path: filePath, limit, identity: standalone, uses, native,
       reviewed: scannedFiles(checkout).reviewed, api, editorDocuments, own, asked }));
     if (!(yield* confirmSample(uses.head, review.files))) return checkoutChanged;
-    const fingerprint = digest(JSON.stringify([root, uses.head, review.files.map(file => [file.path, file.sha])]));
+    const fingerprint = jsonDigest([root, uses.head, review.files.map(file => [file.path, file.sha])]);
     const answer = projectReport(checkoutPath, 'dead-code', languages, { ...report, failed: review.failed, fingerprint, relevant: { reviewed: true } }, {
       checkout, fingerprint, roster: roster(review), generation: (yield* retainedSlot(checkout))?.current?.generation ?? 0, indexedAt: Date.now(),
       indexedLanguages: review.languages,
@@ -1634,6 +1658,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     from?: string;
     starts: readonly string[];
     rounds?: readonly Round[];
+    imports?: number;
     bytes?: number;
     rate?: number;
   };
@@ -1861,8 +1886,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   const readMapSample = Effect.fn('TraceDecay.readMapSample')(function* (
     checkout: Checkout, graph: GraphInput, snapshot: GraphSnapshot, retained: MapsRetained, confirmSample: ConfirmReaderSample,
   ) {
-    const key = digest(JSON.stringify([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
-      snapshot.failed, unreadCount(snapshot), snapshot.files.map(file => file.path)]));
+    const key = jsonDigest([graph.checkoutId, [...graph.paths].sort(), snapshot.fingerprint, snapshot.listed,
+      snapshot.failed, unreadCount(snapshot), snapshot.files.map(file => file.path)]);
     const verify = verified(checkout.root, snapshot, confirmSample);
     const stale = () => unavailableGraph(graph, checkoutChanged);
     // The review also depends on Git-visible text outside this sample.
@@ -1924,7 +1949,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
   ) {
     const { root } = checkout;
     const { environmentId, checkoutId, head, path, search, generation, offset = 0 } = request;
-    if (checkoutId !== digest(JSON.stringify([environmentId, checkoutPath]))) return invalidInput;
+    if (checkoutId !== jsonDigest([environmentId, checkoutPath])) return invalidInput;
     const host = yield* HostGit;
     const change = 'change' in request && request.change;
     const proposal = 'proposal' in request && request.proposal;
@@ -2281,6 +2306,7 @@ type ReachedEngine<Rows> = {
 };
 type Relevant = {
   readonly rounds?: readonly { readonly hop: number; readonly matched: number; readonly omitted: number }[] | undefined;
+  readonly imports?: { readonly cut: boolean; readonly manifests: boolean };
   readonly alone?: boolean; readonly reviewed?: boolean; readonly vendoredFolders?: boolean; readonly omitted?: number; readonly matched?: number;
   readonly generated?: number | undefined; readonly vendored?: number | undefined; readonly full?: boolean; readonly named?: boolean;
   readonly seems?: boolean; readonly timedOut?: boolean;
@@ -2321,7 +2347,7 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root: str
     const code = error && 'code' in error ? error.code : undefined;
     if (code === 'ENOENT') return missingFile;
     if (error && 'size' in error && code === 'EFBIG') return {
-      digest: digest(JSON.stringify([path, error.size])),
+      digest: jsonDigest([path, error.size]),
       limitation: `This file is ${fileSize(error.size as number | undefined)}. Files over ${fileSize(maxSourceBytes)} are not read.`,
     };
     return 'success' in observed ? staleRead : unreadable;
@@ -2335,7 +2361,7 @@ const placeBoundary = Effect.fn('TraceDecay.placeBoundary')(function* (root: str
       return { digest: digest(target), limitation: `This is a symbolic link to ${target}. The link is not followed.` };
     }
     if (stat.isFile() && stat.size > maxSourceBytes) return {
-      digest: digest(JSON.stringify([path, String(stat.size), String(stat.mtimeNs)])),
+      digest: jsonDigest([path, String(stat.size), String(stat.mtimeNs)]),
       limitation: `This file is ${fileSize(stat.size)}. Files over ${fileSize(maxSourceBytes)} are not read. ` +
         'The digest covers the size and time of the last change, not the contents.',
     };
@@ -2526,7 +2552,8 @@ function projectReport(checkoutPath: string, operation: string,
   const relevant = stale ? current!.relevant : snapshot.relevant;
   const limitations = snapshot.unsupported ? [`TraceDecay cannot read code in this type of file: ${snapshot.unsupported.join(', ')}.`] : !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] :
     relevant?.reviewed ? ['Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.'] : [
-    (relevant?.alone ? 'Only the named file is analyzed. Freshness compares that file and HEAD.' :
+    (relevant?.imports ? 'Only a bounded sample of imported scripts and their manifests is analyzed. Freshness compares the sampled roster and HEAD.' :
+      relevant?.alone ? 'Only the named file is analyzed. Freshness compares that file and HEAD.' :
       relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
       'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.') +
       (operation === 'status' && current.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
@@ -2552,6 +2579,8 @@ function projectReport(checkoutPath: string, operation: string,
   if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large, unreadable or found no room in the word index.`);
   const walk = walkCoverage(relevant, depth);
   if (operation === 'status' || operation === 'freshness') limitations.push(...walkOmission(walk));
+  if (relevant?.imports?.manifests) limitations.push('Some workspace manifests were not read. Package imports may be missing.');
+  if (relevant?.imports?.cut) limitations.push('Some imported files could not be followed within the sample. Calls through them may be missing.');
   if (relevant?.vendoredFolders) limitations.push('Vendored folders were not searched. Name one of their files to follow its uses there.');
   if (relevant?.omitted) {
     const { omitted, matched, generated, vendored } = relevant;
@@ -2595,8 +2624,6 @@ function factsCoverage<Coverage extends { readonly filesIndexed: number; readonl
   return notRead?.length ? { ...coverage, filesIndexed: coverage.filesIndexed - notRead.length,
     notRead: [...coverage.notRead ?? [], ...notRead] } : coverage;
 }
-
-const shortPath = (path: string) => path.length > 128 ? '…' + path.slice(-127) : path;
 
 // Name the queried file first. The answer depends on it most.
 function partialExtraction(count: number, paths: readonly string[] = [],

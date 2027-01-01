@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
+import { digest } from './core/digest.ts';
 import { folderSurvey } from './core/folderSurvey.ts';
 import { isQueryFailure, queryFailure } from './core/queryFailure.ts';
 import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
@@ -53,10 +53,10 @@ import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.
 import { peerActivity, threadActivity } from './peerActivity.ts';
 import { listMembers } from './projectMembers.ts';
 import { addressWorktrees, worktreeBudgetMs } from './projectWorktrees.ts';
-import { FileCheckpointInput, MappedPage, MemberIdentity, type surveyInput } from './core/survey.ts';
+import { FileCheckpointInput, MappedPage, MemberIdentity, type workerSurveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, FileAccessRefusal, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
-import { agentListIds, readSquadScreen, refreshSquad, rosterListIds, squadScreen, squadView } from './squadScreen.ts';
+import { agentListIds, readSquadScreen, refreshSquad, residentTargets, rosterListIds, squadPageModel, squadScreen, squadView, visualSha256 } from './squadScreen.ts';
 import { projectSymbolSearchScreen } from './symbolSearchScreen.ts';
 import { askRoster, awaitRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
@@ -870,7 +870,8 @@ const decodeSquadParameters = Schema.decodeUnknownEffect(Schema.Union([
 const emptyRosterWaitMs = saveScanMs + 1000;
 const savedRosterWaitMs = 1000;
 const projectSquadScreen = implementFeatureOperation(readSquadScreen, Effect.fn('TraceDecay.squadScreen')(function* ({ screenId, parameters, canShowVisual }) {
-  const { scope } = yield* FeatureServiceInvocation;
+  const invocation = yield* FeatureServiceInvocation;
+  const { scope } = invocation;
   if (screenId !== squadScreen.localId || scope.type !== 'project')
     return yield* Effect.fail({ message: 'Open Squad from a project.' });
   const invalid = { message: 'Open Squad again to start at the first page.' };
@@ -901,8 +902,26 @@ const projectSquadScreen = implementFeatureOperation(readSquadScreen, Effect.fn(
     const again = yield* readPage;
     if (Result.isSuccess(again) || Result.isFailure(result)) result = again;
   }
-  if (Result.isSuccess(result))
-    return squadView(projectKey(scope), result.success, { after, agent, only, canShowVisual, now: yield* Clock.currentTimeMillis });
+  if (Result.isSuccess(result)) {
+    const page = result.success;
+    let squad = squadPageModel(projectKey(scope), page, after);
+    let residentSurvey: typeof Survey.Type | undefined;
+    if (page.state === 'ready' && canShowVisual && visualSha256() && agent === undefined && !only) {
+      const targets = residentTargets(squad);
+      if (targets.length) {
+        const mapped = invocation.queryProjectRoot
+          ? yield* placedProject(invocation, {}, { directory: '', offset: 0, branches: false, residentTargets: targets })
+            .pipe(Effect.flatMap(readSurvey), Effect.result)
+          : undefined;
+        if (mapped && Result.isSuccess(mapped) && !mapped.success.source && !mapped.success.unkept && mapped.success.entries.length)
+          residentSurvey = mapped.success;
+        else squad = { ...squad, coverage: { ...squad.coverage,
+          reasons: [...squad.coverage.reasons, 'No verified file locations for recent work in this project checkout.'],
+        } };
+      }
+    }
+    return squadView(squad, page, { after, agent, only, canShowVisual, residentSurvey, now: yield* Clock.currentTimeMillis });
+  }
   if (result.failure.reason === 'conflict') return { sections: [{ items: [
     { kind: 'text' as const, text: 'The roster changed. Refresh to start at the first page.',
       presentation: { icon: 'refresh' as const, status: 'warning' as const } }, refreshSquad,
@@ -1047,7 +1066,7 @@ const memberOf = ({ repository, submodule, worktree }: {
 }): MemberSelection =>
   ({ ...(repository !== undefined && { repository }), ...(submodule && { submodule }), ...(worktree !== undefined && { worktree }) });
 /** A page of a project's streets. Its doors stand on the saved map of the selected repository. */
-const placedProject = (invocation: ProjectInvocation, selected: MemberSelection, survey: typeof surveyInput.Type) =>
+const placedProject = (invocation: ProjectInvocation, selected: MemberSelection, survey: Omit<typeof workerSurveyInput.Type, 'environmentId' | 'worktreeId' | 'standalone'>) =>
   readPlaced(invocation.scope as ProjectScope, selected.repository === undefined && !selected.submodule && !selected.worktree ? 'project' : 'repository',
     { ...survey, environmentId: invocation.scope.environmentId, ...(selected.worktree && { worktreeId: selected.worktree }) },
     input => queryProjectEngine(invocation, selected, input as { readonly [key: string]: typeof PluginOperationJson.Type }),
@@ -1100,7 +1119,7 @@ const folderMap = Effect.fn('TraceDecay.folderMap')(function* (
   if (page.state === 'refused') return yield* Effect.fail(queryFailure(page.cause));
   const { state: _page, ...census } = page;
   return yield* decodeSurvey({
-    source: 'workspace', checkoutId: createHash('sha256').update(resolve(cwd)).digest('hex'),
+    source: 'workspace', checkoutId: digest(resolve(cwd)),
     branch: null, head: null, baseline: null, shallow: false, partial: true, observedAt: Date.parse(listing.observedAt),
     tips: [], largest: [], changes: [], ...census,
   }).pipe(Effect.mapError(unavailableMap));

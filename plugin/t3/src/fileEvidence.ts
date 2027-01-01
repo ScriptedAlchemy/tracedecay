@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import type { FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
@@ -6,6 +5,7 @@ import * as DateTime from 'effect/DateTime';
 import * as Schema from 'effect/Schema';
 import * as Struct from 'effect/Struct';
 import type { FileObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { jsonDigest } from './core/digest.ts';
 
 const { cases } = Schema.Union(OrchestrationV2TurnItemJson.members).pipe(Schema.toTaggedUnion('type'));
 const itemFields = ['type', 'id', 'threadId', 'runId', 'nodeId', 'status', 'startedAt', 'completedAt', 'updatedAt',
@@ -59,9 +59,7 @@ export function fileObservations(
   checkoutId: string | null,
   gaps: Set<string>,
 ): FileObservation[] {
-  const id = createHash('sha256')
-    .update(JSON.stringify([workspace.scope.environmentId, workspace.scope.projectId, item.threadId, item.id]))
-    .digest('hex');
+  const id = jsonDigest([workspace.scope.environmentId, workspace.scope.projectId, item.threadId, item.id]);
   const observedAt = item.completedAt ?? item.updatedAt;
   if ((item.startedAt && DateTime.isLessThan(observedAt, item.startedAt)) ||
       DateTime.isGreaterThan(observedAt, item.updatedAt)) {

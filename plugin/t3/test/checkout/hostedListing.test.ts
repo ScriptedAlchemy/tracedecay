@@ -10,7 +10,8 @@ import { afterAll, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import { listHinted, listNames } from '../../src/core/checkoutListing.ts';
-import { readSources, checkSources, digest } from '../../src/core/sourceReader.ts';
+import { digest } from '../../src/core/digest.ts';
+import { readSources, checkSources } from '../../src/core/sourceReader.ts';
 import { HostFiles, HostSources, hostExclusions, hostReader, type CheckoutHost, type HostReads } from '../../src/core/hostFiles.ts';
 import { queryFrameBytes } from '../../src/core/queryFrame.ts';
 

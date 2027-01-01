@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import { relative, resolve, sep } from 'node:path';
 import * as Schema from 'effect/Schema';
+import { digest } from '../core/digest.ts';
 import { codePath } from '../core/path.ts';
 import { lineageMaxHunks, lineageMaxLines } from './definition.ts';
 
@@ -113,7 +113,7 @@ function readHunk(lines: readonly string[], index: number, header: RegExpExecArr
   const preimage = pre.join('');
   if (preimage === content || /[\x00\p{Cs}]/u.test(preimage + content)) return null;
   const hunk: PatchHunk = { before, after, changedLines, postimage: next.count && after.length ? {
-    startLine: next.start, lineCount: next.count, digest: createHash('sha256').update(content).digest('hex'),
+    startLine: next.start, lineCount: next.count, digest: digest(content),
   } : null };
   return { hunk, index, old, next, oldEnded, newEnded };
 }

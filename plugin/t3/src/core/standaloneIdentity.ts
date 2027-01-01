@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import { lstat, readFile, readlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { isCheckoutArgument, physicalPath, resolveCheckout } from './checkoutRoot.ts';
+import { digest, jsonDigest } from './digest.ts';
 import { git, gitLines } from './git.ts';
 
 // Standalone scope is physical, not a path. A repository recreated at the same
@@ -22,8 +22,6 @@ export type CheckoutIdentity = {
   readonly root: string;
   readonly commonDirectory: string;
 };
-
-export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 const changed = (checkoutPath: string) => new CheckoutIdentityError({
   reason: 'unavailable',
@@ -51,9 +49,9 @@ const same = (a: Stamp, b: Stamp) =>
 
 function identity(root: Stamp, common: Stamp): CheckoutIdentity {
   // The Git common directory keys saved decision history.
-  const projectId = digest([common.path, `${common.dev}:${common.ino}:${common.birthtimeNs}`]);
+  const projectId = jsonDigest([common.path, `${common.dev}:${common.ino}:${common.birthtimeNs}`]);
   // Matches the checkout key of standalone conversation history.
-  const checkoutId = digest([projectId, root.path, String(root.dev), String(root.ino), String(root.birthtimeNs)]);
+  const checkoutId = jsonDigest([projectId, root.path, String(root.dev), String(root.ino), String(root.birthtimeNs)]);
   return { projectId, checkoutId, root: root.path, commonDirectory: common.path };
 }
 
@@ -79,7 +77,7 @@ const gitEntry = (root: string) => Effect.tryPromise({
     if (stat.isDirectory()) return id;
     const content = stat.isSymbolicLink() ? await readlink(path, { encoding: 'buffer' })
       : stat.isFile() && stat.size <= gitfileBytes ? await readFile(path) : Buffer.alloc(0);
-    return [id, stat.size, stat.mtimeNs, stat.ctimeNs, createHash('sha256').update(content).digest('hex')].join(':');
+    return [id, stat.size, stat.mtimeNs, stat.ctimeNs, digest(content)].join(':');
   },
   catch: () => changed(root),
 });

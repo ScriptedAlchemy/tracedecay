@@ -155,7 +155,7 @@ priv fn show_guesses(view: SealedView, seed: u64, guesses: [u64], out: Picked, m
 priv fn show_references(view: SealedView, op: Operation, guesses: [u64], out: Picked, mut shown: ShownSelection) {
     let rows = [ShownReference { ordinal, guess: true } for ordinal in guesses]
     let later = Vec.new<ShownReference>()
-    let name = if shown.nodes.is_empty() || shown.nodes[0] & 1 != 0 { [] } else { symbol_name(view, shown.nodes[0] >> 1) }
+    let name = if op == .Callees || shown.nodes.is_empty() || shown.nodes[0] & 1 != 0 { [] } else { symbol_name(view, shown.nodes[0] >> 1) }
     for ordinal in out.references {
         if std.slice.any(guesses, { guess => guess == ordinal }) { continue }
         let row = ShownReference { ordinal, guess: false }

@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureProjectStorage, FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from '../core/digest.ts';
 import { codePath } from '../core/path.ts';
 import { threadKey } from '../projection.ts';
 import { awaitRoster, projectKey } from '../rosterDemand.ts';
@@ -130,7 +130,7 @@ const inlineCount = (thread: Thread) =>
 
 // A request digest pins a cursor to the same root and filters. The limit may change between pages.
 const requestKey = (root: string, paths: readonly string[]) =>
-  createHash('sha256').update(JSON.stringify([root, [...new Set(paths)].sort()])).digest('hex');
+  jsonDigest([root, [...new Set(paths)].sort()]);
 
 function descendants(family: Links, anchor: string) {
   const subtree = new Set([anchor]);

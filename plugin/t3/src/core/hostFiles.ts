@@ -8,7 +8,6 @@
 // This needs the `query-v3` reads of our T3 fork. Keep it when either side is brought
 // in line with upstream T3. It can go once upstream gives workers a file index of its
 // own. The standalone server and CLI have no host, so they keep the listing by Git.
-import { createHash } from 'node:crypto';
 import { isAbsolute, relative, sep } from 'node:path';
 import type {
   FeatureCheckoutBytesFrame, FeatureCheckoutBytesResult, FeatureCheckoutExclusionsPage, FeatureCheckoutFilesPage, FeatureCheckoutFilesQuery,
@@ -20,6 +19,7 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Semaphore from 'effect/Semaphore';
 import { physicalPath, physicalPathSync } from './checkoutRoot.ts';
+import { digest } from './digest.ts';
 import { HostGit } from './hostGit.ts';
 import { retainedCheckouts } from './codeEngines.ts';
 import { queryFrameBytes } from './queryFrame.ts';
@@ -276,7 +276,7 @@ export function hostReader(write: (frame: { readonly id: number; readonly read: 
             if (state !== 'read' || query.validateOnly || !sized(size) || offset + size > bytes.length ||
                 !/^[a-f0-9]{64}$/.test(version)) throw hostReadRefused();
             const part = bytes.subarray(offset, offset += size);
-            if (createHash('sha256').update(part).digest('hex') !== sha256) throw hostReadRefused();
+            if (digest(part) !== sha256) throw hostReadRefused();
             return { ...result, bytes: part };
           });
           if (offset !== size) throw hostReadRefused();

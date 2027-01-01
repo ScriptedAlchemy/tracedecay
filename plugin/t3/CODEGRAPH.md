@@ -117,6 +117,20 @@ A deadline does not throw this work away. The parsed names stay for 15 minutes,
 including when the standalone server closes the reader or another question
 about the same checkout does not use them.
 
+### Which files an outgoing query reads
+
+In a large checkout, `callees` with a JavaScript or TypeScript file and
+`dependencies` in the imports direction start at that file. The native module
+resolver looks up its imports against listed paths, workspace packages and
+compiler aliases. Each step follows the scripts found by the previous step.
+After the requested depth, up to four more steps can follow re-exports.
+The graph then parses the sample and resolves the actual edges.
+
+The reader opens at most 512 candidates. Manifest discovery uses up to 256
+files and 1 MiB. The graph admits up to 400 files and 2,560 KiB, including
+the manifests of the selected scripts. Coverage stays partial and reports
+when files or manifests did not fit. A result limit applies separately.
+
 ### Which files a question about uses reads
 
 `callers`, `references`, `impact`, `tests`, `affected` and `path` follow uses of

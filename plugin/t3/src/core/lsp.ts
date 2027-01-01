@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as Cause from 'effect/Cause';
@@ -10,6 +9,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as Semaphore from 'effect/Semaphore';
 import * as Stream from 'effect/Stream';
+import { digest } from './digest.ts';
 import { checkoutIdentity } from './standaloneIdentity.ts';
 import { capabilities, documentPath, LspErrorCode, lspRecovery, makeLspFeatures, responseError } from './lspFeatures.ts';
 import type { CheckoutPaths, DocumentView, OpenDocument, WithQueries } from './lspFeatures.ts';
@@ -192,9 +192,8 @@ export const serveLspStdio = Effect.fn('TraceDecay.serveLspStdio')(function* (
           /[\0\uD800-\uDFFF]/u.test(text)) {
         documents.set(path, { uri, version, state: 'unsynchronized' });
       } else {
-        const digest = createHash('sha256').update(text).digest('hex');
         retainedBytes += size;
-        documents.set(path, { uri, version, size, text, digest, state: 'current' });
+        documents.set(path, { uri, version, size, text, digest: digest(text), state: 'current' });
       }
       changed(path);
     };

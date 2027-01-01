@@ -3,20 +3,20 @@ import { implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from '../core/digest.ts';
 import { sameProviderChoice, type ProviderChoice } from '../generationModel.ts';
 import {
   conversationSummariesScreen, defaultHourlyLimit, deleteProjectSummaries, HourlyLimit, maxHourlyLimit, maxSummaryCleanup,
   projectSummaryDomain, readConversationSummariesScreen, saveConversationSummaries, type StopReason,
 } from './projectDefinition.ts';
 import { projectSummaryReport } from './projectRead.ts';
-import { digest } from './turnEvidence.ts';
 
 type Choice = typeof ProviderChoice.Type;
 type Report = Extract<Effect.Success<typeof projectSummaryReport>, { state: 'ready' }>;
 const modelsPerPage = 32;
 const isHourlyLimit = Schema.is(HourlyLimit);
 const modelName = ({ instanceId, model }: Choice) => `${instanceId} / ${model}`;
-const modelKey = ({ instanceId, model, revision }: Choice) => digest([instanceId, model, revision]);
+const modelKey = ({ instanceId, model, revision }: Choice) => jsonDigest([instanceId, model, revision]);
 
 const stops: Record<typeof StopReason.Type, string> = {
   'model-missing': 'The selected model was unavailable or its account or settings had changed.',

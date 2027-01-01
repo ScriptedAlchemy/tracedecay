@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import type { Squad } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
+import type { PortableSquad } from './squadScreen.ts';
 import './squadVisual.css';
 
 declare global {
   interface Window {
-    __T3_PLUGIN_DATA__?: Squad;
+    __T3_PLUGIN_DATA__?: PortableSquad;
     ReactNativeWebView?: { postMessage(message: string): void };
   }
   interface WindowEventMap {
-    't3-plugin-view': CustomEvent<Squad>;
+    't3-plugin-view': CustomEvent<PortableSquad>;
   }
 }
 
@@ -22,7 +22,7 @@ function report(message: 't3-visual-ready' | 't3-visual-error') {
   window.ReactNativeWebView?.postMessage(message);
 }
 
-function SquadVisual({ model, container }: { model: Squad; container: Element }) {
+function SquadVisual({ model, container }: { model: PortableSquad; container: Element }) {
   const [selectedId, select] = useState<string | null>(null);
   useEffect(() => {
     // The controls mount before the GPU presents the first picture.
@@ -36,6 +36,7 @@ function SquadVisual({ model, container }: { model: Squad; container: Element })
     return () => observer.disconnect();
   }, [container]);
   return <SquadView model={model} selectedId={selectedId}
+    {...(model.residentSurvey && { projectWork: { residentSurvey: model.residentSurvey } })}
     onSelect={id => select(current => current === id ? null : id)} />;
 }
 
@@ -49,7 +50,7 @@ function start() {
       report('t3-visual-error');
     },
   });
-  const render = (model: Squad) => root.render(<SquadVisual model={model} container={container} />);
+  const render = (model: PortableSquad) => root.render(<SquadVisual model={model} container={container} />);
   window.addEventListener('t3-plugin-view', event => render(event.detail));
   render(initial);
 }

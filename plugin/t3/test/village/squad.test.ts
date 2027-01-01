@@ -26,7 +26,7 @@ import { squadForProject, threadKey, unreadGap } from '../../src/projection.ts';
 import { stackGaps } from '../../src/stackGaps.ts';
 import { worker } from '../../src/release.ts';
 import { readSquad, ThreadSummary } from '../../src/schema.ts';
-import { readSquadScreen, squadView } from '../../src/squadScreen.ts';
+import { readSquadScreen, squadPageModel, squadView } from '../../src/squadScreen.ts';
 import { heldRoster, readPages } from '../../src/readPages.ts';
 import { askRoster, awaitRoster, demandFor, projectKey } from '../../src/rosterDemand.ts';
 import { featurePlugin, synchronize } from '../../src/server.ts';
@@ -1273,9 +1273,10 @@ test('a large Squad page stays inside one answer and says what it left out', () 
     owner: { environmentId: 'environment', projectId: 'project', threadId: 'agent-' + i, requestId: 'request-' + i } }));
   const next = { pluginId: 'tracedecay/workspace', collectionId: 'execution', environmentId: 'environment', projectId: 'project',
     revision: 1, prefix: 'thread/', afterKey: 'thread/agent-599' };
-  const view = squadView('scope', { revision: 1, state: 'ready', next,
+  const page = { revision: 1, state: 'ready', next,
     threads: [{ type: 'thread', threadId: 'agent-0', revision: '1', watermark: 1, actors, operations: [], requests, gaps: [] }],
-  } as unknown as Parameters<typeof squadView>[1], { now: 0 });
+  } as unknown as Parameters<typeof squadView>[1];
+  const view = squadView(squadPageModel('scope', page), page, { now: 0 });
   Schema.decodeUnknownSync(readSquadScreen.output)(view);
   assert.ok(Buffer.byteLength(JSON.stringify(view)) < 64 * 1024);
   const footers = view.sections.flatMap(({ title, footer }) => footer ? [[title, footer] as const] : []);
@@ -1297,7 +1298,7 @@ test('every request and agent that one Squad answer cannot hold is reachable fro
     threads: [{ type: 'thread', threadId: 'lead', revision: '1', watermark: 1, actors, operations: [], requests, gaps: [] }],
   } as unknown as Parameters<typeof squadView>[1];
   const show = ({ agent, after, list, offset }: PluginScreenParameters) => {
-    const view = squadView('scope', page, { now: 0, after: after as string | undefined, agent: agent as string | undefined,
+    const view = squadView(squadPageModel('scope', page, after as string | undefined), page, { now: 0, after: after as string | undefined, agent: agent as string | undefined,
       only: list === undefined ? undefined : { list: list as 'requests', offset: Number(offset) } });
     Schema.decodeUnknownSync(readSquadScreen.output)(view);
     assert.ok(Buffer.byteLength(JSON.stringify(view)) < 64 * 1024);
@@ -1354,7 +1355,7 @@ test('the Squad overview carries the real squad for the world and names what it 
     deliveries: i || agents < 2 ? [] : [{ messageId: 'old', senderThreadId: 'agent-1', recipientThreadId: 'agent-0', at: timestamp }],
   })) }) as unknown as Parameters<typeof squadView>[1];
   const show = (value: ReturnType<typeof page>, options: Partial<Parameters<typeof squadView>[2]> = {}) => {
-    const view = squadView('scope', value, { now: 0, canShowVisual: true, ...options });
+    const view = squadView(squadPageModel('scope', value, options.after), value, { now: 0, canShowVisual: true, ...options });
     assert.ok(Buffer.byteLength(JSON.stringify(view)) <= 64 * 1024);
     assert.ok(view.sections.at(-1)!.items.some(item => item.kind === 'submit'));
     assert.ok((view.visual?.data.length ?? 0) <= 32_768);
