@@ -1,10 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from './core/digest.ts';
 import { decodeHistoryBody, historyArchive, pageReceipt, remainingReceipt } from './historyArchive.ts';
 import { handleCaptureRequest } from './historyCapture.ts';
 import { erasureTable, historySql as sql, importTable, scopeWasErased, signalInvalidation } from './historyFile.ts';
-import { ConversationError, conversationDigest, conversationSession, hash } from './lcm/standaloneConversation.ts';
+import { ConversationError, conversationDigest, conversationSession } from './lcm/standaloneConversation.ts';
 
 export const importRequest = Schema.Union([
   Schema.Struct({ ...conversationSession, operation: Schema.Literal('import'), archive: historyArchive }),
@@ -14,13 +15,13 @@ export type ImportRequest = typeof importRequest.Type;
 
 const fail = (reason: ConversationError['reason']) => new ConversationError({ reason });
 // Erasing a revision is deterministic, so retries and replicas agree on the tombstone.
-const erasure = (scope: string, runId: string, revision: string) => hash([scope, runId, { previous: revision }]);
+const erasure = (scope: string, runId: string, revision: string) => jsonDigest([scope, runId, { previous: revision }]);
 
 const liveBody = Effect.fn('TraceDecay.liveHistoryBody')(function* (
   scope: string, runId: string, revision: string, record: string, reason: 'invalid-input' | 'invalid-record',
 ) {
   const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(() => fail(reason)));
-  if (hash([scope, runId, body]) !== revision) return yield* fail(reason);
+  if (jsonDigest([scope, runId, body]) !== revision) return yield* fail(reason);
   return body;
 });
 

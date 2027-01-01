@@ -4,8 +4,9 @@ import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { physicalPath } from './checkoutRoot.ts';
+import { jsonDigest } from './digest.ts';
 import { checkoutMembers, folderCensus, proveMember, submodulePaths, withheldCheckouts, type MemberRow } from './memberCheckouts.ts';
-import { checkoutIdentity, digest, queryCheckout, type CheckoutIdentity } from './standaloneIdentity.ts';
+import { checkoutIdentity, queryCheckout, type CheckoutIdentity } from './standaloneIdentity.ts';
 
 const state = Schema.Literals(['active', 'archived']);
 const registry = Schema.fromJsonString(Schema.Array(Schema.Struct({
@@ -46,7 +47,7 @@ const registryBytes = 65_536;
 const placeIdentity = (root: string) => Effect.tryPromise({
   try: async () => {
     const { ino, birthtimeNs } = await lstat(root, { bigint: true });
-    return digest(['place', root, String(ino), String(birthtimeNs)]);
+    return jsonDigest(['place', root, String(ino), String(birthtimeNs)]);
   },
   catch: () => new DashboardProjectError({ reason: 'unavailable' }),
 });
@@ -60,8 +61,8 @@ const folderPlace = (named: string) => Effect.tryPromise({
       if (error.code === 'ENOENT') return null;
       throw error;
     })) return null;
-    const projectId = digest(['folder', root, String(dev), String(ino), String(birthtimeNs)]);
-    return { root, projectId, checkoutId: digest([projectId, root]), git: false };
+    const projectId = jsonDigest(['folder', root, String(dev), String(ino), String(birthtimeNs)]);
+    return { root, projectId, checkoutId: jsonDigest([projectId, root]), git: false };
   },
   catch: () => new DashboardProjectError({ reason: 'unavailable' }),
 });

@@ -9,8 +9,9 @@ import { PassThrough } from 'node:stream';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as TestClock from 'effect/testing/TestClock';
+import { jsonDigest } from '../../src/core/digest.ts';
 import { standaloneAutomation as projectAutomation } from '../../standalone.ts';
-import { decodeBody, hash } from '../../src/lcm/standaloneConversation.ts';
+import { decodeBody } from '../../src/lcm/standaloneConversation.ts';
 import {
   AutomationError, GenerationFailure, type FileJob, type SummaryKey,
 } from '../../src/automation/contracts.ts';
@@ -948,7 +949,7 @@ test('a summary model receives message text as it was recorded', async t => {
   const recorded = Effect.runSync(decodeBody(row.record));
   const text = 'Use password=482913 for the adapter.';
   const body = { ...recorded, messages: recorded.messages.map((message, index) => index === 0 ? { ...message, text } : message) };
-  const revision = hash([row.scope, target.runId, body]);
+  const revision = jsonDigest([row.scope, target.runId, body]);
   db.prepare('UPDATE tracedecay_exchanges SET revision=?, record=? WHERE runId=?').run(revision, JSON.stringify(body), target.runId);
   db.close();
   s.configure({ jobs: [], summaryConsent: [key], summaryTargets: [{ ...target, revision }] });

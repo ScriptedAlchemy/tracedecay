@@ -46,7 +46,7 @@ const manifest = /(?:^|\/)(?:package\.json|Cargo\.toml|go\.mod)$/;
 /** Pages and notebooks, which can import a module in ways that no parser here follows. */
 const unparsed = /\.(?:vue|astro|svelte|mdx|html?|ipynb)$/i;
 /** Code whose imports the engine follows. */
-const parsedCode = /\.(?:[cm]?[jt]sx?|py|rs|go)$/i, scriptCode = /\.[cm]?[jt]s$/;
+const parsedCode = /\.(?:[cm]?[jt]sx?|py|rs|go)$/i, scriptCode = /\.[cm]?[jt]s$/, anyScript = /\.[cm]?[jt]sx?$/;
 /** Text that no tool takes for code: lock files, styles, pictures and tables. */
 const inert = /(?:[-.]lock|shrinkwrap)\.[^/]+$|\.(?:map|css|s[ac]ss|less|svg|csv|tsv|snap|po|sum)$/i;
 /** These can give a module another name, or name modules for a tool to load. */
@@ -114,8 +114,8 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
     Effect.catchIf(error => error.code === 128 && !!error.stderr?.includes('USE_LIBPCRE'), () => grep(['-w', '-F'], names, options, batch)),
     Effect.map(output => {
       for (const line of output.split('\n')) {
-        const end = line.indexOf('\0'), files = found.get(line.slice(end + 1)), path = line.slice(0, end);
-        files?.set(path, (files.get(path) ?? 0) + 1);
+        const end = line.indexOf('\0'), files = found.get(line.slice(end + 1));
+        if (files) tally(files, line.slice(0, end));
       }
     }),
     Effect.catchIf(error => error.code === 1, () => Effect.void)), { concurrency: 2, discard: true });
@@ -136,7 +136,7 @@ const spellings = Effect.fn('TraceDecay.spellings')(function* (root: string, pat
 const beyond = Effect.fn('TraceDecay.beyondCheckout')(function* (root: string, folders: readonly string[], names: readonly string[], modules: readonly string[], budget: number | undefined) {
   const spelled = new Set<string>(), imported = new Map<string, string>(), absent: string[] = [], failed: string[] = [];
   // Only scripts quote what they import.
-  const inQuotes = modules.filter(path => /\.[cm]?[jt]sx?$/.test(path)).map(moduleName), asWords = modules.filter(path => !/\.[cm]?[jt]sx?$/.test(path)).map(moduleName);
+  const inQuotes = modules.filter(path => anyScript.test(path)).map(moduleName), asWords = modules.filter(path => !anyScript.test(path)).map(moduleName);
   const look = Effect.fnUntraced(function* (folder: string, batches: readonly Batch[], options?: readonly string[]) {
     const read = (names: readonly string[], more: { readonly edges?: readonly [string, string] } = {}) => Effect.map(spellings(join(root, folder), [], [...new Set(names)].filter(Boolean), batches, { ...more, ...(options && { options }) }),
       found => [...found].flatMap(([name, files]) => files.size ? [[name, posix.join(folder, first(files))] as const] : []));
@@ -158,6 +158,7 @@ const beyond = Effect.fn('TraceDecay.beyondCheckout')(function* (root: string, f
 });
 
 const first = (files: ReadonlyMap<string, unknown>) => files.keys().next().value!;
+const tally = (counts: Map<string, number>, key: string) => counts.set(key, (counts.get(key) ?? 0) + 1);
 const sum = (counts: ReadonlyMap<string, number>) => counts.values().reduce((sum, count) => sum + count, 0);
 
 /** Of these names, the ones that all Git-visible text spells once as a whole word. */
@@ -211,7 +212,7 @@ function parsed(text: string): { readonly name?: string; readonly private?: bool
 /** What to say about an answer with only these rows of a review. `path` is the file that was asked for. */
 export function shownNotes({ rows, over, uncounted, published }: Pick<Effect.Success<ReturnType<typeof reviewUnused>>, 'rows' | 'over' | 'uncounted' | 'published'>, nodes: Rows['nodes'], path?: string) {
   const left = new Map(over), notes: string[] = [];
-  for (const { path } of rows.nodes.slice(nodes.length)) left.set(path, (left.get(path) ?? 0) + 1);
+  for (const { path } of rows.nodes.slice(nodes.length)) tally(left, path);
   const all = sum(left);
   if (all) notes.push(path ? `${count(all, 'more hint')} did not fit in this answer.` : listed(`${uncounted ? 'At least ' : ''}${count(all, 'more hint')} did not fit in this answer. ` +
     'To see those of one file, ask with its `filePath`: ', mostFirst(left), 1024));
@@ -309,7 +310,7 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   const reachable = new Map<string, readonly string[]>(), alone = new Set<string>(), causes = new Map<string, number>();
   for (const [path, name, state, ...files] of settled.filter(row => row[0])) {
     if (state === 'alone') alone.add(path!);
-    if (state === 'whole') causes.set(files[0]!, (causes.get(files[0]!) ?? 0) + 1);
+    if (state === 'whole') tally(causes, files[0]!);
     if (state !== 'unused') continue;
     reachable.set(path + '\n' + name, files);
     hints.push({ path: path!, name: name! });
@@ -342,7 +343,7 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
     const files = spelled.get(name)!;
     if (files.size > 1 || files.get(path) !== 1 || away?.spelled.has(name) || away?.failed.length) continue;
     const text = reachable.get(path + '\n' + name)?.map(hidden).find(Boolean);
-    if (text) causes.set(text, (causes.get(text) ?? 0) + 1);
+    if (text) tally(causes, text);
     else kept.set(path, [...kept.get(path) ?? [], name]);
   }
 
@@ -379,7 +380,7 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
       if (page.withheld) for (const [path] of names) lost.add(path);
       if (!page.rows) continue;
       const nodes = page.rows.nodes.slice(0, limit - shown);
-      for (const { path } of page.rows.nodes.slice(nodes.length)) over.set(path, (over.get(path) ?? 0) + 1);
+      for (const { path } of page.rows.nodes.slice(nodes.length)) tally(over, path);
       if (nodes.length) pages.push({ ...page.rows, nodes });
       shown += nodes.length;
     }
@@ -433,7 +434,7 @@ export const reviewUnused = Effect.fn('TraceDecay.reviewUnused')(function* (
   // Without an entry that a package names for it, any of its files can be imported.
   const published = new Map<string, string>();
   for (const { path, isExported } of pages.flatMap(page => page.nodes)) {
-    if (!isExported || published.has(path) || !/\.[cm]?[jt]sx?$/.test(path)) continue;
+    if (!isExported || published.has(path) || !anyScript.test(path)) continue;
     const manifest = yield* packageOf(path);
     if (manifest?.name && !manifest.private && !manifest.exports && !manifest.publishConfig?.exports) published.set(path, manifest.name);
   }

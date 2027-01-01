@@ -6,6 +6,7 @@ import * as Option from 'effect/Option';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
 import { fillsGap } from './captureSettled.ts';
+import { jsonDigest } from './core/digest.ts';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, ledgerPresent, requireCaptureLedger } from './historyCapture.ts';
 import { abandonedHooks, forgetWithdrawn, lostRunId, markHook, removeHooks, type Marker } from './hookMarkers.ts';
@@ -15,7 +16,7 @@ import {
 } from './historyFile.ts';
 import { handleHistoryImport, importRequest, requireCompleteHistoryImport } from './historyImport.ts';
 import {
-  citations, ConversationError, exchangeRequest, hash, readExchange, readConversationWindow,
+  citations, ConversationError, exchangeRequest, readExchange, readConversationWindow,
   type ConversationBody, type CurrentRun,
 } from './lcm/standaloneConversation.ts';
 
@@ -88,7 +89,7 @@ const loadRun = Effect.fn('TraceDecay.loadConversationRun')(function* (
   if (record === null) return yield* new RedactedRun({ reason: 'stale' });
   if (typeof record !== 'string') return yield* invalidRecord();
   const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(invalidRecord));
-  if (hash([scope, runId, body]) !== revision) return yield* invalidRecord();
+  if (jsonDigest([scope, runId, body]) !== revision) return yield* invalidRecord();
   return { runId, revision, body };
 });
 
@@ -104,7 +105,7 @@ const supersedeLoss = Effect.fn('TraceDecay.supersedeHookLoss')(function* (
   const lost = yield* loadRun(scope, row);
   const { changes } = yield* database(() => db.prepare(
     'UPDATE tracedecay_exchanges SET revision=?, record=NULL WHERE scope=? AND runId=? AND revision=?')
-    .run(hash([scope, lost.runId, { previous: lost.revision }]), scope, lost.runId, lost.revision));
+    .run(jsonDigest([scope, lost.runId, { previous: lost.revision }]), scope, lost.runId, lost.revision));
   if (changes !== 1) return yield* stale();
   yield* signalInvalidation(db, scope, 'redact');
 });
@@ -175,7 +176,7 @@ const applyRequest = Effect.fn('TraceDecay.applyHistoryRequest')(function* (
     if (!current || !isExchange(current)) return yield* new ConversationError({ reason: 'denied' });
     body = { previous, messages: current.body.messages, summary: input.summary };
   }
-  const revision = hash([scope, runId, body ?? { previous }]);
+  const revision = jsonDigest([scope, runId, body ?? { previous }]);
   const record = body && JSON.stringify(body);
   const result = yield* database(() => insert
     ? db.prepare('INSERT INTO tracedecay_exchanges(scope, runId, revision, record) VALUES (?,?,?,?)')
@@ -306,7 +307,7 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
 ) {
   const input = yield* decodeRequest(request).pipe(Effect.mapError(invalidInput));
   const project = yield* checkout;
-  const scope = hash([project, input.provider, input.sessionId]);
+  const scope = jsonDigest([project, input.provider, input.sessionId]);
   if (input.operation === 'import') {
     if (Buffer.byteLength(JSON.stringify(input)) > conversationFrameBytes)
       return yield* invalidInput();
@@ -403,7 +404,7 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
     options.waitUntil = Math.min(options.waitUntil + 2_000, deadline);
     return performance.now() < options.waitUntil;
   });
-  const scope = hash([project, session.provider, session.sessionId]);
+  const scope = jsonDigest([project, session.provider, session.sessionId]);
   const replayRunId = replay ? nativeRunId : undefined;
   const options = {
     create: false, write: true, waitUntil: Math.min(performance.now() + 2_000, deadline),

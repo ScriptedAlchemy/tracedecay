@@ -3,8 +3,8 @@ import * as Context from 'effect/Context';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from '../core/digest.ts';
 import type { HistoryInvalidation } from '../historyFile.ts';
-import { hash } from '../lcm/standaloneConversation.ts';
 import {
   AutomationError, Billing, decodeUsage, SummaryAnswer, SummaryUsage,
   type SummaryClaim, type SummaryEntry, type SummaryKey, type SummaryOutcome, type SummaryState,
@@ -224,13 +224,13 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
   const indexScopePage = (checkoutId: string) => Effect.gen(function* () {
     const last = yield* sql(() => db.prepare(`SELECT s.queueId, scope, provider, sessionId FROM summary_scopes s
       LEFT JOIN summary_queue USING(queueId) ORDER BY s.queueId DESC LIMIT 1`).get());
-    if (last && last.scope !== hash([checkoutId, last.provider, last.sessionId])) return yield* fail('denied');
+    if (last && last.scope !== jsonDigest([checkoutId, last.provider, last.sessionId])) return yield* fail('denied');
     return yield* sql(() => {
       const rows = db.prepare(`SELECT queueId, provider, sessionId FROM summary_queue
         WHERE queueId > ? ORDER BY queueId LIMIT 64`).all(last?.queueId ?? 0);
       if (rows.length === 0) return true;
       const insert = db.prepare('INSERT INTO summary_scopes(queueId, scope) VALUES (?, ?)');
-      for (const row of rows) insert.run(row.queueId!, hash([checkoutId, row.provider, row.sessionId]));
+      for (const row of rows) insert.run(row.queueId!, jsonDigest([checkoutId, row.provider, row.sessionId]));
       return rows.length < 64;
     });
   });
@@ -250,7 +250,7 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
         for (const scope of new Set(signals.map(signal => signal.scope))) {
           const key = lookup.get(scope) as SummaryKey | undefined;
           if (key === undefined) continue;
-          if (hash([checkoutId, key.provider, key.sessionId]) !== scope) return null;
+          if (jsonDigest([checkoutId, key.provider, key.sessionId]) !== scope) return null;
           matches.set(scope, key);
         }
         return matches;

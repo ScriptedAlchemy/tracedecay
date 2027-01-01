@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { jsonDigest } from '../../src/core/digest.ts';
 import { historyReply } from '../historyReply.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises';
@@ -10,7 +11,6 @@ import type * as Scope from 'effect/Scope';
 import * as Effect from 'effect/Effect';
 import { captureHook } from '../../src/core/providerHook.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
-import { hash } from '../../src/lcm/standaloneConversation.ts';
 import { captureHistory, conversationHistory } from '../../src/standaloneHistory.ts';
 
 // Every value is synthetic. Joining the parts keeps scanners off this file.
@@ -66,11 +66,11 @@ test('messages and summaries are kept, recalled, handed off and exported as writ
 test('an archive imports unchanged and its retry stays idempotent', async t => {
   const { checkoutId, request } = await fixture(t);
   const session = { provider: 'codex', sessionId: 'legacy' };
-  const scope = hash([checkoutId, session.provider, session.sessionId]);
+  const scope = jsonDigest([checkoutId, session.provider, session.sessionId]);
   const entries = texts.map((text, index) => {
     const body = { previous: null, messages: [{ id: 'prompt', role: 'user', text }], summary: 'Uses ' + text };
     const runId = 'run-' + index;
-    return { runId, revision: hash([scope, runId, body]), record: JSON.stringify(body) };
+    return { runId, revision: jsonDigest([scope, runId, body]), record: JSON.stringify(body) };
   });
   const archive = { version: 1, scope, entries };
   const load = () => request({ ...session, operation: 'import', archive });
@@ -85,7 +85,7 @@ test('a history that an earlier release redacted still opens, reads and grows', 
   const { root, history, checkoutId, request, hook } = await fixture(t);
   const session = { provider: 'codex', sessionId: 'redacted' };
   await request({ ...session, operation: 'capture-grant' });
-  const scope = hash([checkoutId, session.provider, session.sessionId]);
+  const scope = jsonDigest([checkoutId, session.provider, session.sessionId]);
   // These are the rows that release wrote: markers in the text, a withheld run whose
   // markers outgrew the text limit, and the table an interrupted removal left behind.
   const text = 'Use [TraceDecay redacted: credential assignment] with [TraceDecay redacted: exact credential]db.example.test/main.';
@@ -93,11 +93,11 @@ test('a history that an earlier release redacted still opens, reads and grows', 
     ['withheld', { previous: null, gap: 'source-withheld' }]] as const;
   const db = new DatabaseSync(history);
   for (const [runId, body] of rows) db.prepare('INSERT INTO tracedecay_exchanges(scope, runId, revision, record) VALUES (?,?,?,?)')
-    .run(scope, runId, hash([scope, runId, body]), JSON.stringify(body));
+    .run(scope, runId, jsonDigest([scope, runId, body]), JSON.stringify(body));
   db.exec("CREATE TABLE tracedecay_credential_removal (\n  scan TEXT NOT NULL\n) STRICT");
   db.prepare('INSERT INTO tracedecay_credential_removal(scan) VALUES (?)').run('0'.repeat(64));
   db.close();
-  const read = (runId: string, body: unknown) => request({ ...session, runId, revision: hash([scope, runId, body]), operation: 'expand', budget: 8000 });
+  const read = (runId: string, body: unknown) => request({ ...session, runId, revision: jsonDigest([scope, runId, body]), operation: 'expand', budget: 8000 });
   const first = historyReply(await read(...rows[0]), 'sources').sources[0];
   assert.ok(first && 'text' in first);
   assert.equal(first.text, text);
@@ -112,8 +112,8 @@ test('an archive imports around runs that an earlier release masked', async t =>
   const { history, checkoutId, request } = await fixture(t);
   const session = { provider: 'codex', sessionId: 'restored' };
   await request({ ...session, operation: 'capture-grant' });
-  const scope = hash([checkoutId, session.provider, session.sessionId]);
-  const entry = (runId: string, body: unknown) => ({ runId, revision: hash([scope, runId, body]), record: JSON.stringify(body) });
+  const scope = jsonDigest([checkoutId, session.provider, session.sessionId]);
+  const entry = (runId: string, body: unknown) => ({ runId, revision: jsonDigest([scope, runId, body]), record: JSON.stringify(body) });
   const said = (text: string) => [{ id: 'prompt', role: 'user', text }];
   const mark = '[TraceDecay redacted: credential assignment]';
   const rows = {

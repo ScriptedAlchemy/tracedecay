@@ -9,6 +9,7 @@ import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 
+import { openWorkspace } from './core/checkoutScope.ts';
 import { recalledCommand } from './facts/definition.ts';
 import { readRecallSetting } from './facts/host.ts';
 import { recalledReceipts, recallFacts } from './facts/recall.ts';
@@ -26,10 +27,9 @@ const typedCommand = /^tracedecay\s/;
 const validPath = Schema.is(Decision.fields.path);
 
 function activeScope(workspace: FeatureEvidenceWorkspace, request: FeatureContextRequest) {
-  const { scope, cwd, workspaceRoot, worktreePath } = workspace;
-  return !workspace.projectArchived && !workspace.threadArchived && !workspace.projectDeleted && !workspace.threadDeleted &&
-    scope.environmentId === request.scope.environmentId && scope.projectId === request.scope.projectId &&
-    scope.threadId === request.scope.threadId && cwd === (worktreePath ?? workspaceRoot) &&
+  const { scope, cwd } = workspace;
+  return openWorkspace(workspace) && scope.environmentId === request.scope.environmentId &&
+    scope.projectId === request.scope.projectId && scope.threadId === request.scope.threadId &&
     isAbsolute(cwd) && resolve(cwd) === cwd;
 }
 

@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { readCheckoutFile } from './core/codeSource.ts';
+import { digest } from './core/digest.ts';
 import { citationSource, Decision, FeedbackVerdict } from './core/impact.ts';
 import { feedbackTable, historySql as database, openHistoryFile, readDecisionHistoryFile, requireStandaloneHistory } from './historyFile.ts';
 import { ConversationError } from './lcm/standaloneConversation.ts';
@@ -81,7 +81,7 @@ const readSaved = Effect.fn('TraceDecay.readSavedDecisions')(function* (
 });
 
 const readDigest = (root: string, path: string) => readCheckoutFile(root)(path).pipe(
-  Effect.map(bytes => createHash('sha256').update(bytes).digest('hex')),
+  Effect.map(digest),
   Effect.orElseSucceed(() => null),
 );
 

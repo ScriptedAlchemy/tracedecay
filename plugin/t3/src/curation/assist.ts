@@ -1,5 +1,4 @@
-import { PluginOperationScope } from '@t3tools/contracts';
-import { createHash } from 'node:crypto';
+import type { PluginOperationScope } from '@t3tools/contracts';
 import {
   defineFeatureTask, FeatureTaskContext, implementFeatureDomainCommand,
   implementValidatedFeatureDomainCommand, type FeatureDomainImplementation, type FeatureDomainPlan,
@@ -18,9 +17,11 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { providerIsAvailable, runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { validateCitation } from '../citation.ts';
+import { jsonDigest } from '../core/digest.ts';
 import { configuredModel, storeModel } from '../generationModel.ts';
 import { Decision, decisions } from '../impact.ts';
 import { decisionKey } from '../impactHost.ts';
+import { activeWorkspace, sameScope } from '../workspaceScope.ts';
 import {
   cancelReview, decisionReviewDomain, decisionReviewReceiptCollection, decisionReviewTask, readModelReview, requestReview, ReviewReceipt,
   ReviewBinding, ReviewJob, ReviewProviderOutput, ReviewRecommendation, ReviewState,
@@ -44,7 +45,6 @@ const decodeRecommendation = Schema.decodeUnknownResult(ReviewRecommendation, { 
 const validRevision = Schema.is(Decision.fields.revision);
 const validState = Schema.is(ReviewState);
 const providerSelectionIs = Schema.is(FeatureProviderSelection);
-const sameScope = Schema.toEquivalence(PluginOperationScope);
 const sameBinding = Schema.toEquivalence(ReviewBinding);
 const activeAttempts = new Set<string>();
 // A conflict proves the storage write did not happen. Never retry the model effect.
@@ -103,9 +103,7 @@ const readCurrentDecision = Effect.fn('TraceDecay.readCurrentReviewDecision')(fu
 const admittedCheckout = Effect.fn('TraceDecay.reviewCheckout')(function* (scope: PluginOperationScope) {
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace.pipe(Effect.mapError(evidenceFailure));
-  if (!sameScope(workspace.scope, scope) || workspace.cwd !== (workspace.worktreePath ?? workspace.workspaceRoot) ||
-      workspace.threadArchived || workspace.projectArchived || workspace.threadDeleted || workspace.projectDeleted)
-    return yield* Effect.fail(conflict);
+  if (!activeWorkspace(workspace, scope)) return yield* Effect.fail(conflict);
   if (!evidence.readCheckoutIdentity) return yield* Effect.fail(unavailable);
   const identity = yield* evidence.readCheckoutIdentity(workspace.revision).pipe(Effect.mapError(evidenceFailure));
   return { ...identity, revision: workspace.revision };
@@ -204,11 +202,11 @@ const reviewTask = defineFeatureTask({
       const model = configuredModel(state);
       const { source, ...selection } = model;
       const provider = source === 'provider' && providerSelectionIs(selection) ? selection : undefined;
-      const fingerprint = createHash('sha256').update(JSON.stringify([
+      const fingerprint = jsonDigest([
         snapshot.pluginId, claim.scope.environmentId, claim.scope.projectId, claim.scope.threadId,
         snapshot.revision, key, expiresAt, recordKey, binding.feedbackRevision, before.checkout.binding, before.saved.note,
         source, model.instanceId, model.model, model.revision,
-      ])).digest('hex');
+      ]);
       if (saved && saved.binding !== fingerprint) return yield* settle(stalePlan);
       if (source === 'provider' && !saved) {
         if (!provider || !(yield* providerIsAvailable(provider)))

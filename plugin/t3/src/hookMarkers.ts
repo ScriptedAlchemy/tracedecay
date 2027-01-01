@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
+import { jsonDigest } from './core/digest.ts';
 import { historyFileIdentity, historySql, openPrivateSqlite, privateFileIdentity } from './historyFile.ts';
-import { hash } from './lcm/standaloneConversation.ts';
 
 // A reserved writer still allows consent reads, but no writes to the history.
 // Keep this journal independent and never hold its lock while waiting for the
@@ -48,7 +48,7 @@ const sweepWithdrawn = (db: DatabaseSync, history: DatabaseSync | undefined) => 
     stale.add(grantKey);
   }
   for (const row of history.prepare('SELECT revision FROM tracedecay_capture WHERE revision IS NOT NULL').iterate()) {
-    stale.delete(hash(row.revision));
+    stale.delete(jsonDigest(row.revision));
     if (!stale.size) break;
   }
   const remove = db.prepare('DELETE FROM pending WHERE grantKey=?');
@@ -62,7 +62,7 @@ export const forgetWithdrawn = (file: string, history: DatabaseSync | undefined)
 export const anonymousRun = (cursor: number, event: string | undefined) =>
   'cursor:' + cursor + (event === undefined ? '' : ':hook:' + event);
 const deliveryEvent = (revision: string, runId: string) =>
-  /^[^:]+:cursor:\d+:hook:([a-f0-9]{64})$/u.exec(runId)?.[1] ?? hash([revision, runId]);
+  /^[^:]+:cursor:\d+:hook:([a-f0-9]{64})$/u.exec(runId)?.[1] ?? jsonDigest([revision, runId]);
 export const lostRunId = (revision: string, runId: string) => 'hook-lost:' + deliveryEvent(revision, runId);
 
 // The marker is returned even if the journal fails. An error can follow the
@@ -71,8 +71,8 @@ export const lostRunId = (revision: string, runId: string) => 'hook-lost:' + del
 export const markHook = (file: string, identity: string, revision: string,
   runId: string | undefined, afterSequence: number, history: DatabaseSync) => {
   const id = randomUUID();
-  const grantKey = hash(revision);
-  const owner = hash([file, identity, revision]);
+  const grantKey = jsonDigest(revision);
+  const owner = jsonDigest([file, identity, revision]);
   const event = deliveryEvent(revision, runId ?? id);
   return journal(file, true, db => {
     sweepWithdrawn(db, history);

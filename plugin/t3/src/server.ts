@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
+import { digest } from './core/digest.ts';
 import { folderSurvey } from './core/folderSurvey.ts';
 import { isQueryFailure, queryFailure } from './core/queryFailure.ts';
 import type { PluginOperationJson, ThreadId } from '@t3tools/contracts';
@@ -1119,7 +1119,7 @@ const folderMap = Effect.fn('TraceDecay.folderMap')(function* (
   if (page.state === 'refused') return yield* Effect.fail(queryFailure(page.cause));
   const { state: _page, ...census } = page;
   return yield* decodeSurvey({
-    source: 'workspace', checkoutId: createHash('sha256').update(resolve(cwd)).digest('hex'),
+    source: 'workspace', checkoutId: digest(resolve(cwd)),
     branch: null, head: null, baseline: null, shallow: false, partial: true, observedAt: Date.parse(listing.observedAt),
     tips: [], largest: [], changes: [], ...census,
   }).pipe(Effect.mapError(unavailableMap));

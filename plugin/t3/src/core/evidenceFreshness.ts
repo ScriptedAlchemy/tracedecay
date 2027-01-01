@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import { readFile as readNodeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
+import { digest } from './digest.ts';
 import { codePath } from './path.ts';
 import type { ProjectCodeQueryResult } from './projectCode.ts';
 
@@ -32,7 +32,6 @@ const missing = (error: unknown) => {
   const code = (error as { code?: unknown } | null)?.code;
   return code === 'ENOENT' || code === 'ENOTDIR';
 };
-const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 // Every path that an answer shows to the caller. A path without a source
 // digest cannot be checked, so the answer cannot be returned as current.
@@ -56,7 +55,7 @@ export const checkEvidence = ({ checkoutPath, readFile }: EvidenceSources) =>
     const paths = [...new Set(checkable.map(row => row.path))];
     const reads = yield* Effect.forEach(paths, path =>
       Effect.result(readFile(join(checkoutPath, path))).pipe(Effect.map(read =>
-        Result.isSuccess(read) ? sha256(read.success) : missing(read.failure) ? null : undefined)),
+        Result.isSuccess(read) ? digest(read.success) : missing(read.failure) ? null : undefined)),
     { concurrency: readConcurrency });
     const current = new Map(paths.map((path, index) => [path, reads[index]]));
 

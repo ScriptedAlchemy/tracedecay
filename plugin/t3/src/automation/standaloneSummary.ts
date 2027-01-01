@@ -1,7 +1,8 @@
+import { jsonDigest } from '../core/digest.ts';
 import { prepareExchange, validSummary, type ExchangeMessage } from './summaryPolicy.ts';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { conversationDigest, ConversationError, conversationId, hash } from '../lcm/standaloneConversation.ts';
+import { conversationDigest, ConversationError, conversationId } from '../lcm/standaloneConversation.ts';
 import { conversationHistory, RedactedRun } from '../standaloneHistory.ts';
 import {
   AutomationError, GenerationFailure, SummaryAnswer, SummaryKey, type AutomationSettings,
@@ -80,7 +81,7 @@ export function standaloneSummaryGeneration(input: Inputs): SummaryGeneration {
     const run = { ...key, runId: target.runId };
     const bind = (route: { readonly target: SummaryTarget; readonly backend: string }) => {
       const { target: value } = route;
-      return hash([route.backend, value.provider, value.sessionId, value.checkoutId, value.runId,
+      return jsonDigest([route.backend, value.provider, value.sessionId, value.checkoutId, value.runId,
         value.sourceId, value.revision, value.captureRevision, value.consentRevision]);
     };
     const binding = bind({ target, backend });
@@ -163,7 +164,7 @@ export function standaloneSummaryGeneration(input: Inputs): SummaryGeneration {
         const messages = yield* readMessages(current.revision).pipe(Effect.mapError(error =>
           error.retryable ? new AutomationError({ reason: 'unavailable' }) : publicationStale()));
         const body = { previous: target.revision, messages, summary: answer.text };
-        const expected = hash([hash([target.checkoutId, key.provider, key.sessionId]), target.runId, body]);
+        const expected = jsonDigest([jsonDigest([target.checkoutId, key.provider, key.sessionId]), target.runId, body]);
         // Recover the exact write if the process stopped after the history commit.
         if (expected !== current.revision) return yield* publicationStale();
         yield* publicationCheckout;

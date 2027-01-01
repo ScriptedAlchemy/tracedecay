@@ -20,8 +20,9 @@ import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
 import * as Semaphore from 'effect/Semaphore';
 import { providerIsAvailable, runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
+import { jsonDigest } from '../core/digest.ts';
 import { sameProviderChoice } from '../generationModel.ts';
-import { digest, readRunSources, readSummaryRun, scopeKey, threadActivity, workspaceFor } from './turnEvidence.ts';
+import { readRunSources, readSummaryRun, scopeKey, threadActivity, workspaceFor } from './turnEvidence.ts';
 import { halveSummarySources, promptMessage, selectSummarySources, summaryExcerpt } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
 import { afterRefusal } from './summaryRefusal.ts';
@@ -42,7 +43,7 @@ const collectionId = projectSummaryCollection.localId;
 const settingsKey = 'settings';
 const usageKey = 'usage';
 export const summaryPrefix = 'summary/';
-export const summaryId = (scope: PluginOperationScope, runId: string) => digest([scopeKey(scope), runId]);
+export const summaryId = (scope: PluginOperationScope, runId: string) => jsonDigest([scopeKey(scope), runId]);
 const summaryKey = (id: string) => summaryPrefix + id;
 
 /**
@@ -124,7 +125,7 @@ const queued = (state: State, id: string, now: number): State => ({ waiting: [..
 const held = ({ waiting }: State, id: string): State => ({ waiting: waiting.map(other => other.id === id ? { id } : other) });
 /** Whether a task is still on its way to send this one. */
 export const isQueued = ({ queuedAt }: State['waiting'][number], now: number) => queuedAt !== undefined && now - queuedAt < queuedMs;
-const taskKey = (prefix: string, ...cause: readonly unknown[]) => prefix + digest(cause);
+const taskKey = (prefix: string, ...cause: readonly unknown[]) => prefix + jsonDigest(cause);
 const prepareJob = (run: { readonly runId: RunId; readonly completedAt: string }, optIn: number, cause: unknown): FeatureTaskRequest => ({
   localId: prepareProjectSummary.localId, version: prepareProjectSummary.version,
   key: taskKey('earlier-', run.runId, cause), serializationKey: projectSummaryFinalization.serializationKey,
@@ -284,7 +285,7 @@ const writeTurn = defineFeatureTask({
       const sources = record.sources.map((citation, index) => ({ citation, text: texts[index]!.text }));
       const prompt = summaryPrompt(sources.map((source, index) => promptMessage(source, index + 1)), 'numbers', record.leftOut);
       const keys = record.sources.map(({ key }) => key);
-      const binding = digest([id, optIn, prompt]);
+      const binding = jsonDigest([id, optIn, prompt]);
       // T3 itself rechecks the thread before it sends. Only the project's switch is unknown to it.
       const readBinding = readProjectSettings().pipe(
         Effect.map(current => runs(current) && current.optIn === optIn ? binding : null),

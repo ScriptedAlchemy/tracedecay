@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { digest } from './digest.ts';
 import { codePath } from './path.ts';
 
 export const maxRangeLines = 2000;
@@ -114,6 +114,6 @@ export const readSourceRange = Effect.fn('TraceDecay.readSourceRange')(function*
     text: text.decode(bytes.subarray(begin, end)),
     truncated: nextLine !== null || end < lineEnd(endLine),
     nextLine,
-    digest: createHash('sha256').update(bytes).digest('hex'),
+    digest: digest(bytes),
   } satisfies SourceRange;
 });

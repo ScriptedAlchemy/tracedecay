@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
@@ -6,6 +5,7 @@ import * as Semaphore from 'effect/Semaphore';
 import { claimMark, landCoast, landRows } from '../../../../dashboard/src/workspaces/agents/squad/village/landClaims.ts';
 import { keepShown, type dashboardLand, type SavedLand } from './dashboardLand.ts';
 import { DashboardProjectError, type openDashboardProjects } from './dashboardProjects.ts';
+import { jsonDigest } from './digest.ts';
 import { git } from './git.ts';
 import { gitHead, sha256Hex } from './hex.ts';
 import type { ProjectCodeQuery, ProjectCodeQueryResult } from './projectCode.ts';
@@ -33,7 +33,6 @@ const timeout = () => new DashboardProjectError({ reason: 'timeout' });
 // A timeout says nothing about the file, so it never reads as a changed one.
 const orTimeout = <E, F>(other: (error: E) => F) => (error: E) =>
   (error as { readonly policy?: unknown } | null)?.policy === 'timeout' ? timeout() : other(error);
-const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const headOf = (root: string) => git(root, ['rev-parse', '--verify', '--quiet', 'HEAD']).pipe(
   Effect.map(value => value.trim()), Effect.catchIf(error => error.code === 1, () => Effect.succeed(null)),
   Effect.mapError(error => error.code === 'ETIMEDOUT' ? timeout() : unavailable()),
@@ -215,7 +214,7 @@ export function dashboardProjectMethods(
       }
       const current = yield* readSourceRange(range, path => policy.readAllowed(path)).pipe(Effect.mapError(orTimeout(stale)));
       if (body.digest !== current.digest || head !== (yield* headOf(root))) return yield* stale();
-      return { state: 'source' as const, ...body, head, generation: hash(JSON.stringify([reader.checkoutId, head, range.path, body.digest])),
+      return { state: 'source' as const, ...body, head, generation: jsonDigest([reader.checkoutId, head, range.path, body.digest]),
         symbols, coverage };
     }).pipe(Effect.mapError(orTimeout(error => error)))),
   };

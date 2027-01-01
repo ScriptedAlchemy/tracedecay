@@ -12,9 +12,10 @@ import * as Effect from 'effect/Effect';
 import * as Fiber from 'effect/Fiber';
 import * as Layer from 'effect/Layer';
 import * as Queue from 'effect/Queue';
+import { jsonDigest } from '../../src/core/digest.ts';
 import { isQueued } from '../../src/lcm/projectSummaries.ts';
 import { drainGeneration } from '../generationFixture.mjs';
-import { citationKey, digest, type Source } from '../../src/lcm/turnEvidence.ts';
+import { citationKey, type Source } from '../../src/lcm/turnEvidence.ts';
 import * as selection from '../../src/lcm/turnSelection.ts';
 import { exchange } from '../summaryExchange.mjs';
 import { identity } from '../../src/schema.ts';
@@ -708,7 +709,7 @@ hostTest('a long answer keeps the open question at its end, in the first request
 test('a cut stays inside the byte limit and never splits a character', () => {
   const { halveSummarySources, promptMessage, selectSummarySources, visibleParts } = selection;
   const source = (role: Source['citation']['role'], ordinal: number, text: string): Source => {
-    const fields = { messageId: MessageId.make('m' + ordinal), itemId: TurnItemId.make('i' + ordinal), runId: RunId.make('r'), nodeId: null, ordinal, role, digest: digest(text), end: text.length };
+    const fields = { messageId: MessageId.make('m' + ordinal), itemId: TurnItemId.make('i' + ordinal), runId: RunId.make('r'), nodeId: null, ordinal, role, digest: jsonDigest(text), end: text.length };
     return { citation: { key: citationKey(fields), ...fields }, text };
   };
   const long = '🌱"é漢\n'.repeat(900);

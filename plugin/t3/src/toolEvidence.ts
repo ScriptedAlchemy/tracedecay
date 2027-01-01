@@ -1,10 +1,10 @@
-import { createHash } from 'node:crypto';
 import { OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import type { FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
 import * as DateTime from 'effect/DateTime';
 import * as Schema from 'effect/Schema';
 import * as Struct from 'effect/Struct';
 import type { ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { jsonDigest } from './core/digest.ts';
 import { activity, readTarget } from './toolActivity.ts';
 import { workspacePath } from './fileEvidence.ts';
 
@@ -88,9 +88,7 @@ export function toolObservation(
     gaps.add('Some tool history records had inconsistent timestamps.');
     return null;
   }
-  const id = createHash('sha256')
-    .update(JSON.stringify([workspace.scope.environmentId, workspace.scope.projectId, item.threadId, item.id]))
-    .digest('hex');
+  const id = jsonDigest([workspace.scope.environmentId, workspace.scope.projectId, item.threadId, item.id]);
   const access = classified.kind === 'file_search' ? fileAccess(item, workspace, checkoutId, gaps) : undefined;
   return { id, at: DateTime.formatIso(at), kind: classified.kind, status: item.status, checkoutId,
     ...(access && { fileAccess: access }),

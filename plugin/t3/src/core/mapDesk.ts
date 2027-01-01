@@ -4,6 +4,7 @@ import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import { drain } from './codeEngines.ts';
 import type { dashboardLand } from './dashboardLand.ts';
+import { digest } from './digest.ts';
 import {
   broughtMap, changesTo, fitsRecords, MapRefused, nameIn, namesOwner, openMap, problemOf, resembles, stampOf, withCommits,
   type LastingMap, type MapHead,
@@ -12,7 +13,6 @@ import { catalogueFile, changesFile, mapFile, readJson, writeJson } from './mapF
 import { verdictOf } from './mapRules.ts';
 import type { QueryFailure } from './queryFailure.ts';
 import type { workerMapSelection, WorkerMapReply } from './survey.ts';
-import { digest } from './workerSources.ts';
 
 // Where a reader finds the map of a repository and hands back a longer one.
 // In T3 the host saves it, and a page is shown only once its doors are saved.

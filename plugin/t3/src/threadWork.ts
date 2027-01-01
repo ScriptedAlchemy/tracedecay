@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { basename, isAbsolute, resolve } from 'node:path';
 import {
   threadIssueKeyOf, type ThreadIssueKey, type OrchestrationV2AppThreadJson,
@@ -8,15 +7,14 @@ import { FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceWorkspa
 import * as Effect from 'effect/Effect';
 import type { FeatureOpenPullRequest } from '@t3tools/plugin-api/feature-services';
 import type { Checkout, LinkedWork, PullRequest, StackGap } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { jsonDigest } from './core/digest.ts';
 import { stackGaps } from './stackGaps.ts';
-
-const digest = (identity: unknown) => createHash('sha256').update(JSON.stringify(identity)).digest('hex');
 
 export function threadCheckout(workspace: FeatureEvidenceWorkspace): Checkout | undefined {
   if (!workspace.cwd || !isAbsolute(workspace.cwd)) return undefined;
   const path = resolve(workspace.cwd);
   return {
-    id: digest([workspace.scope.environmentId, path]),
+    id: jsonDigest([workspace.scope.environmentId, path]),
     name: basename(path).slice(0, 120) || 'Project root',
     branch: workspace.branch,
   };
@@ -130,7 +128,7 @@ function pullRequestIdentity(link: Pick<ThreadPullRequestLink, 'url' | 'host' | 
   const displayHost = identity.slice(0, separator);
   const displayRepository = identity === rawKey ? repository : identity.slice(separator + 1);
   return { identity, linkKey: host !== 'unknown' && { host, repository, number: link.number }, base: {
-    id: digest(['pr', identity, link.number]), kind: 'pr' as const,
+    id: jsonDigest(['pr', identity, link.number]), kind: 'pr' as const,
     scope: displayScope(displayHost, displayRepository), key: '#' + link.number,
   } };
 }
@@ -170,7 +168,7 @@ export function issueWork(issue: ThreadIssueKey & { displayKey: string; title: s
   const host = issue.host.trim().toLowerCase();
   const scope = issue.scope.trim();
   return {
-    id: digest(['issue', threadIssueKeyOf(issue)]), kind: 'issue' as const,
+    id: jsonDigest(['issue', threadIssueKeyOf(issue)]), kind: 'issue' as const,
     scope: scope.includes('/') ? `${host}/${scope}` : displayScope(host, scope),
     key: issue.displayKey, title: issue.title,
   };

@@ -3,12 +3,13 @@ import type { Stats } from 'node:fs';
 import { lstat, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import * as Effect from 'effect/Effect';
+import { digest, jsonDigest } from './digest.ts';
 import { git, type GitOptions, type ProcessError } from './git.ts';
 import type { GitComparison, GitEvidence } from './hostGit.ts';
 import { diffLines, hunksOf, type DiffLine } from './lineDiff.ts';
 import { queryFailure } from './queryFailure.ts';
 import { maxSourceBytes } from './path.ts';
-import { digest, readSource, sourceHost, type Read, type SourceFailure, type SourceFile } from './sourceReader.ts';
+import { readSource, sourceHost, type Read, type SourceFailure, type SourceFile } from './sourceReader.ts';
 
 /** What stands at a path in a commit, in the index or on disk. Only a regular file has lines to compare. */
 type Entry = {
@@ -424,8 +425,8 @@ export const readFileChange = Effect.fn('TraceDecay.readFileChange')(function* (
     base: base && { ...base, standing: yield* landing(root, head, base, path, shallow, { comparison, before, after, commit }, evidence) },
   };
   // Large files have no content identity here, so their size and time stand in only to notice an edit.
-  const revision = digest(JSON.stringify([path, head, side(before), side(after), facts,
-    file?.stamp ?? (stat.missing ? null : [stat.size, stat.mtimeMs])]));
+  const revision = jsonDigest([path, head, side(before), side(after), facts,
+    file?.stamp ?? (stat.missing ? null : [stat.size, stat.mtimeMs])]);
   const checkedFiles = file ? [file] : stat.missing ? [{ path, missing: true }] : [];
   // A checkpoint query uses the blob of the compared bytes, even when Git's
   // stored form of the working file differs. Filtered files have no shown bytes.

@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
+import { jsonDigest } from '../src/core/digest.ts';
 import { checkoutIdentity } from '../src/core/standaloneIdentity.ts';
-import { hash } from '../src/lcm/standaloneConversation.ts';
 import { conversationHistory } from '../src/standaloneHistory.ts';
 
 const cli = resolve(import.meta.dirname, '../standalone.ts');
@@ -65,13 +65,13 @@ try {
     const history = join(scratch, basename(root) + '-' + saved + '.sqlite');
     const { checkoutId } = await Effect.runPromise(checkoutIdentity(root));
     await Effect.runPromise(Effect.scoped(conversationHistory(history, { ...session, operation: 'capture-grant' }, Effect.succeed(checkoutId))));
-    const scope = hash([checkoutId, session.provider, session.sessionId]);
+    const scope = jsonDigest([checkoutId, session.provider, session.sessionId]);
     const db = new DatabaseSync(history);
     db.exec('BEGIN');
     const insert = db.prepare('INSERT INTO tracedecay_exchanges(scope, runId, revision, record) VALUES (?,?,?,?)');
     for (let i = 0; i < saved; i++) {
       const body = { previous: null, messages: [{ id: 'prompt', role: 'user', text: 'Synthetic ' + 'text '.repeat(200) + i }], summary: null };
-      insert.run(scope, 'seed-' + i, hash([scope, 'seed-' + i, body]), JSON.stringify(body));
+      insert.run(scope, 'seed-' + i, jsonDigest([scope, 'seed-' + i, body]), JSON.stringify(body));
     }
     db.exec('COMMIT');
     db.close();
