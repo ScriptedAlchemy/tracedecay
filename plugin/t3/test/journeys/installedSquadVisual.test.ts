@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import type { PluginScreenView } from '@t3tools/contracts/pluginScreens';
+import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import type { PortableSquad } from '../../src/squadScreen.ts';
 import { withVillageHost } from '../installedVillageHost.mjs';
 import { recordedRun } from '../recordedWork.mjs';
@@ -20,6 +21,16 @@ type Scene = {
   traverse(visit: (part: Part) => void): void;
   onAfterRender(...args: unknown[]): void;
 };
+type Host = {
+  scope: { projectId: string };
+  workspaceRoot: string;
+  destination: string;
+  release: Pick<FeaturePluginRelease, 'artifacts'>;
+  addNeighbour(id: string, title: string): Promise<void>;
+  writeActivity(events: unknown[]): Promise<unknown>;
+  read(operation: 'squad-screen', input: unknown, project?: string,
+    principal?: { sessionId: string; scopes: readonly string[] }): Promise<PluginScreenView>;
+};
 declare const window: Window & {
   ReactNativeWebView: { postMessage(message: string): void };
   __THREE_DEVTOOLS__: EventTarget;
@@ -29,7 +40,7 @@ declare const window: Window & {
 };
 
 test.skipIf(!process.env.T3_ROOT)('the installed phone scene walks a resident to new work in the next roster', { timeout: 120_000 }, async t => {
-  await withVillageHost(t, async host => {
+  await withVillageHost(t, async (host: Host) => {
     const thread = 'moving-agent', from = 'src/library.ts', to = 'app/index.ts';
     const run = recordedRun(thread) as { begin(): unknown[]; read(path: string, start: number, end?: number): unknown[] };
     await host.addNeighbour(thread, 'Moving agent');
@@ -54,7 +65,9 @@ test.skipIf(!process.env.T3_ROOT)('the installed phone scene walks a resident to
     const { chromium } = require('playwright') as typeof import('@playwright/test');
     const { loadPluginVisual, pluginVisualUpdate } = await import(pathToFileURL(
       join(root, 'packages/client-runtime/src/pluginCatalog/visual.ts')).href);
-    const web = dirname(host.release.artifacts.web.entry);
+    const entry = host.release.artifacts.web?.entry;
+    assert.ok(entry, 'the installed companion has a web artifact');
+    const web = dirname(entry);
     const script = await readFile(join(host.destination, 'public', web, 'squad.visual.js'));
     const server = createServer((request, response) => {
       if (request.url === web + '/squad.visual.js') response.end(script);
