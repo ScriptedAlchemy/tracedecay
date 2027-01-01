@@ -18,7 +18,7 @@ import { hostReadFrames } from '../hostGitFixture.mjs';
 import { installStandalone } from '../standaloneFixture.mjs';
 
 const root = '/hosted-search';
-type Words = { find(names: string[]): Effect.Effect<{ keys(): Iterable<string> }[], unknown>; readonly leftOut: string[] };
+type Words = { find(names: string[], ahead?: string[]): Effect.Effect<{ keys(): Iterable<string> }[], unknown>; readonly leftOut: string[] };
 
 test('only a complete reply to a negotiated search names files', async () => {
   const ask = (frames: object[], negotiated: number | null = 1) => {
@@ -109,6 +109,16 @@ test('the index covers what T3 did not search, and everything when T3 cannot sea
   const many = await ask(words => words.find([...Array.from({ length: 40 }, (_, i) => 'name' + i), 'whole module plugins']));
   assert.deepEqual(many.searches.map(terms => terms.length), [1, 32, 9]);
   assert.ok(many.searches.flat().some(term => term.join('|') === '* as|from|plugins'));
+  // A package uses two search slots. One valid hint fits, and its answer
+  // remains available to the next hop without expanding the current result.
+  const together = await ask(words => Effect.gen(function* () {
+    const names = [...Array.from({ length: 29 }, (_, i) => 'name' + i), 'package/kit'];
+    const rows = yield* words.find(names, ['bad\nterm', 'name0', 'plugins', 'no-room']);
+    return [rows.length, yield* plugins(words)];
+  }));
+  assert.ok(together.result._tag === 'Success');
+  assert.deepEqual(together.result.success, [30, ['clean.ts', 'korean.md', 'new.ts', 'unsaved.ts']]);
+  assert.deepEqual(together.searches.map(terms => terms.length), [1, 32]);
   // T3 finishes a search once it has begun, and the reply waits for it.
   const slow = await ask(words => words.find(['late']), { state: 'slow' });
   assert.ok(slow.result._tag === 'Failure' && Cause.isTimeoutError(slow.result.failure));
@@ -152,12 +162,14 @@ test('a worker finds every user of a declaration in its first answer and reads n
   const git = (...args: string[]) => execFileSync('git', args, { cwd: workspaceRoot, env });
   const user = "import { target } from './lib';\nexport const use = () => target();\n";
   await Promise.all(Array.from({ length: 70 }, (_, i) => put(`pad${i}.ts`, `export const pad${i} = 1;\n`)));
-  await Promise.all([put('lib.ts', 'export function target() {}\n'), put('clean.ts', user), put('edited.ts', '\n'), put('dropped.ts', user)]);
+  await Promise.all([put('package.json', '{"name":"kit"}'), put('lib.ts', 'export function target() {}\n'),
+    put('clean.ts', user), put('edited.ts', '\n'), put('dropped.ts', user)]);
   git('init', '-q');
   git('add', '-A');
   await Promise.all([put('edited.ts', user), put('untracked.ts', user), put('dropped.ts', '\n')]);
 
   const callers = async (offer: object) => {
+    const searches: string[][][] = [];
     const child = spawn(process.execPath, [join(plugin, 'engine.ts')], { cwd: scratch, env, stdio: ['pipe', 'pipe', 'inherit'] });
     const kinds = new Set<string>(), read = new Set<string>(), send = (frame: object) => child.stdin.write(JSON.stringify(frame) + '\n');
     send({ format: 1, project: { projectId: 'hosted-search', workspaceRoot } });
@@ -168,9 +180,10 @@ test('a worker finds every user of a declaration in its first answer and reads n
         child.stdin.end();
         await once(child, 'exit');
         const paths: string[] = frame.value.nodes.map((node: { path: string }) => node.path);
-        return { paths: [...new Set(paths)].sort(), kinds, read };
+        return { paths: [...new Set(paths)].sort(), kinds, read, searches };
       }
       for (const kind of Object.keys(frame.read)) kinds.add(kind);
+      if (frame.read.checkoutSearch) searches.push(frame.read.checkoutSearch.terms);
       for (const { path } of frame.read.checkoutBytes?.files ?? []) read.add(path);
       if (frame.read.checkoutExclusions) send({ id: 1, read: { state: 'ready', decisions: frame.read.checkoutExclusions.paths.map(() => 'included') } });
       else for (const reply of hostReadFrames(frame.read, workspaceRoot, env)) send({ id: 1, read: reply });
@@ -181,6 +194,9 @@ test('a worker finds every user of a declaration in its first answer and reads n
   const users = ['clean.ts', 'edited.ts', 'lib.ts', 'untracked.ts'];
   assert.deepEqual([searched.paths, old.paths], [users, users]);
   assert.deepEqual([searched.kinds.has('checkoutSearch'), old.kinds.has('checkoutSearch')], [true, false]);
+  assert.equal(searched.searches.length, 1, 'one scan covers the declaration, module, package and re-exports');
+  const batch = searched.searches[0]!.flat();
+  for (const term of ['target', 'lib', '"kit', "'kit", 'export *']) assert.ok(batch.includes(term), term);
   assert.deepEqual([...searched.read].filter(path => path.startsWith('pad')), []);
   assert.equal([...old.read].filter(path => path.startsWith('pad')).length, 70);
 });

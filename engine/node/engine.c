@@ -546,6 +546,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
                       unused_exports = {"unusedExports", read_users, td_job_exports, DISCOVER},
                       facts = {"facts", read_facts, td_job_facts, READ},
                       impact = {"impact", read_impact, td_job_impact, READ},
+                      imports = {"importTargets", read_users, td_job_import_targets, DISCOVER},
                       index = {"index", read_index, td_job_index, INDEX},
                       index_retained = {"indexRetained", read_index_retained, td_job_index, INDEX},
                       leads = {"leads", read_leads, td_job_leads, DISCOVER},
@@ -569,7 +570,7 @@ bool engine_host_register(napi_env env, napi_value exports) {
   napi_property_descriptor methods[] = {
       JOB(account), PROPERTY("beginSample", sample, 1), PROPERTY("cancel", interrupt, CANCEL),
       PROPERTY("close", interrupt, CLOSE), JOB(names), JOB(dependencies), PROPERTY("endSample", sample, 0),
-      JOB(facts), JOB(impact), JOB(index), JOB(index_retained), JOB(leads), JOB(loaders), JOB(map),
+      JOB(facts), JOB(impact), JOB(imports), JOB(index), JOB(index_retained), JOB(leads), JOB(loaders), JOB(map),
       JOB(marks), JOB(outline), JOB(places), JOB(program), JOB(reached), JOB(room_program), JOB(search), JOB(select), JOB(shapes),
       JOB(syntax), JOB(unused), JOB(candidates), JOB(unused_exports), JOB(users),
   };

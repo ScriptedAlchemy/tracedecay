@@ -1473,6 +1473,58 @@ test('a checkout that fits in one sample resolves other packages and aliases by 
   assert.deepEqual((await run({ operation: 'symbols', name: 'dependencies' })).nodes, []);
 });
 
+test('outgoing calls follow package subpaths and re-exports beyond the nearest files', async t => {
+  const filePath = 'apps/web/src/settings/Map.tsx', manifest = 'packages/client/package.json';
+  const target = 'packages/client/src/graphBuilder.ts';
+  const { root, run } = await monorepo(t, {
+    [manifest]: JSON.stringify({ name: '@acme/client', exports: { './graph-builder': './src/graphBuilder.ts' } }),
+    [target]: 'export function buildGraph() { return 1; }',
+    'apps/web/tsconfig.json': JSON.stringify({ compilerOptions: { paths: { '~/*': ['./src/*'] } } }),
+    'apps/web/src/index.ts': "export { refresh } from './remote.js';",
+    'apps/web/src/remote.ts': 'export function refresh() {}',
+    [filePath]: [
+      "import { buildGraph } from '@acme/client/graph-builder';",
+      "import { refresh } from '~/index';",
+      'function useGraph() { refresh(); return buildGraph(); }',
+      'export function MapView() { return useGraph(); }',
+    ].join('\n'),
+    ...Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`apps/web/src/settings/near${i}.tsx`, 'export function buildGraph() {}'])),
+  });
+  const direct = { operation: 'callees', symbol: { name: 'useGraph', line: 3, filePath }, depth: 1, limit: 100 };
+  const calls = await run(direct);
+  const destinations = (answer: Reply) => answer.edges.filter(edge => edge.kind === 'calls')
+    .map(edge => answer.nodes.find(node => node.id === edge.target)?.path).sort();
+  assert.deepEqual(destinations(calls), ['apps/web/src/remote.ts', target]);
+  assert.equal(calls.index.state, 'partial');
+  assert.equal(calls.coverage.resultLimitReached, false);
+  assert.ok(calls.coverage.filesIndexed < 20);
+  const two = await run({ ...direct, symbol: { name: 'MapView', line: 4, filePath }, depth: 2 });
+  assert.deepEqual(destinations(two), ['apps/web/src/remote.ts', filePath, target]);
+  const dependencies = await run({ operation: 'dependencies', filePath, direction: 'imports' });
+  assert.ok(dependencies.files.some(file => file.path === target));
+  await writeFile(join(root, manifest), JSON.stringify({ name: '@acme/client', exports: {} }));
+  assert.ok((await run({ operation: 'freshness' })).index.changedPaths.includes(target));
+  const changed = await run(direct);
+  assert.deepEqual(destinations(changed), ['apps/web/src/remote.ts']);
+  assert.ok(changed.unresolvedReferences.some(row => row.name === 'buildGraph'));
+});
+
+test('a wide outgoing sample keeps the first package binding and reports the cut', async t => {
+  const filePath = 'apps/web/view.ts';
+  const modules = Array.from({ length: 405 }, (_, i) => `fn${i}`);
+  const { run } = await monorepo(t, {
+    'packages/tools/package.json': JSON.stringify({ name: 'tools', exports: { './*': './src/*.ts' } }),
+    ...Object.fromEntries(modules.map(name => [`packages/tools/src/${name}.ts`, `export function ${name}() {}`])),
+    [filePath]: modules.map(name => `import { ${name} } from 'tools/${name}';`).join('\n') +
+      '\nexport function view() { fn0(); fn404(); }',
+  });
+  const answer = await run({ operation: 'callees', symbol: { name: 'view', filePath } });
+  assert.deepEqual(answer.edges.map(edge => edge.referenceName), ['fn0']);
+  assert.ok(answer.unresolvedReferences.some(row => row.name === 'fn404'));
+  assert.equal(answer.coverage.state, 'partial');
+  assert.ok(answer.coverage.limitations.some(note => note.includes('Some imported files')));
+});
+
 test('a walk crosses packages, barrels and several hops', async t => {
   const exports = { '.': './src/index.ts', './deep/thing-name': './src/deep/thingName.ts',
     ...Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`./unused/${i}`, `./src/unused/${i}.ts`])) };

@@ -74,7 +74,7 @@ priv fn budget_references(rows: [ReferenceCandidate], mut out: Picked) {
 
 // Member sites retain extraction order. All other evidence is ordered by
 // the reader's canonical key before applying the independent result limits.
-priv fn collect_references(view: SealedView, mut out: Picked, check: () -> bool) fails { Stop } {
+priv fn collect_references(view: SealedView, caller: Option<u64>, mut out: Picked, check: () -> bool) fails { Stop } {
     let rows = Vec.new<ReferenceCandidate>()
     for i in 0..view.references.len() {
         if i % 1024 == 0 && !check() { fail .Refused }
@@ -96,6 +96,12 @@ priv fn collect_references(view: SealedView, mut out: Picked, check: () -> bool)
     rows.sort_by({ a, b =>
         comparisons += 1
         if comparisons % 1024 == 0 && !check() { fail refusal }
+        // A callee can have earlier sites in the same file. Spend the
+        // reference budget on the requested caller before its neighbours.
+        if caller is .Some(seed) {
+            if a.source == seed && b.source != seed { return .Less }
+            if b.source == seed && a.source != seed { return .Greater }
+        }
         compare_reference(a, b, { x, y => compare_reference_names(view, x, y) })
     })?
     if !check() { fail .Refused }

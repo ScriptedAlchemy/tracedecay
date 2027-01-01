@@ -63,11 +63,26 @@ test "member sites precede source ordered evidence" {
     out.nodes.insert(0)
     out.member_sites.insert(1)
     out.member_sources.insert(1)
-    collect_references(view, mut out, { => true })?
+    collect_references(view, .None, mut out, { => true })?
     // The site of a member call, the first supplemental and the first
     // related reference. Ordinal 0 is past the related limit.
     assert out.references == [1u64, 3, 2]
     assert out.references_truncated && out.incomplete.len() == 0
+}
+
+test "a callee query keeps the requested caller before earlier helper sites" {
+    let file = covering_file("a.rs", 2)
+    add_reference(mut file, 0, "helper", RELATION_CALLS, 10)
+    add_reference(mut file, 1, "direct", RELATION_CALLS, 30)
+    let sample = sample_generation([move file], [])
+    defer release_sample(move sample)
+    let index = seal_sample(sample, [0u32], { => true })?
+    let view = sealed_view(sample.generation, index)
+    let out = nothing_picked(1)
+    out.nodes.insert(2)
+    out.nodes.insert(0)
+    collect_references(view, .Some(1), mut out, { => true })?
+    assert out.references == [1u64] && out.references_truncated
 }
 
 test "equal spans order by file rank, file, name, source and then extraction" {
@@ -87,7 +102,7 @@ test "equal spans order by file rank, file, name, source and then extraction" {
     let view = sealed_view(sample.generation, index)
     let out = nothing_picked(5)
     for id in 0..4u64 { out.nodes.insert(id * 2) }
-    collect_references(view, mut out, { => true })?
+    collect_references(view, .None, mut out, { => true })?
     assert out.references == [5u64, 2, 1, 3, 0] && out.references_truncated
 }
 
@@ -104,7 +119,7 @@ test "unrelated and unreadable references are never shown" {
     let view = sealed_view(sample.generation, index)
     let out = nothing_picked(5)
     out.nodes.insert(0)
-    collect_references(view, mut out, { => true })?
+    collect_references(view, .None, mut out, { => true })?
     assert out.references == [3u64] && !out.references_truncated
 }
 
@@ -120,7 +135,7 @@ test "cancellation publishes no ordered reference" {
         out.nodes.insert(0)
         let checks = 0u64
         let refused = false
-        collect_references(view, mut out, { =>
+        collect_references(view, .None, mut out, { =>
             checks += 1
             checks != failure
         }) catch { Stop.Refused => { refused = true } }

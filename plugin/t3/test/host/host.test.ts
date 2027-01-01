@@ -45,6 +45,13 @@ async function workspace(t: TestContext, backgroundCount: number) {
   const background = Object.fromEntries(Array.from({ length: backgroundCount }, (_, i) => ['worker-' + i, 'Fixture']));
   const now = DateTime.makeUnsafe('2026-12-01T00:00:00Z');
   const iso = DateTime.formatIso(now);
+  // Fill a page by bytes. A cold scan of 33 separate Git identities can
+  // exhaust the deadline before this cursor test reaches the archive.
+  const issues = Array.from({ length: 20 }, (_, i) => ({
+    tracker: 'github', host: 'github.com', projectId, scope: 'example/background', key: String(i + 1),
+    displayKey: '#' + (i + 1), title: 'Background issue '.repeat(48).trim(), linkedAt: iso, source: 'manual',
+    url: 'https://github.com/example/background/issues/' + (i + 1),
+  }));
   const seed = Effect.gen(function* () {
     const sink = yield* Sink.EventSinkV2;
     yield* createProject;
@@ -61,7 +68,7 @@ async function workspace(t: TestContext, backgroundCount: number) {
         }],
       }),
       threadCreated(sibling),
-      ...Object.keys(background).map(threadId => threadCreated({ projectId, threadId })),
+      ...Object.keys(background).map(threadId => threadCreated({ projectId, threadId }, { issues })),
     ] });
   });
   const path = 'src/lib.rs';
@@ -83,7 +90,12 @@ async function workspace(t: TestContext, backgroundCount: number) {
           assert.equal(actor?.checkout?.branch, 'main');
           assert.ok(!JSON.stringify(actor).includes(workspaceRoot));
           assert.ok('threads' in outcome);
-          assert.ok(outcome.threads.filter(row => row.threadId !== threadId).every(row => !row.actors[0]?.work?.length));
+          for (const row of outcome.threads) {
+            if (row.threadId === threadId) continue;
+            const work = row.actors[0]?.work ?? [];
+            assert.equal(work.length, row.threadId === sibling.threadId ? 0 : issues.length);
+            assert.ok(work.every(item => item.kind === 'issue' && item.scope === 'github.com/example/background'));
+          }
         }
         return first as { value: { next?: unknown } } | undefined;
       }
@@ -103,10 +115,10 @@ async function workspace(t: TestContext, backgroundCount: number) {
   return { host, projectId, threadId, scope, sibling, now, path, edit, inspect, read, expectRoster };
 }
 
-// One row beyond a full page makes the saved cursor stale when the lead is archived.
+// Archiving the lead must invalidate the continuation even when the remaining rows still span pages.
 test.skipIf(!process.env.T3_ROOT)('an archived thread invalidates the roster cursor and returns on restore',
   { timeout: 60000 }, async t => {
-    const { host, threadId, now, expectRoster } = await workspace(t, 31);
+    const { host, threadId, now, expectRoster } = await workspace(t, 4);
     const { run, Projection, Sink, readRoster } = host;
     await run(Effect.gen(function* () {
       const source = yield* (yield* Projection.ProjectionStoreV2).getThread(threadId);
@@ -121,7 +133,8 @@ test.skipIf(!process.env.T3_ROOT)('an archived thread invalidates the roster cur
       const resumed = (yield* readRoster(beforeArchive)).outcome;
       assert.ok(resumed.status === 'complete');
       assert.equal(resumed.attempts, 2);
-      assert.equal(resumed.threads.length, 32);
+      assert.equal(resumed.threads.length, 5);
+      assert.ok(resumed.pages > 1);
       assert.equal(resumed.threads.some(row => row.threadId === threadId), false);
       yield* sink.write({ events: [{
         id: 'restore', type: 'thread.unarchived', threadId, occurredAt: now, payload: source,

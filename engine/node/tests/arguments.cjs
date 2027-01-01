@@ -39,7 +39,7 @@ test('the module and its class keep their names, order and property attributes',
   ]);
   assert.equal(native.CHECKOUT_SOURCE_INPUTS, 2);
   const methods = [
-    'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'dependencies', 'endSample', 'facts', 'impact', 'index',
+    'account', 'beginSample', 'cancel', 'close', 'declarationNames', 'dependencies', 'endSample', 'facts', 'impact', 'importTargets', 'index',
     'indexRetained', 'leads', 'loaders', 'map', 'marks', 'outline', 'places', 'program', 'reached', 'roomProgram', 'search',
     'selectProjectCodeV1', 'shapes',
     'syntax', 'unused', 'unusedCandidates', 'unusedExports', 'users',
