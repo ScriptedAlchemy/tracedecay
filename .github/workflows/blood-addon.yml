@@ -18,7 +18,8 @@ concurrency:
 jobs:
   proofs:
     name: Bloath source proofs
-    runs-on: ubuntu-22.04
+    # The prebuilt Bloath verifier requires glibc 2.38 or newer.
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

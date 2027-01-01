@@ -329,6 +329,7 @@ _CONTAINMENT_SOURCES = [
     "index_tasks.blood",
     "memory_ledger.blood",
     "memory_platform.blood",
+    "memory_policy.blood",
     "package.blood",
     "resident_memory.blood",
     "shared_handle.blood",
