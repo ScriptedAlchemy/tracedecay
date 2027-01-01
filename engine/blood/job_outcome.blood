@@ -1,0 +1,12 @@
+namespace engine
+
+// Cancellation outranks expiry (3) and work failure (4). Only a claimed,
+// unexpired, successful job may publish.
+priv fn settle(claimed: bool, expired: bool, succeeded: bool) -> u32
+ensures { status => (status == 1) == (claimed && !expired && succeeded) }
+{
+    if !claimed { return 2 }
+    if expired { return 3 }
+    if !succeeded { return 4 }
+    1
+}

@@ -1,0 +1,13 @@
+attach entry := fn(claimed,expired,succeeded) =>
+    cases claimed {
+        True(c) => rw(c, cases expired {
+            True(e) => rw(e, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),3,refl,refl))
+            False(e) => rw(e, cases succeeded {
+                True(s) => rw(s, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),True)),1,refl,refl))
+                False(s) => rw(s, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),4,refl,refl))
+            })
+        })
+        False(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),2,refl,refl))
+    }
+
+attach live := pair(refl,refl)

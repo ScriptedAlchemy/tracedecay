@@ -34,17 +34,6 @@ priv fn checkpoint_with(load: () -> u32, expired: bool) -> u32 {
     if expired { 3 } else { 1 }
 }
 
-// Cancellation outranks expiry (3) and work failure (4). Only a claimed,
-// unexpired, successful job may publish.
-priv fn settle(claimed: bool, expired: bool, succeeded: bool) -> u32
-ensures { status => (status == 1) == (claimed && !expired && succeeded) }
-{
-    if !claimed { return 2 }
-    if expired { return 3 }
-    if !succeeded { return 4 }
-    1
-}
-
 @export("td_control_open")
 pub fn open_control() -> u64 {
     provide { std.Unsafe, IndexMemory } { new_job_control() }
