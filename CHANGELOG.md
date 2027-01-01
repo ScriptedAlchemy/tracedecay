@@ -5,6 +5,54 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.163](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.162...v1.0.0-beta.163) (2027-01-01)
+
+
+### Features
+
+* **codegraph:** review a whole project for unused code ([#6084](https://github.com/ScriptedAlchemy/tracedecay/issues/6084)) ([44ed485](https://github.com/ScriptedAlchemy/tracedecay/commit/44ed485999a5bfce3302e8e33690938eae789615))
+* **engine:** draw JavaScript and TypeScript rooms in Blood ([01eff11](https://github.com/ScriptedAlchemy/tracedecay/commit/01eff11750e8a0c7768f9b435dc9616cfb4435aa))
+* **engine:** join files with native dependency edges ([356ab51](https://github.com/ScriptedAlchemy/tracedecay/commit/356ab51e36fba3f97e986ee75c3e56b4596ea067))
+* **engine:** keep each import statement and call site on a page ([c786f1b](https://github.com/ScriptedAlchemy/tracedecay/commit/c786f1b0f5d984feeb9bb099ee091f36ca2b9d1c))
+* **engine:** replace the Rust engine with Blood and C ([#5942](https://github.com/ScriptedAlchemy/tracedecay/issues/5942)) ([8afc6b2](https://github.com/ScriptedAlchemy/tracedecay/commit/8afc6b2d15a233ba69f78fac19f5e3c4bc199673))
+
+
+### Bug Fixes
+
+* **codegraph:** answer dead-code for common names and arrow functions ([8cd619a](https://github.com/ScriptedAlchemy/tracedecay/commit/8cd619a542ffb49941017542062632400e2e3c11))
+* **codegraph:** answer dead-code for common names and arrow functions ([a264dbf](https://github.com/ScriptedAlchemy/tracedecay/commit/a264dbfbde49f3bfd2da6d1875b4b1ea477b5305))
+* **codegraph:** attribute module-level tests and link dependency files ([#6079](https://github.com/ScriptedAlchemy/tracedecay/issues/6079)) ([2e99277](https://github.com/ScriptedAlchemy/tracedecay/commit/2e992776dac760e9beabcec2decb32feda8d3b8c))
+* **codegraph:** bring Blood's fixes into the TypeScript stack ([cef9cdd](https://github.com/ScriptedAlchemy/tracedecay/commit/cef9cdd01e81093676e5b3ecd8b1d854fdb36d8f))
+* **codegraph:** follow Rust re-export aliases in sampled checkouts ([761518c](https://github.com/ScriptedAlchemy/tracedecay/commit/761518c7c726b10ba685f65d6dd71b7e12d78c4c))
+* **dashboard:** leave the survey that a new one extends unchanged ([aafa67d](https://github.com/ScriptedAlchemy/tracedecay/commit/aafa67db6c01c4ec4c39a94e6c5825f3a403c129))
+* **engine:** bind callbacks from typed destructured parameters ([b60caf1](https://github.com/ScriptedAlchemy/tracedecay/commit/b60caf1905d9f72443aeb66f677e20eed2863bd8))
+* **engine:** bind Go method calls through locals of one stated type ([#6095](https://github.com/ScriptedAlchemy/tracedecay/issues/6095)) ([ea95e5a](https://github.com/ScriptedAlchemy/tracedecay/commit/ea95e5a5cd86e5d95ee7ad7fe825ef5121e07644))
+* **engine:** borrow Swift declaration names and signatures ([974f351](https://github.com/ScriptedAlchemy/tracedecay/commit/974f351c1e281dcf2f7c5fe7f134e613cdbe3219))
+* **engine:** declare CommonJS member functions and bind their this calls ([#6093](https://github.com/ScriptedAlchemy/tracedecay/issues/6093)) ([52b4d1d](https://github.com/ScriptedAlchemy/tracedecay/commit/52b4d1dd158373bc4ed6f5cda06c4316766e0a85))
+* **engine:** keep the impact tool's walk out of shared generations ([d7c6f5b](https://github.com/ScriptedAlchemy/tracedecay/commit/d7c6f5b41cc76d66bd8f9b77fdbb9e17e0f54843))
+* **engine:** preserve declarations and references across scopes ([1b8d84e](https://github.com/ScriptedAlchemy/tracedecay/commit/1b8d84eeabc36760c0b55273b0edd4e3d73f7634))
+* **engine:** refuse parser allocation failures ([3494a5c](https://github.com/ScriptedAlchemy/tracedecay/commit/3494a5ce6efc45bf6e6d0f57ec9db465cb732c7c))
+* **engine:** reject reference columns crossing a line boundary ([7fc5a39](https://github.com/ScriptedAlchemy/tracedecay/commit/7fc5a3928b8ec3c762ad201dd186660b16498760))
+* **engine:** resolve workspace exports when generated types are absent ([c0cd7a5](https://github.com/ScriptedAlchemy/tracedecay/commit/c0cd7a5fe1991512e81a5befd5f9322f19a6cf32))
+* **engine:** respect package visibility and re-export targets ([06d4b78](https://github.com/ScriptedAlchemy/tracedecay/commit/06d4b7822e4dbc4b70b041c01c70f29bc74df265))
+* **engine:** retain declarations and calls across language visitors ([e6f5b3a](https://github.com/ScriptedAlchemy/tracedecay/commit/e6f5b3a56c5465d39edda445863e15cb65c31b13))
+* **engine:** retain namespace labels across import layouts ([e2b52cd](https://github.com/ScriptedAlchemy/tracedecay/commit/e2b52cd6d13e880e03f81598bf27d0b2deca9613))
+* **engine:** use exact Node-API function pointer types on MSVC ([#6096](https://github.com/ScriptedAlchemy/tracedecay/issues/6096)) ([620b95e](https://github.com/ScriptedAlchemy/tracedecay/commit/620b95ee9dc3e2a93c496ed2d7883ed6cab91ade))
+* **plugin:** answer for the right repository and bind awaited imports ([#6077](https://github.com/ScriptedAlchemy/tracedecay/issues/6077)) ([d35127e](https://github.com/ScriptedAlchemy/tracedecay/commit/d35127e7d018d03e5545e664fdd2964a72a0f49e))
+* **plugin:** keep a symlinked project's path and test current answers ([dd5abd7](https://github.com/ScriptedAlchemy/tracedecay/commit/dd5abd7e7693527a2dc701cc597c71879a809fae))
+* **plugin:** keep a symlinked project's path and test current answers ([#6091](https://github.com/ScriptedAlchemy/tracedecay/issues/6091)) ([283e5ca](https://github.com/ScriptedAlchemy/tracedecay/commit/283e5ca6785336ad6410d3f20b6caea9326eea38))
+* **plugin:** keep partial hosted search in the typed worker ([1fd33e4](https://github.com/ScriptedAlchemy/tracedecay/commit/1fd33e42854eae383fdf1542268357568e904fb4))
+* **plugin:** keep the index between questions to the impact tool ([e0ef69e](https://github.com/ScriptedAlchemy/tracedecay/commit/e0ef69ea7c613a52d30f902144cf890034f0c979))
+* **plugin:** map a plain project folder from T3's listing ([#6087](https://github.com/ScriptedAlchemy/tracedecay/issues/6087)) ([58b9cb7](https://github.com/ScriptedAlchemy/tracedecay/commit/58b9cb726eaddebdbaa5f5b3ba56dc09045b779a))
+* **plugin:** merge master's repository routing into Blood ([95b2ce2](https://github.com/ScriptedAlchemy/tracedecay/commit/95b2ce2620c7619e7d0480f572abdd5aaa78559e))
+* **plugin:** report checkout listings and graph coverage accurately ([#6073](https://github.com/ScriptedAlchemy/tracedecay/issues/6073)) ([72281df](https://github.com/ScriptedAlchemy/tracedecay/commit/72281df844030b457c005d5333fb996ca871145d))
+* **plugin:** route thread reads to the right repository ([f42f5e6](https://github.com/ScriptedAlchemy/tracedecay/commit/f42f5e685474b12f3e96e0088c47def681f9bb9f))
+* **plugin:** route thread reads to the right repository ([#6076](https://github.com/ScriptedAlchemy/tracedecay/issues/6076)) ([e8ce819](https://github.com/ScriptedAlchemy/tracedecay/commit/e8ce8194871fec405b35acd4ecb5a1413986759e))
+* **plugin:** save decisions in the repository impact read ([#6085](https://github.com/ScriptedAlchemy/tracedecay/issues/6085)) ([9784a88](https://github.com/ScriptedAlchemy/tracedecay/commit/9784a88b7f43c8b7e1874cda05767769bc1dedb7))
+* **summaries:** retry a summary T3 refused just before sending ([#6075](https://github.com/ScriptedAlchemy/tracedecay/issues/6075)) ([6582aa4](https://github.com/ScriptedAlchemy/tracedecay/commit/6582aa4afc932c9965d703c91a18f85e4ed42381))
+* **t3:** expose file edges on native dependency replies ([87a077e](https://github.com/ScriptedAlchemy/tracedecay/commit/87a077e5d5909406a7e29874459ebfde6299585a))
+* **t3:** give every panel control a finger-sized target on touch ([#6094](https://github.com/ScriptedAlchemy/tracedecay/issues/6094)) ([b0ff9e0](https://github.com/ScriptedAlchemy/tracedecay/commit/b0ff9e0e47845c4ff8130b70d061d432143b6af4))
+
 ## [1.0.0-beta.162](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.161...v1.0.0-beta.162) (2026-12-31)
 
 
