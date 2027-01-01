@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.164](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.163...v1.0.0-beta.164) (2027-01-01)
+
+
+### Bug Fixes
+
+* **codegraph:** follow workspace imports in outgoing queries ([#6111](https://github.com/ScriptedAlchemy/tracedecay/issues/6111)) ([e6dc234](https://github.com/ScriptedAlchemy/tracedecay/commit/e6dc234b768bdcd934f154cfcf247837defcfe21))
+* **codegraph:** keep exports that broken scripts and pages use ([#6106](https://github.com/ScriptedAlchemy/tracedecay/issues/6106)) ([a150752](https://github.com/ScriptedAlchemy/tracedecay/commit/a1507527b64b3a343ec625858a1a67d36efdad98))
+* **t3:** move mobile Squad residents to verified work ([#6110](https://github.com/ScriptedAlchemy/tracedecay/issues/6110)) ([429d90f](https://github.com/ScriptedAlchemy/tracedecay/commit/429d90fa8a4039010fe9f8c47404b54bc818e60d))
+
 ## [1.0.0-beta.163](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.162...v1.0.0-beta.163) (2027-01-01)
 
 
