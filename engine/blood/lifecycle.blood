@@ -89,11 +89,8 @@ priv fn settle_lifecycle(mut slot: Lifecycle, handle: u64) needs { std.Unsafe, I
 
 // 1 admits, 2 is busy, 3 is closed and 4 could not allocate a control cell.
 priv fn admit_job(mut slot: Lifecycle, sample: bool, allocate: () -> u64) -> u32 {
-    // Samples require an idle generation even while a closing worker unwinds.
-    if sample && slot.current != 0 { return 2 }
-    if slot.closed != 0 { return 3 }
-    if slot.current != 0 { return 2 }
-    if sample { return 1 }
+    let status = job_admission(sample, slot.current != 0, slot.closed != 0)
+    if status != 1 || sample { return status }
     slot.current = allocate()
     if slot.current == 0 { 4 } else { 1 }
 }

@@ -94,8 +94,8 @@ http_archive(
 # Bloath ships its own Blood frontend and standard store for source proofs.
 http_archive(
     name = "bloath_linux_x86_64",
-    urls = ["https://github.com/komplexkonjugat/bloath/releases/download/v0.8.0/bloath-0.8.0-blood-0.0.28-x86_64-unknown-linux-gnu.tar.gz"],
-    sha256 = "6d074c4d4726604f2149b977405208c31354f31da3c8ffba41eeb985760efb87",
+    urls = ["https://github.com/komplexkonjugat/bloath/releases/download/v0.9.0/bloath-0.9.0-blood-" + BLOOD_VERSION + "-x86_64-unknown-linux-gnu.tar.gz"],
+    sha256 = "572ecf269a00af15a82575b2cb70a614685d406af4eef92df03aecf375bdb93d",
     strip_prefix = "bloath",
     build_file_content = """exports_files(["bin/bloath"])
 filegroup(name = "store", srcs = glob(["bin/std-store-oath/**"]), visibility = ["//visibility:public"])""",

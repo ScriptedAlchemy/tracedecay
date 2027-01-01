@@ -29,12 +29,60 @@ priv fn overload_error(missing: TSNode) -> Option<TSNode> needs { SyntaxWalkTree
     .Some(damaged)
 }
 
+priv fn has_import_query(source: [u8]) -> bool {
+    let at = 0u64
+    while at < source.len() {
+        let start = std.bytes.find(source, at, source.len(), "typeof")
+        if start == source.len() { return false }
+        at = start + 6
+        if past_mark(source, at, "import").is_some() { return true }
+    }
+    false
+}
+
+// The grammar reads f<typeof import("m")>(x) as two comparisons. With a
+// trailing comma it also reports an error in the parenthesized expression.
+// Disambiguate the keyword only inside a literal import type query. The
+// extractor still reads the original spelling and ignores type-only calls.
+priv fn import_query_call(node: TSNode, mut output: [u8]) -> bool needs { SyntaxWalkTree } {
+    if !recovery_kind(node, "binary_expression") || !recovery_kind(cpp_field(node, "operator"), ">") ||
+       !recovery_kind(cpp_field(node, "right"), "parenthesized_expression") { return false }
+    // Tree-sitter also accepts holes in a call argument list. Never turn a
+    // damaged expression such as ("a",,) into an apparently clean call.
+    let values = cpp_field(node, "right")
+    let comma = cpp_named(values, 1)
+    let trailing = cpp_named_count(values) == 2 && cpp_error(comma) && cpp_text(output, comma) == ","
+    if !query_arguments(cpp_damaged(values), !cpp_damaged(cpp_named(values, 0)), trailing) { return false }
+    let left = cpp_field(node, "left")
+    let callee = cpp_field(left, "left")
+    let open = cpp_field(left, "operator")
+    if !recovery_kind(left, "binary_expression") || !recovery_kind(open, "<") ||
+       cpp_end(callee) != cpp_start(open) ||
+       !(recovery_kind(callee, "identifier") || recovery_kind(callee, "member_expression")) { return false }
+    let query = cpp_field(left, "right")
+    if !recovery_kind(query, "unary_expression") || !recovery_kind(cpp_field(query, "operator"), "typeof") {
+        return false
+    }
+    let call = cpp_field(query, "argument")
+    while recovery_kind(call, "member_expression") { call = cpp_field(call, "object") }
+    let keyword = cpp_field(call, "function")
+    let args = cpp_field(call, "arguments")
+    if !recovery_kind(call, "call_expression") || !recovery_kind(keyword, "import") ||
+       cpp_named_count(args) != 1 || !recovery_kind(cpp_named(args, 0), "string") { return false }
+    let at = cpp_start(keyword)
+    if at >= output.len() || output[at] != 'i' { return false }
+    output[at] = '_'
+    true
+}
+
 priv fn repair_typescript(cursor: u64, source: [u8], mut output: [u8]) -> bool needs { SyntaxWalkTree } {
     let changed = false
+    let imports = has_import_query(source)
     loop {
         let node = SyntaxWalkTree.current_node(cursor)
         if cpp_missing(node) && overload_error(node) is .Some(damaged) &&
            separate_overloads(source, mut output, node, damaged) { changed = true }
-        if !recovery_step(cursor, cpp_damaged(node) && !cpp_error(node)) { return changed }
+        if imports && import_query_call(node, mut output) { changed = true }
+        if !recovery_step(cursor, (imports || cpp_damaged(node)) && !cpp_error(node)) { return changed }
     }
 }

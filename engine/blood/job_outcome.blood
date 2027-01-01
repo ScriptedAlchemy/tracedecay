@@ -10,3 +10,28 @@ ensures { status => (status == 1) == (claimed && !expired && succeeded) }
     if !succeeded { return 4 }
     1
 }
+
+// Whole milliseconds since admission.
+priv fn expired(elapsed: u64) -> bool
+ensures { stopped => stopped == (elapsed >= 30000) }
+{
+    elapsed >= 30000
+}
+
+// Samples require an idle generation even while a closing worker unwinds.
+// Admission precedes the allocation of a worker's control cell.
+priv fn job_admission(sample: bool, busy: bool, closed: bool) -> u32
+ensures { status => (status == 1) == (!busy && !closed) }
+{
+    if sample && busy { return 2 }
+    if closed { return 3 }
+    if busy { return 2 }
+    1
+}
+
+// Success accepts only an answer. Work failure accepts only an error.
+priv fn accepts_tape(status: u32, failure: bool) -> bool
+ensures { ok => ok == ((failure && status == 4) || (!failure && status == 1)) }
+{
+    status == (if failure { 4 } else { 1 })
+}

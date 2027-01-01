@@ -1,0 +1,27 @@
+namespace engine
+
+// A damaged retry can only improve the prefix of a C++ file whose original
+// damaged suffix is still accounted for. Every other grammar must parse cleanly.
+priv fn accept_repair(clean: bool, cpp: bool, same_suffix: bool) -> bool
+ensures { accepted => accepted == (clean || (cpp && same_suffix)) }
+{
+    if clean { return true }
+    if !cpp { return false }
+    same_suffix
+}
+
+// Neither a clean retry nor a lack of reported errors overrides a budget cut.
+priv fn complete_extraction(facts_cut: bool, errors: bool, source_cut: bool) -> bool
+ensures { complete => complete == (!facts_cut && !errors && !source_cut) }
+{
+    !(facts_cut || errors || source_cut)
+}
+
+// A clean comparison can hide the same call as a damaged one. The only
+// recoverable error is a single trailing comma after an intact expression.
+priv fn query_arguments(damaged: bool, intact: bool, trailing_comma: bool) -> bool
+ensures { eligible => eligible == (!damaged || (intact && trailing_comma)) }
+{
+    if !damaged { return true }
+    intact && trailing_comma
+}

@@ -5,6 +5,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "engine/**"
+      - "MODULE.bazel"
       - ".github/workflows/blood-addon.yml"
 
 permissions:
@@ -15,6 +16,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  proofs:
+    name: Bloath source proofs
+    # The prebuilt Bloath verifier requires glibc 2.38 or newer.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          cache-key: blood-proofs-linux-x64
+          release-download-token: ${{ github.token }}
+      - run: bazel build --config=ci //engine/blood:proofs
+      - run: bazel test --config=ci //engine/blood:model_subjects_test --test_output=errors
+
   addon:
     # Drafts skip the Windows companion, so its addon is tested here.
     # td-remote-t3-bazel.yml tests the Linux addons, on drafts too.

@@ -99,18 +99,10 @@ The decision model checks three job states and two invalid codes with and
 without expiry. The competing-task test uses Blood atomics. Node tests
 exercise the atomic operations of the host. Neither verifies every thread schedule.
 
-On Linux x86-64, run `bazel build //engine/blood:prove_job_outcome` to check
-the [publication rule](job_outcome.blood) with [Bloath](https://github.com/komplexkonjugat/bloath).
-The [proof](job_outcome.proof) covers all eight combinations of claim, expiry
-and success. Status 1 requires all three conditions to permit publication,
-and every eligible job gets status 1. A counterexample or an inconclusive
-verdict fails the build. Read the result in
-`bazel-bin/engine/blood/job_outcome.json`.
-
-This optional source proof uses Bloath 0.8.0's embedded Blood 0.0.28 frontend.
-It covers the decision after the clock and atomic operations have supplied
-their inputs. The shipped addon uses stock Blood 0.0.29 and its machine code
-is outside the proof.
+The [publication proof](job_outcome.proof) covers all eight combinations
+of claim, expiry and success. Status 1 requires all three conditions to
+permit publication, and every eligible job gets status 1. The
+[source proofs](#source-proofs) also cover admission, expiry and settlement.
 
 [Building a generation](generation_build.blood) shares every file whose
 occurrence and language the parent has and reads the others in windows as wide
@@ -543,8 +535,13 @@ bitmap then names potential tests, which select no route.
 
 - For [C](recovery_c.blood), [C++](recovery_cpp.blood),
   [Fortran](recovery_fortran.blood) and [TypeScript](recovery_typescript.blood),
-  Blood walks the damaged tree and proposes a repair. Blood checks for
-  ASCII substitutions that preserve line endings before retrying once.
+  Blood walks the damaged tree and proposes a repair. TypeScript can also
+  parse `f<typeof import("m")>(x)` as two comparisons without reporting an
+  error. For that tree shape the retry substitutes one byte in the import
+  keyword. The extractor keeps the original source positions and skips
+  calls inside type queries. A damaged argument list must have just one
+  trailing comma after an intact expression. Blood checks for ASCII
+  substitutions that preserve line endings before retrying once.
   C++ can retain a corrected prefix when Blood verifies that the
   [damaged suffix](recovery_suffix.blood) has the same top-level symbols and
   byte ranges and still contains an unrecovered site.
@@ -809,6 +806,50 @@ for 256 interleaved adjacency streams, declaration order for 512 input
 combinations, 1,296 packed word streams and 121 collision histories for
 the spelling index. These small inputs exercise insertion and reuse.
 They do not cover arbitrary table growth.
+
+### Source proofs
+
+The Blood addon workflow checks the production package with
+[Bloath 0.9.0](https://github.com/komplexkonjugat/bloath/tree/v0.9.0).
+To reproduce on Linux x86-64, run both commands.
+
+```sh
+bazel build //engine/blood:proofs
+bazel test //engine/blood:model_subjects_test --test_output=errors
+```
+
+Bloath uses a Blood 0.0.29 frontend. The proof action links the same
+production sources as the release archive in a private workspace. Each
+selected function must return `PROVED`. See `bazel-bin/engine/blood/*.json`
+for the verdict, subject and mode.
+
+| Contract | What must hold for every admitted input |
+| --- | --- |
+| [Job outcomes](job_outcome.blood) | Admission before allocation, the 30-second deadline, publication, and which result can settle a job |
+| [Graph queries](graph_policy.blood) and [relations](evidence.blood) | Query size and depth, relation authority and role bounds, and whether shadowing disqualifies a call |
+| [Memory](memory_policy.blood) | When measured pressure blocks growth above the bookkeeping floor |
+| [Extraction](repair_decision.blood) and [source positions](source_shape.blood) | Eligible arguments, retry acceptance, complete extraction, and protection of non-ASCII bytes and line endings |
+
+The separate `--safety` checks cover indexing in grammar, token and
+occurrence scans, parser chunk lengths, variadic argument counts, word
+capacity, and shifts in span and result encoding. They establish local
+bounds and arithmetic safety. They make no claim about the returned
+meaning, termination or compiled machine code.
+
+For a new return-value guarantee, put `ensures` on the production
+function, add a [proof attachment](https://github.com/komplexkonjugat/bloath/blob/v0.9.0/docs/PROOFS.md)
+and register the function under `_CONTRACTS` in [BUILD.bazel](BUILD.bazel).
+Use `_SAFETY` for a bounds or arithmetic check. Test a deliberately broken
+copy against the same proof. The [compiler inventory](models/subjects_test.cjs)
+checks for production callers and accounts for each production function
+with a postcondition. It lists the remaining unproved functions separately.
+
+The [support matrix](https://github.com/komplexkonjugat/bloath/blob/v0.9.0/docs/SUPPORT.md)
+limits scalar contracts to 64 total input bits. Keep larger state, effects
+and unsupported types in the native models. The proof starts at the function
+boundary. The [TypeScript tests](extraction/tests/typescript.cjs), for
+example, check the actual trees that supply the inputs to the retry rules,
+including a misparse with no syntax error.
 
 ### Formal models
 

@@ -54,8 +54,7 @@ priv fn valid_selector(s: CodeSelector) -> bool {
 
 priv fn valid_query(q: CodeQuery) -> bool {
     let op = q.operation
-    if q.limit == 0 || q.limit > 200 || q.depth == 0 || q.depth > 8 { return false }
-    if op != .Path && q.depth > 4 { return false }
+    if !valid_query_limit(q.limit) || !valid_query_depth(q.depth, op == .Path) { return false }
     if (op == .Path) != q.target.is_some() { return false }
     if q.target is .Some(target) && (target.name.is_none() || !valid_selector(target)) { return false }
     if q.member && !supports_members(op) { return false }

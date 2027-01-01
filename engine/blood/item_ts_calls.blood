@@ -78,8 +78,10 @@ needs { SyntaxWalkTree } {
     let parent = TsCallFrame { node: root, collect: false }
     loop {
         let node = SyntaxWalkTree.current_node(s.cursor)
-        if parent.collect { ts_candidate(source, parent.node, node, complexity_child_kind(node), mut sites) }
-        if SyntaxWalkTree.first_child(s.cursor) {
+        let kind = complexity_child_kind(node)
+        if parent.collect { ts_candidate(source, parent.node, node, kind, mut sites) }
+        // A typeof import in a type query never loads the module at runtime.
+        if kind != "type_query" && SyntaxWalkTree.first_child(s.cursor) {
             parents.push(parent)
             parent = TsCallFrame { node, collect: parent.collect || node.id == body }
             continue

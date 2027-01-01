@@ -1,0 +1,16 @@
+attach entry := fn(observed,above_floor,over_budget,exceeds_room) =>
+    cases observed {
+        True(a) => rw(a, cases above_floor {
+            True(b) => rw(b, cases over_budget {
+                True(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),True)),1,refl,refl))
+                False(c) => rw(c, cases exceeds_room {
+                    True(d) => rw(d, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),True)),1,refl,refl))
+                    False(d) => rw(d, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),0,refl,refl))
+                })
+            })
+            False(b) => rw(b, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),0,refl,refl))
+        })
+        False(a) => rw(a, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),0,refl,refl))
+    }
+
+attach live := pair(refl,refl)

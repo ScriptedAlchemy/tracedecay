@@ -1,0 +1,10 @@
+namespace engine
+
+// Unknown pressure and small bookkeeping operations leave admission to the
+// independent hard ceiling. Measured pressure blocks growth until it subsides.
+priv fn pressure_blocks(observed: bool, above_floor: bool, over_budget: bool, exceeds_room: bool) -> bool
+ensures { blocked => blocked == (observed && above_floor && (over_budget || exceeds_room)) }
+{
+    if !observed || !above_floor { return false }
+    over_budget || exceeds_room
+}

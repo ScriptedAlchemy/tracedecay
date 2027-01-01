@@ -1,0 +1,13 @@
+attach entry := fn(status,failure,fits_status) =>
+    cases failure {
+        True(a) => rw(a, cases same(status,4) {
+            True(b) => rw(b, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),True)),1,refl,refl))
+            False(b) => rw(b, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),False)),0,refl,refl))
+        })
+        False(a) => rw(a, cases same(status,1) {
+            True(b) => rw(b, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),True)),1,refl,refl))
+            False(b) => rw(b, done(True,fn(r: Nat) => Holds(equal_bool(lt(0,r),False)),0,refl,refl))
+        })
+    }
+
+attach live := pair(refl,refl)

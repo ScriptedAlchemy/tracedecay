@@ -1,0 +1,13 @@
+attach entry := fn(damaged,intact,trailing_comma) =>
+    cases damaged {
+        True(a) => rw(a, cases intact {
+            True(b) => rw(b, cases trailing_comma {
+                True(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),True)),1,refl,refl))
+                False(c) => rw(c, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),0,refl,refl))
+            })
+            False(b) => rw(b, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),False)),0,refl,refl))
+        })
+        False(a) => rw(a, done(True,fn(r: Nat) => Holds(equal_bool(same(r,1),True)),1,refl,refl))
+    }
+
+attach live := pair(refl,refl)

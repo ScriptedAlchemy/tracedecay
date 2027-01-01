@@ -139,11 +139,10 @@ priv fn reason_prefix(text: [u8]) -> u64 {
 // What the first of `errors` errors and the two caps say about a file. A cut
 // of its facts counts as an error before all others.
 priv fn facts_outcome(cut: bool, errors: u64, first: [u8], parsed: u64, source: u64) -> (u32, str) {
+    if complete_extraction(cut, errors != 0, parsed < source) { return (FILE_COMPLETE, "") }
+    if !cut && errors == 0 { return (FILE_PARTIAL, SOURCE_CUT.clone()) }
     let count = if cut { errors + 1 } else { errors }
     let message = if cut { std.bytes.of_str(FACTS_CUT) } else { std.slice.to_vec(first) }
-    if count == 0 {
-        return if parsed < source { (FILE_PARTIAL, SOURCE_CUT.clone()) } else { (FILE_COMPLETE, "") }
-    }
     if parsed == 0 { return (FILE_OMITTED, std.text.from_utf8_lossy(message)) }
     let shown = std.text.from_utf8_lossy(message[0..reason_prefix(message)])
     let reason = "$count extraction error(s); first: $shown"

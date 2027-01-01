@@ -1,0 +1,31 @@
+attach entry := fn(kind,fits_kind) =>
+    cases same(kind,1) {
+        True(a) => rw(a, done(True,fn(r: Nat) => Holds(le(r,5)),1,refl,refl))
+        False(a) => rw(a, cases same(kind,8) {
+            True(b) => rw(b, done(True,fn(r: Nat) => Holds(le(r,5)),2,refl,refl))
+            False(b) => rw(b, cases same(kind,64) {
+                True(c) => rw(c, done(True,fn(r: Nat) => Holds(le(r,5)),3,refl,refl))
+                False(c) => rw(c, cases same(kind,16) {
+                    True(d) => rw(d, done(True,fn(r: Nat) => Holds(le(r,5)),5,refl,refl))
+                    False(d) => rw(d, cases same(kind,32) {
+                        True(e) => rw(e, done(True,fn(r: Nat) => Holds(le(r,5)),5,refl,refl))
+                        False(e) => rw(e, cases same(kind,2) {
+                            True(f) => rw(f, done(True,fn(r: Nat) => Holds(le(r,5)),4,refl,refl))
+                            False(f) => rw(f, cases same(kind,4) {
+                                True(g) => rw(g, done(True,fn(r: Nat) => Holds(le(r,5)),4,refl,refl))
+                                False(g) => rw(g, cases same(kind,128) {
+                                    True(h) => rw(h, done(True,fn(r: Nat) => Holds(le(r,5)),4,refl,refl))
+                                    False(h) => rw(h, cases same(kind,256) {
+                                        True(i) => rw(i, done(True,fn(r: Nat) => Holds(le(r,5)),4,refl,refl))
+                                        False(i) => rw(i, done(True,fn(r: Nat) => Holds(le(r,5)),0,refl,refl))
+                                    })
+                                })
+                            })
+                        })
+                    })
+                })
+            })
+        })
+    }
+
+attach live := pair(refl,refl)
