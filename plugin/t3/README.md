@@ -6,7 +6,7 @@ When T3 provides project navigation, choose a project in the **Project** selecto
 
 The [standalone dashboard](../../docs/dashboard.md) serves checkout review. Use the T3 remote for the live Squad view and host activity.
 
-On mobile, choose a project and open **Squad** from project actions to see Bramblewick. Tap a resident to inspect their activity, or choose **List** for pending requests, agents and recent work. The list also works when the world cannot load. To answer a request, open its thread. From the composer's **More actions**, **Find symbol** searches the project checkout using the installed engine. A thread's worktree can contain different files.
+On mobile, choose a project and open **Squad** from project actions to see Bramblewick. While **View** is open, T3 refreshes the scene in the foreground. Residents move when a refresh finds newer work at a verified door in the project checkout. Work without a verified location can still appear in the roster. Tap a resident to inspect their activity, or choose **List** for pending requests, agents and recent work. The list also works when the world cannot load. To answer a request, open its thread. From the composer's **More actions**, **Find symbol** searches the project checkout using the installed engine. A thread's worktree can contain different files.
 
 ## Native T3 reads
 
