@@ -426,6 +426,7 @@ export interface ProjectWork {
   /** The walk is already underway while this scope's first roster is read. */
   readonly arriving?: boolean;
   readonly pageBridge?: import('./village/threadTravel.ts').Passage | undefined;
+  /** The visit to the thread in hand. Another one on a mounted world is a thread change, and the walker sets out for it. */
   readonly journey?: import('./village/threadTravel.ts').Journey;
   readonly followFile?: string;
   readonly source?: 'indexed';

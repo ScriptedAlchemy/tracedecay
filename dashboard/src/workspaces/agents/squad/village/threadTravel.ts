@@ -90,6 +90,8 @@ export type Passage = Pick<ReturnType<typeof passage>, 'canvas' | 'park' | 'take
 export type Journey = {
   bridge?: Passage;
   switched: boolean;
+  /** The user took this thread in hand while the world was already mounted. */
+  handed?: boolean;
   projectChanged: boolean;
   origin?: Position;
   room?: RoomAddress;
@@ -105,7 +107,8 @@ type Session = {
 };
 const visits = new WeakMap<object, Session>();
 
-export function beginVisit(token: object, environment: string, project: string, panel: string, bridge = passage()) {
+/** `handed` says that a mounted world takes this thread, which begins a journey even where no thread was in hand before. */
+export function beginVisit(token: object, environment: string, project: string, panel: string, bridge = passage(), handed = false) {
   const old = visits.get(token);
   const from = old?.environment === environment ? old : undefined;
   const session: Session = { environment, project, panel, bridge: from?.bridge ?? crossing(), rooms: from?.rooms ?? new Map(),
@@ -114,7 +117,8 @@ export function beginVisit(token: object, environment: string, project: string, 
   const room = session.rooms.get(panel);
   const journey: Journey = {
     bridge,
-    switched: !!from && from.panel !== panel,
+    switched: handed || (!!from && from.panel !== panel),
+    handed,
     projectChanged: !!from && from.project !== project,
     ...(from?.position && { origin: from.position }),
     ...(room && { room }),

@@ -3017,7 +3017,7 @@ function threadsInHand(read: (actor: Actor, query: MapQuery) => RepositorySurvey
   return (actor: Actor, actors: Actor[], selectedId: string | null = null) => {
     let work = stays.get(actor.id);
     if (!work) {
-      const { journey, activate } = beginVisit(session, 'env', live.scope, actor.id, bridge);
+      const { journey, activate } = beginVisit(session, 'env', live.scope, actor.id, bridge, stays.size > 0);
       activate();
       stays.set(actor.id, work = { startOnFoot: true, currentActorId: actor.id, journey, readMap: async query => read(actor, query) });
     }
@@ -3071,6 +3071,87 @@ it('walks on to another thread on the same canvas, with its lens and a held key'
   expect(mountWorld).toHaveBeenCalledOnce();
   expect(closeWorld).not.toHaveBeenCalled();
   expect(close).not.toHaveBeenCalled();
+});
+
+it('waits where it stands for a new thread in another checkout that the roster does not list yet', async () => {
+  const elsewhere: Actor = { ...briar, checkout: { id: 'worktree', name: 'Worktree', branch: 'topic' },
+    files: [{ ...briar.files![0]!, checkoutId: 'worktree' }] };
+  const view = threadsInHand((actor, { locate }) => projectMap([{ ...entry(locate ?? actor.files![0]!.path), ordinal: 0 }], 0,
+    { checkoutId: actor.checkout!.id, branch: actor.checkout!.branch! }));
+  const ui = render(view(active, [active]));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'lib/active.ts');
+  chooseFootpath(walk, 'lib/active.ts');
+  walkTo(walk, 'ArrowUp');
+  const { distance } = position.mock.lastCall![0];
+
+  ui.rerender(view(elsewhere, [active]));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)); });
+  // Nothing of the last thread stays behind, and the walker does not go back to the square.
+  expect(ui.container.textContent).not.toMatch(/Aster|active\.ts/);
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance });
+  expect(walk.dataset.follow).not.toBe('arrived');
+
+  ui.rerender(view(elsewhere, [active, elsewhere]));
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance });
+  await waitFor(() => { runFrames(3); expect(walk.dataset.follow).toBe('arrived'); });
+  expect(walk.dataset.road).toBe(JSON.stringify(['path', 'worktree', 'lib/next.ts']));
+  expect(mountWorld).toHaveBeenCalledOnce();
+});
+
+it('drops a walk chosen for the last thread, and a new press ends the next journey while it waits', async () => {
+  const view = threadsInHand(({ files }, { locate }) => {
+    const paths = ['lib/active.ts', 'lib/next.ts'];
+    return projectMap((locate ? paths : ['lib/active.ts', files![0]!.path]).map((path, ordinal) => ({ ...entry(path), ordinal })));
+  });
+  const ui = render(view(active, [active, briar]));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'lib/active.ts');
+  chooseFootpath(walk, 'lib/active.ts');
+  walk.focus();
+  fireEvent.keyDown(walk, { key: 'ArrowUp' });
+  runFrames(2);
+  ui.rerender(view(briar, [active, briar]));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  fireEvent.keyDown(walk, { key: 'ArrowRight' });
+  expect(walk.dataset.follow).toBe('paused');
+  fireEvent.keyUp(walk, { key: 'ArrowRight' });
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  const stopped = position.mock.lastCall![0];
+  runFrames(20);
+  expect(position.mock.lastCall![0]).toEqual(stopped);
+  // Another thread is another journey, whatever was said about the last one.
+  const cleo = { ...briar, id: 'cleo', threadId: 'cleo-thread', name: 'Cleo' };
+  ui.rerender(view(cleo, [active, briar, cleo]));
+  await waitFor(() => { runFrames(3); expect(walk.dataset.follow).toBe('arrived'); });
+  expect(within(walk).getByRole('status').textContent).toContain('Cleo');
+});
+
+it('closes the details opened for the last thread and keeps the roster as it was', async () => {
+  const view = threadsInHand(() => projectMap([entry('lib/next.ts')]));
+  const ui = render(view(active, [active, briar], briar.id));
+  const details = await screen.findByRole('complementary', { name: 'Agent details' });
+  expect(details.textContent).toContain('Briar');
+  ui.rerender(view(briar, [active, briar]));
+  expect(screen.queryByRole('complementary')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Residents' }));
+  expect(screen.getByRole('complementary', { name: 'Agents' }).textContent).toMatch(/Aster[^]*Briar/);
+});
+
+it('keeps the map open on a thread change and walks to the thread once the user goes on foot', async () => {
+  const view = threadsInHand((_, { locate }) => projectMap([{ ...entry(locate ?? 'lib/next.ts'), ordinal: 0 }]));
+  const ui = render(view(active, [active, briar]));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'lib/next.ts');
+  fireEvent.keyDown(walk, { key: 'm' });
+  const resume = screen.getByRole('button', { name: 'Walk Bramblewick' });
+  ui.rerender(view(briar, [active, briar]));
+  expect(screen.getByRole('button', { name: 'Walk Bramblewick' })).toBe(resume);
+  fireEvent.click(resume);
+  const resumed = await standingWalk();
+  await waitFor(() => { runFrames(3); expect(resumed.dataset.follow).toBe('arrived'); });
+  expect(within(resumed).getByRole('status').textContent).toContain('Briar');
+  expect(mountWorld).toHaveBeenCalledOnce();
 });
 
 it('keeps the connecting road out of the manual route picker and arrow cycle', async () => {

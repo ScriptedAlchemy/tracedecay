@@ -205,9 +205,11 @@ function shortName(label: string) {
   return <><span>{start}</span>{ending && <span className="td-town-gate-ending">{ending}</span>}</>;
 }
 
-export default function CoastalWalk({ town, world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
+export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
   people, actorsAvailable, partialRoster, partialLinks, requestCount, partialRequests, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
   agentsControl, requests, requestsControl, visitBoat, discriminators, openPullRequests, survey, projectWork, projectTravel, scope: owned, unavailable }: {
+  /** Counts the threads handed to this world. */
+  leg?: number;
   town: RefObject<HTMLDivElement | null>;
   world: World | null;
   bridge?: Passage | undefined;
@@ -246,18 +248,21 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   discriminators: ReadonlyMap<string, string>;
 }) {
   const { owner, checkout, doors, neighbors } = useMemo(() => streetResidents(people, ownerId), [people, ownerId]);
-  const journey = projectWork?.journey;
+  // In another repository the thread has no door to lead to. Its visit goes on, and the walk is the player's.
+  const journey = projectWork?.selectedRepository === undefined ? projectWork?.journey : undefined;
   // A linked worktree's streets take the place of the project's on the same land. Walking into one is a new
   // stay, so nothing read from the other checkout remains and the walker keeps standing at the landing.
   const worktree = projectWork?.worktree?.id;
-  const scope = worktree === undefined ? owned : JSON.stringify([owned, worktree]);
+  const place = worktree === undefined ? owned : JSON.stringify([owned, worktree]);
+  // Another thread of this project is a new stay too, because each thread reads its own checkout.
+  const scope = leg ? JSON.stringify([place, leg]) : place;
   const held = useRef(new Map<string, Set<string | number>>());
   const underfoot = useRef<readonly DistrictSite[]>([]);
   const [arrival] = useState(() => projectWork?.pageBridge && returnGate && !stance ? world?.departure : undefined);
   const [location, setLocation] = useScopedState<Location>(scope, before => {
     const street = { directory: '', offset: 0 };
     if (before) {
-      // The page moved to another project. The walker, the lens and a held key all go on.
+      // The world moved to another project or thread. The walker, the lens and a held key all go on.
       const { pose, look, free } = before.bookmark;
       if (!pose) return { ...street, bookmark: {} };
       const next = onward({ ...roadPosition(pose, underfoot.current.find(site => site.key === pose.path)), look, free });
@@ -284,8 +289,8 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   }
   // A host lists the next project's neighbors in a layout effect, after the first render that names it.
   // Settle in the update that follows, before anything is painted, so no building is torn down between them.
-  const [landed, land] = useScopedState(scope, before => before === undefined);
-  useLayoutEffect(() => land(true), [scope]);
+  const [landed, land] = useScopedState(place, before => before === undefined);
+  useLayoutEffect(() => land(true), [place]);
   const holding = !landed || !!projectWork?.settling;
   // Pages left through a gate that a reader without a census had to open.
   const trail = useScopedRef<DistrictLocation[]>(scope, () => []);
@@ -295,7 +300,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const query = survey?.query;
   const surveyed = survey?.value;
   const previous = outing?.previousCheckout;
-  const previousCheckout = projectWork?.selectedRepository === undefined && previous?.scope === scope
+  const previousCheckout = projectWork?.selectedRepository === undefined && previous?.scope === owned
     ? previous.checkout : undefined;
   const matching = matchesCheckout(surveyed, expected) &&
     (!previousCheckout || matchesCheckout(surveyed, previousCheckout));
@@ -332,7 +337,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const census = useMemo(() => value ? pageRows(value, offset) : undefined, [value, offset]);
   const streamed = !!value && value.source !== 'indexed' && !!census && !!value.entries.length;
   const folderRead = useRef<AbortController>(undefined);
-  const streets = useRegionWalk(scope, projectTravel, admitted && { reader: admitted, readGraph, page: value, streamed,
+  const streets = useRegionWalk(place, projectTravel, admitted && { reader: admitted, readGraph, page: value, streamed,
     pending: value ? undefined : { directory, offset } }, homeRows, holding, town);
   // Any newer destination, and stopping, gives up a folder's gate that is still being looked up.
   const elsewhere = <A extends unknown[], R>(choose: (...args: A) => R) => (...args: A) => {
@@ -396,17 +401,19 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   const crossing = useScopedRef<{ bookmark: WalkBookmark; revision: string } | undefined>(scope, () => undefined);
   const arriving = projectWork?.arriving;
   const focusedCheckout = value && { id: value.checkoutId, branch: value.branch };
-  const authority = useRef({ reader, scope, arriving, waiting: region.waiting, checkout: focusedCheckout });
+  const unnamed = !!journey && !checkout;
+  const authority = useRef({ reader, scope, arriving, unnamed, waiting: region.waiting, checkout: focusedCheckout });
   const pose = location.bookmark.pose;
   useLayoutEffect(() => {
     const before = authority.current;
-    authority.current = { reader, scope, arriving, waiting: region.waiting,
+    authority.current = { reader, scope, arriving, unnamed, waiting: region.waiting,
       checkout: region.waiting ? before.checkout : focusedCheckout };
     // A different checkout opens at its own root, with no stance inherited from the old checkout.
     if (before.waiting && !region.waiting && value && !matchesCheckout(value, before.checkout))
       return setLocation({ directory: '', offset: 0, bookmark: {} });
-    // Another project has already reset every street, and a first roster only names the reader's checkout.
-    const reset = before.reader !== reader && before.scope === scope && !before.arriving;
+    // Another project or thread has already reset every street, and the first roster that lists a thread only
+    // names the reader's checkout.
+    const reset = before.reader !== reader && before.scope === scope && !before.arriving && !before.unnamed;
     if (reset) {
       trail.current = [];
       folderRead.current?.abort();
@@ -417,7 +424,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
     if (!reset && (!region.waiting || before.waiting)) return;
     const start = pose && region.waiting && roadPosition(pose, underfoot.current.find(site => site.key === pose.path));
     setLocation({ directory: reset ? '' : directory, offset: reset ? 0 : offset, ...(start ? onward(start) : { bookmark: {} }) });
-  }, [reader, scope, arriving, region.waiting, value?.checkoutId, value?.branch]);
+  }, [reader, scope, arriving, unnamed, region.waiting, value?.checkoutId, value?.branch]);
   useLayoutEffect(() => {
     if (overview || !pendingGate.current) return;
     if (!returnGate) {
@@ -467,6 +474,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
     return () => controller.abort();
   }, [reader, value, location, directory, offset, destination, following, overview, region.settled, returnGate]);
   const guided = useThreadTravel({
+    leg, journey,
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
     // No footpath reaches a door until its project has a place on the map.
     suspended: overview || !region.settled, work: projectWork, neighbors, survey, value: streetPlan,
@@ -476,6 +484,13 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
     enter: relocate,
   });
   const follow = guided && { ...guided, resume: elsewhere(guided.resume) };
+  // A walk chosen for the last thread ends with it.
+  const ledBy = useRef(leg);
+  useLayoutEffect(() => {
+    if (ledBy.current === leg) return;
+    ledBy.current = leg;
+    region.cancel();
+  }, [leg]);
   const shownSurvey = useRef(value);
   useLayoutEffect(() => { shownSurvey.current = value; });
   useLayoutEffect(() => {
@@ -546,12 +561,11 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   function relocate(page: RepositorySurvey, next: DistrictLocation) {
     trail.current = [];
     survey?.nearby?.adopt({ directory: next.directory, offset: next.offset, branches: false }, page);
-    const pose = location.bookmark.pose;
+    const { pose, look, free } = location.bookmark;
     const site = pose && sites.find(s => s.key === pose.path);
-    const start = pose && site ? roadPosition(pose, site) : undefined;
-    const lane = start?.lane ?? location.lane;
-    setLocation({ directory: next.directory, offset: next.offset,
-      bookmark: start ? { pose: start.pose } : location.bookmark, ...(lane && { lane }) });
+    // The lens and a held key stay with the player until a course takes the walk over.
+    setLocation({ ...location, ...(pose && site && onward({ ...roadPosition(pose, site), look, free })),
+      directory: next.directory, offset: next.offset });
   }
   // Graph, source and evidence belong to one verified page. Move that focus to
   // the street where the player stops. No road, door or scene is replaced.
@@ -785,7 +799,7 @@ export default function CoastalWalk({ town, world, bridge, stance, outing, retur
   }, [pullRequestVisit]);
   const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? streetPlan : undefined;
   const localSites = useMemo(() => sites.filter(site => !site.region), [sites]);
-  const posts = useResidentPosts(people, localSites, evidence, scope, housing.doors);
+  const posts = useResidentPosts(people, localSites, evidence, place, housing.doors);
   const everyone = useMemo(() => [...posts, ...life.posts], [posts, life.posts]);
   const matched = useMemo(() => [
     ...searchSigns(people, localSites, evidence),
