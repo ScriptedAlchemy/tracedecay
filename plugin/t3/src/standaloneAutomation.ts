@@ -15,9 +15,10 @@ import { adapterJobs, automationHostLayer, automationStoreLayer, runAutomation, 
 import { standaloneSummaryGeneration, SummaryTarget, type StandaloneSummaryPort } from './automation/standaloneSummary.ts';
 import { SummaryQueue } from './automation/summaryQueue.ts';
 import { InvocationDeadline, layerInvocationDeadline } from './core/deadline.ts';
+import { jsonDigest } from './core/digest.ts';
 import { UsageError } from './core/exitStatus.ts';
 import { historyFileIdentity, invalidationHead, readDecisionHistoryFile, readInvalidations, type HistoryProfileError } from './historyFile.ts';
-import { hash, type ConversationError } from './lcm/standaloneConversation.ts';
+import type { ConversationError } from './lcm/standaloneConversation.ts';
 
 /**
  * Standalone automation: the shared control over a local SQLite store, an
@@ -151,7 +152,7 @@ const verifyHistory = (history: HistoryBinding) => Effect.scoped(Effect.gen(func
     Effect.mapError(error => error._tag === 'HistoryProfileError' ? error : historyFailure(error)),
   );
   let identity = opened?.identity ?? null;
-  const ownerOf = (identity: string | null) => identity === null ? null : hash([checkoutId, identity]);
+  const ownerOf = (identity: string | null) => identity === null ? null : jsonDigest([checkoutId, identity]);
   const historyOwner = ownerOf(identity);
   yield* queue.verifyOwner(historyOwner);
 

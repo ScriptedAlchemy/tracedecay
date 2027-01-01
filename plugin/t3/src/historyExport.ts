@@ -1,12 +1,13 @@
 import type { DatabaseSync } from 'node:sqlite';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from './core/digest.ts';
 import {
   archiveEntry, conversationFrameBytes, decodeHistoryBody, pageReceipt, prependRevision, type HistoryArchive,
 } from './historyArchive.ts';
 import { historySql, scopeWasErased } from './historyFile.ts';
 import {
-  captureCursor, ConversationError, conversationDigest, conversationSession, hash,
+  captureCursor, ConversationError, conversationDigest, conversationSession,
 } from './lcm/standaloneConversation.ts';
 
 const sequence = captureCursor.check(Schema.isGreaterThan(0));
@@ -21,7 +22,7 @@ const invalidRecord = () => new ConversationError({ reason: 'invalid-record' });
 // including changes to already exported runs. The boundary run must still
 // occupy the cursor's sequence even when a replica contains the same runs.
 const revisions = (db: DatabaseSync, scope: string, erased: boolean, last: number, after?: number) => historySql(() => {
-  let revision = hash([scope, erased]);
+  let revision = jsonDigest([scope, erased]);
   let remaining: string | undefined;
   let boundary: string | undefined;
   const rows = db.prepare(`SELECT sequence, runId, revision, record IS NULL AS deleted
@@ -70,11 +71,11 @@ export const exportHistory = Effect.fn('TraceDecay.exportHistory')(function* (
   for (const { runId, revision, record } of archive.entries) {
     if (record === null) continue;
     const body = yield* decodeHistoryBody(record).pipe(Effect.mapError(invalidRecord));
-    if (hash([scope, runId, body]) !== revision) return yield* invalidRecord();
+    if (jsonDigest([scope, runId, body]) !== revision) return yield* invalidRecord();
   }
   if (!after && !more) return { archive, nextAfter: null };
   const { revision, remaining, boundary } = yield* revisions(db, scope, erased, last, after?.sequence);
-  const stamp = (position: number, runId: string, receipt: string) => hash([revision, position, runId, receipt]);
+  const stamp = (position: number, runId: string, receipt: string) => jsonDigest([revision, position, runId, receipt]);
   if (after && (!last || !boundary || after.revision !== stamp(after.sequence, boundary, after.previousPage)))
     return yield* new ConversationError({ reason: 'stale' });
   if (!more) return { archive, nextAfter: null };

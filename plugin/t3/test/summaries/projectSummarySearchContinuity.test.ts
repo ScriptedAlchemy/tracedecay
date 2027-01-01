@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
+import { jsonDigest } from '../../src/core/digest.ts';
 import { forgetFact, saveFact, setRecall } from '../../src/facts/definition.ts';
 import { threadReadEvidence, threadSearchEvidence } from '../../src/lcm/projectDefinition.ts';
 import { linkedWorkEvidence } from '../../src/linkedWorkDefinition.ts';
-import { digest } from '../../src/lcm/turnEvidence.ts';
 import { panel } from '../factsFixture.mjs';
 import { longAnswer, projectSummaryHost, scripted } from '../projectSummaryFixture.mjs';
 
@@ -161,7 +161,7 @@ hostTest('thread search returns only current, opted-in message references withou
     assert.deepEqual(yield* search('accounting'), { matches: [] });
     yield* change(setRecall, { recall: true, memoryRevision: 1 }, 'recall');
     assert.deepEqual(yield* search('accounting'), {
-      matches: [{ threadId: 'a', messageId: 'a-1-assistant', digest: digest(longAnswer) }],
+      matches: [{ threadId: 'a', messageId: 'a-1-assistant', digest: jsonDigest(longAnswer) }],
     });
     yield* change(forgetFact, { id: value.id, memoryRevision: 2 }, 'forget');
     assert.deepEqual(yield* search('accounting'), { matches: [] });

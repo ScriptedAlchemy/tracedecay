@@ -1,5 +1,4 @@
 import { isUtf8 } from 'node:buffer';
-import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readFile as readNodeFile, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -7,6 +6,7 @@ import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { physicalPath } from './checkoutRoot.ts';
+import { digest as sha256 } from './digest.ts';
 import { codePath } from './path.ts';
 import { type HostedEngineCodeResult, ProjectCodeQueryResult } from './projectCode.ts';
 
@@ -128,7 +128,7 @@ export function makeSourceLookup({ checkoutPath, projectCode, readFile }: Source
       return code === 'ENOENT' || code === 'ENOTDIR' ? stale(null) : unavailable;
     }
     const bytes = read.success;
-    const currentDigest = createHash('sha256').update(bytes).digest('hex');
+    const currentDigest = sha256(bytes);
     if (currentDigest !== indexedDigest) return stale(currentDigest);
     const text = declarationText(bytes, startLine, endLine, maxBytes);
     if (!text) return unavailable;

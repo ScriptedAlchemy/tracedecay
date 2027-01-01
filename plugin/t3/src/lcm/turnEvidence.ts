@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { isAbsolute, resolve } from 'node:path';
 import {
   OrchestrationV2ConversationMessageJson, OrchestrationV2RunJson, OrchestrationV2TurnItemJson,
@@ -9,6 +8,8 @@ import {
 } from '@t3tools/plugin-api/feature-evidence';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { openWorkspace } from '../core/checkoutScope.ts';
+import { jsonDigest } from '../core/digest.ts';
 import { isRetainableMessage } from '../core/messageText.ts';
 import { type RecordReader, recordReader } from '../recordReader.ts';
 import type { SummaryCitation } from './projectDefinition.ts';
@@ -32,17 +33,15 @@ type MessageItem = Extract<Item, { type: 'user_message' | 'assistant_message' }>
 export type Source = { readonly citation: typeof SummaryCitation.Type; readonly text: string };
 type Row = FeatureEvidencePage['items'][number];
 
-export const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 type CitationFields = Omit<Source['citation'], 'key'>;
 export const citationKey = ({ messageId, itemId, runId, nodeId, ordinal, role, digest: textDigest, end, tailStart }: CitationFields) =>
-  digest([messageId, itemId, runId, nodeId, ordinal, role, textDigest, end, ...(tailStart === undefined ? [] : [tailStart])]);
+  jsonDigest([messageId, itemId, runId, nodeId, ordinal, role, textDigest, end, ...(tailStart === undefined ? [] : [tailStart])]);
 export const scopeKey = ({ environmentId, projectId, threadId }: PluginOperationScope) =>
-  digest([environmentId, projectId, threadId]);
+  jsonDigest([environmentId, projectId, threadId]);
 export const workspaceFor = Effect.fn('TraceDecay.summaryWorkspaceFor')(function* (scope: PluginOperationScope) {
   const evidence = yield* FeatureEvidence;
   const workspace = yield* evidence.readWorkspace;
-  if (scopeKey(workspace.scope) !== scopeKey(scope) || workspace.projectArchived || workspace.threadArchived ||
-      workspace.projectDeleted || workspace.threadDeleted || workspace.cwd !== (workspace.worktreePath ?? workspace.workspaceRoot) ||
+  if (scopeKey(workspace.scope) !== scopeKey(scope) || !openWorkspace(workspace) ||
       !isAbsolute(workspace.cwd) || resolve(workspace.cwd) !== workspace.cwd) {
     return yield* new FeatureEvidenceError({ reason: 'invalid-scope' });
   }
@@ -204,7 +203,7 @@ export const readRunSources = Effect.fn('TraceDecay.summaryRunSources')(function
     const cited = { messageId: message.id, itemId: item.id, runId, nodeId: message.nodeId, ordinal: item.ordinal,
       role: message.role === 'assistant' ? 'assistant' : message.createdBy === 'user' ? 'user' : 'agent',
       // The digest and end refer to the same unchanged host text.
-      digest: digest(text), end: text.length } as const;
+      digest: jsonDigest(text), end: text.length } as const;
     sources.push({ citation: { key: citationKey(cited), ...cited }, text });
   }
   sources.sort((a, b) => a.citation.ordinal - b.citation.ordinal);

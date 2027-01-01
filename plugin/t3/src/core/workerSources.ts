@@ -4,15 +4,16 @@ import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import type { Generation } from './codeEngines.ts';
 import { listNames, type Listing } from './checkoutListing.ts';
+import { jsonDigest } from './digest.ts';
 import { git, type ProcessError } from './git.ts';
 import { manifestsFor, usesOf, type RunNative, type UsesEngine } from './nameUses.ts';
 import { isRequested, unreadRequested } from './graphCoverage.ts';
 import { codePath, maxSourceBytes, relativePath } from './path.ts';
-import { checkSources, digest, readSource, readSources, sourceHost, sourceSizes, type Read, type SourceFailure } from './sourceReader.ts';
+import { checkSources, readSource, readSources, sourceHost, sourceSizes, type Read, type SourceFailure } from './sourceReader.ts';
 import type { EditorDocuments } from './standaloneQuerySession.ts';
 import { canHold, findWords, nameParts, openWords, searchAhead, starExport, wholeIndex, wordParts, type WordAddon, type Words } from './wordIndex.ts';
 
-export { digest, readSource, sourceStamps } from './sourceReader.ts';
+export { readSource, sourceStamps } from './sourceReader.ts';
 /** An open file with its unsaved text. */
 type EditorFile = { readonly path: string; readonly source: string; readonly sha: string; readonly size: number; readonly editor: true };
 /** A file on disk. Without its text, the engine or an earlier read still has it. */
@@ -304,7 +305,7 @@ export const discover = Effect.fn('TraceDecay.discoverDeclarations')(function* (
 });
 
 function fingerprint(root: string, head: string | undefined, files: readonly { readonly path: string; readonly sha: string }[]) {
-  return digest(JSON.stringify([root, head, files.map(file => [file.path, file.sha]).sort()]));
+  return jsonDigest([root, head, files.map(file => [file.path, file.sha]).sort()]);
 }
 
 const missingSource = (error: ProcessError | undefined) => error?.code === 'ENOENT' || error?.code === 'ENOTDIR';

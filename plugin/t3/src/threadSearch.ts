@@ -3,12 +3,12 @@ import { FeatureEvidence, FeatureProjectEvidence } from '@t3tools/plugin-api/fea
 import { implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from './core/digest.ts';
 import { isRetainableMessage } from './core/messageText.ts';
 import { canRecall, loadFacts, readFactSettings } from './facts/host.ts';
 import { threadSearchEvidence, type ThreadSearchSource } from './lcm/projectDefinition.ts';
 import { summarySources } from './lcm/projectRead.ts';
 import { readProjectSettingsSnapshot } from './lcm/projectSummaries.ts';
-import { digest } from './lcm/turnEvidence.ts';
 import { readMessage } from './messageRecord.ts';
 import { indexTerms, wordTerms } from './recall/rank.ts';
 
@@ -33,7 +33,7 @@ const factSources = Effect.fn('TraceDecay.factSources')(function* (matches: (tex
         Effect.orElseSucceed(() => undefined));
       if (message && message.threadId === threadId && message.id === messageId && !message.streaming &&
           isRetainableMessage(message.text) && message.text.includes(quote))
-        found.set(threadId, { threadId, messageId: message.id, digest: digest(message.text) });
+        found.set(threadId, { threadId, messageId: message.id, digest: jsonDigest(message.text) });
       if (found.size === limit || ++checked >= limit * 2) break;
     }
     if (found.size === limit || checked >= limit * 2) break;

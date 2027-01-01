@@ -1,10 +1,11 @@
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
-import { captureCursor, ConversationError, conversationId, exchangeRequest, hash } from '../lcm/standaloneConversation.ts';
+import { captureCursor, ConversationError, conversationId, exchangeRequest } from '../lcm/standaloneConversation.ts';
 import { anonymousRun } from '../hookMarkers.ts';
 import { captureHistory, parseHistoryFrame } from '../standaloneHistory.ts';
 import { isCheckoutArgument, physicalPath } from './checkoutRoot.ts';
+import { jsonDigest } from './digest.ts';
 import { hookProviders, type HookProvider } from './hookProviders.ts';
 import { isRetainableMessage, maxMessageCharacters } from './messageText.ts';
 import { checkoutIdentity, queryCheckout } from './standaloneIdentity.ts';
@@ -102,9 +103,9 @@ const providers = {
   }).check(Schema.makeFilter(({ directory, event }) =>
     !event.location || event.location.directory === directory)), ({ directory, event }) => event.type === undefined
     ? { cwd: directory, event: 'execute.after', sessionId: event.sessionID,
-        nativeId: hash([event.messageID, event.id, event.tool]) }
+        nativeId: jsonDigest([event.messageID, event.id, event.tool]) }
     : { cwd: directory, event: event.type, sessionId: event.data.sessionID,
-        nativeId: event.durable ? event.durable.seq + ':' + hash([event.id, event.durable.version]) : hash(event.id) }),
+        nativeId: event.durable ? event.durable.seq + ':' + jsonDigest([event.id, event.durable.version]) : jsonDigest(event.id) }),
 } satisfies Record<HookProvider, unknown>;
 
 export const hookProvider = Schema.Literals(hookProviders);
@@ -144,7 +145,7 @@ export const captureHook = Effect.fn('TraceDecay.captureHook')(function* (
   const session = { provider, sessionId };
   const runId = (key: string) => {
     const reference = event + ':' + key;
-    return Schema.is(conversationId)(reference) ? reference : event + ':digest:' + hash(key);
+    return Schema.is(conversationId)(reference) ? reference : event + ':digest:' + jsonDigest(key);
   };
   // A legacy OpenCode ID can itself be any digest or sequence-prefixed string.
   const nativeRunId = nativeId && runId((provider === 'opencode' ? 'member:' : 'id:') + nativeId);

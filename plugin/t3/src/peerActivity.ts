@@ -1,10 +1,10 @@
-import { PluginOperationScope } from '@t3tools/contracts';
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureEvidence, FeatureEvidenceError, FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { sameScope } from './workspaceScope.ts';
 
 // Preserve extra keys until validation because T3's MCP codecs normally strip them.
 function exactStruct<const Fields extends Schema.Struct.Fields>(fields: Fields) {
@@ -47,7 +47,6 @@ export const comparePeerActivityTool = {
   description: 'Compare message and run counts on your active thread with a linked thread. Pass the destination environmentId and threadId inside input. Each side reports its own revision and coverage. Partial coverage means at least one count is a lower bound.',
 } satisfies FeatureToolDeclaration;
 
-const sameScope = Schema.toEquivalence(PluginOperationScope);
 const activeRevision = Effect.fn('TraceDecay.activityRevision')(function* (expected?: string) {
   const { scope } = yield* FeatureInvocation;
   const evidence = yield* FeatureEvidence;

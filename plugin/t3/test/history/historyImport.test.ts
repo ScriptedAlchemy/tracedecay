@@ -8,12 +8,12 @@ import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from '../../src/core/digest.ts';
 import { handleHistoryImport, importRequest } from '../../src/historyImport.ts';
-import { hash } from '../../src/lcm/standaloneConversation.ts';
 
 const session = { provider: 'local', sessionId: 'design' };
-const scope = hash(['/checkout', session.provider, session.sessionId]);
-const other = hash(['/checkout', session.provider, 'other']);
+const scope = jsonDigest(['/checkout', session.provider, session.sessionId]);
+const other = jsonDigest(['/checkout', session.provider, 'other']);
 const decode = Schema.decodeUnknownSync(importRequest, { onExcessProperty: 'error' });
 const decodeImport = (input: unknown) => {
   const request = decode(input);
@@ -21,12 +21,12 @@ const decodeImport = (input: unknown) => {
   return request;
 };
 type Row = { runId: string; revision: string; record: string | null };
-const erasure = (runId: string, revision: string) => hash([scope, runId, { previous: revision }]);
+const erasure = (runId: string, revision: string) => jsonDigest([scope, runId, { previous: revision }]);
 const secret = 'secret-text';
 
 function live(runId: string, text: string, previous: string | null = null, at = scope): Row {
   const body = { previous, messages: [{ id: 'q', role: 'user', text: `${secret} ${text}` }], summary: null };
-  return { runId, revision: hash([at, runId, body]), record: JSON.stringify(body) };
+  return { runId, revision: jsonDigest([at, runId, body]), record: JSON.stringify(body) };
 }
 
 async function history(t: TestContext) {

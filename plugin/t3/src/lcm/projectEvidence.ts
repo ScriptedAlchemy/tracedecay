@@ -3,9 +3,10 @@ import { type FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from '../core/digest.ts';
 import { isRetainableMessage } from '../core/messageText.ts';
 import { recordReader } from '../recordReader.ts';
-import { digest, readWhole } from './turnEvidence.ts';
+import { readWhole } from './turnEvidence.ts';
 import type { ProjectSummaryRecord } from './projectDefinition.ts';
 
 const decodeRun = Schema.decodeUnknownEffect(Schema.fromJsonString(OrchestrationV2RunJson));
@@ -32,7 +33,7 @@ export const readCited = Effect.fn('TraceDecay.readCitedMessages')(function* (
       const message = yield* readWhole(messages, source.messageId).pipe(Effect.flatMap(decodeMessage));
       const { text } = message;
       if (message.id !== source.messageId || message.runId !== runId || message.threadId !== threadId || message.streaming ||
-          digest(text) !== source.digest || !isRetainableMessage(text)) return null;
+          jsonDigest(text) !== source.digest || !isRetainableMessage(text)) return null;
       texts.push({ text,
         // Attachments and added context never reach the model.
         textOnly: !message.attachments.length && message.context === undefined });

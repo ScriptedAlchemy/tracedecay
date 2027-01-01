@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
+import { digest } from '../core/digest.ts';
 import type { DeliveryReceipt } from './contracts.ts';
 
 /** Prefixed like the native automation digests. */
-export const sha256 = (value: string | Uint8Array) => 'sha256:' + createHash('sha256').update(value).digest('hex');
+export const sha256 = (value: string | Uint8Array) => 'sha256:' + digest(value);
 
 export const framed = (value: string) => Buffer.byteLength(value) + ':' + value;
 

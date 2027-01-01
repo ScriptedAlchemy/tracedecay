@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { PluginOperationJson } from '@t3tools/contracts';
 import type { FeatureDomainValidationInput } from '@t3tools/plugin-api/feature-domain';
@@ -7,6 +6,7 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import { citedRepository } from './core/citedCheckout.ts';
+import { digest } from './core/digest.ts';
 import { citationVerdict } from './core/repositoryRouting.ts';
 import { CitedFiles, citationSource, maxCitedFiles, type CitationSource, type Decision, type RememberInput } from './core/impact.ts';
 import { isQueryFailure } from './core/queryFailure.ts';
@@ -20,7 +20,7 @@ interface Repository { readonly id: string; readonly root: string }
 const decodeAnalysis = Schema.decodeUnknownEffect(Analysis);
 const unavailable = { state: 'unavailable' } as const;
 /** The engine names a checkout by its physical root. */
-const worktreeOf = (root: string) => createHash('sha256').update(resolve(root)).digest('hex');
+const worktreeOf = (root: string) => digest(resolve(root));
 const ask = (worker: ProjectWorker, input: Json, repository?: string) =>
   repository === undefined ? worker('project', 'engine', input) : worker('project', 'engine', input, repository);
 

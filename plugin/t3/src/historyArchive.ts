@@ -1,7 +1,8 @@
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { jsonDigest } from './core/digest.ts';
 import {
-  captureCursor, conversationDigest, conversationId, conversationSession, decodeBody, hash,
+  captureCursor, conversationDigest, conversationId, conversationSession, decodeBody,
 } from './lcm/standaloneConversation.ts';
 
 const evidenceGap = Schema.Literals(['source-unavailable', 'source-truncated', 'source-withheld']);
@@ -35,7 +36,7 @@ export type HistoryArchive = typeof historyArchive.Type;
 
 // Only revisions and deletion status enter the transfer receipt. Never retain
 // serialized evidence or consent as part of a resume checkpoint.
-export const pageReceipt = (page: HistoryArchive) => hash([
+export const pageReceipt = (page: HistoryArchive) => jsonDigest([
   page.scope, page.scopeErased, page.previousPage, page.remaining,
   page.entries.map(entry => [entry.runId, entry.revision, entry.record === null]),
 ]);
@@ -43,8 +44,8 @@ export const pageReceipt = (page: HistoryArchive) => hash([
 // Walk backwards so a committed page can authorize precisely the remaining
 // post-erasure rows without retaining another copy of the history.
 export const prependRevision = (runId: string, revision: string, deleted: boolean, tail: string) =>
-  hash([runId, revision, deleted, tail]);
+  jsonDigest([runId, revision, deleted, tail]);
 export const remainingReceipt = (page: HistoryArchive) => page.entries.reduceRight(
   (tail, entry) => prependRevision(entry.runId, entry.revision, entry.record === null, tail),
-  page.remaining ?? hash([page.scope, true]),
+  page.remaining ?? jsonDigest([page.scope, true]),
 );

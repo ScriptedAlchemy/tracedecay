@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { jsonDigest } from '../../src/core/digest.ts';
 import { historyReply } from '../historyReply.ts';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmod, mkdtemp, readFile, realpath, rm, symlink } from 'node:fs/promises';
@@ -11,7 +12,6 @@ import * as Effect from 'effect/Effect';
 const { default: plugin } = await import(new URL('../../../opencode/tracedecay.ts', import.meta.url).href);
 import { captureHook } from '../../src/core/providerHook.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
-import { hash } from '../../src/lcm/standaloneConversation.ts';
 import { captureHistory, conversationHistory } from '../../src/standaloneHistory.ts';
 import { installStandalone, runCli } from '../standaloneFixture.mjs';
 
@@ -167,9 +167,9 @@ test('OpenCode uses native call membership and sparse execution ordinals inside 
 test('an old call or event ID equal to a membership digest cannot certify a replay', async t => {
   const { deliver, conversation } = await fixture(t);
   const legacy = [
-    ['execute.after:id:' + hash([tool.messageID, tool.id, tool.tool]), tool],
-    [boundary.type + ':id:' + boundary.durable.seq + ':' + hash([boundary.id, boundary.durable.version]), boundary],
-    [boundary.type + ':id:' + hash(boundary.id), { id: boundary.id, type: boundary.type, data: boundary.data }],
+    ['execute.after:id:' + jsonDigest([tool.messageID, tool.id, tool.tool]), tool],
+    [boundary.type + ':id:' + boundary.durable.seq + ':' + jsonDigest([boundary.id, boundary.durable.version]), boundary],
+    [boundary.type + ':id:' + jsonDigest(boundary.id), { id: boundary.id, type: boundary.type, data: boundary.data }],
   ];
   for (const [runId, event] of legacy) {
     const { cursor, consentRevision } = historyReply(await conversation('capture-status'), 'consentRevision');

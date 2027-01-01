@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -13,6 +12,7 @@ import * as SchemaGetter from 'effect/SchemaGetter';
 import * as Scope from 'effect/Scope';
 import * as Semaphore from 'effect/Semaphore';
 
+import { digest } from './src/core/digest.ts';
 import { worktreeList } from './src/core/git.ts';
 import { Analysis, Decision, ImpactQuery, makeImpact, RememberInput } from './src/core/impact.ts';
 import { ProjectCodeQuery, ProjectCodeQueryResult, queryFrameBytes } from './src/core/projectCode.ts';
@@ -68,7 +68,7 @@ const { CodeAnalysis, DecisionHistory, inspect } = makeImpact<Effect.Error<Retur
 const parseDecision = Schema.decodeUnknownSync(Decision);
 const decodeRecord = Schema.decodeUnknownEffect(Schema.fromJsonString(Decision));
 
-const identity = (root: string) => createHash('sha256').update(root).digest('hex');
+const identity = (root: string) => digest(root);
 const addon = resolve(import.meta.dirname, '../../bazel-bin/engine/node/tracedecay_engine_node.node');
 /** Where a reader keeps the lots of a repository. */
 type LotCache = { readonly lots: ReturnType<typeof dashboardLand>['lots']; readonly map: string };

@@ -9,12 +9,12 @@ import { rs, test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as TestClock from 'effect/testing/TestClock';
+import { jsonDigest } from '../../src/core/digest.ts';
 import { standaloneAutomation } from '../../standalone.ts';
 import { checkoutIdentity } from '../../src/core/standaloneIdentity.ts';
 import { AutomationError } from '../../src/automation/contracts.ts';
 import { makeSummaryQueue, type SummaryQueueShape } from '../../src/automation/summaryQueue.ts';
 import { invalidationHead, readInvalidations, signalInvalidation, type HistoryInvalidation } from '../../src/historyFile.ts';
-import { hash } from '../../src/lcm/standaloneConversation.ts';
 import { standaloneAutomationProgram, type StandaloneGenerator } from '../../src/standaloneAutomation.ts';
 import { installStandalone, runCli } from '../standaloneFixture.mjs';
 
@@ -209,8 +209,8 @@ test('the history drain applies each signal once, ignores another checkout and r
     const unbound = yield* queue.verifyOwner(owner.owner);
     const cursor = yield* queue.bindOwner(owner.owner);
     const signals: HistoryInvalidation[] = [
-      { sequence: 4, scope: hash(['other-checkout', key.provider, key.sessionId]), kind: 'erase' },
-      { sequence: 9, scope: hash([owner.checkoutId, key.provider, key.sessionId]), kind: 'redact' },
+      { sequence: 4, scope: jsonDigest(['other-checkout', key.provider, key.sessionId]), kind: 'erase' },
+      { sequence: 9, scope: jsonDigest([owner.checkoutId, key.provider, key.sessionId]), kind: 'redact' },
     ];
     const drained = yield* queue.drain(owner, cursor, signals);
     const after = yield* queue.read(key);
@@ -227,7 +227,7 @@ test('a history pass drains its original pages and leaves concurrent invalidatio
   const dir = await mkdtemp(join(tmpdir(), 'td-live-drain-'));
   t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const owner = { owner: 'a'.repeat(64), checkoutId: 'here' };
-  const scope = hash([owner.checkoutId, key.provider, key.sessionId]);
+  const scope = jsonDigest([owner.checkoutId, key.provider, key.sessionId]);
   const history = new DatabaseSync(join(dir, 'history.sqlite'));
   t.onTestFinished(() => history.close());
   await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
@@ -259,7 +259,7 @@ test('late and missing scopes stay bounded after interrupted indexing, reopen an
   const file = join(dir, 'store.sqlite');
   const owner = { owner: 'd'.repeat(64), checkoutId: 'Private CHECKOUT' };
   const target = { provider: 'z', sessionId: 'MixedCase' };
-  const scope = hash([owner.checkoutId, target.provider, target.sessionId]);
+  const scope = jsonDigest([owner.checkoutId, target.provider, target.sessionId]);
   const open = <A, E>(work: (queue: SummaryQueueShape) => Effect.Effect<A, E>, signal?: AbortSignal) =>
     Effect.runPromise(Effect.scoped(Effect.flatMap(makeSummaryQueue(file), work)), signal && { signal });
   await open(Effect.fnUntraced(function* (queue: SummaryQueueShape) {
@@ -315,7 +315,7 @@ test('late and missing scopes stay bounded after interrupted indexing, reopen an
   await open(Effect.fnUntraced(function* (queue: SummaryQueueShape) {
     const next = { provider: 'codex', sessionId: 'new' };
     yield* queue.observe(next, 1);
-    yield* queue.drain(owner, 3, [{ sequence: 4, scope: hash([owner.checkoutId, next.provider, next.sessionId]), kind: 'erase' }]);
+    yield* queue.drain(owner, 3, [{ sequence: 4, scope: jsonDigest([owner.checkoutId, next.provider, next.sessionId]), kind: 'erase' }]);
     assert.equal((yield* queue.read(next))?.newestSourceId, 0);
   }));
   const large = await measure();
