@@ -16,7 +16,7 @@ import { districtPlaces, districtRoute, placeTable, type DistrictSite } from './
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import { streetKit } from './village/streetKit.ts';
 import { surveyPages } from './village/surveyPage.testHelper.ts';
-import { crossing, crossingFor, passage, roadPosition } from './village/threadTravel.ts';
+import { beginVisit, crossing, crossingFor, passage, roadPosition } from './village/threadTravel.ts';
 import type { LandClaim } from './village/landClaims.ts';
 import { mountWorld, type WorldView } from './village/world.ts';
 import './village/CoastalWalk.tsx';
@@ -3008,6 +3008,69 @@ it('walks from the last known door to a newer observation, then to an explicitly
   expect(within(walk).getByRole('status').textContent).toContain('Rowan · Last edit');
   expect(work.inspectPath).not.toHaveBeenCalled();
   expect(map.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['readme.md', 'src/focus.ts', 'child/tools.ts']);
+});
+
+/** Feeds the world as the plugin does: one visit and one set of readers for each thread, over one session. */
+function threadsInHand(read: (actor: Actor, query: MapQuery) => RepositorySurvey) {
+  const session = {}, bridge = passage();
+  const stays = new Map<string, ProjectWork>();
+  return (actor: Actor, actors: Actor[], selectedId: string | null = null) => {
+    let work = stays.get(actor.id);
+    if (!work) {
+      const { journey, activate } = beginVisit(session, 'env', live.scope, actor.id, bridge);
+      activate();
+      stays.set(actor.id, work = { startOnFoot: true, currentActorId: actor.id, journey, readMap: async query => read(actor, query) });
+    }
+    return squad(work, { ...live, actors }, selectedId);
+  };
+}
+const briar: Actor = { ...active, id: 'briar', threadId: 'briar-thread', name: 'Briar',
+  files: [{ ...active.files![0]!, path: 'lib/next.ts' }] };
+
+it('walks on to another thread on the same canvas, with its lens and a held key', async () => {
+  const view = threadsInHand(({ files }, { locate }) => {
+    const paths = ['lib/active.ts', 'lib/next.ts'];
+    return projectMap((locate ? paths : ['lib/active.ts', files![0]!.path]).map((path, ordinal) => ({ ...entry(path), ordinal })));
+  });
+  const ui = render(view(active, [active, briar]));
+  const walk = await standingWalk();
+  const canvas = ui.container.querySelector('canvas');
+  const world = vi.mocked(mountWorld).mock.results[0]!.value as ReturnType<typeof mountWorld>;
+  const closeWorld = vi.spyOn(world, 'close');
+  await waitForFootpath(walk, 'lib/active.ts');
+  chooseFootpath(walk, 'lib/active.ts');
+  walk.focus();
+  fireEvent.keyDown(walk, { key: 'ArrowUp' });
+  runFrames(4);
+  walk.setPointerCapture = vi.fn();
+  fireEvent.pointerDown(walk, { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+  fireEvent.pointerMove(walk, { pointerId: 1, buttons: 1, clientX: 60, clientY: 90 });
+  fireEvent.pointerUp(walk, { pointerId: 1 });
+  const [before, , lens] = position.mock.lastCall!;
+  expect(before.distance).toBeGreaterThan(0);
+  expect(lens.yaw).not.toBe(0);
+
+  ui.rerender(view(briar, [active, briar]));
+  const [after, , kept] = position.mock.lastCall!;
+  expect(after).toMatchObject({ distance: before.distance, side: before.side, facing: before.facing });
+  expect(kept).toEqual(lens);
+  // The key was down before the thread changed. It keeps its walk, and the journey waits for its release.
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(4);
+  expect(position.mock.lastCall![0].distance).toBeGreaterThan(before.distance);
+  expect(position.mock.lastCall![2]).toEqual(lens);
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  runFrames(3);
+  expect(walk.dataset.follow).toBe('arrived');
+  expect(walk.dataset.road).toBe(JSON.stringify(['path', 'project', 'lib/next.ts']));
+  expect(within(walk).getByRole('region', { name: 'Doorstep' }).textContent).toContain('Briar');
+
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(ui.container.querySelector('canvas')).toBe(canvas);
+  // The world owns the WebGL context. It was built once and never closed.
+  expect(mountWorld).toHaveBeenCalledOnce();
+  expect(closeWorld).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
 });
 
 it('keeps the connecting road out of the manual route picker and arrow cycle', async () => {
