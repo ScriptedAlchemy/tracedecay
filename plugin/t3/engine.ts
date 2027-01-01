@@ -63,7 +63,7 @@ import type { Hint, Terms, Retained, Memo, Round, VerifiedFile, Declaration } fr
 import type { DistrictSurvey } from '../../dashboard/scripts/bramblewick-index/districts.ts';
 import type { GitEvidence } from './src/core/hostGit.ts';
 import type { MemberRow, Withheld } from './src/core/memberCheckouts.ts';
-import type { RunNative } from './src/core/nameUses.ts';
+import { scriptFamily, type RunNative } from './src/core/nameUses.ts';
 import type { LineageSymbol, PostimageStatus, WorkerResult } from './src/lineage/definition.ts';
 import type { Postimage } from './src/lineage/patch.ts';
 import type { Success as EffectSuccess } from 'effect/Effect';
@@ -1381,7 +1381,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // checkout fits in one sample, and a bare name has to be found first.
     // The symbols of one file need that file alone, which is a walk that goes nowhere.
     const alone = code?.operation === 'symbols' && path && source(path);
-    const walks = code && (inspect ? retained?.walk !== undefined : alone || (followed.has(code.operation) && path && (!code.to || other)));
+    const outgoing = path && source(path) && scriptFamily.test(path) &&
+      (code?.operation === 'callees' || (code?.operation === 'dependencies' && code.direction !== 'imported-by'));
+    const walks = code && (inspect ? retained?.walk !== undefined : alone || outgoing || (followed.has(code.operation) && path && (!code.to || other)));
     // The impact tool follows the uses of one named declaration as code-query impact does,
     // so that a test that reaches it through other declarations is read as well.
     const reach: Extract<ReaderCode, { operation: 'impact' }> | undefined = !code && !graph && input.symbol !== undefined && path
@@ -1389,7 +1391,8 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // Every question about one declaration goes on from the last one's walk.
     const walkKey = code ? JSON.stringify([code.filePath, code.lineRanges, code.symbol, code.from, code.to])
       : reach && JSON.stringify([reach.operation, reach.symbol]);
-    let walk: ReaderWalk | undefined = walks ? (inspect ? retained?.walk : alone ? { starts: [path] } : retained?.walk && retained.walk.key === walkKey ? resumed(retained.walk) :
+    let walk: ReaderWalk | undefined = walks ? (inspect ? retained?.walk : outgoing ?
+      { starts: [path], imports: code.operation === 'callees' ? walkDepth(code) : 1 } : alone ? { starts: [path] } : retained?.walk && retained.walk.key === walkKey ? resumed(retained.walk) :
       { key: walkKey!, starts: [...new Set([path, other].filter((value): value is string => !!value))], rounds: [] }) : undefined;
     const memo: Memo = new Map();
     memo.set('named', [focus, path, other]);
@@ -1652,6 +1655,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     from?: string;
     starts: readonly string[];
     rounds?: readonly Round[];
+    imports?: number;
     bytes?: number;
     rate?: number;
   };
@@ -2299,6 +2303,7 @@ type ReachedEngine<Rows> = {
 };
 type Relevant = {
   readonly rounds?: readonly { readonly hop: number; readonly matched: number; readonly omitted: number }[] | undefined;
+  readonly imports?: { readonly cut: boolean; readonly manifests: boolean };
   readonly alone?: boolean; readonly reviewed?: boolean; readonly vendoredFolders?: boolean; readonly omitted?: number; readonly matched?: number;
   readonly generated?: number | undefined; readonly vendored?: number | undefined; readonly full?: boolean; readonly named?: boolean;
   readonly seems?: boolean; readonly timedOut?: boolean;
@@ -2544,7 +2549,8 @@ function projectReport(checkoutPath: string, operation: string,
   const relevant = stale ? current!.relevant : snapshot.relevant;
   const limitations = snapshot.unsupported ? [`TraceDecay cannot read code in this type of file: ${snapshot.unsupported.join(', ')}.`] : !indexed ? ['Nothing is indexed yet. The first question about this checkout reads the files that it needs.'] :
     relevant?.reviewed ? ['Declaration spans use TraceDecay symbol anchors. Export flags reflect extractor public visibility.'] : [
-    (relevant?.alone ? 'Only the named file is analyzed. Freshness compares that file and HEAD.' :
+    (relevant?.imports ? 'Only a bounded sample of imported scripts and their manifests is analyzed. Freshness compares the sampled roster and HEAD.' :
+      relevant?.alone ? 'Only the named file is analyzed. Freshness compares that file and HEAD.' :
       relevant?.rounds ? 'Only files that can use the selected declaration are analyzed. Freshness compares those files and HEAD.' :
       'Only a bounded sample of Git-listed source files is analyzed. Freshness compares the sampled roster and HEAD.') +
       (operation === 'status' && current.declarations?.size ? ` Declaration hints for ${current.declarations.size} files are cached separately.` : ''),
@@ -2570,6 +2576,8 @@ function projectReport(checkoutPath: string, operation: string,
   if (leftOut) limitations.push(`${leftOut} source ${leftOut === 1 ? 'file is' : 'files are'} too large, unreadable or found no room in the word index.`);
   const walk = walkCoverage(relevant, depth);
   if (operation === 'status' || operation === 'freshness') limitations.push(...walkOmission(walk));
+  if (relevant?.imports?.manifests) limitations.push('Some workspace manifests were not read. Package imports may be missing.');
+  if (relevant?.imports?.cut) limitations.push('Some imported files could not be followed within the sample. Calls through them may be missing.');
   if (relevant?.vendoredFolders) limitations.push('Vendored folders were not searched. Name one of their files to follow its uses there.');
   if (relevant?.omitted) {
     const { omitted, matched, generated, vendored } = relevant;

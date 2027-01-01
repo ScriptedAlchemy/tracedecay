@@ -87,3 +87,16 @@ test('a cancelled search settles before the engine takes the next question', asy
   await stopped;
   assert.equal((await engine.leads(sources.slice(0, 1))).length, 1);
 });
+
+test('import discovery uses listed paths, compiler aliases and unambiguous workspace exports', async t => {
+  const engine = open(t);
+  const paths = ['pkg/src/run.ts', 'web/src/barrel.ts', 'web/src/view.tsx', 'web/src/start.ts'];
+  const config = ['web/tsconfig.json', '{"compilerOptions":{"paths":{"~/*":["./src/*"]}}}'];
+  const manifest = ['pkg/package.json', '{"name":"@acme/lib","exports":{"./run-now":"./src/run.ts"}}'];
+  const view = ['web/src/view.tsx', "import { run } from '@acme/lib/run-now'; import '~/barrel'; import 'elsewhere';"];
+  const barrel = ['web/src/barrel.ts', "import './view'; export * from './start.js';", 'exports'];
+  assert.deepEqual(await engine.importTargets([paths, config, manifest, view]), paths.slice(0, 2));
+  assert.deepEqual(await engine.importTargets([paths, config, manifest, barrel]), ['web/src/start.ts']);
+  assert.deepEqual(await engine.importTargets([paths, config, manifest, ['other/package.json', manifest[1]], view]), ['web/src/barrel.ts']);
+  await assert.rejects(engine.importTargets([paths, []]), /expected a path and source/);
+});

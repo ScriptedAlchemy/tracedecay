@@ -17,6 +17,8 @@ type Found = { readonly files: string[]; readonly direct: string[]; readonly sup
 
 /** What these searches ask of the addon's `CodeEngine`. */
 export interface UsesEngine {
+  /** Listed scripts, then manifests and scripts to follow. The third field restricts a script to re-exports. */
+  importTargets(rows: Facts): Promise<string[]>;
   /** Either what was found, or what is `asked`. */
   users(facts: Facts): Promise<Found & { readonly asked?: Asked }>;
   loaders(facts: Facts, searched: boolean): Promise<Found & { readonly asked?: Asked }>;
@@ -41,7 +43,7 @@ type Inquiry = Context & {
   readonly name?: string;
 };
 
-const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
+export const scriptFamily = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 
 /** Every folder from the file's own up to the root, nearest first. */
 function* foldersAbove(path: string) {

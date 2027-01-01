@@ -1,0 +1,63 @@
+namespace engine
+
+// Before indexing a sample, the reader knows every script path but only the
+// text of the files it is following. Use the graph's own module resolver to
+// choose the next files. Only the subsequent parse can establish an edge.
+priv fn import_manifest(mut modules: TsModules, path: str, package: bool, source: [u8]) {
+    let text = std.slice.to_vec(source)
+    json_blank_comments(mut text)
+    let options = std.json.ParseOptions { max_depth: 127, surrogates: .Reject }
+    let doc = std.json.Doc.parse_bytes_with(text, options) catch { std.json.Bad { .. } => return }
+    let dir = module_parent(path)
+    let manifest = ts_add_manifest(mut modules, dir, package)
+    for key in if package { TS_PACKAGE_PAIRS[..] } else { TS_CONFIG_PAIRS[..] } {
+        let .Some(value) = doc.root().get(key) else { continue }
+        match manifest {
+            .Package(id) => ts_package_pair(mut modules, id, key, value),
+            .Config(id) => ts_config_pair(mut modules, id, dir, key, value),
+        }
+    }
+}
+
+priv fn collect_script_targets(modules: TsModules, path: str, source: [u8], forwarding: bool, mut targets: Set<u64>) {
+    let seen = Set.new<str>()
+    for lead in script_leads(path, source) {
+        if !(lead.kind is .Forward | .Passed) && (forwarding || lead.kind != .Module) { continue }
+        if !seen.insert(lead.module.clone()) { continue }
+        // Relative leads are already joined to the checkout root.
+        let target = if lead.module.starts_with("./") { ts_resolve_path(modules, "", lead.module) }
+                     else { ts_resolve_path(modules, path, plain_import(lead.module)) }
+        if target is .Some(id) { let _new = targets.insert(id) }
+    }
+}
+
+@export("td_job_import_targets")
+pub fn job_import_targets(grant: JobGrant, request: EngineRequest, mut answer: u64) -> bool {
+    provide { std.Unsafe, JobCell } {
+        let rows = lent_lists(request)
+        if rows.is_empty() { return leave_answer(.None, "missing script paths", grant.control, mut answer) }
+        let modules = ts_modules()
+        for i in 0..rows[0].len() {
+            if i % 256 == 0 && !job_running(grant.control) { return false }
+            modules.sources.insert(std.text.from_utf8_lossy(rows[0][i]), i)
+        }
+        for row in rows[1..] {
+            if !job_running(grant.control) { return false }
+            if row.len() != 2 && (row.len() != 3 || !std.bytes.eq(row[2], "exports")) { return leave_answer(.None, "expected a path and source", grant.control, mut answer) }
+            let path = std.text.from_utf8_lossy(row[0])
+            if ts_manifest_kind(path) is .Some(package) { import_manifest(mut modules, path, package, row[1]) }
+        }
+        modules.mappings.sort_by { a, b => b.output.len().cmp(a.output.len()) }
+        let targets = Set.new<u64>()
+        for row in rows[1..] {
+            if !job_running(grant.control) { return false }
+            let path = std.text.from_utf8_lossy(row[0])
+            if script_file(path) { collect_script_targets(modules, path, row[1], row.len() == 3, mut targets) }
+        }
+        let tape = new_tape()
+        let paths = [std.text.from_utf8_lossy(rows[0][id]) for id in targets.items_view()]
+        let root = put_paths(mut tape, paths)
+        tape.root.push(root)
+        leave_answer(.Some(move tape), QUERY_FAULT, grant.control, mut answer)
+    }
+}
