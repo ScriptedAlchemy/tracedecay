@@ -1,8 +1,8 @@
 import { useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { PluginPageProps, WorkspacePanelProps } from '@t3tools/plugin-api/ui';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { navigationNotice, NavigationRefusal, type Actor, type RequestOwner, type Squad, type ProjectWork, type FileGate, type VillageViewpoint } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
+import { useScopedRef, useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
 import { beginVisit, crossingFor, passage } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { useHeldVisit } from '../../../dashboard/src/workspaces/agents/squad/village/useHeldVisit.ts';
@@ -10,17 +10,16 @@ import { ResidentEvidence } from './ResidentEvidence.tsx';
 import { readSymbolBench } from './residentBench.ts';
 import { readRecordedEdits } from './recordedEdits.ts';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
-import { FactsPanel } from './FactsPanel.tsx';
 import { ThreadLoom } from './loom/ThreadLoom.tsx';
 import type { ProjectSnapshot } from './loom/project.ts';
-import { ImpactPanel } from './ImpactPanel.tsx';
-import { ProjectSummaries } from './ProjectSummaries.tsx';
+import { handOf, type Hand, type Place, type Standing } from './hand.ts';
 import { requireOpened } from './hostUi.ts';
 import { openingProject, ProjectNavigation, useProjectsSettling, useProjectTravel } from './ProjectNavigation.tsx';
 import { sourceOwner, squadForProject, threadKey } from './projection.ts';
 import { heldRoster, readPages } from './readPages.ts';
 import { requestRead, type RefreshPlan } from './refreshPlan.ts';
-import { createRepositorySelection, projectFolderLabel, repositoryLabels } from './repositorySelection.ts';
+import { createRepositorySelection, projectFolderLabel, repositoryLabels, type RepositoryChoice } from './repositorySelection.ts';
+import { ToolsDrawer } from './ToolsDrawer.tsx';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
 import { DecisionSearchResult } from './DecisionSearchResult.tsx';
@@ -109,11 +108,14 @@ function unreadSquad(scope: string): Squad {
     actors: 'unavailable', operations: 'unavailable', requests: 'unavailable', stale: false, reasons: [] } };
 }
 
-function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge, pageBridge }: {
-  environmentId: string;
-  projectId: string;
-  workspace?: WorkspacePanelProps;
-  pageActions?: PluginPageProps['actions'];
+/** One world. Its place and the thread in hand are props that can change while it stays mounted. */
+export function ProjectPanel({ place: { environmentId, projectId }, standing, session, placeActions, bridge, pageBridge }: {
+  place: Place;
+  standing: Standing;
+  /** Joins the walker's journeys from thread to thread, also across mounts. */
+  session?: object | undefined;
+  /** What the surface opens in this place without a thread. */
+  placeActions?: PluginPageProps['actions'];
   bridge: Passage;
   pageBridge?: Passage | undefined;
 }) {
@@ -121,47 +123,58 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   const projectTravel = useProjectTravel();
   const settling = useProjectsSettling() && bridge.shared;
   const squadScope = JSON.stringify([environmentId, projectId]);
-  const activity = workspace?.activity;
   const inspect = useRef<NonNullable<ProjectWork['inspectPath']> | null>(null);
-  const tools = useRef<HTMLDetailsElement | null>(null);
+  const drawer = useRef<HTMLDetailsElement | null>(null);
   const inspectionOrigin = useRef<HTMLElement | null>(null);
-  const panel = JSON.stringify([environmentId, projectId, workspace?.scope.threadId]);
-  // T3 can keep this page mounted for another project. Every reading below belongs to one stay in one project.
-  const [visitingProject] = useScopedState(panel, () => !workspace && openingProject(environmentId, projectId));
-  const [snapshot, setSnapshot] = useScopedState<ProjectSnapshot | null>(panel, () => null);
+  // The roster, the repository choice and the gates belong to one stay in the place. The next thread there finds
+  // them as they are. What was selected, opened or asked for belongs to the thread and starts again with each.
+  const [canInspect, setCanInspect] = useScopedState(squadScope, () => false);
+  const [refused, setRefused] = useScopedState(squadScope, () => false);
+  const [handAt, setHandAt] = useState<Hand['at']>('none');
+  const hand = handOf(handAt, standing, refused ? 'refused' : canInspect ? 'read' : 'unread');
+  if (hand.at !== handAt) setHandAt(hand.at);
+  const tools = hand.at === 'here' ? hand.tools : undefined;
+  const threadId = hand.at === 'here' || hand.at === 'returning' ? hand.thread.threadId : undefined;
+  const home = threadId !== undefined;
+  const panel = JSON.stringify([environmentId, projectId, threadId]);
+  const [visitingProject] = useScopedState(squadScope, () => !home && openingProject(environmentId, projectId));
+  const [snapshot, setSnapshot] = useScopedState<ProjectSnapshot | null>(squadScope, () => null);
   const model: Squad | undefined = snapshot?.squad;
   const [loomOpen, setLoomOpen] = useScopedState(panel, () => false);
   const loomButton = useRef<HTMLButtonElement>(null);
-  const [warning, setWarning] = useScopedState<string | null>(panel, () => 'Reading project evidence…');
+  const [warning, setWarning] = useScopedState<string | null>(squadScope, () => 'Reading project evidence…');
   // A read in progress keeps the last evidence. Only a warning withholds it.
-  const [progress, setProgress] = useScopedState<string | null>(panel, () => null);
+  const [progress, setProgress] = useScopedState<string | null>(squadScope, () => null);
   const notice = warning;
-  const current = workspace && model?.actors.find(actor => actor.id === threadKey(workspace.scope.threadId));
-  const compaction = current?.compaction;
-  const operator = useHeldVisit(workspace && current && model && !notice && !model.coverage.stale
-    ? { owner: JSON.stringify([model.scope, current.id]), visit: operatorVisit(current, model.actors, workspace.scope.threadId, workspace.operatorActivity, workspace.operatorPresence) }
+  const [paging, setPaging] = useScopedState(squadScope, () => false);
+  const activity = tools?.activity;
+  const current = threadId === undefined ? undefined : model?.actors.find(actor => actor.id === threadKey(threadId));
+  const operator = useHeldVisit(tools && current && model && !notice && !model.coverage.stale
+    ? { owner: JSON.stringify([model.scope, current.id]), visit: operatorVisit(current, model.actors, tools.scope.threadId, tools.operatorActivity, tools.operatorPresence) }
     : undefined);
-  const threadId = workspace?.scope.threadId;
+  const chosen = useScopedRef<RepositoryChoice | undefined>(squadScope, () => undefined);
   const repositories = useMemo(() => createRepositorySelection(client, threadId === undefined
     ? { type: 'project', environmentId, projectId }
-    : { environmentId, projectId, threadId }), [client, environmentId, projectId, threadId]);
-  useLayoutEffect(() => repositories.close, [repositories]);
+    : { environmentId, projectId, threadId }, undefined, chosen.current), [client, environmentId, projectId, threadId]);
+  useLayoutEffect(() => {
+    // A choice made for the last thread stands only while T3 offers it to this one.
+    if (repositories.getSnapshot().selected !== undefined) repositories.refresh();
+    return repositories.close;
+  }, [repositories]);
   const repositoryChoice = useSyncExternalStore(repositories.subscribe, repositories.getSnapshot);
+  useLayoutEffect(() => { chosen.current = repositoryChoice; }, [chosen, repositoryChoice]);
   const repository = repositoryChoice.selected;
   const worldReaders = repositories.readers(repository);
   const currentChoice = () => repositories.isCurrent(worldReaders);
   const gateKey = (checkoutId: string) => JSON.stringify([environmentId, projectId, repository, checkoutId]);
-  const actorActions = workspace !== undefined || repository === undefined;
+  const actorActions = home || repository === undefined;
   const repositoryNames = useMemo(() => repositoryLabels(repositoryChoice.offered), [repositoryChoice.offered]);
   const [sourceError, setSourceError] = useScopedState<string | null>(panel, () => null);
-  const [canInspect, setCanInspect] = useScopedState(panel, () => false);
-  const [paging, setPaging] = useScopedState(panel, () => false);
-  const [refused, setRefused] = useScopedState(panel, () => false);
-  const [visit] = useState(() => {
-    const token = workspace?.followSession;
-    if (token && threadId)
-      return beginVisit(token, environmentId, projectId, panel, bridge);
-  });
+  // A journey begins with each thread. After the first render, the world it begins in is already mounted.
+  const [{ visit }] = useScopedState(panel, (before?: { visit: ReturnType<typeof beginVisit> | undefined }) => ({
+    visit: session && threadId !== undefined
+      ? beginVisit(session, environmentId, projectId, panel, bridge, before !== undefined) : undefined,
+  }));
   useLayoutEffect(() => { visit?.activate(); }, [visit]);
   const [sourceReturn, setSourceReturn] = useScopedState(panel, () => panelStates.get(panel)?.source);
   const [inspection, setInspection] = useScopedState(panel, () => sourceReturn);
@@ -170,7 +183,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   // The walk goes on while this project's first roster is read. An explicit return waits for its resident instead.
   const staged = useRef(false);
   // A project page can survey streets after the first successful page. A thread still needs its checkout.
-  const canStart = !!bridge.stance || (!workspace && paging);
+  const canStart = !!bridge.stance || (!home && paging);
   const resumed = returning ?? requests.get(panel);
   const onFoot = useRef<boolean>(undefined);
   const arriving = !model && !refused && (staged.current || (canStart && !sourceReturn && !returning && !requests.has(panel)));
@@ -229,6 +242,23 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
 
   const world = useRef<HTMLDivElement>(null);
   const noticeActivity = useRef<(() => void) | undefined>(undefined);
+  /** T3 refused this place. Whatever thread is in hand by then, nothing read here stays on show. */
+  const withdraw = useEffectEvent(() => {
+    repositories.revoke();
+    setPaging(false);
+    setRefused(true);
+    setSnapshot(null);
+    setLoomOpen(false);
+    setCanInspect(false);
+    select(null);
+    setReturning(undefined);
+    setSourceReturn(undefined);
+    setInspection(undefined);
+    setSourceError(null);
+    requests.delete(panel);
+    savePanelState(panel, { selectedId: null });
+    setWarning('Project evidence is unavailable for this project.');
+  });
   useEffect(() => {
     const doc = world.current!.ownerDocument;
     const scope = { type: 'project' as const, environmentId, projectId };
@@ -285,22 +315,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         }
         if (outcome.status === 'failed') {
           if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
-            repositories.revoke();
             revision = undefined;
             confirmed = false;
-            setPaging(false);
-            setRefused(true);
-            setSnapshot(null);
-            setLoomOpen(false);
-            setCanInspect(false);
-            select(null);
-            setReturning(undefined);
-            setSourceReturn(undefined);
-            setInspection(undefined);
-            setSourceError(null);
-            requests.delete(panel);
-            savePanelState(panel, { selectedId: null });
-            setWarning('Project evidence is unavailable for this project.');
+            withdraw();
           } else if (outcome.kind === 'conflict') waitForUpdate(changed);
           else setWarning(offline);
           return;
@@ -350,11 +367,11 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       noticeActivity.current = undefined;
       doc.removeEventListener('visibilitychange', visibility);
     };
-  }, [client, environmentId, projectId, panel, threadId, repositories]);
+  }, [client, environmentId, projectId]);
   // T3 can wrap the same activity in a new object on every render. That must not restart the read above.
   useEffect(() => activity?.subscribe(() => noticeActivity.current?.()), [activity]);
 
-  const sourceAction = (workspace?.actions ?? pageActions)?.openSource;
+  const sourceAction = (tools?.actions ?? placeActions)?.openSource;
   const selected = model?.actors.find(actor => actor.id === selectedId);
   const owner = selected && sourceOwner(selected);
   const inspectSelected = selected && selected === current && canInspect
@@ -382,9 +399,9 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       if (owner.environmentId !== environmentId || owner.projectId !== projectId)
         throw new NavigationRefusal('scope-mismatch');
       const resource = { kind: 'runtime-request', environmentId, threadId: owner.threadId, requestId: owner.requestId } as const;
-      const action = workspace
-        ? workspace.actions.openResource(resource)
-        : await pageActions?.openRuntimeRequest({ ...resource, projectId });
+      const action = tools
+        ? tools.actions.openResource(resource)
+        : await placeActions?.openRuntimeRequest({ ...resource, projectId });
       const result = action?.status === 'pending' ? await action.result : action;
       if (requests.get(panel) !== request) return;
       if (!result) throw new NavigationRefusal('unavailable');
@@ -397,39 +414,19 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   }
 
   function inspectPath(path: string, symbol?: string) {
-    const drawer = tools.current;
-    if (!drawer || !inspect.current) return;
-    const { activeElement: origin, defaultView } = drawer.ownerDocument;
-    inspectionOrigin.current = defaultView && origin instanceof defaultView.HTMLElement && !drawer.contains(origin) &&
-      drawer.closest('.td-project-world')?.contains(origin) ? origin : null;
-    drawer.open = true;
+    const details = drawer.current;
+    if (!details || !inspect.current) return;
+    const { activeElement: origin, defaultView } = details.ownerDocument;
+    inspectionOrigin.current = defaultView && origin instanceof defaultView.HTMLElement && !details.contains(origin) &&
+      details.closest('.td-project-world')?.contains(origin) ? origin : null;
+    details.open = true;
     inspect.current(path, symbol);
   }
 
-  const toolsDrawer = workspace && <details className="td-world-tools" ref={tools}
-    onToggle={event => {
-      const drawer = event.currentTarget;
-      if (event.target !== drawer || drawer.open) return;
-      const origin = inspectionOrigin.current;
-      inspectionOrigin.current = null;
-      const { activeElement, body } = drawer.ownerDocument;
-      if (origin?.isConnected && (drawer.contains(activeElement) || activeElement === body))
-        origin.focus({ preventScroll: true });
-    }}>
-    <summary>Tools</summary>
-    <div className="td-world-tools-content">
-      {canInspect && <ImpactPanel scope={workspace.scope} actions={workspace.actions} inspectFile={inspect} work={current?.work ?? []} />}
-      {canInspect && <ProjectSummaries scope={workspace.scope} />}
-      {canInspect && <FactsPanel scope={workspace.scope} />}
-      {canInspect && !notice && compaction && <p role="status" className="td-world-compaction">
-        Provider compaction {compaction.status} · {compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={compaction.updatedAt}>
-          {new Date(compaction.updatedAt).toLocaleString()}
-        </time>
-      </p>}
-    </div>
-  </details>;
+  const toolsDrawer = hand.at !== 'none' && <ToolsDrawer key={hand.thread.threadId} ref={drawer} hand={hand} ready={canInspect} refused={refused}
+    work={current?.work} compaction={notice ? undefined : current?.compaction} inspectFile={inspect} origin={inspectionOrigin} />;
   // Drawn once, above the loading screen and the village alike, so an open form outlives the change between them.
-  const toolbar = (model || workspace) && <div className="td-world-toolbar" onKeyDown={event => {
+  const toolbar = (model || toolsDrawer) && <div className="td-world-toolbar" onKeyDown={event => {
     if (event.key !== 'Escape') return;
     // Tools is closed here. A drawer still open in the village closes as if the key was pressed there.
     const village = event.currentTarget.closest('.td-project-world')?.querySelector('.td-squad');
@@ -438,7 +435,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       event.preventDefault();
   }}>
     {model && <button ref={loomButton} type="button" onClick={() => {
-      if (tools.current) tools.current.open = false;
+      if (drawer.current) drawer.current.open = false;
       setLoomOpen(true);
     }}>Loom</button>}
     {toolsDrawer}
@@ -447,16 +444,16 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
   return <div ref={world} className={`td-project-world${shown ? '' : ' td-project-world-loading'}`}
     onClickCapture={event => {
       const view = event.currentTarget.ownerDocument.defaultView;
-      if (tools.current?.open && view && event.target instanceof view.Element && event.target.closest('.td-symbol-open')) {
-        tools.current.open = false;
+      if (drawer.current?.open && view && event.target instanceof view.Element && event.target.closest('.td-symbol-open')) {
+        drawer.current.open = false;
       }
     }}
     onKeyDownCapture={event => {
-      if (event.key !== 'Escape' || !tools.current?.open) return;
+      if (event.key !== 'Escape' || !drawer.current?.open) return;
       event.preventDefault();
       event.stopPropagation();
-      tools.current.open = false;
-      tools.current.querySelector<HTMLElement>(':scope > summary')?.focus();
+      drawer.current.open = false;
+      drawer.current.querySelector<HTMLElement>(':scope > summary')?.focus();
     }}>
     {toolbar}
     {!shown && (pageBridge || bridge.canvas || visit?.journey.switched) && <div className="td-crossing" ref={crossing} aria-hidden="true" />}
@@ -477,30 +474,32 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
       model={model && warning ? { ...model, coverage: { ...model.coverage, stale: true } } : shown}
       selectedId={arriving ? null : selectedId}
       projectTravel={projectTravel}
-      {...(workspace && canInspect && model && {
-        renderEvidence: (actor: Actor) => <ResidentEvidence key={actor.id} scope={workspace.scope}
+      {...(tools && canInspect && model && {
+        renderEvidence: (actor: Actor) => <ResidentEvidence key={actor.id} scope={tools.scope}
           actor={actor} stale={!!notice || model.coverage.stale} />,
       })}
       projectWork={{
         pageBridge: pageBridge ?? (bridge.shared ? bridge : undefined),
-        ...(!workspace && { continuous: true }),
+        // Whatever changes while this stays mounted, the scene stays too.
+        continuous: true,
         ...(settling && { settling }),
         returnOnFoot: resumed?.onFoot,
         rememberView: walking => { onFoot.current = walking; },
-        ...(arriving && { arriving, ...(workspace && { currentActorId: threadKey(workspace.scope.threadId) }) }),
+        ...(arriving && { arriving }),
+        ...(home && { currentActorId: threadKey(threadId) }),
         ...(actorActions && sourceReturn && sourceAction && { sourceReturn: sourceReturn.origin }),
         ...(projectTravel && model && !notice && !model.coverage.stale && {
           rememberGate: (gate: FileGate) => {
             if (currentChoice()) rememberPanelValue(projectGates, gateKey(gate.checkoutId), gate);
           },
         }),
-        ...(!workspace && (arriving || projectTravel) && (arriving || resumed || (!notice && !model?.coverage.stale)) && {
+        ...(!home && (arriving || projectTravel) && (arriving || resumed || (!notice && !model?.coverage.stale)) && {
           returnGate: (checkoutId: string) => currentChoice() ? projectGates.get(gateKey(checkoutId)) : undefined,
         }),
         // A thread's roster names its checkout. Its readers wait for that, so its streets are read once.
         ...(__TRACEDECAY_HAS_ENGINE__ && {
-          ...(!(arriving && workspace) && worldReaders),
-          startOnFoot: !!visit || (!!projectTravel && (!!workspace || visitingProject || !!bridge.stance || !!resumed?.onFoot)),
+          ...(!(arriving && home) && worldReaders),
+          startOnFoot: !!visit || (!!projectTravel && (home || visitingProject || !!bridge.stance || !!resumed?.onFoot)),
         }),
         ...(repository !== undefined && { selectedRepository: repository }),
         ...(__TRACEDECAY_HAS_ENGINE__ && !refused && {
@@ -515,13 +514,13 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           return result.value;
         } }),
         // The Tools drawer reads this thread's checkout. A path in a chosen repository is not a path there.
-        ...(workspace && canInspect && !notice && !model?.coverage.stale && repository === undefined && {
+        ...(tools && canInspect && !notice && !model?.coverage.stale && repository === undefined && {
           inspectPath: (path, symbol) => {
             if (currentChoice()) inspectPath(path, symbol);
           },
         }),
-        ...(workspace && canInspect && !notice && !model?.coverage.stale && repository === undefined && {
-          readBench: (actor: Actor, path: string, signal: AbortSignal) => readSymbolBench(client, workspace.scope, actor, path, signal),
+        ...(tools && canInspect && !notice && !model?.coverage.stale && repository === undefined && {
+          readBench: (actor: Actor, path: string, signal: AbortSignal) => readSymbolBench(client, tools.scope, actor, path, signal),
         }),
         async readIssues(signal) {
           if (!currentChoice()) throw new DOMException('Project changed.', 'AbortError');
@@ -532,23 +531,22 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
           if (!result.ok) throw new Error('Project issues unavailable');
           return result.value;
         },
-        ...(workspace && current && {
-          currentActorId: current.id,
-          // The journey holds the scene and the walker's own places. Only the followed file is evidence.
-          ...(visit && repository === undefined && {
-            journey: visit.journey,
-            ...(!notice && !model?.coverage.stale && typeof workspace.followFile === 'string' && { followFile: workspace.followFile }),
+        // The journey holds the scene and the walker's own places. Only the followed file is evidence.
+        ...(visit && model && { journey: visit.journey }),
+        ...(tools && current && {
+          ...(visit && repository === undefined && !notice && !model?.coverage.stale && typeof tools.followFile === 'string' && {
+            followFile: tools.followFile,
           }),
           ...(operator && repository === undefined && { operator }),
           ...(canInspect && repository === undefined && {
-            readEdits: (path: string, signal: AbortSignal) => readRecordedEdits(client, workspace.scope, path, signal),
+            readEdits: (path: string, signal: AbortSignal) => readRecordedEdits(client, tools.scope, path, signal),
           }),
           linkedHere: (current.work ?? []).filter(w => w.kind === 'pr' && w.linkKey).map(w => w.id),
           async readChecks(item, signal) {
             const link = current.work?.find(w => w.id === item.id);
             if (link?.kind !== 'pr' || !link.linkKey) return { state: 'unlinked' } as const;
             const result = await client.invoke(identity, boatChecks, link.linkKey, {
-              scope: workspace.scope, signal, deadlineMs: 20000,
+              scope: tools.scope, signal, deadlineMs: 20000,
             });
             return result.ok ? result.value : { state: 'unavailable' } as const;
           },
@@ -569,7 +567,7 @@ function ProjectPanel({ environmentId, projectId, workspace, pageActions, bridge
         setInspection(undefined);
         select(next);
       }}
-      {...(actorActions && (workspace || pageActions?.openRuntimeRequest) && !notice && !model?.coverage.stale && { onOpenRequest: openRequest })}
+      {...(actorActions && (tools || placeActions?.openRuntimeRequest) && !notice && !model?.coverage.stale && { onOpenRequest: openRequest })}
     />}
     {snapshot && loomOpen && <ThreadLoom snapshot={snapshot} notice={notice} currentId={current?.id}
       onClose={() => {
@@ -584,7 +582,7 @@ export function Panel(props: WorkspacePanelProps) {
   const { bridge, session } = useScene(props.presentation);
   return <ProjectNavigation key={JSON.stringify([environmentId, projectId, props.scope.threadId, session])}
     environmentId={environmentId} projectId={projectId} {...(props.projectNavigation && { navigation: props.projectNavigation })}>
-    <ProjectPanel environmentId={environmentId} projectId={projectId} workspace={props} bridge={bridge} />
+    <ProjectPanel place={props.scope} standing={{ at: 'home', tools: props }} session={props.followSession} bridge={bridge} />
   </ProjectNavigation>;
 }
 
@@ -600,7 +598,7 @@ export function ProjectPage({ pageInstance, presentation, scope: { environmentId
       : <p role="status">{resultKey === decisionThreadKey
         ? 'Saved decisions are searched from a thread. Open a thread in this project, then search again.'
         : 'Open this decision from a thread.'}</p>
-      : <ProjectPanel environmentId={environmentId} projectId={projectId} pageActions={actions} bridge={bridge}
+      : <ProjectPanel place={{ environmentId, projectId }} standing={{ at: 'project' }} placeActions={actions} bridge={bridge}
         pageBridge={projectNavigation ? bridge : undefined} />}
   </ProjectNavigation>;
 }

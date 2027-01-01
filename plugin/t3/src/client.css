@@ -225,7 +225,7 @@
 
 .td-world-tools-content .td-impact { margin: 0; }
 .td-world-tools-content .td-impact:last-child { border-bottom: 0; }
-.td-world-compaction { padding: 0.5rem 0.75rem; font-size: 0.75rem; }
+.td-world-tools-note { padding: 0.5rem 0.75rem; font-size: 0.75rem; }
 
 @media (forced-colors: active) {
   .td-project-navigation-shell { --td-host-focus: Highlight; }

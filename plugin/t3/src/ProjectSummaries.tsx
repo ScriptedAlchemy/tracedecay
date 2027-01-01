@@ -15,13 +15,24 @@ type Listed = Page['summaries'][number];
 type Opened = Extract<typeof readProjectSummary.output.Type, { state: 'ready' }>;
 type Earlier = typeof readEarlierTurns.output.Type;
 
-/** Reads for one thread. Leaving the thread cancels them, and so does the optional signal of one read. */
-function useReads({ environmentId, projectId, threadId }: Scope) {
+const checkingMessages = 'Checking the messages…';
+const checkingSummaries = 'Checking saved summaries…';
+/** Takes away the line of a read that was stopped, and leaves every answer. */
+const without = (line: string) => (notice: string) => notice === line ? '' : notice;
+
+/**
+ * Reads for one thread. Leaving the thread cancels them, and so does the optional signal of one read.
+ * A visit to another project also stops them, and `stopped` then clears what was waiting for an answer.
+ */
+function useReads({ environmentId, projectId, threadId }: Scope, stopped?: () => void) {
   const client = useFeatureClient();
   const active = useRef(new AbortController());
   useEffect(() => {
     active.current = new AbortController();
-    return () => active.current.abort();
+    return () => {
+      active.current.abort();
+      stopped?.();
+    };
   }, [environmentId, projectId, threadId]);
   const scope = { environmentId, projectId, threadId };
   return { client, scope, read: async <Input, Output, Error>(operation: FeatureOperation<Input, Output, Error>, input: Input, cancel?: AbortSignal) => {
@@ -32,7 +43,10 @@ function useReads({ environmentId, projectId, threadId }: Scope) {
 }
 
 function Summary({ scope, summary }: { scope: Scope; summary: Listed }) {
-  const { read } = useReads(scope);
+  const { read } = useReads(scope, () => {
+    setChecking(false);
+    setNotice(without(checkingMessages));
+  });
   const [opened, setOpened] = useState<Opened>();
   const [hidden, setHidden] = useState(false);
   const [notice, setNotice] = useState('');
@@ -40,7 +54,7 @@ function Summary({ scope, summary }: { scope: Scope; summary: Listed }) {
   const [checking, setChecking] = useState(false);
   async function open(next: { source: number; offset: number }) {
     setChecking(true);
-    setNotice('Checking the messages…');
+    setNotice(checkingMessages);
     const result = await read(readProjectSummary, { id: summary.id, ...next });
     if (result === undefined) return;
     setChecking(false);
@@ -118,14 +132,14 @@ function EarlierTurns({ scope }: { scope: Scope }) {
 }
 
 function Details({ scope }: { scope: Scope }) {
-  const { read } = useReads(scope);
+  const { read } = useReads(scope, () => setNotice(without(checkingSummaries)));
   const [page, setPage] = useState<Page>();
   const [notice, setNotice] = useState('');
   const [query, setQuery] = useState('');
   const searching = useRef<AbortController>(undefined);
   async function search(text: string, cursor?: NonNullable<Page['next']>) {
     if (!cursor) setPage(undefined);
-    setNotice('Checking saved summaries…');
+    setNotice(checkingSummaries);
     // Only the last search may answer. An older one that is slower would put its list under the newer query.
     searching.current?.abort();
     const own = searching.current = new AbortController();
