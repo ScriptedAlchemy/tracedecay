@@ -357,9 +357,23 @@ priv fn file_leads(path: str, text: [u8], name: [u8]) -> Vec<Lead> {
     let leads = match lead_family(path) {
         .Script => script_leads(path, text),
         .Rust => rust_leads(text),
-        .Manifest | .Python | .Other => python_leads(text),
+        .Manifest => {
+            let rows = Vec.new<Lead>()
+            if base_name(path) == "package.json" {
+                // Only a top-level JSON name identifies the package. A malformed
+                // manifest's unknown entry is a review hint, never an import.
+                for lead in package_leads(path, text) {
+                    if lead.kind == .Package && lead.name != "?" && !lead.name.is_empty() {
+                        rows.push(Lead { kind: .Package, name: lead.name.clone() })
+                    }
+                }
+            } else if package_name(std.text.from_utf8_lossy(text)) is .Some(own) {
+                rows.push(Lead { kind: .Package, name: own })
+            }
+            rows
+        },
+        .Python | .Other => python_leads(text),
     }
-    if lead_family(path) == .Manifest && package_name(std.text.from_utf8_lossy(text)) is .Some(own) { leads.push(Lead { kind: .Package, name: own }) }
     if spells_name(text, name) { leads.push(Lead { kind: .Spelled }) }
     leads
 }

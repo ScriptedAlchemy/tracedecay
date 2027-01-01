@@ -243,11 +243,22 @@ const recall = Effect.fnUntraced(function* ({ root, searched }: SearchHost) {
  * Asks T3 for the names that nobody has asked for. False when T3 cannot answer for all of its files.
  * T3 finishes each search that it starts, and the reply has to wait for that. So none starts that would end too late.
  */
-const askHost = Effect.fnUntraced(function* (host: SearchHost, names: readonly string[], budget: number | undefined) {
+const askHost = Effect.fnUntraced(function* (host: SearchHost, names: readonly string[], budget: number | undefined, ahead?: readonly string[]) {
   const { root, search, searched } = host, asked = yield* Clock.currentTimeMillis;
   if (!searched.stamps && !searched.failed) yield* recall(host);
   const found = new Map(names.filter(name => !searched.found.has(name)).map(name => [name, new Set<string>()]));
   const terms = [...found].flatMap(([name, paths]) => termsOf(name).map(term => ({ term, paths })));
+  // If one walk reached several hops, fill spare slots with the next
+  // names. No extra scan or invalid search term may come from a hint.
+  if (ahead && terms.length && terms.length < mostTerms) {
+    for (const name of ahead) {
+      if (searched.found.has(name) || found.has(name) || special(name) || !searchable(name)) continue;
+      const paths = new Set<string>();
+      found.set(name, paths);
+      terms.push({ term: [name], paths });
+      if (terms.length === mostTerms) break;
+    }
+  }
   if (!terms.every(({ term }) => term.every(searchable))) searched.failed = true;
   const ask = Effect.gen(function* () {
     for (let at = 0; !searched.failed && at < terms.length; at += mostTerms) {
@@ -306,7 +317,7 @@ export const walkNames = ({ name, path }: { readonly name?: string | undefined; 
  */
 export const findWords = Effect.fn('TraceDecay.findWords')(function* (
   api: WordAddon, root: string, names: Iterable<string>, documents: OpenTexts | undefined, budget: number | undefined,
-  { tracked, unread }: { readonly tracked: ReadonlySet<string>; readonly unread: ReadonlySet<string> },
+  { tracked, unread, deferSearch }: { readonly tracked: ReadonlySet<string>; readonly unread: ReadonlySet<string>; readonly deferSearch?: boolean },
 ) {
   const host = yield* sourceHost(root), started = yield* Clock.currentTimeMillis;
   const left = Effect.map(Clock.currentTimeMillis, now => budget === undefined ? undefined : Math.max(0, budget - (now - started)));
@@ -315,8 +326,8 @@ export const findWords = Effect.fn('TraceDecay.findWords')(function* (
   const { found, unsearched } = host.searched, requested = new Set(names);
   // The first `look` below sets all three before anyone reads them.
   let view!: Words, local!: ReadonlySet<string>, known: number | undefined;
-  const look = Effect.fnUntraced(function* (names: readonly string[]) {
-    const searched = yield* askHost(host, names, yield* left), now = searched ? unsearched.size : Infinity;
+  const look = Effect.fnUntraced(function* (names: readonly string[], ahead?: readonly string[]) {
+    const searched = yield* askHost(host, names, yield* left, ahead), now = searched ? unsearched.size : Infinity;
     if (known === now) return view;
     local = new Set(searched ? [...requested].filter(path => !tracked.has(path) || unsearched.has(path) || documents?.has(path)) : requested);
     view = yield* open([...local]);
@@ -324,8 +335,10 @@ export const findWords = Effect.fn('TraceDecay.findWords')(function* (
     return view;
   });
   // Another search can name more files to read, and there can be no time for them.
-  const complete = (names: readonly string[]) => Effect.flatMap(look(names), wholeIndex);
-  yield* look(found.size ? [] : [starExport]);
+  const complete = (names: readonly string[], ahead?: readonly string[]) => Effect.flatMap(look(names, ahead), wholeIndex);
+  // A walk asks for star exports with its first batch. Its first lookup
+  // refreshes the local view if T3 names additional unsearched files.
+  yield* look(found.size || deferSearch ? [] : [starExport]);
   // T3 has answered for a name before anyone asks for its files.
   const byHost = (name: string) => known === Infinity ? [] : [...found.get(name)!].filter(path => requested.has(path) && !local.has(path));
   return {
@@ -337,7 +350,7 @@ export const findWords = Effect.fn('TraceDecay.findWords')(function* (
     get data() { return view.data; },
     get links() { return view.links; },
     known: (names: readonly string[]) => known === Infinity || names.every(name => found.has(name)),
-    find: (names: readonly string[]) => Effect.map(complete(names), view => names.map((name): ReadonlyMap<string, number> | ReadonlySet<string> => {
+    find: (names: readonly string[], ahead?: readonly string[]) => Effect.map(complete(names, ahead), view => names.map((name): ReadonlyMap<string, number> | ReadonlySet<string> => {
       if (known === Infinity) return view.holders([name])[0]!;
       // The index takes letters beyond ASCII for part of a word and T3 does not, so take every word with the name in it.
       const parts = name.toLowerCase().split(/[^\w\u0080-\uffff]+/).filter(Boolean);

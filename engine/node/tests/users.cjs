@@ -47,6 +47,14 @@ test('a search for users says what it has to know until it knows enough', async 
   assert.deepEqual(await engine.users(facts), found);
 });
 
+test('reverse discovery gets the package name from the root of the manifest', async t => {
+  const engine = open(t);
+  const files = ['{"name":"kit","private":true}', '{\n  "owner": {\n    "name": "other"\n  },\n  "name": "kit"\n}',
+    '{"owner":{"name":"other"}}', '{"name":"broken"'];
+  assert.deepEqual(await engine.leads(files.map(text => ['pkg/package.json', text])),
+    ['package\n\nkit\n\n', 'package\n\nkit\n\n', '', '']);
+});
+
 test('a file that loads a whole module and never names a declaration is told apart from one that does', async t => {
   const engine = open(t);
   const row = [['wanted', 'src/defs.ts', 'greet', '', '', '']];

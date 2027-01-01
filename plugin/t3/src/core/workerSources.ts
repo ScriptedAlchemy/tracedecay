@@ -727,7 +727,7 @@ export const openUses = Effect.fn('TraceDecay.openUses')(function* (root: string
     if (known === undefined) kept.set(path, known = source(path) && listed.has(path) && tier(path) < 2);
     return known;
   };
-  const sourceWords = () => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy, { tracked, unread }));
+  const sourceWords = (deferSearch = false) => once('words', () => completeWords(api, root, [...listed].filter(keep), editorDocuments, wordsBy, { tracked, unread, deferSearch }));
   // A name in a page, a script or a setting is no use that the engine sees, but it can be one.
   const everyWord = (budget: number | undefined) => once('every word', () => findWords(api, root, [...listed, ...odd], editorDocuments, budget, { tracked, unread }));
   return { head, note, once, memo, listed, nested, submodules, sourceWords, everyWord, keep, read, load, prepare, tier, roots, missing };
@@ -839,16 +839,20 @@ export const captureWalk = Effect.fn('TraceDecay.sampleWalk')(function* (
     for (const [path, { failure }] of observed) if (missingSource(failure)) missing.add(path);
   }));
   if (!inspect && starts.some(path => !available(path))) return null;
-  const words = rounds?.length ? yield* sourceWords() : undefined;
+  const words = rounds?.length ? yield* sourceWords(true) : undefined;
   const copies = roots.length || !rounds ? false : [...listed].some(path => copiedPackage(path, listed));
   const leads = yield* once('leads', () => Effect.succeed(new Map<string, string>()));
   // Without a round nobody asks for uses, and with one the words are complete.
   const context = { listed, words: words!, keep: project, read, prepare, leads };
   // Later hops and tighter byte allowances replay earlier rounds in the same order.
-  const rankRound = Effect.fn(function* ({ declarations }: Round) {
+  const rankRound = Effect.fn(function* (round: Round) {
+    const { declarations } = round;
     const wanted = declarations.filter(row => available(row.path));
     if (!wanted.length) return { files: [], support: [] };
-    const { files, direct, support } = yield* withEngine(native => usesOf(wanted, { ...context, native }));
+    // Each hop still resolves and ranks its own files. Only T3's word search
+    // can be shared with later rounds in the same walk.
+    const ahead = rounds?.flatMap(other => other !== round && !memo.has(other) ? other.declarations.map(row => row.name) : []) ?? [];
+    const { files, direct, support } = yield* withEngine(native => usesOf(wanted, { ...context, native, ahead }));
     const folders = [...new Set(wanted.map(row => dirname(row.path)))].map(dir => dir.split('/'));
     const distance = (path: string) => {
       const from = dirname(path).split('/');

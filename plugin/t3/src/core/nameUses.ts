@@ -38,6 +38,7 @@ type Context = {
 
 type Inquiry = Context & {
   readonly words: FoundWords;
+  readonly ahead?: readonly string[];
   readonly keep: (path: string) => boolean;
   readonly leads?: Map<string, string> | undefined;
   readonly name?: string;
@@ -80,7 +81,7 @@ const declared = ({ path, name, kind = '', visibility = '', qualifiedName = '' }
  */
 const inquire = Effect.fn('TraceDecay.inquire')(function* (
   facts: string[][], search: (facts: Facts) => (engine: UsesEngine) => Promise<Found & { readonly asked?: Asked }>,
-  { listed, words, read, prepare, keep, native, leads = new Map<string, string>(), name }: Inquiry,
+  { listed, words, read, prepare, keep, native, leads = new Map<string, string>(), name, ahead }: Inquiry,
 ) {
   for (;;) {
     const { asked, ...found } = yield* native(search(facts));
@@ -90,7 +91,7 @@ const inquire = Effect.fn('TraceDecay.inquire')(function* (
       // Later lookups of the words ahead ask T3 nothing. Each of its searches takes seconds on a large checkout.
       const wanted = words.known(asked.words) ? asked.words : [...new Set([...asked.words, ...asked.ahead])];
       // The word index returns one entry for each requested word, in order.
-      for (const [i, files] of (yield* words.find(wanted)).entries()) facts.push(['word', wanted[i]!, ...files.keys().filter(keep)]);
+      for (const [i, files] of (yield* words.find(wanted, ahead)).entries()) facts.push(['word', wanted[i]!, ...files.keys().filter(keep)]);
     }
     if (!asked.files.length) continue;
     yield* prepare(asked.files);

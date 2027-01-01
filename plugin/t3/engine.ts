@@ -1405,7 +1405,9 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     const wordsBy = asked + wordMs;
     const sampleWalk = (walk: ReaderWalk) => captureWalk(root, walk, { retained, editorDocuments, own, memo, api, wordsBy, withEngine, inspect });
     const subject = code?.symbol ?? code?.to;
-    if (walk && code && followed.has(code.operation) && path)
+    // For scripts the resolver can ask for the package, module and name in one
+    // search once it has read the manifest. Searching before that costs a full scan.
+    if (walk && code && followed.has(code.operation) && path && !scriptFamily.test(subject?.filePath ?? path))
       yield* Effect.all([largerThanSample(root, memo), searchAhead(root, walkNames({ name: subject?.name, path: subject?.filePath ?? path }), wordMs)], { concurrency: 2 });
     const unfinished = code && scannedFiles(checkout).names;
     let snapshot = walk && (inspect || (yield* largerThanSample(root, memo))) ? yield* sampleWalk(walk) : (walk = undefined, yield* capture(root, path, { other, compare, allowMissing: inspect, partial: code?.operation === 'search' && input.partial === true, terms,
