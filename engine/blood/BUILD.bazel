@@ -68,6 +68,26 @@ _CHECK = """
     "$$compiler" test --release --all-reaching --engine native engine
 """
 
+genrule(
+    name = "prove_job_outcome",
+    testonly = True,
+    srcs = ["job_outcome.blood", "job_outcome.proof"],
+    outs = ["job_outcome.json"],
+    cmd = """
+    HOME=$$(mktemp -d)
+    export HOME
+    trap 'rm -rf "$$HOME"' EXIT
+    unset BLOOD_STD_STORE
+    "$(location @bloath_linux_x86_64//:bin/bloath)" prove $(location job_outcome.blood) engine.settle --proof $(location job_outcome.proof) --json > "$@" || {
+        cat "$@" >&2
+        exit 1
+    }
+    """,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
+    tools = ["@bloath_linux_x86_64//:bin/bloath", "@bloath_linux_x86_64//:store"],
+)
+
 # The formal models take longer than the tests beside the code and no archive
 # needs them, so only this target runs them.
 genrule(
