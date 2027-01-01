@@ -55,14 +55,14 @@ use_repo(npm, "npm")
 bazel_dep(name = "rules_cc", version = "0.2.31")
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
-BLOOD_VERSION = "0.0.25"
+BLOOD_VERSION = "0.0.29"
 
 BLOOD_RELEASE = "https://github.com/anomalyco/blood/releases/download/v" + BLOOD_VERSION + "/blood-" + BLOOD_VERSION + "-"
 
 BLOOD_HOSTS = {
-    "macos-arm64": "d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566",
-    "linux-x86_64": "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84",
-    "linux-arm64": "68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249",
+    "macos-arm64": "f9d08c66232ecf20ac9b57653e9556fd1f21e956e72cae2ba7cf829e303e7e86",
+    "linux-x86_64": "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083",
+    "linux-arm64": "7d89c373b932ae318c022644e7101fa9a2cd792ff293e76012c19abcc5b51025",
 }
 
 [
@@ -78,7 +78,7 @@ BLOOD_HOSTS = {
 http_archive(
     name = "blood_windows_x86_64",
     urls = [BLOOD_RELEASE + "windows-x86_64.zip"],
-    sha256 = "5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914",
+    sha256 = "d171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb",
     build_file_content = """filegroup(name = "compiler", srcs = ["bin/blood.exe"] + glob(["share/blood/std-store/**"]), visibility = ["//visibility:public"])""",
 )
 
@@ -87,8 +87,8 @@ http_archive(
     urls = ["https://codeload.github.com/anomalyco/blood/tar.gz/refs/tags/v" + BLOOD_VERSION],
     type = "tar.gz",
     strip_prefix = "blood-" + BLOOD_VERSION + "/pkg/verify",
-    sha256 = "26bbe6ab2fc277aca02817b9020e592d89e1af0b32552dfbc6a0aa7e460205ca",
-    build_file_content = """filegroup(name = "sources", srcs = glob(["*.blood"]), visibility = ["//visibility:public"])""",
+    sha256 = "7888c8ed824b428aee3eeeff40754e1618f5a4b77b852f610d4ddfe52d5d0a82",
+    build_file_content = """filegroup(name = "sources", srcs = glob(["**/*.blood"]), visibility = ["//visibility:public"])""",
 )
 
 # The Node-API declarations alone. The host process supplies the functions.

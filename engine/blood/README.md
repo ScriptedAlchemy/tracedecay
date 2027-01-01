@@ -1,6 +1,6 @@
 # Blood in the native engine
 
-The Node addon links Blood 0.0.25 statically. Both the standalone CLI and T3
+The Node addon links Blood 0.0.29 statically. Both the standalone CLI and T3
 enter through the existing Node-API methods. Consumers need no Blood installation.
 Bazel pins the compiler, standard library and verification package. The build
 stages regular files in an isolated directory because Blood rejects symlinked
@@ -17,7 +17,7 @@ TRACEDECAY_ENGINE_ADDON=bazel-bin/engine/node/tracedecay_engine_node.node \
 ```
 
 On Windows x64 the archive target uses Blood's library-mode LLVM IR because
-0.0.25 cannot emit COFF archives directly. Clang compiles each shard with
+0.0.29 cannot emit COFF archives directly. Clang compiles each shard with
 the target flags from Blood's manifest, then llvm-lib bundles the objects
 into engine.lib for the same addon. Both tools must be on PATH alongside
 the MSVC toolchain and Windows SDK. Linux with LLVM can cross-build the

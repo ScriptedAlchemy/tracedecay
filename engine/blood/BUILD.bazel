@@ -51,7 +51,12 @@ _STAGE = _HOME + """
 """
 
 _VERIFY = _STAGE + """
-    cp $(locations @blood_verify//:sources) "$$HOME/src/pkg/verify/"
+    # Preserve verify.internal and any other nested modules in the staged package.
+    for source in $(locations @blood_verify//:sources); do
+        relative=$${source#external/*/}
+        mkdir -p "$$HOME/src/pkg/verify/$$(dirname "$$relative")"
+        cp "$$source" "$$HOME/src/pkg/verify/$$relative"
+    done
     cp $(location blood-lint.json) "$$HOME/src/"
     echo 'Workspace { members: ["pkg/engine", "pkg/verify"] }' > "$$HOME/src/workspace.blood"
 """
@@ -153,7 +158,7 @@ _RELEASE = _STAGE + """
     cd "$$HOME/src/pkg/engine"
 """
 
-# Blood 0.0.25 emits library IR for MSVC but has no COFF archive writer.
+# Blood 0.0.29 emits library IR for MSVC but has no COFF archive writer.
 # Keep the runtime in the addon by archiving the same shards as its DLL build.
 _WINDOWS_ARCHIVE = """
     "$$compiler" build engine --release --emit-ir --cdylib --target x86_64-pc-windows-msvc -o "$$HOME/ir"
