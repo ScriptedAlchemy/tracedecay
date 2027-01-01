@@ -6,7 +6,7 @@ import { bindWorldReaders, type WorldReaders } from './worldReaders.ts';
 
 type Repository = typeof projectRepositories.output.Type.repositories[number];
 
-interface RepositoryChoice {
+export interface RepositoryChoice {
   readonly offered: readonly Repository[];
   /** An ID from the latest listing. Absent means the owner's default checkout. */
   readonly selected?: string;
@@ -56,8 +56,10 @@ export function repositoryLabels(offered: readonly Repository[]): ReadonlyMap<st
 const rootListingInterval = 30_000;
 const refusalListingInterval = 5_000;
 
-export function createRepositorySelection(client: FeatureClient, scope: FeatureReadScope, now: () => number = Date.now) {
-  let state: RepositoryChoice = { offered: [], withdrawn: false };
+/** `chosenBefore` is the choice made in this place for its last thread. T3 checks it again for this one on every read. */
+export function createRepositorySelection(client: FeatureClient, scope: FeatureReadScope, now: () => number = Date.now,
+  chosenBefore: RepositoryChoice = { offered: [], withdrawn: false }) {
+  let state = chosenBefore;
   let listing: AbortController | undefined;
   let listedAt = -Infinity;
   const thread = 'threadId' in scope;
