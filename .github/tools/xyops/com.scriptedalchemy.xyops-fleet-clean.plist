@@ -8,7 +8,7 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>exec /usr/bin/python3 "$HOME/.local/share/xyops-fleet/fleet-worker.py" >"$HOME/Library/Logs/xyops-fleet-clean.log" 2>&amp;1</string>
+    <string>log=$HOME/Library/Logs/xyops-fleet-clean.log; (: >"$log") 2>/dev/null || log=/dev/null; exec /usr/bin/python3 "$HOME/.local/share/xyops-fleet/fleet-worker.py" >"$log" 2>&amp;1</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict><key>data_clean</key><string></string></dict>

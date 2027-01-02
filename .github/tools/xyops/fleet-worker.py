@@ -206,8 +206,21 @@ def delete(path):
 
 def replace_file(path, text):
     temporary = path.with_suffix(".new")
-    temporary.write_text(text)
-    temporary.replace(path)
+    with contextlib.suppress(FileNotFoundError):
+        temporary.unlink()  # Whatever is there, such as half a file.
+    try:
+        temporary.write_text(text)
+        temporary.replace(path)
+    except OSError:
+        with contextlib.suppress(FileNotFoundError):
+            temporary.unlink()
+        raise
+
+
+def say(text):
+    """Print a line. The schedule writes its log to the disk that it cleans up, which can be full."""
+    with contextlib.suppress(OSError):
+        print(text, flush=True)
 
 
 def read_json(path):
@@ -320,7 +333,7 @@ def pull_closed(slot, closed):
     return len(names) == 1 and began < closed.get(slot.name[:-9], {}).get(names[0], 0)
 
 
-def unwanted(sizes):
+def unwanted(sizes, closed=None):
     """Yield what should go, the least useful first. The caller holds workspace.lock and stops after one."""
     used = sum(sizes.values())
     slots = by_age()
@@ -329,7 +342,7 @@ def unwanted(sizes):
     left = [path for path in (ROOT / "tmp").iterdir() if TEMPORARY.fullmatch(path.name) and path.name not in running]
     files = open_files() if left else None
     yield from (path for path in left if not held(path, files))
-    closed = read_json(ROOT / "closed.json")
+    closed = read_json(ROOT / "closed.json") if closed is None else closed
     warm = Counter(slot.name[:-9] for slot in slots)
     for slot in slots:
         if (pull_closed(slot, closed) or time.time() - slot.stat().st_mtime > MAX_AGE
@@ -346,42 +359,50 @@ def unwanted(sizes):
         yield from sorted([*([] if running else [*stores, *downloads]), *caches], key=lambda p: p.stat().st_mtime)
 
 
-def measure():
+def measure(counted=None):
     """Return the size of each folder. Counting takes long, so a workspace is counted again only after
-    a job used it, and everything else once an hour."""
+    a job used it, and everything else once an hour. `counted` keeps the results for that."""
+    counted = {} if counted is None else counted
     quarter = int(time.time()) // 900
-    with lock(ROOT / "workspace.lock"):
+    with lock(ROOT / "workspace.lock"):  # Or a job would see a workspace that busy() tests as taken.
         stamps = {slot: quarter if busy(slot) else slot.stat().st_mtime_ns for slot in by_age()}
     shared = [*package_stores(), *(ROOT / name for name in ("downloads", "tools", "tmp")), *job_caches()]
     stamps.update({folder: quarter // 4 for folder in shared if real_folder(folder)})
-    known, sizes = read_json(ROOT / "sizes.json"), {}
+    known = dict(counted)
+    counted.clear()
     for folder, stamp in stamps.items():
         name = str(folder)
         with contextlib.suppress(FileNotFoundError):  # A job can end and delete its files.
             stamp = [folder.stat().st_ino, stamp]
             recorded = known.get(name)
-            sizes[name] = recorded if recorded and recorded[0] == stamp else [stamp, folder_size(folder)]
-    replace_file(ROOT / "sizes.json", json.dumps(sizes))
-    return {Path(name): size for name, (_, size) in sizes.items()}
+            counted[name] = recorded if recorded and recorded[0] == stamp else [stamp, folder_size(folder)]
+    return {Path(name): size for name, (_, size) in counted.items()}
 
 
-def clean():
+def clean(closed=None):
     """Bring this machine back within its limits and return the size of what is left.
 
-    Each step starts from what is on the disk, so the next run finishes one that was killed.
+    Each step starts from what is on the disk, so the next run finishes one that was killed. It writes
+    nothing until it is done, because it must work on a disk that has no space for a file.
     """
     make_folders()
     # Wait for a running clean-up. It may already have passed what the caller leaves
     # behind, and no later job comes to a machine whose disk is full.
     with lock(ROOT / "cleanup.lock"):
+        counted = read_json(ROOT / "sizes.json")
         while True:
             for folder in (ROOT / "retired").iterdir():
                 with contextlib.suppress(OSError):  # The next clean-up tries again.
                     delete(folder)
-            sizes = measure()
+            sizes = measure(counted)
             with lock(ROOT / "workspace.lock"):
-                if not any(map(retire, unwanted(sizes))):
-                    return sum(sizes.values())
+                if not any(map(retire, unwanted(sizes, closed))):
+                    if closed is not None:  # For the workspaces that jobs still use.
+                        replace_file(ROOT / "closed.json", json.dumps(closed))
+                    break
+        with contextlib.suppress(OSError):  # It only saves time.
+            replace_file(ROOT / "sizes.json", json.dumps(counted))
+        return sum(sizes.values())
 
 
 def clean_in_background():
@@ -407,25 +428,23 @@ def clean_in_background():
 def clean_on_request(closed):
     """Clean up for the schedule, or for bridge.py, which sends when each branch's pull request closed."""
     make_folders()
-    if closed:
-        closed = {repo: {branch: float(at) for branch, at in branches.items()}
-                  for repo, branches in json.loads(closed).items()}
-        with lock(ROOT / "workspace.lock"):
-            replace_file(ROOT / "closed.json", json.dumps(closed))
+    closed = {repo: {branch: float(at) for branch, at in branches.items()}
+              for repo, branches in json.loads(closed).items()} if closed else None
 
     def report(when, used=""):
         workspaces, retired = (len(os.listdir(ROOT / name)) for name in ("workspaces", "retired"))
-        print(f"{time.strftime('%F %T')} {when}: {workspaces} workspaces, {retired} retired, "
-              f"{free_space() / GIB:.1f} GiB free{used}", flush=True)
+        say(f"{time.strftime('%F %T')} {when}: {workspaces} workspaces, {retired} retired, "
+            f"{free_space() / GIB:.1f} GiB free{used}")
 
     report("before")
-    used = clean()
+    used = clean(closed)
     report("after", f", {used / GIB:.1f} GiB of fleet data")
     if free_space() < MIN_FREE:
-        print(shortage(used), flush=True)
+        say(shortage(used))
 
 
 def make_folders():
+    """Any job has made these, so on a full disk there is nothing left to make."""
     for name in ("workspaces", "retired", "tmp", "pnpm-stores"):
         (ROOT / name).mkdir(parents=True, exist_ok=True)
 

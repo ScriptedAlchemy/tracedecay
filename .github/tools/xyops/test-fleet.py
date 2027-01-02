@@ -7,7 +7,7 @@ from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-from unittest import TestCase, main
+from unittest import TestCase, main, skipUnless
 from unittest.mock import Mock, patch
 import base64
 import importlib.machinery
@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import re
+import resource
 import signal
 import subprocess
 import sys
@@ -297,6 +298,48 @@ class FleetTests(TestCase):
                 self.assertRaisesRegex(worker.WorkerError, r"has 21\.4 GiB free and a job needs 40.* fleet data takes 0\.0 GiB"):
             self.run_fleet(f"touch {self.root}/ran")
         self.assertFalse((self.root / "ran").exists())
+
+    def test_a_clean_up_needs_no_space(self):
+        """The kernel refuses each write to a file, as on a full disk, and the log is such a file too."""
+        older, newer, closed = self.warm("repo"), self.warm("repo", used=1), self.warm("c" * 64, branches=["topic"])
+        child = os.fork()
+        if not child:
+            code = 1
+            try:
+                resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+                with (self.root / "log").open("w") as log, redirect_stdout(log):
+                    try:
+                        worker.clean_on_request(json.dumps({"c" * 64: {"topic": time.time()}}))
+                    except OSError:  # It cannot save the list of closed branches, so the bridge sends it again.
+                        code = 0
+            finally:
+                os._exit(code)
+        self.assertEqual(os.waitpid(child, 0)[1], 0)
+        self.assertEqual(self.left(older, newer, closed), [False, True, False])
+        self.assertEqual(list(worker.ROOT.glob("*.new")), [])
+
+    @skipUnless(sys.platform == "darwin", "needs hdiutil")
+    def test_a_job_starts_on_a_disk_without_a_free_byte(self):
+        image, disk = self.root / "disk.dmg", self.root / "disk"
+        disk.mkdir()
+        subprocess.run(["hdiutil", "create", "-size", "64m", "-fs", "APFS", "-volname", "fleet-test", "-quiet", image], check=True)
+        subprocess.run(["hdiutil", "attach", "-nobrowse", "-quiet", "-mountpoint", disk, image], check=True)
+        self.addCleanup(subprocess.run, ["hdiutil", "detach", "-force", "-quiet", disk])
+        self.addCleanup(self.wait_for_cleanups)
+        root = disk / ".cache" / "fleet"
+        with patch.multiple(worker, ROOT=root, WORKSPACES=root / "workspaces"):
+            slots = [self.warm(name, megabytes=5, used=n) for n, name in enumerate("abc")]
+            worker.clean()
+            for size in (2**20, 4096, 1):
+                with suppress(OSError), (disk / f"fill{size}").open("wb", buffering=0) as file:
+                    while True:
+                        file.write(b"x" * size)
+            with patch.multiple(worker, MIN_FREE=10 * 2**20, TRIM_BELOW=10 * 2**20), redirect_stdout(StringIO()):
+                self.assertLess(worker.free_space(), worker.MIN_FREE)
+                with worker.workspace("job", False) as slot:
+                    (slot / "file").write_bytes(b"x" * 2**20)
+                self.wait_for_cleanups()
+            self.assertEqual(self.left(*slots), [False, False, True])
 
     def test_workspaces_of_a_closed_pull_request_go_even_if_one_was_in_use(self):
         gone, shared, open_, later = (self.warm(f"{n}" * 64, branches=names) for n, names in enumerate(
