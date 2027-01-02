@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Fails when a plugin test runs in no CI job and has no written reason.
+// A benchmark also needs a job, or nobody notices when it breaks.
 // A test counts as run when a workflow, action or script under .github names it,
 // directly, by glob, or through a tests/*.txt list that one of them names.
 import { existsSync, globSync, readFileSync } from 'node:fs';
@@ -12,7 +13,7 @@ const lines = path => read(path).split(/\r?\n/).filter(line => line.trim() && !l
 
 const tools = '.github/tools/remote-canary';
 const exemptions = `${tools}/tests/exempt.txt`;
-const commands = ['.github/workflows/*.yml', '.github/actions/**/*.yml', `${tools}/*.sh`, `${tools}/*.mjs`]
+const commands = ['.github/workflows/*.yml', '.github/actions/**/*.yml', `${tools}/*.sh`, `${tools}/*.mjs`, 'scripts/bench-*.py']
   .flatMap(find).filter(path => !path.endsWith('/check-test-coverage.mjs'))
   .flatMap(lines).join('\n');
 const discovered = 'plugin/t3/test/*/*.test.ts';
@@ -46,6 +47,11 @@ for (const test of tests) {
   if (!runs && !exempt.has(test))
     problems.push(`${test} runs in no CI job. Add it to a list in ${tools}/tests, or to exempt.txt with a reason.`);
   if (runs && exempt.has(test)) problems.push(`${test} runs in CI. Remove its exemption.`);
+}
+
+const benchmarks = find('plugin/t3/test/**/*.bench.ts');
+for (const benchmark of benchmarks) {
+  if (!commands.includes(benchmark)) problems.push(`${benchmark} runs in no job. Schedule it in long-run.yml, or keep it outside the tests.`);
 }
 
 if (problems.length) {

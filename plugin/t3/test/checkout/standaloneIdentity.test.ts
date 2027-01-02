@@ -185,6 +185,15 @@ test('reading the same checkout twice yields the same identity, before and after
   assert.deepEqual(await read(root + '/'), first, 'a trailing separator names the same checkout');
 });
 
+test('a symlink to a checkout names the same physical checkout', async t => {
+  const root = await repository(t);
+  const alias = join(await scratch(t), 'alias');
+  await symlink(root, alias);
+  const direct = await read(root);
+  assert.equal(direct.root, root);
+  assert.deepEqual(await read(alias), direct);
+});
+
 test('paths that are not a checkout top level are refused as invalid input', async t => {
   const root = await repository(t);
   const outside = await scratch(t);
@@ -308,6 +317,18 @@ test('replacing the Git directory behind the same root changes ownership and fai
   assert.notEqual(second.checkoutId, first.checkoutId);
   const stale = await Effect.runPromise(Effect.flip(verifyQueryCheckout(root, first.checkoutId)));
   assert.equal(stale.reason, 'unavailable');
+});
+
+test('a whole checkout deleted and created again at the same path is a new project and checkout', async t => {
+  const root = await repository(t);
+  const before = await read(root);
+  await rm(root, { recursive: true });
+  await mkdir(root);
+  git(root, 'init', '-q');
+  const after = await read(root);
+  assert.deepEqual([after.root, after.commonDirectory], [before.root, before.commonDirectory], 'the paths are unchanged');
+  assert.notEqual(after.projectId, before.projectId);
+  assert.notEqual(after.checkoutId, before.checkoutId);
 });
 
 test('a linked checkout refuses replacement of the shared repository during identification', async t => {

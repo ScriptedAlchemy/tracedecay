@@ -23,20 +23,9 @@ export default [
   },
   {
     name: 'a refresh never ends a walk',
-    file: 'guidedWalk.tla.ts',
-    find: 'walking = walking && stands();',
-    replace: '',
-    breaks: 'noWalkLeadsNowhere',
-  },
-  {
-    name: 'new streets keep the old door open',
-    file: 'guidedWalk.tla.ts',
-    find: `  if (refreshes === 2) return;
-  doorStands = false;
-  read = false;
-  onMap = false;`,
-    replace: `  if (refreshes === 2) return;
-  doorStands = false;`,
+    file: rule,
+    find: '(destinationStands(to, reachable) || waiting)',
+    replace: 'true',
     breaks: 'noWalkLeadsNowhere',
   },
 ];

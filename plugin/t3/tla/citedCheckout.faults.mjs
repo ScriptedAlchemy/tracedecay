@@ -23,6 +23,7 @@ export default [
   {
     name: 'a repository that T3 withdrew is still asked',
     file: 'citedCheckout.tla.ts',
+    outside: 'T3 lists the repositories that the thread may read',
     find: '.filter(id => registered[id])',
     replace: '',
     breaks: 'aMatchIsTheCitedFile',

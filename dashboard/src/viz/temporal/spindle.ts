@@ -7,11 +7,11 @@
  * Every filament belongs to an actual provider-qualified session. Convergence
  * is a presentation bundle; causal links still require a projected relation.
  */
-import { fittedWindowFor, RULER_HEIGHT, timeToX, xToTime } from './layout.ts';
+import { RULER_HEIGHT, timeToX, xToTime } from './layout.ts';
 import type {
-  EvidenceGrade, FocusTreatment, JourneyEvent, JourneyEventKind, JourneyLane,
+  EvidenceGrade, FocusTreatment, JourneyEvent, JourneyLane,
   JourneyProjection, RevealBoundary, SceneCursor, SceneFiber, SceneNode, ScenePath,
-  ScenePoint, SceneViewport, TemporalSceneModel,
+  ScenePoint, TemporalSceneModel,
 } from './types.ts';
 
 /** The archived Loom's blue/cyan, teal, gold, purple and slate families. */
@@ -32,7 +32,6 @@ export function fiberPosition(time: number, home: number, group: number, extent:
 
 interface SpindleOptions {
   readonly reveal: RevealBoundary | null;
-  readonly hiddenKinds: ReadonlySet<JourneyEventKind>;
   readonly selectedLaneId?: string | null;
   readonly selectedEventId?: string | null;
 }
@@ -144,10 +143,10 @@ export function layoutSpindle(projection: JourneyProjection, base: TemporalScene
     const home = homes.get(id);
     return home?.spine ? '#b9efff' : SPINDLE_COLORS[(home?.colorIndex ?? 0) % SPINDLE_COLORS.length]!;
   };
-  const yAt = (id: string, time: number, fieldTop = top, fieldHeight = room): number => {
+  const yAt = (id: string, time: number): number => {
     const home = homes.get(id);
-    if (!home) return fieldTop + fieldHeight * .515;
-    return fieldTop + fieldHeight * (home.spine ? .515 : fiberPosition(time, home.home, home.group, bounds));
+    if (!home) return top + room * .515;
+    return top + room * (home.spine ? .515 : fiberPosition(time, home.home, home.group, bounds));
   };
   const yAtX = (id: string, x: number): number => yAt(id, xToTime(base.viewport, x));
   const selectedId = options.selectedLaneId ?? base.lanes.find((lane) => lane.focus === 'selected')?.id ?? null;
@@ -165,12 +164,13 @@ export function layoutSpindle(projection: JourneyProjection, base: TemporalScene
     const bucket = eventsByLane.get(event.laneId) ?? [];
     bucket.push(event); eventsByLane.set(event.laneId, bucket);
   }
-  const sample = (id: string, x0: number, x1: number, viewport: SceneViewport, fieldTop = top, fieldHeight = room, extra: readonly number[] = []): ScenePoint[] => {
+  const sample = (id: string, x0: number, x1: number, extra: readonly number[]): ScenePoint[] => {
     const xs = new Set<number>([x0, x1, ...extra.filter((x) => x >= x0 && x <= x1)]);
     for (let step = 1; step < SAMPLES; step += 1) xs.add(x0 + (x1 - x0) * step / SAMPLES);
-    return [...xs].sort((a, b) => a - b).map((x) => ({ x, y: yAt(id, xToTime(viewport, x), fieldTop, fieldHeight) }));
+    return [...xs].sort((a, b) => a - b).map((x) => ({ x, y: yAtX(id, x) }));
   };
-  const spanFor = (lane: JourneyLane, viewport: SceneViewport): readonly [number, number] | null => {
+  const spanFor = (lane: JourneyLane): readonly [number, number] | null => {
+    const { viewport } = base;
     if (revealTime !== null && lane.start > revealTime) return null;
     const start = timeToX(viewport, lane.start);
     const end = Math.min(
@@ -183,7 +183,7 @@ export function layoutSpindle(projection: JourneyProjection, base: TemporalScene
   };
   const fibers: SceneFiber[] = [];
   for (const lane of sourceLanes) {
-    const span = spanFor(lane, base.viewport);
+    const span = spanFor(lane);
     const home = homes.get(lane.id);
     if (!span || !home) continue;
     const anchors = (eventsByLane.get(lane.id) ?? []).flatMap((event) => event.time === null ? [] : [timeToX(base.viewport, event.time)]);
@@ -192,34 +192,24 @@ export function layoutSpindle(projection: JourneyProjection, base: TemporalScene
       familyId: home.familyId, color: colorOf(lane.id),
       label: lane.label, provider: lane.provider, grade: gradeFor(lane),
       focus: focusOf(lane.id), endSource: lane.endSource,
-      points: sample(lane.id, span[0], span[1], base.viewport, top, room, anchors),
+      points: sample(lane.id, span[0], span[1], anchors),
     });
   }
   const fiberById = new Map(fibers.map((fiber) => [fiber.id, fiber]));
 
-  // Labels occupy the family homes, not the pinched endpoints. Crowded labels
-  // are omitted only from this margin; every identity remains in the navigator.
   const lanes = base.lanes.map((lane) => {
     const members = [lane.id, ...(base.clusters.find((cluster) => cluster.laneId === lane.id)?.memberLaneIds ?? [])];
     const memberHomes = members.flatMap((id) => homes.has(id) ? [homes.get(id)!.home] : []);
     const home = memberHomes.reduce((sum, value) => sum + value, 0) / Math.max(1, memberHomes.length);
     return { ...lane, y: top + room * home, height: lane.kind === 'bundle' ? 26 : 30 };
   });
-  const laneLabels = new Set<string>();
-  const labelSlots: number[] = [];
-  const labelPriority = (lane: typeof lanes[number]): number => lane.focus === 'selected' ? 5 : lane.kind === 'bundle' ? 3 : lane.depth === 0 ? 2 : 1;
-  for (const lane of [...lanes].sort((a, b) => labelPriority(b) - labelPriority(a) || a.y - b.y)) {
-    if (labelSlots.some((y) => Math.abs(y - lane.y) < 32)) continue;
-    labelSlots.push(lane.y); laneLabels.add(lane.id);
-  }
 
   const baseNodeById = new Map(base.nodes.map((node) => [node.id, node]));
   const pendingNodes: SceneNode[] = [];
-  const dispositions = { eventsFiltered: 0, eventsWithheld: 0, eventsFolded: 0, eventsCulled: 0 };
+  const dispositions = { eventsWithheld: 0, eventsFolded: 0, eventsCulled: 0 };
   const selectedUndated = (selectedId === null ? [] : eventsByLane.get(selectedId) ?? [])
-    .filter((event) => event.time === null && !options.hiddenKinds.has(event.kind) && !withheld(event));
+    .filter((event) => event.time === null && !withheld(event));
   for (const event of projection.events) {
-    if (options.hiddenKinds.has(event.kind)) { dispositions.eventsFiltered += 1; continue; }
     if (withheld(event)) { dispositions.eventsWithheld += 1; continue; }
     if (!homes.has(event.laneId) || (event.source === 'transcript' && event.laneId !== selectedId)) {
       dispositions.eventsFolded += 1; continue;
@@ -234,7 +224,7 @@ export function layoutSpindle(projection: JourneyProjection, base: TemporalScene
     } else if (existing) x = existing.x;
     else if (event.laneId === selectedId) {
       const lane = laneById.get(event.laneId)!;
-      const span = spanFor(lane, base.viewport);
+      const span = spanFor(lane);
       if (!span) { dispositions.eventsCulled += 1; continue; }
       const available = Math.min(base.viewport.width - base.viewport.right - span[0], Math.max(120, span[1] - span[0]));
       x = span[0] + (selectedUndated.indexOf(event) + 1) / (selectedUndated.length + 1) * available;
@@ -289,39 +279,6 @@ export function layoutSpindle(projection: JourneyProjection, base: TemporalScene
       controls: [x0, yAtX(relation.fromLaneId, x0), Math.min(x1, px + k * .2), py, Math.max(x0, Math.min(x1, px - k * .2)), ty, x1, yAtX(relation.toLaneId, x1)],
     });
   }
-  const intervals = base.intervals.map((interval) => {
-    const points = sample(interval.laneId, interval.x0, interval.x1, base.viewport);
-    const offset = interval.kind === 'git_span' ? 8 : 0;
-    return { ...interval, y: yAtX(interval.laneId, (interval.x0 + interval.x1) / 2) + offset, points: points.map((point) => ({ ...point, y: point.y + offset })) };
-  });
-  const gaps = base.gaps.map((gap) => {
-    if (gap.laneId === null) return gap;
-    const fiber = fiberById.get(gap.laneId);
-    if (!fiber || fiber.points.length === 0) return { ...gap, x: null, y: null };
-    const first = fiber.points[0]!, last = fiber.points[fiber.points.length - 1]!;
-    if (gap.kind === 'extent_unknown') return { ...gap, x: last.x, y: last.y };
-    if (gap.kind === 'edit_time_unrecorded') {
-      const x = (first.x + last.x) / 2;
-      return { ...gap, x, y: yAtX(gap.laneId, x) + 8 };
-    }
-    return { ...gap, x: first.x, y: first.y + (gap.kind === 'undated_events' ? 24 : 0) };
-  });
-  const labels = base.labels.flatMap((label) => {
-    if (label.group === 'lane') {
-      const id = label.id.slice('label:lane:'.length);
-      const lane = lanes.find((candidate) => candidate.id === id);
-      return lane && laneLabels.has(id) ? [{ ...label, y: lane.y }] : [];
-    }
-    const node = nodeById.get(label.id.slice('label:node:'.length));
-    return node?.glyphVisible ? [{ ...label, y: node.y + 18 }] : [];
-  });
-  const fullViewport: SceneViewport = { width: base.minimap.width, left: 0, right: 0, window: fittedWindowFor(extent) };
-  const minimapLanes = sourceLanes.flatMap((lane) => {
-    const span = spanFor(lane, fullViewport), home = homes.get(lane.id);
-    if (!span || !home) return [];
-    const points = sample(lane.id, span[0], span[1], fullViewport, 6, base.minimap.height - 12);
-    return [{ id: lane.id, y: points[Math.floor(points.length / 2)]!.y, x0: span[0], x1: span[1], endSource: lane.endSource, points, color: colorOf(lane.id) }];
-  });
   const relationCount = paths.filter((path) => path.kind === 'spawn' || path.kind === 'handoff' || path.kind === 'rejoin' || path.kind === 'result').length;
   const cursorEvents = options.reveal === null ? [] : eventsByLane.get(options.reveal.laneId) ?? [];
   const activeRecord = options.reveal === null ? undefined
@@ -339,13 +296,9 @@ export function layoutSpindle(projection: JourneyProjection, base: TemporalScene
     y: activeNode?.y ?? yAtX(cursor.laneId, cursor.x) + (cursor.xBasis === 'sequence' ? 24 : 0),
   };
   return {
-    ...base, height, lanes, nodes, paths, intervals, gaps, labels,
+    ...base, height, lanes, nodes, paths,
     clusters: base.clusters.map((cluster) => ({ ...cluster, y: lanes.find((lane) => lane.id === cluster.laneId)?.y ?? cluster.y })),
-    // Provider bands would imply straight rows under curved fibers. Provider
-    // identities remain in labels, the caption and the exact navigator.
-    rails: [],
-    minimap: { ...base.minimap, lanes: minimapLanes },
-    spindle: { extent, top, height: room, fibers, labelLaneIds: laneLabels },
+    spindle: { extent, top, height: room, fibers },
     cursor,
     counts: { ...base.counts, ...dispositions, eventsDrawn: nodes.length, relationsDrawn: relationCount, relationsWithheld },
   };

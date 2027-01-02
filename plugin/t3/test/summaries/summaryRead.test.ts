@@ -11,6 +11,10 @@ test('summary rank uses the supplied corpus, keeps aligned weights and rejects m
   assert.equal(scores[0], 1.4);
   assert.ok(scores[1] !== undefined && scores[2] !== undefined);
   assert.ok(scores[1] > scores[0] && scores[2] > scores[0]);
+  // At the average length a term's score is weight * 2.2 * count / (count + 1.2).
+  // Repeating the rare term must outscore repeating the common one.
+  const repeated = scoreMatches({ ...search, documents: [[1, 3], [3, 1]].map(frequencies => ({ ...document, frequencies })) });
+  assert.deepEqual(repeated?.map(score => score.toFixed(6)), ['1.971429', '1.628571']);
   assert.equal(scoreMatches({ ...search, documents: [{ ...document, frequencies: [1] }] }), undefined);
   assert.deepEqual(scoreMatches({ ...search, documents: [] }), []);
 });

@@ -67,22 +67,36 @@ it('stays refused when the pages of the new generation no longer reach the addre
   await expect(reader.readMap({ ...root, offset: 12 }, signal)).rejects.toThrow('stale');
 });
 
-it('withdraws a mismatched reader and ignores results after cancellation', async () => {
+it.each(['projectId', 'checkoutId'])('refuses every answer that names another %s, and withdraws the reader', async field => {
+  const withdraw = vi.fn();
+  const query = vi.fn().mockResolvedValue({ ...address, [field]: 'other', entries: [], previous: null, current: null, next: null });
+  const reader = checkoutReaders(address, query, withdraw);
+  const input = { ...address, head: 'revision', path: 'main.ts' };
+  const reads = [() => reader.readMap(root, signal), () => reader.readPlaces(input, signal),
+    () => reader.readGraph({ ...input, paths: ['main.ts'] }, signal), () => reader.readLand({}, signal)];
+  for (const [index, read] of reads.entries()) {
+    await expect(read()).rejects.toThrow('denied');
+    expect(withdraw).toHaveBeenCalledTimes(index + 1);
+  }
+  query.mockResolvedValue({ ...address, state: 'ready' });
+  await expect(reader.readPlaces(input, signal)).resolves.toMatchObject(address);
+  expect(withdraw).toHaveBeenCalledTimes(reads.length);
+});
+
+it('ignores results after cancellation and refuses to ask for another address', async () => {
   const withdraw = vi.fn();
   const query = vi.fn().mockResolvedValue({ ...address, checkoutId: 'other' });
   const reader = checkoutReaders(address, query, withdraw);
   const input = { ...address, head: 'revision', path: 'main.ts' };
-  await expect(reader.readPlaces(input, signal)).rejects.toThrow('denied');
-  expect(withdraw).toHaveBeenCalledOnce();
   const controller = new AbortController();
   const pending = reader.readMap(root, controller.signal);
   controller.abort();
   await expect(pending).rejects.toThrow();
-  expect(withdraw).toHaveBeenCalledOnce();
+  expect(withdraw).not.toHaveBeenCalled();
   await expect(reader.readGraph({ ...input, paths: ['main.ts'], projectId: 'foreign' }, signal))
     .rejects.toThrow('unavailable');
   const review = { ...input, paths: ['main.ts'], reviewUnused: true };
   await expect(reader.readGraph({ ...review, checkoutId: 'other' }, signal)).rejects.toThrow('unavailable');
   await expect(reader.readGraph({ ...review, projectId: 'foreign' }, signal)).rejects.toThrow('unavailable');
-  expect(query).toHaveBeenCalledTimes(2);
+  expect(query).toHaveBeenCalledOnce();
 });

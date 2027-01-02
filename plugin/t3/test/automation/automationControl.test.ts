@@ -22,6 +22,7 @@ import {
 import { deliveryReceipt } from '../../src/automation/receipt.ts';
 import { RunLedger } from '../../src/automation/runLedger.ts';
 import { automationStoreLayer } from '../../src/automation/runtime.ts';
+import { summaryRequest } from '../summaryRequest.ts';
 
 const hour = 3_600_000;
 const job = (id: string, patch: Partial<FileJob> = {}): FileJob => ({ id, enabled: true, schedule: { kind: 'interval', everyMs: hour }, output: id + '.md', paid: true, ...patch });
@@ -74,10 +75,10 @@ function world(dir: string, state: State, hooks: Hooks = {}) {
       state.content.push(item.id);
       return hooks.content?.(item, runId) ?? Effect.succeed({ text: 'report ' + item.id, billing: 'charged' });
     }) }),
-    Layer.succeed(SummaryGenerator, { generate: claim => Effect.suspend(() => {
+    Layer.succeed(SummaryGenerator, summaryRequest(claim => {
       state.summaries.push(claim.sessionId);
       return hooks.summary?.(claim) ?? Effect.succeed({ billing: 'charged' });
-    }) }),
+    })),
   );
   const options = (patch: Partial<AutomationControlOptions> = {}): AutomationControlOptions => ({
     owner: hooks.owner ?? 'holder', leaseTtlMs: 60_000, summaryLimit: 8, jobs: Effect.sync(() => hooks.listed?.() ?? state.jobs), ...patch,

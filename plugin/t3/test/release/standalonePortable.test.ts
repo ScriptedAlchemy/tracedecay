@@ -25,6 +25,11 @@ test('standalone queries, maps, impact and citations run without T3 packages', {
   const initialSource = [
     'pub fn cited_decision() {}',
     'pub fn invoke_cited_decision() { cited_decision(); }',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    #[test]',
+    '    fn reaches_cited_decision() { super::invoke_cited_decision(); }',
+    '}',
     '',
   ].join('\n');
   await writeFile(source, initialSource);
@@ -51,7 +56,8 @@ test('standalone queries, maps, impact and citations run without T3 packages', {
   const symbols = read('symbols', [
     repository, '--project-code', JSON.stringify({ operation: 'symbols', filePath: 'lib.rs' }),
   ]);
-  assert.deepEqual(symbols.nodes.map((node: { name: string }) => node.name), ['cited_decision', 'invoke_cited_decision']);
+  assert.deepEqual(symbols.nodes.map((node: { name: string }) => node.name),
+    ['cited_decision', 'invoke_cited_decision', 'tests', 'reaches_cited_decision']);
   assert.deepEqual(symbols.sourceDigests, [{ path: 'lib.rs', digest: citedDigest, verified: true }]);
   const survey = read('survey', [
     repository, '--survey', JSON.stringify({ directory: '', offset: 0, branches: false }),
@@ -79,6 +85,8 @@ test('standalone queries, maps, impact and citations run without T3 packages', {
     saved.analysis.callers.map((caller: { path: string; name: string; line: number }) => [caller.path, caller.name, caller.line]),
     [['lib.rs', 'invoke_cited_decision', 2]],
   );
+  // The test reaches the decision only through its caller.
+  assert.deepEqual(saved.analysis.tests.map((row: { name: string }) => row.name), ['reaches_cited_decision']);
   assert.equal(saved.projectRevision, 1);
   assert.equal(saved.decisions.length, 1);
   assert.equal(saved.decisions[0].source, 'matching');

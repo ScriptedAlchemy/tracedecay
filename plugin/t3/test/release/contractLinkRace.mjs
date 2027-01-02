@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
@@ -52,34 +53,31 @@ async function checkJunctionRetry() {
   assert.equal(raced, 'EEXIST', 'The second refresh created the junction before the first');
 }
 
+// Whatever a refresh does to the link, a reader must find a manifest behind it.
+// Look after every file operation of both refreshes, so a gap between any two
+// of them is seen however short it is.
 async function checkAtomicSwap() {
   const inspect = host ? 'realpath' : 'readlink';
-  const readTarget = fs[inspect];
-  const remove = fs.rm;
   const inspected = Promise.withResolvers();
   const resume = Promise.withResolvers();
   let paused = false;
-  let firstRefreshFinished = false;
-  let unavailable = false;
-
-  fs[inspect] = async (path, ...args) => {
-    const result = await readTarget(path, ...args);
-    if (path === link && !paused) {
-      paused = true;
-      inspected.resolve();
-      await resume.promise;
-    }
-    return result;
-  };
-  fs.rm = async (path, ...args) => {
-    await remove(path, ...args);
-    if (path === link && firstRefreshFinished) {
-      await fs.access(manifest).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-        unavailable = true;
-      });
-    }
-  };
+  const gaps = [];
+  assert.ok(existsSync(manifest), 'The link starts without a manifest');
+  for (const [name, call] of Object.entries(fs)) {
+    if (typeof call !== 'function' || call.constructor.name !== 'AsyncFunction') continue;
+    fs[name] = async (...args) => {
+      try {
+        return await call(...args);
+      } finally {
+        if (!existsSync(manifest)) gaps.push(name);
+        if (name === inspect && args[0] === link && !paused) {
+          paused = true;
+          inspected.resolve();
+          await resume.promise;
+        }
+      }
+    };
+  }
   syncBuiltinESMExports();
 
   // Pause one refresh with a stale read until the other has returned to its caller.
@@ -87,11 +85,9 @@ async function checkAtomicSwap() {
   try {
     await Promise.race([inspected.promise, pending.then(() => assert.fail('The stale target was never read'))]);
     await refresh('first');
-    await fs.access(manifest);
-    firstRefreshFinished = true;
   } finally {
     resume.resolve();
     await pending;
   }
-  assert.equal(unavailable, false, 'A second refresh removed the link after the first returned');
+  assert.deepEqual(gaps, [], 'The contracts manifest was unreadable after these file operations');
 }

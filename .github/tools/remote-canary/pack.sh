@@ -5,6 +5,10 @@ set -euo pipefail
 : "${GITHUB_SHA:?Set GITHUB_SHA to the TraceDecay build revision}"
 : "${T3_PIN_SHA:?Set T3_PIN_SHA to the T3 build revision}"
 [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $T3_PIN_SHA =~ ^[0-9a-f]{40}$ ]]
+# The canary upgrades from an earlier release and rolls back. package-lifecycle.mjs leaves one in RUNNER_TEMP.
+TD_PREVIOUS_DISTRIBUTION=${TD_PREVIOUS_DISTRIBUTION:-${RUNNER_TEMP:+$RUNNER_TEMP/previous-companion}}
+: "${TD_PREVIOUS_DISTRIBUTION:?Run package-lifecycle.mjs first, or set TD_PREVIOUS_DISTRIBUTION to an earlier companion}"
+previous_pin=$(shasum -a 256 "$TD_PREVIOUS_DISTRIBUTION/federation-artifacts.json" | cut -d' ' -f1)
 mkdir "$1"
 out=$(cd "$1" && pwd)
 stage=$(mktemp -d "${TMPDIR:-/tmp}/td-pack.XXXXXXXX")
@@ -33,6 +37,7 @@ name="tracedecay-t3-darwin-arm64-$GITHUB_SHA.tgz"
 COPYFILE_DISABLE=1 tar -czf "$out/$name" -C "$stage" package
 npm install --prefix "$stage/consumer" --offline --ignore-scripts --no-audit --no-fund "$out/$name"
 TD_CANARY_ARCHIVE="$out/$name" TD_CANDIDATE_SHA256="$pin" T3_ROOT="$T3_ROOT" \
+  TD_PREVIOUS_DISTRIBUTION="$TD_PREVIOUS_DISTRIBUTION" TD_PREVIOUS_SHA256="$previous_pin" \
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/canary.test.ts
 installed="$stage/consumer/node_modules/@tracedecay/t3-darwin-arm64/store"
 node plugin/t3/distribution.ts install "$T3_ROOT" "$stage/verified" "$pin" "$installed"

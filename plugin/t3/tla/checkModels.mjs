@@ -10,7 +10,10 @@
 // A model checks production code, not a description of it. At least one fault
 // of every model must change production source that the model imports, and a
 // rule must catch it. Production source lies outside the directory of the
-// model and outside any test directory. A plain TLA+ module cannot import
+// model and outside any test directory. A fault in the text of the model shows
+// only that its rule can fail. It has to say what covers the real thing: either
+// `outside`, the system other than ours that takes this step, or `provenBy`,
+// the test that fails when production gets the step wrong. A plain TLA+ module cannot import
 // production code, so a directory with models holds none.
 //
 // A model and what it imports must use relative imports with an extension.
@@ -74,6 +77,15 @@ async function faultsOf(model) {
   return faults;
 }
 
+/** What a fault outside production code lacks to say who takes the step it breaks, if anything. */
+function unproven(model, { outside, provenBy }) {
+  if ((outside === undefined) === (provenBy === undefined))
+    return 'changes no production code, so it needs either `outside` or `provenBy`';
+  if (outside !== undefined) return typeof outside === 'string' && outside.trim() ? undefined : '`outside` names no system';
+  const test = typeof provenBy === 'string' && resolve(dirname(model), provenBy);
+  return test && /\.test\.[cm]?[jt]sx?$/.test(test) && isFile(test) ? undefined : `\`provenBy\` names no test file: ${provenBy}`;
+}
+
 /** The report of a model that could not be checked at all. */
 const broken = why => ({ caught: 0, total: 0, problems: [why] });
 
@@ -125,6 +137,8 @@ async function verify(model) {
       fail(`${fault.file} is neither the model nor a file it imports`);
       continue;
     }
+    const missing = !isProduction(model, file) && unproven(model, fault);
+    if (missing) fail(missing);
     const parts = text.split(fault.find);
     if (parts.length !== 2) {
       fail(`\`find\` occurs ${parts.length - 1} times in ${fault.file}, not exactly once`);

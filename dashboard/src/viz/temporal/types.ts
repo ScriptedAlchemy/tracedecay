@@ -1,13 +1,13 @@
 /**
  * The temporal execution field's vocabulary.
  *
- * Three modules share these types: `journey.ts` joins the real Loom
- * authorities into a `JourneyProjection`, `layout.ts` turns that projection
+ * Three modules share these types: the plugin's `project.ts` joins T3's
+ * thread records into a `JourneyProjection`, `layout.ts` turns that projection
  * plus a viewport into a `TemporalSceneModel`, and the scene renderer draws
  * whatever the layout produced and decides nothing. The split is the honesty
  * boundary named in the V2 implementation reference: time is X and hierarchy
  * supplies the lane identities. A presentation projection may curve Y, but
- * canvas, SVG, picking and the minimap consume that same derived geometry.
+ * the canvas and picking consume that same derived geometry.
  *
  * Nothing in this file has a plausible default. If an authority did not carry
  * a quantity, it is `null` here and the surface says so.
@@ -129,45 +129,6 @@ export interface JourneyRelation {
   readonly fromEventId?: string;
 }
 
-type JourneyGapKind =
-  | 'parent_outside_page'
-  | 'parent_cycle'
-  | 'parentage_conflict'
-  | 'parentage_unavailable'
-  | 'extent_unknown'
-  | 'undated_events'
-  | 'edit_time_unrecorded'
-  | 'handoff_unavailable';
-
-/** Something Loom cannot prove, kept spatially visible and selectable. */
-export interface JourneyGap {
-  readonly id: string;
-  /** Lane the gap attaches to, or null for a page-wide gap. */
-  readonly laneId: string | null;
-  readonly kind: JourneyGapKind;
-  readonly grade: 'ambiguous' | 'unavailable';
-  readonly detail: string;
-}
-
-type JourneyIntervalKind = 'git_span' | 'proximity';
-
-/** A timed segment on a lane: a branch/worktree activity span, or a proximity
- * encounter interval on one participant. */
-export interface JourneyInterval {
-  readonly id: string;
-  readonly laneId: string;
-  readonly kind: JourneyIntervalKind;
-  /** Epoch seconds. */
-  readonly start: number;
-  readonly end: number;
-  readonly label: string;
-  readonly grade: EvidenceGrade;
-  /** Proximity tone, when `kind === 'proximity'`. */
-  readonly tone: 'candidate' | 'overlap' | 'conflict' | null;
-  /** The encounter id for proximity intervals, so selection can pivot. */
-  readonly ref: string | null;
-}
-
 export interface JourneyExtent {
   readonly start: number;
   readonly end: number;
@@ -189,8 +150,6 @@ export interface JourneyProjection {
   readonly lanes: readonly JourneyLane[];
   readonly events: readonly JourneyEvent[];
   readonly relations: readonly JourneyRelation[];
-  readonly gaps: readonly JourneyGap[];
-  readonly intervals: readonly JourneyInterval[];
   /** Full time extent across every lane and dated event, or null. */
   readonly extent: JourneyExtent | null;
   readonly stats: JourneyStats;
@@ -216,9 +175,6 @@ export interface SceneViewport {
   readonly window: SceneWindow;
 }
 
-/** Semantic zoom is an information contract, not camera scale. */
-export type SemanticZoom = 'workstream' | 'agent' | 'event';
-
 /** The reveal boundary playback applies. Records after it are unrevealed. */
 export interface RevealBoundary {
   /** Recorded epoch seconds of the active event, or null when it is undated. */
@@ -238,15 +194,12 @@ interface BranchState {
 
 export interface LayoutOptions {
   readonly viewport: SceneViewport;
-  readonly zoom: SemanticZoom;
   readonly branches: BranchState;
   /** Selected lane, or null. Drives focus-plus-context. */
   readonly selectedLaneId: string | null;
   /** Selected event id, or null. */
   readonly selectedEventId: string | null;
   readonly reveal: RevealBoundary | null;
-  /** Event kinds the reader hid. Visibility only, never source truth. */
-  readonly hiddenKinds: ReadonlySet<JourneyEventKind>;
   /** Above this many lanes, roots with descendants start collapsed unless
    * explicitly expanded. */
   readonly denseLaneThreshold: number;
@@ -277,7 +230,7 @@ export interface SceneLane {
   /** Whether `x1` is a measured end or an open tail. */
   readonly endSource: LaneEndSource;
   readonly focus: FocusTreatment;
-  /** True when this lane's events are drawn in-lane (event zoom). */
+  /** True when this lane is selected and its events are drawn in-lane. */
   readonly expanded: boolean;
   /** True when the lane's own recorded extent lies entirely outside the
    * window; still emitted so the label column stays stable. */
@@ -287,7 +240,7 @@ export interface SceneLane {
   readonly revealed: boolean;
   /** Count of descendants hidden under this lane when collapsed. */
   readonly collapsedDescendants: number;
-  /** Ordinal row from the top, for the exact table and minimap. */
+  /** Ordinal row from the top. */
   readonly row: number;
 }
 
@@ -339,8 +292,6 @@ export interface SceneSpindle {
   readonly top: number;
   readonly height: number;
   readonly fibers: readonly SceneFiber[];
-  /** Readable label slots. The branch navigator retains every identity. */
-  readonly labelLaneIds: ReadonlySet<string>;
 }
 
 type ScenePathKind =
@@ -390,82 +341,6 @@ export interface SceneCluster {
   readonly focus: FocusTreatment;
 }
 
-export interface SceneInterval {
-  readonly id: string;
-  readonly laneId: string;
-  readonly kind: JourneyIntervalKind;
-  readonly x0: number;
-  readonly x1: number;
-  readonly y: number;
-  readonly label: string;
-  readonly grade: EvidenceGrade;
-  readonly tone: 'candidate' | 'overlap' | 'conflict' | null;
-  readonly ref: string | null;
-  readonly points?: readonly ScenePoint[];
-}
-
-export interface SceneGap {
-  readonly id: string;
-  readonly laneId: string | null;
-  readonly kind: JourneyGapKind;
-  readonly grade: 'ambiguous' | 'unavailable';
-  readonly detail: string;
-  /** Anchor for the gap mark; null for a page-wide gap. */
-  readonly x: number | null;
-  readonly y: number | null;
-}
-
-export interface SceneRail {
-  readonly id: string;
-  readonly kind: 'provider';
-  readonly label: string;
-  readonly y0: number;
-  readonly y1: number;
-  readonly lanes: number;
-}
-
-export interface SceneTick {
-  readonly x: number;
-  readonly time: number;
-  readonly label: string;
-}
-
-export interface SceneLabel {
-  readonly id: string;
-  readonly text: string;
-  readonly x: number;
-  readonly y: number;
-  readonly anchor: 'start' | 'middle' | 'end';
-  readonly priority: number;
-  /** Labels in one group are collision-resolved against each other. */
-  readonly group: string;
-}
-
-export interface MinimapBin {
-  readonly x0: number;
-  readonly x1: number;
-  readonly events: number;
-  readonly lanes: number;
-}
-
-export interface SceneMinimap {
-  /** Bins span the full projection extent, not the window. */
-  readonly bins: readonly MinimapBin[];
-  readonly lanes: readonly {
-    id: string;
-    y: number;
-    x0: number;
-    x1: number;
-    endSource: LaneEndSource;
-    points?: readonly ScenePoint[];
-    color?: string;
-  }[];
-  /** The current window projected into minimap pixels. */
-  readonly window: { readonly x0: number; readonly x1: number };
-  readonly width: number;
-  readonly height: number;
-}
-
 export interface SceneCursor {
   readonly x: number;
   readonly laneId: string;
@@ -481,9 +356,8 @@ interface SceneCounts {
   readonly eventsDrawn: number;
   readonly eventsCulled: number;
   readonly eventsWithheld: number;
-  readonly eventsFiltered: number;
   /** Events summarized rather than drawn: transcript turns on a lane that is
-   * not expanded at this zoom, and spawn marks on a bundle whose children are
+   * not selected, and spawn marks on a bundle whose children are
    * hidden inside it. */
   readonly eventsFolded: number;
   readonly relationsTotal: number;
@@ -493,18 +367,11 @@ interface SceneCounts {
 
 export interface TemporalSceneModel {
   readonly viewport: SceneViewport;
-  readonly zoom: SemanticZoom;
   readonly height: number;
   readonly lanes: readonly SceneLane[];
   readonly nodes: readonly SceneNode[];
   readonly paths: readonly ScenePath[];
   readonly clusters: readonly SceneCluster[];
-  readonly intervals: readonly SceneInterval[];
-  readonly gaps: readonly SceneGap[];
-  readonly rails: readonly SceneRail[];
-  readonly ticks: readonly SceneTick[];
-  readonly labels: readonly SceneLabel[];
-  readonly minimap: SceneMinimap;
   readonly spindle?: SceneSpindle;
   readonly cursor: SceneCursor | null;
   readonly counts: SceneCounts;

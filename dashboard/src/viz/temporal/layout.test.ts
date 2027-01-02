@@ -10,8 +10,6 @@ import {
 import type {
   JourneyEvent,
   JourneyExtent,
-  JourneyGap,
-  JourneyInterval,
   JourneyLane,
   JourneyProjection,
   JourneyRelation,
@@ -114,8 +112,6 @@ function projection(parts: {
   lanes: JourneyLane[];
   events?: JourneyEvent[];
   relations?: JourneyRelation[];
-  gaps?: JourneyGap[];
-  intervals?: JourneyInterval[];
 }): JourneyProjection {
   const lanes = parts.lanes;
   const events = parts.events ?? lanes.flatMap((l) => laneEvents(l));
@@ -142,8 +138,6 @@ function projection(parts: {
     lanes,
     events,
     relations: parts.relations ?? [],
-    gaps: parts.gaps ?? [],
-    intervals: parts.intervals ?? [],
     extent,
     stats: {
       lanes: lanes.length,
@@ -168,12 +162,10 @@ function optionsFor(
 ): LayoutOptions {
   return {
     viewport: viewportFor(proj.extent),
-    zoom: 'agent',
     branches: { collapsed: new Set(), expanded: new Set() },
     selectedLaneId: null,
     selectedEventId: null,
     reveal: null,
-    hiddenKinds: new Set(),
     denseLaneThreshold: DEFAULT_DENSE_LANE_THRESHOLD,
     ...over,
   };
@@ -214,34 +206,6 @@ function treeProjection(): JourneyProjection {
       ...laneEvents(D),
     ],
     relations: [spawn(A, B), spawn(B, C)],
-    gaps: [
-      { id: 'gap:extent_unknown:C', laneId: 'C', kind: 'extent_unknown', grade: 'unavailable', detail: 'no recorded end' },
-      { id: 'gap:handoff_unavailable', laneId: null, kind: 'handoff_unavailable', grade: 'unavailable', detail: 'unbound' },
-    ],
-    intervals: [
-      {
-        id: 'span:A',
-        laneId: 'A',
-        kind: 'git_span',
-        start: T0 + 100,
-        end: T0 + 500,
-        label: 'master · /w',
-        grade: 'exact',
-        tone: null,
-        ref: null,
-      },
-      {
-        id: 'prox:e1:D',
-        laneId: 'D',
-        kind: 'proximity',
-        start: T0 + 200,
-        end: T0 + 300,
-        label: 'overlapping edit',
-        grade: 'exact',
-        tone: 'overlap',
-        ref: 'e1',
-      },
-    ],
   });
 }
 
@@ -272,7 +236,7 @@ describe('time mapping', () => {
 describe('layoutTemporalScene', () => {
   it('is deterministic for the same projection and options', () => {
     const proj = treeProjection();
-    const options = optionsFor(proj, { selectedLaneId: 'B', zoom: 'event' });
+    const options = optionsFor(proj, { selectedLaneId: 'B' });
     expect(layoutTemporalScene(proj, options)).toEqual(layoutTemporalScene(proj, options));
   });
 
@@ -283,14 +247,10 @@ describe('layoutTemporalScene', () => {
       expect(model.lanes[i]?.y).toBeGreaterThan(model.lanes[i - 1]?.y ?? Infinity);
       expect(model.lanes[i]?.row).toBe(i);
     }
-    expect(model.lanes[0]?.y).toBe(RULER_HEIGHT + 15);
-    // A, B, C are 30px each; the codex rail starts 10px below them.
-    expect(sceneLane(model, 'D').y).toBe(RULER_HEIGHT + 90 + 10 + 15);
-    expect(model.rails.map((r) => [r.label, r.lanes])).toEqual([
-      ['cursor', 3],
-      ['codex', 1],
-    ]);
-    expect(model.height).toBe(RULER_HEIGHT + 120 + 10 + 16);
+    expect(model.lanes[0]?.y).toBe(RULER_HEIGHT + 11);
+    // A, B, C are 22px each; the codex rail starts 10px below them.
+    expect(sceneLane(model, 'D').y).toBe(RULER_HEIGHT + 66 + 10 + 11);
+    expect(model.height).toBe(RULER_HEIGHT + 88 + 10 + 16);
     expect(model.lanes.every((l) => l.kind === 'session' && !l.expanded)).toBe(true);
     expect(model.counts).toMatchObject({ lanesTotal: 4, lanesVisible: 4, lanesCollapsed: 0 });
   });
@@ -344,9 +304,6 @@ describe('layoutTemporalScene', () => {
     // The spawn into the bundle is not a self-loop; the spawn B→C is inside it.
     expect(model.paths.filter((p) => p.kind === 'spawn')).toHaveLength(0);
     expect(model.counts.relationsDrawn).toBe(0);
-    // The gap on hidden lane C anchors at the bundle.
-    const gap = model.gaps.find((g) => g.kind === 'extent_unknown');
-    expect(gap).toMatchObject({ x: a.x1, y: a.y });
   });
 
   it('starts roots collapsed on a dense page and lets one be re-opened', () => {
@@ -397,26 +354,6 @@ describe('layoutTemporalScene', () => {
       ['lead2', 'bundle'],
     ]);
     expect(dense.clusters.map((c) => c.counts.sessions)).toEqual([4, 4, 4]);
-    // Workstream zoom bundles where more than one session first delegates.
-    const workstream = layoutTemporalScene(proj, optionsFor(proj, { zoom: 'workstream' }));
-    expect(workstream.lanes.map((l) => [l.id, l.kind])).toEqual(dense.lanes.map((l) => [l.id, l.kind]));
-  });
-
-  it('collapses every parent at workstream zoom', () => {
-    const proj = treeProjection();
-    const model = layoutTemporalScene(
-      proj,
-      optionsFor(proj, {
-        zoom: 'workstream',
-        branches: { collapsed: new Set(), expanded: new Set(['A', 'B']) },
-      }),
-    );
-    expect(model.lanes.map((l) => [l.id, l.kind])).toEqual([
-      ['A', 'bundle'],
-      ['D', 'session'],
-    ]);
-    expect(model.lanes.every((l) => l.height === 16)).toBe(true);
-    expect(model.clusters).toHaveLength(1);
   });
 
   it('withholds records after the reveal boundary and cuts the active lane by sequence', () => {
@@ -433,7 +370,6 @@ describe('layoutTemporalScene', () => {
     const model = layoutTemporalScene(
       withTranscript,
       optionsFor(withTranscript, {
-        zoom: 'event',
         selectedLaneId: 'A',
         reveal: { time: T0 + 650, laneId: 'A', sequence: 1 },
       }),
@@ -484,21 +420,6 @@ describe('layoutTemporalScene', () => {
       const path = model.paths.find((p) => p.kind === 'lane' && p.fromId === id);
       expect(path?.controls[2]).toBeCloseTo(cursorX, 6);
     }
-    // A span that starts before the cursor is clipped to it; one after is not emitted.
-    const later: JourneyProjection = {
-      ...proj,
-      intervals: [
-        ...proj.intervals,
-        { id: 'span:A:late', laneId: 'A', kind: 'git_span', start: T0 + 900, end: T0 + 1500, label: 'late', grade: 'exact', tone: null, ref: null },
-        { id: 'span:A:across', laneId: 'A', kind: 'git_span', start: T0 + 400, end: T0 + 1500, label: 'across', grade: 'exact', tone: null, ref: null },
-      ],
-    };
-    const clipped = layoutTemporalScene(
-      later,
-      optionsFor(later, { reveal: { time: T0 + 650, laneId: 'A', sequence: 1 } }),
-    );
-    expect(clipped.intervals.some((i) => i.id === 'span:A:late')).toBe(false);
-    expect(clipped.intervals.find((i) => i.id === 'span:A:across')?.x1).toBeCloseTo(cursorX, 6);
     // A bundle whose body reaches past the cursor is clipped too.
     const bundled = layoutTemporalScene(
       proj,
@@ -525,18 +446,6 @@ describe('layoutTemporalScene', () => {
     expect(model.nodes.some((n) => n.id === 'end:D')).toBe(true);
   });
 
-  it('filters hidden kinds and counts them without touching the projection', () => {
-    const proj = treeProjection();
-    const model = layoutTemporalScene(
-      proj,
-      optionsFor(proj, { hiddenKinds: new Set(['commit', 'spawn']) }),
-    );
-    expect(model.nodes.some((n) => n.kind === 'commit' || n.kind === 'spawn')).toBe(false);
-    expect(model.counts.eventsFiltered).toBe(3);
-    expect(model.counts.eventsDrawn + model.counts.eventsFiltered).toBe(proj.events.length);
-    expect(proj.events.filter((e) => e.kind === 'commit')).toHaveLength(1);
-  });
-
   it('culls dated records outside the window and counts them', () => {
     const proj = treeProjection();
     const window = { start: T0 + 550, end: T0 + 1000 };
@@ -555,8 +464,6 @@ describe('layoutTemporalScene', () => {
     expect(sceneLane(model, 'A').x0).toBe(200);
     expect(sceneLane(model, 'A').x1).toBe(980);
     expect(sceneLane(model, 'A').offscreen).toBe(false);
-    // The git span on A (T0+100..T0+500) is entirely before the window.
-    expect(model.intervals.map((i) => i.id)).toEqual([]);
   });
 
   it('marks a lane offscreen when its whole recorded extent is outside the window', () => {
@@ -580,14 +487,10 @@ describe('layoutTemporalScene', () => {
         event({ id: 'msg:A:3', laneId: 'A', kind: 'message_assistant', source: 'transcript', time: T0 + 1500, sequence: 2, label: 'assistant' }),
         event({ id: 'msg:A:4', laneId: 'A', kind: 'message_other', source: 'transcript', time: null, sequence: 3, label: 'system' }),
       ],
-      gaps: [
-        ...proj.gaps,
-        { id: 'gap:undated_events:A', laneId: 'A', kind: 'undated_events', grade: 'unavailable', detail: '3 of 4 loaded turns carry no timestamp; placed in recorded order' },
-      ],
     };
     const model = layoutTemporalScene(
       withTranscript,
-      optionsFor(withTranscript, { zoom: 'event', selectedLaneId: 'A' }),
+      optionsFor(withTranscript, { selectedLaneId: 'A' }),
     );
     const a = sceneLane(model, 'A');
     expect(a.expanded).toBe(true);
@@ -619,11 +522,10 @@ describe('layoutTemporalScene', () => {
       undated[1]?.x,
       gutterY,
     ]);
-    expect(model.gaps.find((g) => g.kind === 'undated_events')).toMatchObject({ x: a.x0, y: gutterY });
     expect(model.counts.eventsFolded).toBe(0);
 
-    // The same transcript is folded, not drawn, when the lane is not expanded.
-    const folded = layoutTemporalScene(withTranscript, optionsFor(withTranscript, { selectedLaneId: 'A' }));
+    // The same transcript is folded, not drawn, when the lane is not selected.
+    const folded = layoutTemporalScene(withTranscript, optionsFor(withTranscript));
     expect(folded.counts.eventsFolded).toBe(4);
     expect(folded.nodes.some((n) => n.source === 'transcript')).toBe(false);
     expect(sceneLane(folded, 'A').expanded).toBe(false);
@@ -632,7 +534,6 @@ describe('layoutTemporalScene', () => {
     const cursor = layoutTemporalScene(
       withTranscript,
       optionsFor(withTranscript, {
-        zoom: 'event',
         selectedLaneId: 'A',
         reveal: { time: null, laneId: 'A', sequence: 1 },
       }),
@@ -663,7 +564,6 @@ describe('layoutTemporalScene', () => {
     });
     const model = layoutTemporalScene(proj, optionsFor(proj, {
       viewport: { width: 70, left: 10, right: 10, window: { start: T0, end: T0 + 100 } },
-      zoom: 'event',
       selectedLaneId: 'A',
     }));
     const [first, second] = model.nodes;
@@ -725,7 +625,7 @@ describe('layoutTemporalScene', () => {
         { ...spawn(A, C), time: null, fromEventId: 'msg:A:undated' },
       ],
     });
-    const expanded = layoutTemporalScene(proj, optionsFor(proj, { zoom: 'event', selectedLaneId: 'A' }));
+    const expanded = layoutTemporalScene(proj, optionsFor(proj, { selectedLaneId: 'A' }));
     const glyph = expanded.nodes.find((n) => n.id === 'msg:A:task');
     const undatedGlyph = expanded.nodes.find((n) => n.id === 'msg:A:undated');
     const b = sceneLane(expanded, 'B');
@@ -757,106 +657,6 @@ describe('layoutTemporalScene', () => {
     expect(folded.paths.some((p) => p.kind === 'edit_link')).toBe(false);
   });
 
-  it('places intervals on their lane rows, clamped to the window', () => {
-    const proj = treeProjection();
-    const model = layoutTemporalScene(proj, optionsFor(proj));
-    const a = sceneLane(model, 'A');
-    const d = sceneLane(model, 'D');
-    expect(model.intervals.find((i) => i.kind === 'git_span')).toMatchObject({
-      laneId: 'A',
-      y: a.y + Math.min(10, a.height * 0.3),
-      x0: timeToX(model.viewport, T0 + 100),
-      x1: timeToX(model.viewport, T0 + 500),
-    });
-    expect(model.intervals.find((i) => i.kind === 'proximity')).toMatchObject({
-      laneId: 'D',
-      y: d.y,
-      tone: 'overlap',
-      ref: 'e1',
-    });
-  });
-
-  it('keeps page-wide gaps unanchored and anchors lane gaps', () => {
-    const proj = treeProjection();
-    const model = layoutTemporalScene(proj, optionsFor(proj));
-    expect(model.gaps).toHaveLength(2);
-    expect(model.gaps.find((g) => g.kind === 'handoff_unavailable')).toMatchObject({ x: null, y: null, laneId: null });
-    const c = sceneLane(model, 'C');
-    expect(model.gaps.find((g) => g.kind === 'extent_unknown')).toMatchObject({ x: c.x1, y: c.y });
-  });
-
-  it('labels lanes and marked nodes, dropping the lower priority in a collision', () => {
-    const proj = treeProjection();
-    const near = event({
-      id: 'commit:A:near',
-      laneId: 'A',
-      kind: 'commit',
-      time: T0 + 601,
-      source: 'commit',
-      label: 'deadbee',
-      ref: 'deadbeef',
-      sequence: 2,
-    });
-    const crowded: JourneyProjection = { ...proj, events: [...proj.events, near] };
-    const model = layoutTemporalScene(crowded, optionsFor(crowded, { selectedEventId: 'commit:A:near' }));
-    const laneLabels = model.labels.filter((l) => l.group === 'lane');
-    expect(laneLabels.map((l) => [l.text, l.priority])).toEqual([
-      ['A', 3],
-      ['B', 2],
-      ['C', 2],
-      ['D', 3],
-    ]);
-    expect(laneLabels.every((l) => l.x === 8 && l.anchor === 'start')).toBe(true);
-    const aLabels = model.labels.filter((l) => l.group === 'lane:A');
-    // The selected commit (priority 5) is the only node label on an unexpanded
-    // lane: the spawn's name is already printed by the child's own lane row.
-    expect(aLabels.map((l) => l.text)).toEqual(['deadbee']);
-    expect(aLabels[0]?.priority).toBe(5);
-    expect(aLabels[0]?.y).toBe(sceneLane(model, 'A').y + 18);
-    // Unmarked session start/end and spawn nodes on an unexpanded lane carry no label.
-    expect(model.labels.some((l) => l.text === 'start')).toBe(false);
-    const spaced = layoutTemporalScene(proj, optionsFor(proj));
-    expect(spaced.labels.filter((l) => l.group === 'lane:A').map((l) => l.text)).toEqual([]);
-    // Two commits a pixel apart: the higher priority (selected) keeps its label.
-    const twin = event({
-      id: 'commit:A:twin',
-      laneId: 'A',
-      kind: 'commit',
-      time: T0 + 602,
-      source: 'commit',
-      label: 'cafef00',
-      ref: 'cafef00d',
-      sequence: 3,
-    });
-    const colliding: JourneyProjection = { ...proj, events: [...proj.events, near, twin] };
-    const resolved = layoutTemporalScene(colliding, optionsFor(colliding, { selectedEventId: 'commit:A:twin' }));
-    expect(resolved.labels.filter((l) => l.group === 'lane:A').map((l) => l.text)).toEqual(['cafef00']);
-  });
-
-  it('maps the minimap window onto the full extent', () => {
-    const proj = treeProjection();
-    const fitted = layoutTemporalScene(proj, optionsFor(proj));
-    expect(fitted.minimap.width).toBe(1000);
-    expect(fitted.minimap.height).toBe(64);
-    expect(fitted.minimap.bins).toHaveLength(96);
-    expect(fitted.minimap.window.x0).toBeCloseTo(0, 6);
-    expect(fitted.minimap.window.x1).toBeCloseTo(1000, 6);
-    expect(fitted.minimap.bins.reduce((sum, bin) => sum + bin.events, 0)).toBe(
-      proj.events.filter((e) => e.time !== null).length,
-    );
-    expect(fitted.minimap.lanes.map((l) => l.id)).toEqual(['A', 'B', 'C', 'D']);
-    expect(fitted.minimap.lanes[0]?.y).toBe(6);
-    expect(fitted.minimap.lanes[3]?.y).toBe(58);
-
-    const full = fittedWindowFor(proj.extent);
-    const half = { start: full.start, end: full.start + (full.end - full.start) / 2 };
-    const zoomed = layoutTemporalScene(proj, optionsFor(proj, { viewport: viewportFor(proj.extent, half) }));
-    expect(zoomed.minimap.window.x0).toBeCloseTo(0, 6);
-    expect(zoomed.minimap.window.x1).toBeCloseTo(500, 6);
-    // Bins cover the full extent regardless of the window.
-    expect(zoomed.minimap.bins).toEqual(fitted.minimap.bins);
-  });
-
   it('has no cursor without a reveal boundary', () => {
     const proj = treeProjection();
     expect(layoutTemporalScene(proj, optionsFor(proj)).cursor).toBeNull();
@@ -867,23 +667,11 @@ describe('layoutTemporalScene', () => {
     expect(absent.cursor).toBeNull();
   });
 
-  it('emits axis ticks in absolute pixels inside the axis', () => {
-    const proj = treeProjection();
-    const model = layoutTemporalScene(proj, optionsFor(proj));
-    expect(model.ticks.length).toBeGreaterThan(1);
-    for (const tick of model.ticks) {
-      expect(tick.x).toBeGreaterThanOrEqual(200);
-      expect(tick.x).toBeLessThanOrEqual(980);
-      expect(tick.x).toBeCloseTo(timeToX(model.viewport, tick.time), 6);
-    }
-  });
-
   it('lays out an empty projection without throwing', () => {
     const proj = projection({ lanes: [] });
     const model = layoutTemporalScene(proj, optionsFor(proj));
     expect(model.lanes).toEqual([]);
     expect(model.height).toBe(RULER_HEIGHT + 16);
-    expect(model.minimap.bins).toHaveLength(96);
     expect(model.counts.lanesTotal).toBe(0);
   });
 });
