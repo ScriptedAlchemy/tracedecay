@@ -20,7 +20,7 @@ export function FoldedRequests({ rows, place, names, show }: {
   const label = ids.length === 1
     ? `Show the pending request from ${actorLabel(first.actor, names)} in ${place}`
     : `Show ${ids.length} pending requests in ${place}, starting with ${actorLabel(first.actor, names)}`;
-  return <button type="button" className="td-town-work td-town-request-landmark" data-subject={first.actor.id}
+  return <button type="button" className="td-town-work td-town-request-landmark" data-look="pin" data-subject={first.actor.id}
     aria-label={label} title={label}
     onClick={event => show(event.currentTarget, first.actor.id, ids.length === 1 ? ids[0] : undefined,
       waiting.map(row => row.actor.id))}>
@@ -37,7 +37,7 @@ export function RequestLandmark({ resident, names, at, show }: {
   const { actor, requests, requestIds } = resident;
   if (!requests || !requestIds?.length) return null;
   const label = `${requests} pending ${requests === 1 ? 'request' : 'requests'} at ${actorLabel(actor, names)}'s door`;
-  return <button type="button" className="td-town-work td-town-request-landmark" style={at}
+  return <button type="button" className="td-town-work td-town-request-landmark" data-look="pin" style={at}
     aria-label={label} title={label}
     onClick={event => show(event.currentTarget, actor.id, requestIds.length === 1 ? requestIds[0] : undefined)}>
     <span aria-hidden="true">!</span>{requests > 1 && <b aria-hidden="true">{requests}</b>}
