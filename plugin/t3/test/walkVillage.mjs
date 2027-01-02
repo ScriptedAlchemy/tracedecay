@@ -17,7 +17,7 @@ export function villageControls(page, touch) {
   };
 }
 
-export async function walkVillage(t, page, { target, touch, advance, checkSource, requestId }) {
+export async function walkVillage(t, page, { target, touch, advance, checkSource, asks }) {
   const activate = villageControls(page, touch);
   const choose = locator => touch ? locator.tap() : locator.click();
   const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
@@ -346,7 +346,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   assert.equal(await requests.getAttribute('data-attention'), 'true');
   await activate(requests, 'Shift+Tab');
   if (!touch) await page.getByRole('heading', { name: 'Needs you' }).and(page.locator(':focus')).waitFor();
-  const request = page.locator('li.td-squad-request').filter({ has: page.getByText(requestId, { exact: true }) });
+  const request = page.locator('li.td-squad-request').filter({ has: page.getByText(asks, { exact: true }) });
   await request.getByRole('button', { name: /Reviewer/ }).waitFor();
   await activate(button('Open request', request));
 }

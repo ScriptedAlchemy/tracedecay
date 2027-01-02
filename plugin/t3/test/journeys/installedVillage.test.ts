@@ -6,7 +6,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
-import { withVillageHost } from '../installedVillageHost.mjs';
+import { asks, withVillageHost } from '../installedVillageHost.mjs';
 import { hostFixture, openPanel } from '../openPanel.mjs';
 import { ownProcessTest } from '../ownProcess.mjs';
 import { checkGraphReads } from '../projectTravelWorld.mjs';
@@ -571,7 +571,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.locator('[data-chat-thread-key]').waitFor({ state: 'detached' });
     };
     try {
-      await walkVillage(t, page, { target, touch, advance, checkSource, requestId: request.requestId });
+      await walkVillage(t, page, { target, touch, advance, checkSource, asks });
       const row = page.locator('[data-runtime-request-id]:focus');
       await row.waitFor();
       assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);
@@ -584,7 +584,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await confirmRequest(page, 0);
       console.log('Walk and pending request', JSON.stringify({ request }));
       await backToPanel();
-      const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
+      const card = page.locator('li.td-squad-request').filter({ has: page.getByText(asks, { exact: true }) });
       const reopen = card.getByRole('button', { name: 'Open request' });
       await reopen.and(page.locator(':focus')).waitFor();
       assert.deepEqual(await page.evaluate(() => window.destinations), [request]);
@@ -847,7 +847,7 @@ villageTest('the installed project page restores the resident and zoom when the 
 villageTest('the installed project page returns from a lead-owned request to its nested worker only once', async t => {
   await withProjectPage(t, async ({ page, host, activate, button, origin, start, lookups }) => {
     const { scope: { environmentId, projectId, threadId }, request } = host;
-    const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
+    const card = page.locator('li.td-squad-request').filter({ has: page.getByText(asks, { exact: true }) });
     const open = card.getByRole('button', { name: 'Open request' });
     const selected = page.getByRole('region', { name: 'Selected agent' }).getByText('Reviewer', { exact: true });
     const row = page.locator('[data-runtime-request-id]:focus');
