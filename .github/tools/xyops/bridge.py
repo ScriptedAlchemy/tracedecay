@@ -152,6 +152,7 @@ REPOSITORIES = {
                 "status": "xyOps / Plugin validation", "required": False,
                 "pr_paths": (
                     "plugin/**", "tests/fixtures/cursor-schemas/**", "scripts/check-agent-guidance.mjs",
+                    "scripts/published-tools.mjs",
                     "tests/agent_guidance_check_test.mjs", "package.json", "pnpm-lock.yaml",
                     ".github/workflows/plugin-validation.yml",
                 ),

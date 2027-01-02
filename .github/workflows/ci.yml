@@ -110,6 +110,12 @@ jobs:
         timeout-minutes: 3
         run: node plugin/t3/tla/checkModels.mjs
 
+      - name: Check that hosts accept every published tool schema
+        run: node scripts/check-tool-schemas.mjs
+
+      - name: Test the tool schema check
+        run: node --test tests/tool_schema_check_test.mjs
+
       - name: Reject tracked ignored files
         run: scripts/check-release-pr-integrity.sh HEAD HEAD
 
