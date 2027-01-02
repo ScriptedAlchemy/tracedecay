@@ -10,8 +10,8 @@ In a thread walk into the folder, enter the file and choose greet then Inspect i
 
 ## Driving it with Playwright
 
-Run `"$walk" journey` against `plugin/t3/test/journeys/installedJourney.test.ts`. Check the reaching test opens src/reach.test.ts at line 2. In the disposable fixture save a decision, open the cited file and verify its digest and draft contents. Reopen the Saved decision and compare note, thread and source verification status.
+Run `.github/tools/remote-canary/real-run.sh` on Linux, for example with `fleet --on linux -- bash .github/tools/remote-canary/real-run.sh`. It drives `plugin/t3/test/journeys/realRun.test.ts` in a real T3: an agent adds a caller, the code tools list it, the reaching test opens test/reach.test.ts, a saved decision is found by the agent and by T3's search, and another thread's edit withdraws the citation. Its screenshots stay in `~/.cache/tracedecay-real-run/real-run/evidence`.
 
 ## Gotchas
 
-Saving writes data. Keep test notes in the temporary project. The fixture supplies the decision selection. On a live host check the actual search and reopen surface separately. A reaching test is a candidate until executed.
+Saving writes data. Keep test notes in the temporary project. A reaching test is a candidate until executed.

@@ -20,4 +20,3 @@ plugin/t3/test/evidence/providerTransferReplay.test.ts
 plugin/t3/test/release/reproducibleBuild.test.ts
 plugin/t3/test/village/squad.test.ts
 plugin/t3/test/host/sdk.test.ts
-plugin/t3/test/host/twoMachinesAgent.test.ts

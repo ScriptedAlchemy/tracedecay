@@ -6,12 +6,11 @@ import { dirname, join } from 'node:path';
 import { rs, test } from '@rstest/core';
 import type { Page } from '@playwright/test';
 import * as Effect from 'effect/Effect';
-import * as Schema from 'effect/Schema';
-import { readSquad } from '../../src/schema.ts';
 import { fixtureHost, serverImports } from '../fixtureHost.mjs';
 import { openPanel } from '../openPanel.mjs';
 import { navigationHost } from '../projectNavigationHost.mjs';
 import { recordedRun } from '../recordedWork.mjs';
+import { watchResidents } from '../sceneResidents.mjs';
 
 type Events = unknown[];
 type RunOptions = { driver?: string; ordinal?: number };
@@ -21,6 +20,7 @@ type Recorded = {
   end(status: string, when: number): Events;
   command(input: string, start: number, end?: number): Events;
   edit(fileName: string, diffStr: string, start: number, end?: number): Events;
+  finishEdit(fileName: string, diffStr: string, start: number, end: number): Events;
   read(path: string, start: number, end?: number): Events;
   search(pattern: string, results: object[], start: number, end: number): Events;
   think(start: number): Events;
@@ -28,31 +28,13 @@ type Recorded = {
   ask(requestId: string, start: number): Events;
 };
 const record = (threadId: string, options?: RunOptions) => recordedRun(threadId, options) as Recorded;
-type Vector = {
-  y: number; toArray(): number[]; distanceTo(other: Vector): number; clone(): Vector; setY(y: number): Vector;
-  project(camera: Camera): Vector;
-};
-type Camera = { isPerspectiveCamera?: boolean; position: Vector };
-type Part = {
-  name: string; visible: boolean; position: Vector; children: Part[];
-  userData: { threadId?: string; visit?: { path: string } };
-};
-type Renderer = { domElement: { isConnected: boolean } };
-type Scene = {
-  isScene?: boolean;
-  onAfterRender(this: Scene, renderer: Renderer, world: unknown, camera: Camera): void;
-  traverse(visit: (part: Part) => void): void;
-  getObjectsByProperty(name: string, value: string): unknown[];
-};
 type Walker = {
   props: string[]; clipboard: boolean; file: string; at: number[]; distance: number; head: [number, number, number];
 };
 type Scope = { environmentId: string; projectId: string; threadId: string };
-type Invocation = { threadId?: string; read?: string } | undefined;
 // Types for the page globals the browser callbacks use.
 declare const window: Window & {
-  __THREE_DEVTOOLS__: EventTarget;
-  workers(): Record<string, Walker>;
+  residents(): Record<string, Walker>;
   signs(): number;
   steps: number[][];
   workInvoke(operationId: string, version: string, input: unknown, scope: Scope, deadlineMs?: number): Promise<unknown>;
@@ -171,57 +153,22 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
     // The host's services come from T3's untyped modules.
     const execute = Effect.runPromiseWith(yield* Effect.context<unknown>());
     let reads = 0;
-    // Answered reads of the edits that `packs` made.
-    let proofs = 0;
-    let receivedApproval = false;
     yield* Effect.promise(async () => {
-      await page.exposeFunction('workInvoke', async (
-        operationId: string, operationVersion: string, input: Invocation, scope: Scope, deadlineMs?: number,
-      ) => {
-        const reply = await execute(runtime.invoke({ ...identity,
+      await page.exposeFunction('workInvoke', (
+        operationId: string, operationVersion: string, input: unknown, scope: Scope, deadlineMs?: number,
+      ) => execute(runtime.invoke({ ...identity,
           generation: runtime.catalog[0].generation, scope, operationId, operationVersion, input, requestId: 'work-' + ++reads, deadlineMs: deadlineMs ?? 30_000,
         }, host.principal).pipe(Effect.map(({ value }) => ({ ok: true, value })),
           Effect.catch((error: { code?: string; retryable?: unknown }) => Effect.succeed({ ok: false, code: error.code ?? 'unavailable', retryable: !!error.retryable }))))
-          .catch(() => ({ ok: false, code: 'unavailable', retryable: false }));
-        if (input?.threadId === 'packs' && input.read === 'lineage') proofs++;
-        if (operationId === readSquad.localId && reply && typeof reply === 'object' && 'value' in reply && !receivedApproval) {
-          const roster = Schema.decodeUnknownSync(readSquad.output)(reply.value);
-          receivedApproval = roster.threads.some(row => row.threadId === 'thinks' &&
-            row.requests.some(request => request.owner.requestId === 'check-weight'));
-        }
-        return reply;
-      });
+          .catch(() => ({ ok: false, code: 'unavailable', retryable: false })));
       await rs.waitFor(async () => {
         const { outcome } = await execute(host.readRoster());
         assert.equal((outcome as { threads?: unknown[] }).threads?.length, Object.keys(work).length);
       }, { timeout: 60_000 });
       const rows = (await execute(projects.listShells() as Effect.Effect<{ id: string; workspaceRoot: string; createdAt: unknown }[]>)).map(row => ({ environmentId, id: row.id, title: row.id, archivedAt: null,
         isScratch: false, workspaceRoot: row.workspaceRoot, createdAt: row.createdAt }));
+      await page.evaluate(watchResidents);
       await page.evaluate(({ identity, scope, rows }) => {
-        let scene: Scene | undefined, lens: Camera | undefined;
-        window.__THREE_DEVTOOLS__ = new EventTarget();
-        window.__THREE_DEVTOOLS__.addEventListener('observe', event => {
-          const { detail } = event as CustomEvent<Scene>;
-          if (!detail.isScene) return;
-          const drawn = detail.onAfterRender;
-          detail.onAfterRender = function (renderer, world, camera) {
-            drawn.call(this, renderer, world, camera);
-            if (camera.isPerspectiveCamera && renderer.domElement.isConnected) { scene = detail; lens = camera; }
-          };
-        });
-        /** The props and position that the last frame drew for each thread. */
-        window.workers = () => {
-          const found: Record<string, Walker> = {};
-          scene?.traverse(part => {
-            const { threadId, visit } = part.userData;
-            if (threadId && visit && part.visible) found[threadId] = { props: part.children.filter(child => child.name.startsWith('work-')).map(child => child.name),
-              clipboard: part.children.some(child => child.name === 'task' && child.visible), file: visit.path, at: part.position.toArray(),
-              distance: part.position.distanceTo(lens!.position),
-              head: part.position.clone().setY(part.position.y + .8).project(lens!).toArray() as Walker['head'] };
-          });
-          return found;
-        };
-        window.signs = () => scene?.getObjectsByProperty('name', 'search-sign').length ?? 0;
         const invoke = (
           _plugin: unknown, operation: { localId: string; version: string }, input: unknown, options: { scope: Scope; deadlineMs?: number },
         ) => window.workInvoke(operation.localId, operation.version, input, options.scope, options.deadlineMs);
@@ -272,7 +219,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
         for (const line of lines) await label.getByText(line, { exact: true }).waitFor({ state: 'attached' }).catch(async error => {
           throw new Error(`${thread}: no “${line}” in “${await label.innerText().catch(() => 'no label')}”`, { cause: error });
         });
-        const worker = await page.waitForFunction(id => (window.workers()[id]?.distance ?? Infinity) < 12 && window.workers()[id], thread)
+        const worker = await page.waitForFunction(id => (window.residents()[id]?.distance ?? Infinity) < 12 && window.residents()[id], thread)
           .then(handle => handle.jsonValue() as Promise<Walker>);
         assert.equal(worker.file, pathOf(thread));
         if (thread === 'tests') assert.ok((await label.getAttribute('aria-label'))?.includes(longTitle));
@@ -286,13 +233,13 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
 
       // Three threads share one door. Every body has its own place and every label can be read.
       await visit(pathOf('shared'));
-      await page.waitForFunction(ids => ids.every(id => window.workers()[id]), crowd);
+      await page.waitForFunction(ids => ids.every(id => window.residents()[id]), crowd);
       await page.waitForTimeout(500);
       await checkNavigation();
-      const places = await page.evaluate(ids => ids.map(id => window.workers()[id]!.at), crowd);
+      const places = await page.evaluate(ids => ids.map(id => window.residents()[id]!.at), crowd);
       for (const [i, a] of places.entries()) for (const b of places.slice(i + 1)) assert.ok(apart(a, b) > .8, 'two threads stand in one place');
       // New words can make a label taller. The next drawn frame moves the others out of its way.
-      const { labelled, card } = await rs.waitFor(async () => {
+      await rs.waitFor(async () => {
         const labels = await walk.locator('[data-character]:visible').evaluateAll((all: HTMLElement[]) => all.map(label => {
           const { left, right, top, bottom } = label.getBoundingClientRect();
           return { name: label.innerText, left, right, top, bottom };
@@ -304,18 +251,16 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
           assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `“${a.name}” covers “${b.name}”`);
         const labelled = (id: string) => labels.some(({ name }) => name.includes('Agent ' + id));
         assert.ok(crowd.filter(labelled).length >= 2, 'two threads are in view');
-        return { labelled, card };
+        // The end of the line can stand below the edge of a wide view, or behind the card on a phone.
+        const heads = await page.evaluate(ids => {
+          const { left, top, width, height } = document.querySelector('canvas')!.getBoundingClientRect();
+          return ids.map(id => { const [x, y, z] = window.residents()[id]!.head; return { x, y, z, px: left + (x + 1) / 2 * width, py: top + (1 - y) / 2 * height }; });
+        }, crowd);
+        for (const [i, id] of crowd.entries()) if (!labelled(id)) {
+          const { x, y, z, px, py } = heads[i]!, behind = px > card.left - 60 && px < card.right + 60 && py > card.top && py < card.bottom + 60;
+          assert.ok(behind || Math.abs(x) > .9 || Math.abs(y) > .9 || Math.abs(z) >= 1, `${id} is in view at ${px}, ${py} without a label`);
+        }
       }, { timeout: 20_000 });
-      // The end of the line can stand below the edge of a wide view, or behind the card on a phone.
-      const heads = await page.evaluate(ids => {
-        const { left, top, width, height } = document.querySelector('canvas')!.getBoundingClientRect();
-        return ids.map(id => { const [x, y, z] = window.workers()[id]!.head; return { x, y, z, px: left + (x + 1) / 2 * width, py: top + (1 - y) / 2 * height }; });
-      }, crowd);
-      for (const [i, id] of crowd.entries()) if (!labelled(id)) {
-        const { x, y, z, px, py } = heads[i]!, behind = px > card.left - 60 && px < card.right + 60 && py > card.top && py < card.bottom + 60;
-        assert.ok(behind || Math.abs(x) > .9 || Math.abs(y) > .9 || Math.abs(z) >= 1, `${id} is in view at ${px}, ${py} without a label`);
-        console.log(`${id} stands ${behind ? 'behind the card' : 'outside the view'}`);
-      }
       if (evidence) await page.screenshot({ path: join(evidence, `${width}-shared.png`) });
 
       // The proven edit puts its author at that declaration's bench and at no other.
@@ -325,15 +270,16 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       const room = (name: string) => page.locator('.td-symbols').getByRole('button', { name: new RegExp('^' + name + '\\b') }).first();
       await room('weigh').click();
       await walk.getByRole('status').filter({ hasText: 'last edited weigh' }).waitFor();
-      await page.waitForFunction(() => window.workers().parcel);
+      await page.waitForFunction(() => window.residents().parcel);
       await page.waitForTimeout(700);
       if (evidence) await page.screenshot({ path: join(evidence, `${width}-bench-weigh.png`) });
 
-      // Another editor of the same declaration arrives while the player stays inside. Its turn still runs, so T3 proves nothing yet.
-      const inside = (id: string) => page.evaluate(id => window.workers()[id]?.at, id);
+      // Another editor of the same declaration arrives while the player stays inside. Only a completed edit proves where it
+      // works, and its turn may go on. The new request comes with the same roster, so the page shows when it has both.
+      const inside = (id: string) => page.evaluate(id => window.residents()[id]?.at, id);
       const enters = async (id: string) => {
         await walk.getByRole('status').filter({ hasText: `${id} last edited weigh` }).waitFor();
-        await page.waitForFunction(id => window.workers()[id], id);
+        await page.waitForFunction(id => window.residents()[id], id);
         return inside(id);
       };
       const spot = await inside('parcel');
@@ -345,11 +291,10 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       const excerpt = walk.locator('.td-source-excerpt');
       const text = await excerpt.textContent();
       assert.ok(text?.trim() && after.includes(text));
-      await execute(sink.write({ events: [...thinks.ask('check-weight', 6), ...packs.edit(join(root, edited), diff(edited), 6, 7)] }));
-      await rs.waitFor(() => assert.ok(proofs > 0), { timeout: 60_000 });
-      assert.equal(await inside('packs'), undefined, 'an edit of a running turn is not proven');
-      await execute(sink.write({ events: packs.end('completed', 8) }));
-      await rs.waitFor(() => assert.ok(receivedApproval), { timeout: 60_000 });
+      await execute(sink.write({ events: [...thinks.ask('check-weight', 6), ...packs.edit(join(root, edited), diff(edited), 6)] }));
+      await page.getByRole('status').filter({ hasText: '2 pending requests' }).waitFor({ state: 'attached' });
+      assert.equal(await inside('packs'), undefined, 'an edit that has not completed is not proven');
+      await execute(sink.write({ events: packs.finishEdit(join(root, edited), diff(edited), 6, 7) }));
       assert.equal(await excerpt.textContent(), text);
       await page.keyboard.press('Escape');
       assert.equal(await operation.innerText(), selected);
@@ -359,10 +304,10 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       await stays('parcel', spot, 'the second editor came');
       if (evidence) await page.screenshot({ path: join(evidence, `${width}-bench-two.png`) });
 
-      // It goes to another file and comes back on foot. Nobody else moves, and it finds its own place again.
+      // Its turn ends. Then it goes to another file and comes back on foot. Nobody else moves, and it finds its own place again.
       const away = record('packs', { ordinal: 2 }), back = record('packs', { ordinal: 3 });
-      await execute(sink.write({ events: [...away.begin(), ...away.edit(join(root, pathOf('packs')), diff(pathOf('packs')), 10, 11), ...away.end('completed', 12)] }));
-      await page.waitForFunction(() => !window.workers().packs && window.workers().parcel);
+      await execute(sink.write({ events: [...packs.end('completed', 8), ...away.begin(), ...away.edit(join(root, pathOf('packs')), diff(pathOf('packs')), 10, 11), ...away.end('completed', 12)] }));
+      await page.waitForFunction(() => !window.residents().packs && window.residents().parcel);
       await stays('parcel', spot, 'the second editor left');
       await execute(sink.write({ events: [...back.begin(), ...back.edit(join(root, edited), diff(edited), 15, 16), ...back.end('completed', 17)] }));
       assert.ok(apart(await enters('packs'), second) < .001, 'the second editor lost its place');
@@ -391,15 +336,15 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       await page.evaluate(() => {
         const seen: number[][] = window.steps = [];
         const watch = () => {
-          const at = window.workers().edits?.at;
+          const at = window.residents().edits?.at;
           if (at && at.join() !== seen.at(-1)?.join()) seen.push(at);
           requestAnimationFrame(watch);
         };
         watch();
       });
       await execute(sink.write({ events: next.edit(pathOf('leads'), diff(pathOf('leads')), 20) }));
-      const steps = await page.waitForFunction(path => window.workers().edits?.file === path &&
-        window.workers().edits?.props.includes('work-editing') && window.steps.length > 2 && window.steps, pathOf('leads'), { timeout: 90_000 })
+      const steps = await page.waitForFunction(path => window.residents().edits?.file === path &&
+        window.residents().edits?.props.includes('work-editing') && window.steps.length > 2 && window.steps, pathOf('leads'), { timeout: 90_000 })
         .then(handle => handle.jsonValue() as Promise<number[][]>);
       const doors = [steps[0], steps.at(-1)];
       assert.ok(steps.some(at => doors.every(door => apart(at, door) > 1)), 'it passes through the street between its two files');

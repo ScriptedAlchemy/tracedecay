@@ -55,7 +55,11 @@ REPOSITORIES = {
         "status_dispatch": "tracedecay-xyops-result",
         "relay_status": "TraceDecay CI",
         "events": {
-            "t3linux": {"status": "xyOps / T3 Linux tests", "required": False},
+            # The full plugin and journey suites. They do not hold up a merge, so each push to master gets its own result.
+            "t3linux": {
+                "status": "xyOps / T3 Linux tests", "required": False,
+                "every_default_commit": True, "tell_pull_requests": True,
+            },
             "tdmac": {
                 "status": "xyOps / TraceDecay macOS",
                 "required": False,
@@ -164,6 +168,9 @@ REPOSITORIES = {
                 "status": "xyOps / TraceDecay Linux CI",
                 "required": True,
                 "pull_metadata": True,
+                # It includes the real TraceDecay run.
+                "every_default_commit": True,
+                "tell_pull_requests": True,
             },
         },
     },
@@ -746,6 +753,35 @@ def first_parents(commits: list[dict]) -> list[str]:
     return chain
 
 
+def tell_pull_requests(repository: str, branch: str, status: str, jobs: dict[str, dict],
+                       targets: dict[str, Target], save) -> None:
+    """Show a failed default branch on every open pull request until it passes again.
+
+    GitHub notifies nobody of a status on a merged commit. This one is never required, so it blocks no merge.
+    """
+    finished = [job for job in jobs.values() if job["target"] == branch and job["done"] and not job.get("stopped")]
+    if not finished:
+        return
+    newest = finished[-1]
+    told = {sha for job in finished for sha in job.get("told", ())}
+    heads = {target.sha for name, target in targets.items() if name.startswith("#")}
+
+    def tell(sha: str, state: str, description: str) -> None:
+        github(repository, f"statuses/{sha}", state=state, context=f"{status} on {branch}",
+               description=description, target_url=f"{XYOPS}/#Job?id={newest['id']}")
+
+    if newest.get("passed"):
+        for sha in sorted(told & heads):
+            tell(sha, "success", f"{branch} passes again at {newest['sha'][:10]}")
+        for job in finished:
+            job.pop("told", None)
+    else:
+        for sha in sorted(heads - told):
+            tell(sha, "failure", f"{branch} fails at {newest['sha'][:10]}. Fix it forward. This blocks no merge.")
+            newest.setdefault("told", []).append(sha)
+    save()
+
+
 def reconcile_event(repository: str, branch: str, event: str, event_config: dict,
                     targets: dict[str, Target], jobs: dict[str, dict], save, open_heads: set[str]) -> None:
     status = event_config["status"]
@@ -873,6 +909,8 @@ def reconcile_event(repository: str, branch: str, event: str, event_config: dict
         attempt(launch, target, requested)
     if event == "t3forklinux":
         attempt(release_blocked_gates, repository, recent, targets, open_heads)
+    if event_config.get("tell_pull_requests"):
+        attempt(tell_pull_requests, repository, branch, status, event_jobs, targets, save)
 
 
 def main() -> None:

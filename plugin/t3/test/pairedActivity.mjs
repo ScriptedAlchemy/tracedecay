@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
@@ -23,7 +22,7 @@ import { serverImports } from './fixtureHost.mjs';
 // its own database, event log and environment identity. The destination serves
 // MCP on a real socket behind T3's client authenticator. The origin reaches it
 // through T3's forwarding and peer client. peerActivityPaired.test.ts runs both
-// in one process. twoMachines/ runs each on its own machine.
+// in one process.
 const projectId = 'project:paired-activity';
 const originThreadId = 'thread:origin';
 const runId = 'run:live';
@@ -134,12 +133,8 @@ const fixture = async () => {
     registrations, servePeer };
 };
 
-/**
- * Serves the destination and returns the controls the origin needs. Every
- * control takes and returns JSON, so it can also travel between two machines.
- * `listen` binds a fixed port instead of a free one.
- */
-export const pairedDestination = Effect.fn('test.pairedDestination')(function* (listen) {
+/** Serves the destination and returns the controls the origin needs. */
+export const pairedDestination = Effect.fn('test.pairedDestination')(function* () {
   const { NodeHttpServer, descriptorOf, environment, registrations, servePeer } = yield* Effect.promise(fixture);
   const there = descriptorOf(target.environmentId, 'There');
   const admitted = [];
@@ -162,8 +157,7 @@ export const pairedDestination = Effect.fn('test.pairedDestination')(function* (
   // It holds one more message than a page admits, so its count is a lower bound.
   const destination = yield* environment(there, target.threadId, 101, gated);
   const scope = yield* Scope.fork(yield* Effect.scope);
-  const http = listen ? NodeHttpServer.layer(createServer, listen) : NodeHttpServer.layerTest;
-  const peer = yield* Layer.build(Layer.fresh(http)).pipe(
+  const peer = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest)).pipe(
     Effect.flatMap(built => servePeer(there, registrations(destination)).pipe(Effect.provideContext(built))),
     Scope.provide(scope),
   );
@@ -188,11 +182,8 @@ export const pairedDestination = Effect.fn('test.pairedDestination')(function* (
   };
 });
 
-/**
- * Runs every case from the origin. `ask(name, argument)` runs one destination
- * control. `done(name)` hears each case that passed.
- */
-export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask, done = () => {}) {
+/** Runs every case from the origin. `ask(name, argument)` runs one destination control. */
+export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask) {
   const { NodeHttpServer, Forwarding, Links, Mcp, Registry, Threads, descriptorOf, environment, layerLinkingEnvironment,
     registrations } = yield* Effect.promise(fixture);
   yield* Effect.gen(function* () {
@@ -252,7 +243,6 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask, done 
     const bearers = ask('bearers');
     const admitted = ask('admitted');
     const count = admitted.pipe(Effect.map(rows => rows.length));
-    const passed = name => Effect.sync(() => done(name));
 
     // Each side reports its own revision and coverage. The destination's 101
     // messages stop at 100 and are marked as a lower bound.
@@ -279,8 +269,6 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask, done 
       assert.equal(invocation.sessionId, session);
       assert.deepEqual(invocation.onward, []);
     }
-    yield* passed('named destination');
-    yield* passed('no second hop');
 
     // An unlinked destination and the caller's own environment are refused
     // before any request leaves.
@@ -293,7 +281,6 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask, done 
     refused(yield* compare({ ...target, threadId: originThreadId }));
     assert.ok((yield* bearers) > sent);
     assert.equal(yield* count, 2);
-    yield* passed('deny');
 
     // Cancelling the caller's request interrupts the destination's read.
     yield* ask('hold');
@@ -301,7 +288,6 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask, done 
     yield* ask('held');
     yield* Fiber.interrupt(cancelled);
     yield* ask('interrupted');
-    yield* passed('cancel');
 
     // Revoking the destination session withholds the reply already in flight
     // and denies the next request.
@@ -314,19 +300,16 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask, done 
     refused(yield* compare());
     refused(yield* readThere());
     assert.equal(yield* count, 4);
-    yield* passed('revoke');
 
     // Pairing again restores the read under a new destination session.
     const replacement = yield* link;
     assert.notEqual(replacement, session);
     assert.deepEqual(valueOf(yield* compare()), value);
     assert.equal((yield* admitted).at(-1).sessionId, replacement);
-    yield* passed('pair again');
 
     // With the destination gone, the read is refused rather than answered locally.
     yield* ask('close');
     refused(yield* compare());
     refused(yield* readThere());
-    yield* passed('disconnect');
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
 });

@@ -12,7 +12,7 @@ type Building = { path: string; digest: string; line?: number | undefined; endLi
 /** What one read found, the thread's turn when it was asked, and the bytes of the building that was open then. */
 type Proof = { bench: Attendance | undefined; turn: string; digest: string | undefined };
 
-/** T3 proves an edit only after its turn completes. This changes when a turn ends, and when the next one starts. */
+/** A read during a turn can miss an edit that T3 has not finished recording. This changes when a turn ends, and when the next one starts. */
 const turnOf = ({ startedAt, lastRun }: Actor) => JSON.stringify([startedAt, lastRun?.at]);
 
 /** Several agents can edit one file. More reads than this wait for an earlier one to finish. */
