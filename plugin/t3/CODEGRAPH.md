@@ -357,7 +357,7 @@ each reader's coverage.
 
 ### Measure the readers side by side
 
-[surfaceOverhead.test.ts](test/workers/surfaceOverhead.test.ts) compares the
+[surfaceOverhead.bench.ts](test/benchmarks/surfaceOverhead.bench.ts) compares the
 installed T3 reader, one standalone MCP session, and a fresh standalone CLI
 process per request. Each CLI process rebuilds its generation. The test uses
 a disposable clone and two linked worktrees. A second host process reads an
@@ -370,7 +370,7 @@ pins and each other. After preparing the host imports, run this command
 from the repository root in the same guest.
 
 ```sh
-TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 test/workers/surfaceOverhead.test.ts
+TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 --include test/benchmarks/surfaceOverhead.bench.ts
 ```
 
 - `TD_SURFACE_REPOSITORY` selects a local Git repository. The default is the

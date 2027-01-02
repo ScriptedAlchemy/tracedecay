@@ -96,7 +96,7 @@ if [[ $overhead == true ]]; then
   install_companion
   export TD_QUALIFY_SHA256="$pin" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts"
   export TD_SURFACE_REPORT="$work/readers.jsonl" TD_SURFACE_TRIALS="${TD_SURFACE_TRIALS:-3}"
-  compare=(bash "$run" plugin/t3/test/workers/surfaceOverhead.test.ts)
+  compare=(bash "$run" plugin/t3/test/benchmarks/surfaceOverhead.bench.ts)
   "${compare[@]}" || failed=1
   # The pinned T3 checkout is the real repository. Its delivery test would only repeat the one above.
   TD_SURFACE_REPOSITORY="$T3_ROOT" TD_SURFACE_RECEIPTS=0 \
