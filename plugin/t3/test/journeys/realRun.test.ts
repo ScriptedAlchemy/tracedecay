@@ -8,7 +8,7 @@ import { copyFile, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promis
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { rs, test } from '@rstest/core';
 import { loadedEngines, shipped } from '../realRun/engine.mjs';
 import { digestOf, prepareServer } from '../realRun/server.mjs';
@@ -113,12 +113,17 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
       await code.getByLabel('Symbol (optional)').fill(`${path}::${symbol}`);
       await button('Inspect', code).click();
     };
+    // Whatever has focus gets the key. A surface that just opened can still be waiting for it.
+    const escape = async (surface: Locator) => {
+      await surface.locator(':focus').waitFor({ state: 'attached' });
+      await page!.keyboard.press('Escape');
+    };
     const shown = async (path: string, text: string) => {
       await dialog.locator('diffs-container').getByText(text, { exact: true }).waitFor();
       assert.equal(await dialog.getAttribute('data-operator-path'), path);
       assert.equal(await dialog.getAttribute('data-operator-owner-project-id'), projectId);
       assert.equal(await dialog.getAttribute('data-operator-owner-thread-key'), `${environmentId}:${threadId}`);
-      await page!.keyboard.press('Escape');
+      await escape(dialog);
       await dialog.waitFor({ state: 'detached' });
     };
     await inspect('src/consumer.ts', 'read');
@@ -158,9 +163,10 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     await resident.waitFor();
     await shot('resident');
     // The first Escape returns to the roster, the second closes it.
-    await page.keyboard.press('Escape');
+    const world = page.locator('.td-squad');
+    await escape(world);
     await resident.waitFor({ state: 'detached' });
-    await page.keyboard.press('Escape');
+    await escape(world);
     await field.waitFor({ state: 'hidden' });
     await button('Inspect current file').click();
     await field.waitFor();
