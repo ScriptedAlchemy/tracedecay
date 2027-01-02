@@ -43,6 +43,7 @@ TARGETS = {  # xyOps selects the eligible worker with the lowest CPU usage.
 # unlimited rate sentinel so server telemetry controls running work.
 UNBOUNDED = 9_999_999
 MAC_MIN_FREE = 40 * 2**30  # MIN_FREE of fleet-worker.py on the MacBook
+MAC_MAX_SWAP = 16 * 2**30  # Above this the xyOps alert mac_swap_high stops new jobs there.
 MAX_QUEUED = 50
 MAX_PACK = 256 * 1024 * 1024
 MAX_COMMITS = 500
@@ -240,11 +241,14 @@ class Snapshot:
 
 
 def targets(selector, servers):
-    if selector == "any":
-        # The MacBook may have to refuse a job for lack of space, and this one can run elsewhere.
-        monitors = servers.get(MACBOOK, {}).get("info", {}).get("monitors", {})
-        if monitors.get("mac_data_free", MAC_MIN_FREE) < MAC_MIN_FREE:
-            return TARGETS["linux"]
+    monitors = servers.get(MACBOOK, {}).get("info", {}).get("monitors", {})
+    swap = monitors.get("mac_swap_used", 0)
+    if selector == "any" and (swap > MAC_MAX_SWAP or monitors.get("mac_data_free", MAC_MIN_FREE) < MAC_MIN_FREE):
+        return TARGETS["linux"]  # The MacBook would refuse this job, and it can run elsewhere.
+    if selector in ("mac", MACBOOK_IP) and swap > MAC_MAX_SWAP:
+        raise FleetError(f"the MacBook has {swap / 2**30:.1f} GiB of swap in use and takes no job above "
+                         f"{MAC_MAX_SWAP // 2**30}. Run `sudo /usr/local/libexec/xyops-restart-fseventsd` there "
+                         "while no job runs. If that does not help, restart the machine")
     if selector in TARGETS:
         return TARGETS[selector]
     if selector == MACBOOK_IP and MACBOOK in servers:

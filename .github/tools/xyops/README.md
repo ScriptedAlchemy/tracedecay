@@ -211,6 +211,33 @@ WSL worker is exempt from the two Linux worker checks. Set the expression to
 info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20))
 ```
 
+**Swap on the Macs.** macOS keeps swap files on `/System/Volumes/VM`, which shares its space with the
+data volume. On 2027-01-01 `fseventsd` on the MacBook had grown to 86 GB, and 60 GiB of swap filled the
+disk. No listing of folders shows this. Create the monitor plugin `mac_memory` for the Mac group with
+`/bin/sh`, JSON output and [mac-memory.sh](mac-memory.sh), and four bytes monitors:
+
+| Monitor | Source |
+| --- | --- |
+| `mac_swap_used` | `commands.mac_memory.swap` |
+| `mac_fseventsd_size` | `commands.mac_memory.footprint` |
+| `mac_fseventsd_resident` | `commands.mac_memory.resident` |
+| `mac_fseventsd_virtual` | `commands.mac_memory.virtual` |
+
+Only the footprint shows a leak. Resident size leaves out compressed memory, and virtual size is over
+400 GB in a healthy process. Then create the alert `mac_swap_high` for the Mac group with two samples,
+`limit_jobs` on, the channel `sev1` as the action for a new alert, and this expression, which is half of the memory:
+
+```js
+monitors.mac_swap_used > 17179869184
+```
+
+While it is active no new job starts on that Mac. `fleet` sends portable commands to Linux and refuses
+`--on mac` with the numbers. Let the message say what to run:
+
+```text
+{{bytes(monitors.mac_swap_used)}} of swap in use, and fseventsd takes {{bytes(monitors.mac_fseventsd_size)}}. No new job starts here. While no job runs, run: sudo /usr/local/libexec/xyops-restart-fseventsd. If that does not help, restart the machine.
+```
+
 The client groups waiting commands by target set
 and spaces starts within each group by one second. This lets portable work
 use a free Mac while Linux-only work waits. For events in the first four
@@ -439,6 +466,22 @@ sudo install -o root -g wheel -m 755 xyops-mac-fleet /usr/local/libexec/xyops-ma
 ```
 
 Install the program last, because fleet switches accounts as soon as it exists.
+
+Only an administrator can restart `fseventsd`. [xyops-restart-fseventsd](xyops-restart-fseventsd) does so
+if more than 16 GiB of swap is in use, `fseventsd` is larger than 8 GiB, and no xyOps or GitHub job runs.
+Install it with its LaunchDaemon, which tries every five minutes. The sudoers entry lets the account of the xyOps
+worker, `Apple` here, run the same check by hand:
+
+```sh
+sudo install -o root -g wheel -m 755 xyops-restart-fseventsd /usr/local/libexec/xyops-restart-fseventsd
+echo 'Apple ALL=(root) NOPASSWD: /usr/local/libexec/xyops-restart-fseventsd ""' > xyops_fseventsd
+visudo -cf xyops_fseventsd && sudo install -o root -g wheel -m 440 xyops_fseventsd /etc/sudoers.d/xyops_fseventsd
+sudo install -o root -g wheel -m 644 com.scriptedalchemy.xyops-restart-fseventsd.plist /Library/LaunchDaemons/
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.scriptedalchemy.xyops-restart-fseventsd.plist
+```
+
+Do not put `.fseventsd/no_log` on the data volume. It applies to a whole volume, not to a folder, and it
+only stops the stored history that Spotlight and Time Machine use.
 
 Jobs get Rust if their account has `~/.cargo/bin/cargo`. The `xyops-ci` account cannot log in,
 so install it as an administrator and name both folders:

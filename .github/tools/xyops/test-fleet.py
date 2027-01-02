@@ -813,6 +813,11 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             full = {**workers, fleet.MACBOOK: {**workers[fleet.MACBOOK], "info": {"monitors": {"mac_data_free": free}}}}
             self.assertEqual(fleet.targets("any", full), expected)
             self.assertEqual(fleet.targets("mac", full), [fleet.MACBOOK])  # It cleans up, or says what is missing.
+        swapping = {**workers, fleet.MACBOOK: {"info": {"monitors": {"mac_swap_used": 60 * 2**30}}}}
+        self.assertEqual(fleet.targets("any", swapping), ["linux"])
+        for selector in ("mac", fleet.MACBOOK_IP):
+            with self.assertRaisesRegex(fleet.FleetError, "60.0 GiB of swap.*above 16.*xyops-restart-fseventsd"):
+                fleet.targets(selector, swapping)
         self.assertEqual(fleet.targets("linux", workers), ["linux"])
         self.assertEqual(fleet.targets("mini-linux", workers), [fleet.MINI_LINUX])
         self.assertEqual(fleet.targets("mac", workers), [fleet.MACBOOK])
