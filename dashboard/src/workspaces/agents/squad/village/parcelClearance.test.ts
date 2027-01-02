@@ -2,7 +2,6 @@ import * as T from 'three';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { districtPlaces, laneSpacing, streetStyle, surveySize } from './coastalDistrict.ts';
 import { coastalStreets } from './coastalStreets.ts';
-import { fileWorkshop } from './history.ts';
 import { geometryBytes } from './loadBuilding.testHelper.ts';
 import { dispose, v } from './models.ts';
 import { streetKit } from './streetKit.ts';
@@ -39,8 +38,9 @@ it('keeps furnished neighbors, opposite doors and back-to-back terraces clear an
   const entries = ['worker.ts', 'lib.rs', 'main.tsx', 'settings.toml', 'README.md', 'main.test.ts']
     .flatMap(name => ['east/' + name, 'west/' + name])
     .map(path => ({ path, extension: '', folder: false, changed: 15, files: 1 }));
+  // An agent's home is a cottage, and no file stands in one. Together the doors show all six models.
   const homes = entries.map(({ path }, slot) => ({
-    id: 'resident-' + slot, style: fileWorkshop(path), label: path, slot,
+    id: 'resident-' + slot, style: 'cottage' as const, label: path, slot,
   }));
   const sites = districtPlaces([], { checkoutId: 'current', entries, total: entries.length, largest: [] }, 0, homes)
     .map(site => ({ ...site, linkedPlots: site.entry ? 4 : 0 }));

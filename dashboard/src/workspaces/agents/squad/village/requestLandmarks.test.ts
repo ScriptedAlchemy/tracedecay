@@ -302,7 +302,8 @@ it('keeps a request in view past the shipped buildings and roofs on both rows of
   const sites = districtPlaces([], { checkoutId: 'root', total: entries.length, entries, largest: [] });
   const facing = sites.filter(site => site.side < 0), backing = sites.filter(site => site.side > 0);
   for (const row of [facing, backing])
-    expect(new Set(row.map(streetStyle))).toEqual(new Set(Object.keys(houseNames)));
+    // Every building a file can stand in. The cottage is an agent's home.
+    expect(new Set(row.map(streetStyle))).toEqual(new Set(Object.keys(houseNames).filter(style => style !== 'cottage')));
 
   const scene = new T.Scene(), root = new T.Group();
   const street = coastalStreets(scene, 17, new T.MeshBasicMaterial(), undefined, kit);

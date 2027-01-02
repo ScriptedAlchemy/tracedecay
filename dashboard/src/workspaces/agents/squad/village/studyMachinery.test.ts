@@ -132,7 +132,7 @@ it('never labels speculative, external, recursive, off-floor or non-call targets
   expect(filtered.getObjectByName('file-conduits')?.children.length).toBeGreaterThan(0);
 });
 
-it('exposes the six signs and station faces on every fitted street shell at desktop and phone widths', async () => {
+it('exposes the signs and station faces on every fitted street shell at desktop and phone widths', async () => {
   const bytes = await geometryBytes('streets');
   vi.stubGlobal('fetch', async () => new Response(bytes));
   const kit = streetKit();
@@ -150,7 +150,8 @@ it('exposes the six signs and station faces on every fitted street shell at desk
     .map(path => ({ path, extension: '', changed: 1, folder: false, files: 1 }));
   const sites = districtPlaces([], { checkoutId: 'home', entries, total: entries.length, largest: [] }, 0)
     .map(site => ({ ...site, linkedPlots: 4 }));
-  expect(new Set(sites.map(site => streetStyle(site) + site.side)).size).toBe(12);
+  // A file stands in one of five buildings. The sixth, the cottage, is an agent's home.
+  expect(new Set(sites.map(site => streetStyle(site) + site.side)).size).toBe(10);
   street.update(sites, []);
   const hidden: unknown[] = [];
   for (const site of sites) {

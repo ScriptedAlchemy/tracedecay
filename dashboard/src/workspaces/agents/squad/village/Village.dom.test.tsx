@@ -74,16 +74,25 @@ it('follows roster selection across streets, keeps both calls and returns to the
   await waitFor(() =>
     expect(scene.update).toHaveBeenCalledWith(streets, null, false, true, false, new Map(), null, undefined),
   );
+  // The map has no pages. The list of streets in Explore says which one the map is on, and moves it.
+  const street = (number: number) => screen.getByRole('button', { name: new RegExp(`^Street ${number},`) });
+  const onStreet = async (number: number) => {
+    await user.click(screen.getByRole('button', { name: 'Explore' }));
+    expect(street(number).getAttribute('aria-current')).toBe('location');
+    expect(screen.queryByRole('button', { name: /(Previous|Next) street/ })).toBeNull();
+  };
   rerender(<Village {...props} selectedId="Scout" />);
-  expect(screen.getByText('Street 2 of 2')).toBeTruthy();
   expect(screen.getByText('Read · Build')).toBeTruthy();
   expect(screen.getByText(/1 pending request/)).toBeTruthy();
+  await onStreet(2);
+  await user.click(screen.getByRole('button', { name: 'Close Explore' }));
   await user.click(screen.getByRole('button', { name: 'Reset view' }));
   expect(props.onSelect).toHaveBeenCalledWith('Scout');
   rerender(<Village {...props} selectedId={null} />);
-  expect(screen.getByText('Street 2 of 2')).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Previous street' }));
-  expect(screen.getByText('Street 1 of 2')).toBeTruthy();
+  await onStreet(2);
+  await user.click(street(1));
+  await onStreet(1);
+  await user.click(screen.getByRole('button', { name: 'Close Explore' }));
   await user.click(screen.getByRole('button', { name: 'Delegation links' }));
   expect(scene.update).toHaveBeenLastCalledWith(streets, null, true, true, false, new Map(), null, undefined);
   fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
@@ -156,7 +165,7 @@ it('keeps a newer roster selection when Explore finishes reading issues', async 
   expect(readIssues).toHaveBeenCalledOnce();
   const roster = screen.getByRole('button', { name: 'Select Basil in roster' });
   await user.click(roster);
-  expect(screen.getByText('Basil · codex')).toBeTruthy();
+  expect(screen.getByText('Basil · Codex')).toBeTruthy();
 
   await act(async () => {
     finish({
@@ -167,7 +176,7 @@ it('keeps a newer roster selection when Explore finishes reading issues', async 
   });
   expect(roster.getAttribute('aria-pressed')).toBe('true');
   expect(document.activeElement).toBe(roster);
-  expect(screen.getByText('Basil · codex')).toBeTruthy();
+  expect(screen.getByText('Basil · Codex')).toBeTruthy();
   expect(screen.queryByText('town · Issue #7')).toBeNull();
   await user.click(screen.getByText('Explore'));
   expect(screen.getByRole('option', { name: /Dry well/ })).toBeTruthy();
@@ -186,7 +195,7 @@ it('moves keyboard focus to each caption heading from a resident to work and bac
   expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'town · PR #7' }));
   screen.getByRole('button', { name: 'Rowan' }).focus();
   await user.keyboard('{Enter}');
-  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Rowan · codex' }));
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Rowan · Codex' }));
   await user.keyboard('{Escape}');
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Reset view' }));
 
@@ -209,7 +218,7 @@ it('hands focus to a resident followed through a shared file', async () => {
   render(<ControlledVillage {...props} streets={streets} selectedId="Rowan" />);
   screen.getByRole('button', { name: 'Basil' }).focus();
   await user.keyboard('{Enter}');
-  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Basil · codex' }));
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Basil · Codex' }));
 });
 
 function villageFixture() {
@@ -311,7 +320,7 @@ it('keeps the same Overlook and walker through on-foot roster inspection and map
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   expect(overlook.getAttribute('aria-pressed')).toBe('true');
   click('Map overview');
-  expect(screen.getByText('Village overview')).toBeTruthy();
+  expect(screen.getByText('Map', { selector: '.td-town-title span' })).toBeTruthy();
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Walk Bramblewick' }));
   click('Residents');
   expect(screen.getByRole('region', { name: 'Agent roster' })).toBeTruthy();
@@ -431,7 +440,7 @@ it('replays only observed files, groups timestamps, pins the window and invalida
   expect(destinations.size).toBe(0);
   expect(streets.flat().map((row: { actor: { id: string } }) => row.actor.id)).toEqual(['Rowan']);
   expect(streets[0][0]).toMatchObject({ active: [], requests: 0, recorded: ['file_change'] });
-  fireEvent.click(screen.getByRole('button', { name: 'Next observation' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Next step' }));
   expect(screen.getByText('Basil.ts')).toBeTruthy();
   expect(screen.getByText('also.ts')).toBeTruthy();
   const further = {
@@ -493,7 +502,7 @@ it('can pause on either street at one instant and return to the live selection a
   expect(props.onSelect).not.toHaveBeenCalled();
   await openReplay();
   expect(screen.getByText('Replay · 1 of 2')).toBeTruthy();
-  click('Next observation');
+  click('Next step');
   expect(screen.getByRole('listitem').textContent).toContain('Rowan · Message');
 });
 
@@ -591,7 +600,7 @@ it('stops on a user seek and exits replay for corrected evidence', async () => {
     expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
     await tick(4800);
     expect(slider.value).toBe('1');
-    click('Previous observation');
+    click('Previous step');
     expect(slider.value).toBe('0');
     click('Play');
     const corrected = { ...result, exitCode: 2 };
@@ -599,8 +608,8 @@ it('stops on a user seek and exits replay for corrected evidence', async () => {
     expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
     click('Replay');
-    click('Next observation');
-    click('Next observation');
+    click('Next step');
+    click('Next step');
     expect(screen.getByRole('listitem').textContent).toBe('Rowan · Command · failed · Exit code 2');
   } finally {
     vi.useRealTimers();
@@ -807,30 +816,30 @@ it.each([false, true])('updates an open issue as residents arrive (partial list 
   click('Explore');
   click('Explore open issues');
   const caption = () => container.querySelector('.td-town-destination')?.textContent;
-  await waitFor(() => expect(caption()).toContain('No link observed in loaded residents'));
+  await waitFor(() => expect(caption()).toContain('No agent among those loaded is linked to it'));
   click('Explore');
   const picker = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Visit issue or pull request' });
   expect(picker.value).toBe(issue.id);
-  expect(picker.selectedOptions[0]?.parentElement?.getAttribute('label')).toBe('Orchard · No link observed in loaded residents');
+  expect(picker.selectedOptions[0]?.parentElement?.getAttribute('label')).toBe('Orchard · No agent among those loaded is linked to it');
   click('Close Explore');
   const issuePanel = container.querySelector('.td-town-destination');
   rerender(<Village {...props} projectWork={projectWork} stale />);
-  expect(caption()).toContain('Stale');
-  expect(caption()).toContain('No link observed in loaded residents');
+  expect(caption()).toContain('Out of date');
+  expect(caption()).toContain('No agent among those loaded is linked to it');
   rerender(<Village {...props} projectWork={projectWork} />);
-  expect(caption()).toContain('No link in this squad');
-  expect(caption()?.includes('Partial list')).toBe(partial);
+  expect(caption()).toContain('No agent here is linked to it');
+  expect(caption()?.includes('More may exist')).toBe(partial);
   const streets = props.streets.map(rows => rows.map(row => ({
     ...row, actor: { ...row.actor, work: row.actor.id === 'Basil' ? [issue] : [] },
   })));
   rerender(<Village {...props} projectWork={projectWork} streets={streets} />);
   expect(caption()).toContain('Paving');
   expect(container.querySelector('.td-town-destination')).toBe(issuePanel);
-  expect(caption()).not.toContain('Stale');
-  expect(caption()).toContain('Linked in this squad');
+  expect(caption()).not.toContain('Out of date');
+  expect(caption()).toContain('Linked to an agent here');
   expect(caption()).toContain('Basil');
   click('Explore');
-  expect(screen.getByRole('region', { name: 'Explore' }).textContent?.includes('Partial list')).toBe(partial);
+  expect(screen.getByRole('region', { name: 'Explore' }).textContent?.includes('More may exist')).toBe(partial);
   expect(readIssues).toHaveBeenCalledOnce();
 });
 
@@ -930,11 +939,14 @@ it('opens on the current thread’s street and lets the operator move away throu
   const streets = props.streets[0]!.map(row => [row]);
   const projectWork = { currentActorId: 'Basil' };
   const view = render(<Village {...props} streets={streets} projectWork={projectWork} />);
-  await screen.findByText('Street 2 of 2');
   await waitFor(() => expect(scene.visit).toHaveBeenCalledWith(1));
-  click('Previous street');
+  // The operator moves away through the list of streets. The map has no pager.
+  click('Explore');
+  expect(screen.getByRole('button', { name: /^Street 2,/ }).getAttribute('aria-current')).toBe('location');
+  fireEvent.click(screen.getByRole('button', { name: /^Street 1,/ }));
   view.rerender(<Village {...props} streets={[...streets]} projectWork={{ ...projectWork }} />);
-  expect(screen.getByText('Street 1 of 2')).toBeTruthy();
+  click('Explore');
+  expect(screen.getByRole('button', { name: /^Street 1,/ }).getAttribute('aria-current')).toBe('location');
   expect(scene.visit).toHaveBeenLastCalledWith(0, false);
   expect(props.onSelect).not.toHaveBeenCalled();
 });

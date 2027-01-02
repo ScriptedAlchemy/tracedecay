@@ -63,7 +63,8 @@ it.each([0, 1, 5, 1_000_000])('keeps every press visible and its cellar beneath 
   try {
     const offset = page * entries.length;
     const sites = districtPlaces([], { checkoutId: 'home', entries, total: offset + entries.length, largest: [] }, offset);
-    expect(new Set(sites.map(site => streetStyle(site) + site.side)).size).toBe(12);
+    // A file stands in one of five buildings. The sixth, the cottage, is an agent's home.
+    expect(new Set(sites.map(site => streetStyle(site) + site.side)).size).toBe(10);
     street.update(sites, []);
     street.focus(v(-15, 0, sites[0]!.lane), '');
     scene.updateMatrixWorld(true);

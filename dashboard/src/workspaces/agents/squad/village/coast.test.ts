@@ -44,8 +44,9 @@ it('walks from the shared square to every doorstep and back without crossing ope
 
 it('keeps feet on the actual masonry arch, hall steps and timber wharf', () => {
   const town = new Group();
-  hallStairs(town, () => '#eadac4');
-  upperSteps(town, 17, new MeshBasicMaterial());
+  const paving = new MeshBasicMaterial();
+  hallStairs(town, () => '#eadac4', paving);
+  upperSteps(town, 17, paving);
   springBridge(town, 17);
   springPier(group(town, bank(-5.7), 0, -5.7), 17);
   // Walk the same spatially batched geometry as the playable district.

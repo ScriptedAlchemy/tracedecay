@@ -1,5 +1,5 @@
 import { lazy, Suspense, type Ref, type RefCallback, type ReactNode, useCallback, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
-import { actorLabel, actorStatus } from '../model.ts';
+import { actorLabel, actorStatus, providerName } from '../model.ts';
 import { residentStatus, residentThread } from './walkPeople.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
@@ -23,6 +23,8 @@ import type { ProjectWork, SquadViewProps } from '../model.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
 import type { WorldView } from './world.ts';
 import type { CoastalOuting, CoastalSurvey } from './CoastalWalk.tsx';
+import { FirstVisit } from './FirstVisit.tsx';
+import { worldStill } from './worldStill.ts';
 import './Village.css';
 
 const CoastalWalk = lazy(() => import('./CoastalWalk.tsx'));
@@ -121,13 +123,14 @@ const icons = {
     'M10 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M3 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0M17 19a2 2 0 1 0 4 0 2 2 0 1 0-4 0M12 7v5M5 17v-5h14v5',
   pause: 'M8 5v14m8-14v14',
   play: 'M6 4 20 12 6 20Z',
+  people: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M5 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
 };
 function Icon({ name }: { name: keyof typeof icons }) {
   return (
     <svg
       aria-hidden="true"
-      width="17"
-      height="17"
+      width="16"
+      height="16"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -231,8 +234,8 @@ export function Village({
   useEffect(() => {
     if (!recording || replay) return;
     setRecording(null);
-    setReplayNotice(stale ? 'Replay stopped because observations are stale.'
-      : !actorsAvailable ? 'Replay stopped because agent observations are unavailable.'
+    setReplayNotice(stale ? 'Replay stopped because the activity is out of date.'
+      : !actorsAvailable ? 'Replay stopped because agents can’t be read right now.'
       : 'Replay stopped because recorded activity changed.');
   }, [recording, replay, stale, actorsAvailable]);
   useEffect(() => {
@@ -282,7 +285,7 @@ export function Village({
   const pages = useMemo(() => neighborhoods(sceneStreets, liveRosterMatches), [sceneStreets, liveRosterMatches]);
   const partialOwnership = partialRoster || partialLinks || stale;
   const unlinkedPullRequest = unlinkedWork(partialOwnership);
-  const unlinkedCaption = partialOwnership ? 'No link observed in loaded residents' : 'No link in this squad';
+  const unlinkedCaption = partialOwnership ? 'No agent among those loaded is linked to it' : 'No agent here is linked to it';
   const pins = new Map(tags.map((t) => [t.key, { left: t.x, top: t.y }]));
   const [historyAt, rewind] = useScopedState<{ actor: string; id: string | null; path: string | null } | null>(scope ?? '', () => null);
   const orchard = useOrchard(stale, scope ?? '');
@@ -648,6 +651,7 @@ export function Village({
     let closed = false;
     let construction: ReturnType<typeof setTimeout> | undefined;
     let recovery: ReturnType<typeof setTimeout> | undefined;
+    let closeStill: (() => void) | undefined;
     function fallback() {
       if (!closed) unavailable.current();
     }
@@ -679,6 +683,11 @@ export function Village({
             bridge,
           );
           graphics.current = scene;
+          // Hold the last frame under the canvas, so a change of size or a reload never shows the dark behind it.
+          const still = worldStill(canvas, scope ?? 'Bramblewick');
+          // A world that cannot say when a frame is drawn keeps whatever picture the session had.
+          scene.onFrame?.(still.keep);
+          closeStill = still.close;
           setLoaded(scene);
           if (stance?.overview) scene.restore(stance.overview);
         } catch {
@@ -693,6 +702,8 @@ export function Village({
       media.removeEventListener('change', motionChanged);
       canvas.removeEventListener('webglcontextlost', contextLost);
       canvas.removeEventListener('webglcontextrestored', contextRestored);
+      graphics.current?.onFrame?.(undefined);
+      closeStill?.();
       graphics.current?.close();
       graphics.current = null;
     };
@@ -861,7 +872,7 @@ export function Village({
           )}
           <div className="td-town-title">
             <strong>Bramblewick</strong>
-            {live && !replay && <span>Village overview</span>}
+            {live && !replay && <span>Map</span>}
             {hostActor && targetActor && action && (
               <span className="td-town-operator">
                 {atWork && operatorScope
@@ -870,7 +881,7 @@ export function Village({
               </span>
             )}
             <span className="td-town-region">{projectTravel?.title ?? habitat.title}</span>
-            {(replay || watch.watching || subtitle || far || !people.length || spot || streets.length !== 1) && <span>
+            {(replay || watch.watching || subtitle || far || !people.length || spot) && <span>
               {replay
                 ? 'Replay'
                 : watch.watching
@@ -878,14 +889,15 @@ export function Village({
                   : subtitle
                     ? subtitle
                     : far
-                      ? areaCount + ' neighborhoods · ' + people.length + (partialRoster ? '+' : '') + ' homes'
+                      ? people.length + (partialRoster ? '+' : '') + (people.length === 1 && !partialRoster ? ' agent in ' : ' agents in ') + areaCount + ' neighbourhoods'
                       : spot?.item.kind !== 'pr' && (!people.length || spot?.residents.length === 0)
                         ? 'The orchard'
                         : spot?.item.kind === 'pr'
                           ? 'The harbor'
                           : spot
                             ? 'Linked garden'
-                            : 'Street ' + (index + 1) + ' of ' + streets.length + (partialRoster ? '+' : '')}
+                            // The map is one view that pans and zooms. It has no pages to count.
+                            : ''}
             </span>}
           </div>
           <div className="td-town-tools">
@@ -937,6 +949,7 @@ export function Village({
                   key={actor.id}
                   ref={captionLink}
                   className="td-town-label"
+                  data-look="pin"
                   data-resident-state={status}
                   data-roster-match={liveRosterMatches?.has(actor.id) || undefined}
                   aria-pressed={actor.id === selectedId}
@@ -977,6 +990,7 @@ export function Village({
                   <button
                     type="button"
                     className="td-town-work td-town-pin"
+                    data-look="pin"
                     data-roster-match={summary.matches > 0 || undefined}
                     onClick={() => walk(page.index, far)}
                     aria-label={
@@ -1008,6 +1022,7 @@ export function Village({
                 ref={pins.has('work:' + item.id) ? captionLink : null}
                 hidden={!pins.has('work:' + item.id)}
                 className="td-town-work"
+                data-look="pin"
                 data-kind={item.kind}
                 style={pins.get('work:' + item.id)}
                 aria-label={workName(item) + ' · ' + workScope(item)}
@@ -1019,11 +1034,13 @@ export function Village({
                 {pinScopes.has(item.id) && <small> {pinScopes.get(item.id)}</small>}
               </button>
             ))}
-          {!chosen && !spot && streets.length !== 2 && (
-            <span className="td-town-hint">
-              {people.length ? 'Drag to explore · Scroll or pinch to zoom' : 'No agents in this view'}
-            </span>
-          )}
+          {!chosen && !spot && (people.length ? <span className="td-town-hint">Drag to explore · Scroll or pinch to zoom</span>
+            // Nobody lives here yet. Said as T3 says an empty page: a mark, a title and one quiet line.
+            : <p className="td-town-empty" role="status">
+                <Icon name="people" />
+                <strong>No agents yet</strong>
+                <span>An agent moves in when a thread of this project starts work. You can walk the files meanwhile.</span>
+              </p>)}
           </>}
         </div>
         {!onFoot && <>
@@ -1031,8 +1048,8 @@ export function Village({
           <section id={exploreId} className="td-town-explore" aria-label="Explore">
             <button type="button" onClick={closeExplore}>Close Explore</button>
             {view && <p className="td-town-map-counts">
-              {view.detailed} visible · {view.residents - view.detailed}{' '}
-              {view.level === 'home' ? 'outside view' : 'folded'} · {omissions}
+              {[`${view.detailed} shown`, `${view.residents - view.detailed} ${view.level === 'home' ? 'outside the view' : 'grouped'}`, omissions]
+                .filter(Boolean).join(' · ')}
             </p>}
             {hostActor && targetActor && (
               <button type="button" onClick={() => {
@@ -1073,8 +1090,8 @@ export function Village({
             </h3>
             {spot.item.title && <span>{spot.item.title}</span>}
             <span>
-              {spot.item.kind === 'pr' && spot.item.snapshot && spot.residents.length ? 'Saved snapshot · ' : ''}
-              {stale ? 'Stale · ' : ''}
+              {spot.item.kind === 'pr' && spot.item.snapshot && spot.residents.length ? 'As last saved · ' : ''}
+              {stale ? 'Out of date · ' : ''}
               {workStatus(spot.item)}
             </span>
             {spot.item.kind === 'pr' && spot.item.snapshot && (
@@ -1102,8 +1119,8 @@ export function Village({
             {spot.item.kind === 'pr' && !spot.residents.length && <span>{unlinkedPullRequest}</span>}
             {spot.item.kind === 'issue' && (
               <span>
-                {spot.residents.length ? 'Linked in this squad' : unlinkedCaption}
-                {orchard.value?.partial && ' · Partial list'}
+                {spot.residents.length ? 'Linked to an agent here' : unlinkedCaption}
+                {orchard.value?.partial && ' · More may exist'}
                 {spot.item.stateName && orchard.value && (
                   <>
                     {' '}
@@ -1139,7 +1156,7 @@ export function Village({
         ) : chosen ? (
           <div className="td-town-caption" aria-live="polite">
             <h3 ref={captionHeading} tabIndex={-1}>
-              {actorLabel(chosen.actor, discriminators)} · {chosen.actor.provider}
+              {actorLabel(chosen.actor, discriminators)} · {providerName(chosen.actor.provider)}
             </h3>
             {chosen.actor.checkout && <span>{checkoutLabel(chosen.actor)}</span>}
             {actorsAvailable && live && !stale && !drawerOpen && !scrubbing && !replay && chosen.actor.threadId && !chosen.actor.retained &&
@@ -1202,30 +1219,9 @@ export function Village({
             />
             {!stale && !scrubbing && !replay && renderEvidence?.(chosen.actor)}
           </div>
-        ) : streets.length === 2 ? (
-          <div className="td-town-pages">
-            <button
-              type="button"
-              aria-label="Previous street"
-              disabled={index === 0}
-              onClick={() => walk(index - 1)}
-            >
-              ‹
-            </button>
-            <span>
-              {index + 1} / {streets.length}
-            </span>
-            <button
-              type="button"
-              aria-label="Next street"
-              disabled={index === streets.length - 1}
-              onClick={() => walk(index + 1)}
-            >
-              ›
-            </button>
-          </div>
         ) : null}
         </>}
+        {ready && !replay && <FirstVisit onFoot={onFoot} />}
       </div>
     </>
   );
