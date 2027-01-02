@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.166](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.165...v1.0.0-beta.166) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **t3:** one Bramblewick entry in place of the Agents panel and the Squad page ([#6118](https://github.com/ScriptedAlchemy/tracedecay/issues/6118))
+
+### Features
+
+* **t3:** one Bramblewick entry in place of the Agents panel and the Squad page ([#6118](https://github.com/ScriptedAlchemy/tracedecay/issues/6118)) ([75d4fb8](https://github.com/ScriptedAlchemy/tracedecay/commit/75d4fb87929998dbd639efdc8d22b4cc174fa08d))
+
+
+### Bug Fixes
+
+* **mcp:** publish tool schemas that every host accepts ([#6115](https://github.com/ScriptedAlchemy/tracedecay/issues/6115)) ([d7d1f62](https://github.com/ScriptedAlchemy/tracedecay/commit/d7d1f6287f94d1aee1e13331bd01bb668a00a9dd))
+* **t3:** build the same web remote wherever the SDK is ([#6122](https://github.com/ScriptedAlchemy/tracedecay/issues/6122)) ([9e123c0](https://github.com/ScriptedAlchemy/tracedecay/commit/9e123c0c3cf6778704702fb0c27e528e82cff21f))
+
 ## [1.0.0-beta.165](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.164...v1.0.0-beta.165) (2027-01-02)
 
 
