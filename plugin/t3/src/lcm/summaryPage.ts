@@ -16,6 +16,10 @@ export function fenceStep(complete: boolean, affected: number, pass: number): 'c
   return pass > 0 ? 'conflict' : 'refill';
 }
 
+/** Whether a page may go on from this cursor. Saved summaries changed since it was given out, so their ranks can have too. */
+export const continues = (cursor: { readonly revision: number } | undefined, revision: number) =>
+  cursor === undefined || cursor.revision === revision;
+
 /** How many checked candidates the page left out, and the offset of the next page, if any. */
 export const continuation = (offset: number, used: number, shown: number, total: number) =>
   ({ hidden: used - shown, next: offset + used < total ? offset + used : null });
