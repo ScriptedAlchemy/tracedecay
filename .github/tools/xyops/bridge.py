@@ -84,7 +84,8 @@ REPOSITORIES = {
             "tdhermeticevals": {
                 "status": "xyOps / Hermetic evaluation regressions", "required": False,
                 "pr_paths": (
-                    "evals/agent_adoption/**", "scripts/lib/portable_process.py", ".github/workflows/hermetic-evals.yml",
+                    "evals/agent_adoption/**", "scripts/lib/portable_process.py", "scripts/test-portable-process.py",
+                    ".github/workflows/hermetic-evals.yml",
                 ),
             },
             "tdbramblewickterrain": {

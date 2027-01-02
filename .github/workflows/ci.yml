@@ -178,10 +178,13 @@ jobs:
           bash tests/release_pr_integrity_test.sh
           bash tests/dashboard_bundle_check_test.sh
 
-      - name: Test and check dev skill host copies
+      - name: Test and check dev skills
         run: |
           python3 scripts/test-check-dev-skill-mirrors.py
           python3 scripts/check-dev-skill-mirrors.py check
+          python3 scripts/test-render-codex-hook-inputs.py
+          bash .codex/skills/introspecting-tracedecay-usage/scripts/project-analytics.test.sh
+          bash .codex/skills/self-improving-from-usage-logs/scripts/friction-scan.test.sh
 
       - &save-dependencies
         name: Save newly fetched Bazel dependencies
@@ -566,7 +569,7 @@ jobs:
         env:
           TD_STANDALONE_TARBALL: ${{ runner.temp }}/tracedecay-standalone.tgz
           TD_RUST_CLI: ${{ runner.temp }}/rust-cli/tracedecay
-        run: node --test plugin/pi/index.test.ts scripts/test-stock-pi.test.mjs
+        run: node --test plugin/pi/index.test.ts plugin/opencode/tracedecay.test.ts scripts/test-stock-pi.test.mjs
 
   # Build, install and package the release application on the same changes that
   # previously exercised the shipped binary.
