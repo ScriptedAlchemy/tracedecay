@@ -301,7 +301,7 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     await page.addStyleTag({ content: '#root { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }' });
     await page.exposeFunction('readRoster', (input: unknown, requested: unknown) => {
       assert.deepEqual(requested, { type: 'project', environmentId: scope.environmentId, projectId: scope.projectId });
-      return host.read('squad', input);
+      return host.read('roster', input);
     });
     // Supply the host signal even before this panel's actor is observed. The remote
     // must independently withhold the marker until its project roster catches up.
@@ -317,7 +317,7 @@ villageTest('adjacent installed panels follow their own thread as the project ro
         commandAvailability: () => ({ available: false }),
         async invoke(_identity: unknown, operation: { localId: string }, input: unknown, options: { scope: Scope }) {
           if (!connected) return { ok: false, code: 'unavailable', retryable: false };
-          if (!read || operation.localId !== 'squad') return { ok: false, code: 'forbidden', retryable: false };
+          if (!read || operation.localId !== 'roster') return { ok: false, code: 'forbidden', retryable: false };
           return { ok: true, value: await window.readRoster(input, options.scope) };
         },
       });
@@ -462,7 +462,7 @@ villageTest('installed village enters a file and method, verifies source and res
         console.log('Native graph', (input as { paths?: unknown }).paths, graph.state, graph.edges.length + ' edges', input.checkoutId);
         if (reread) refreshed = true;
       }
-      if (id === 'squad' && (value as Roster).state === 'ready') rosters.push(value as Roster);
+      if (id === 'roster' && (value as Roster).state === 'ready') rosters.push(value as Roster);
       return value;
     });
     const panelUrl = page.url();
@@ -1119,7 +1119,7 @@ villageTest('installed harbor follows native layers and linked issues back to th
       await focus(boat);
       assert.equal(await picker.inputValue(), selected);
       await Promise.all(reads);
-      assert.ok(calls.includes('squad'));
+      assert.ok(calls.includes('roster'));
       assert.equal(calls.some(id => id === 'open-issues' || id === 'boat-checks'), false);
       assert.deepEqual(errors, []);
       console.log(JSON.stringify({ touch, selected, calls }));

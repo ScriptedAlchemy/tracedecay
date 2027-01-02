@@ -62,7 +62,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted decision review recovers a lost feedb
             value: { decisionRevision: input.decisionRevision, feedbackRevision, verdict } };
         },
         async invoke(_identity, operation, input, { scope }) {
-          if (operation.localId === 'squad') return { ok: true, value: {
+          if (operation.localId === 'roster') return { ok: true, value: {
             revision: 1, state: 'ready', threads: [], next: null,
           } };
           if (operation.localId === 'decision-curation') {
@@ -174,7 +174,7 @@ test.skipIf(!process.env.T3_ROOT)('review reaches a matching decision behind fou
             value: { decisionRevision: input.decisionRevision, feedbackRevision, verdict } };
         },
         async invoke(_identity, operation, input, { scope }) {
-          if (operation.localId === 'squad') return { ok: true, value: {
+          if (operation.localId === 'roster') return { ok: true, value: {
             revision: 1, state: 'ready', threads: [], next: null,
           } };
           if (operation.localId === 'decision-curation') {

@@ -189,7 +189,7 @@ test.skipIf(!runtimeHost)('the world opens on a phone, says when it is drawn, an
   const { page, scope, errors, mounted } = await phone(t);
   await mounted('screen.view', scope, `${identity.pluginId}/bramblewick`, async () => {
     await page.locator('.td-squad').waitFor();
-    await page.waitForFunction(() => window.serverReads.some(read => read.operation === 'squad' && read.ok));
+    await page.waitForFunction(() => window.serverReads.some(read => read.operation === 'roster' && read.ok));
     const world = await page.locator('.td-project-world').boundingBox();
     assert.ok(world && world.width >= 380, `the world fills the phone's width: ${JSON.stringify(world)}`);
     const tools = page.locator('details.td-world-tools');
@@ -212,7 +212,7 @@ test.skipIf(!runtimeHost)('the world opens on a phone, says when it is drawn, an
     const reads = await page.evaluate(() => window.serverReads.length);
     assert.equal(await page.evaluate(() => window.moveView(undefined)), true);
     await tools.waitFor({ state: 'detached' });
-    await page.waitForFunction(count => window.serverReads.slice(count).some(read => read.operation === 'squad' && read.ok), reads);
+    await page.waitForFunction(count => window.serverReads.slice(count).some(read => read.operation === 'roster' && read.ok), reads);
     assert.equal(await page.locator('.td-project-world canvas[data-kept]').count(), 1, 'the same canvas');
     assert.equal(await page.locator('canvas').count(), 1);
     assert.equal(await page.evaluate(() => window.drawn), 1, 'the page says so once');

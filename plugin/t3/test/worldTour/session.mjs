@@ -133,7 +133,7 @@ export async function openWorld({ projects, viewport = { width: 1200, height: 80
           await page.exposeFunction('tourInvoke', async (operationId, version, input, scope, deadlineMs) => {
             const read = { operationId, projectId: scope.projectId, at: Date.now() };
             reads.push(read);
-            const result = operationId === 'squad' && roster && scope.projectId === projects[0].id ? roster(input) : await invoke(operationId, version, input, scope, deadlineMs);
+            const result = operationId === 'roster' && roster && scope.projectId === projects[0].id ? roster(input) : await invoke(operationId, version, input, scope, deadlineMs);
             Object.assign(read, { ms: Date.now() - read.at, ok: result.ok, ...(!result.ok && { code: result.code }) });
             return result;
           });

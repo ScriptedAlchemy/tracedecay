@@ -51,7 +51,7 @@ async function mount(t: TestContext, { verdict = 'unhelpful', deferCuration = fa
             sourceDigest: digest, reused: false, omitted: 0, symbols: [], callers: [], tests: [],
             coverage: { filesListed: 1, filesIndexed: 1, edgeAbstentions: 0, testProviderState: 'ready' } },
         } };
-        if (operation.localId === 'squad')
+        if (operation.localId === 'roster')
           return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
         return { ok: false, code: 'unavailable', retryable: false };
       },

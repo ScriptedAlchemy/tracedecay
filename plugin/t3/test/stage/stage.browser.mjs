@@ -77,7 +77,7 @@ it('keeps one canvas while the user docks, fills, switches threads, visits, retu
   const reads = [];
   stack.use(answerRpc(WS_METHODS.pluginsInvoke, ({ requestId, operationId, scope, input }) => {
     reads.push({ operationId, scope, input });
-    if (operationId === 'squad') return Effect.succeed({ requestId, value: { revision: 1, state: 'ready', next: null,
+    if (operationId === 'roster') return Effect.succeed({ requestId, value: { revision: 1, state: 'ready', next: null,
       threads: scope.projectId === PROJECT_ID ? [resident(first), resident(second)] : [] } });
     if (operationId === 'decision-search') return Effect.succeed({ requestId, value: decisions(input) });
     return Effect.fail(new PluginOperationError({ requestId, code: 'unavailable', retryable: false }));
@@ -143,7 +143,7 @@ it('keeps one canvas while the user docks, fills, switches threads, visits, retu
   await asLocator(controls('Return')).click();
   await rs.waitFor(() => expect(controls('Return')).toBeUndefined());
   expect(picker().value).toBe(PROJECT_ID);
-  await rs.waitFor(() => expect(reads.some(({ operationId, scope }) => operationId === 'squad' && scope.projectId === PROJECT_ID)).toBe(true));
+  await rs.waitFor(() => expect(reads.some(({ operationId, scope }) => operationId === 'roster' && scope.projectId === PROJECT_ID)).toBe(true));
   oneScene();
 
   // A decision found from the palette is a card in the same world.

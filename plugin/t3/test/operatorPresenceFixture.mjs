@@ -68,7 +68,7 @@ export function installPresencePage(page) {
     const client = {
       commandAvailability: () => ({ available: false }),
       async invoke(_identity, operation, input, options) {
-        if (operation.localId !== 'squad' || window.presenceState === 'denied')
+        if (operation.localId !== 'roster' || window.presenceState === 'denied')
           return { ok: false, code: 'forbidden', retryable: false };
         if (window.presenceState === 'updating')
           return { ok: true, value: { revision: window.presenceRevision, state: 'updating', next: null, threads: [] } };

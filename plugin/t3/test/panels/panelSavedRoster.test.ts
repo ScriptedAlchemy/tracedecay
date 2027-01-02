@@ -100,7 +100,7 @@ test.skipIf(Boolean(skip))('a host render with a new activity object keeps the r
     const client = {
       commandAvailability: () => ({ available: false }),
       invoke(_identity: object, operation: { localId: string }, input: object, { signal }: { signal: AbortSignal }) {
-        if (operation.localId !== 'squad') return Promise.resolve({ ok: false, code: 'forbidden', retryable: false });
+        if (operation.localId !== 'roster') return Promise.resolve({ ok: false, code: 'forbidden', retryable: false });
         window.rosterReads.push(input);
         return new Promise(resolve => {
           signal.addEventListener('abort', () => {

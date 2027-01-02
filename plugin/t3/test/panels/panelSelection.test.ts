@@ -127,7 +127,7 @@ async function mountSquad(t: TestContext) {
     window.client = {
       commandAvailability: () => ({ available: false }),
       async invoke(_identity, operation, _input, options) {
-        if (operation.localId !== 'squad') return { ok: false, code: 'forbidden', retryable: false };
+        if (operation.localId !== 'roster') return { ok: false, code: 'forbidden', retryable: false };
         window.readScopes.push(options.scope);
         window.readSignals.push(options.signal);
         if (window.mode === 'denied') return { ok: false, code: 'forbidden', retryable: false };
@@ -561,7 +561,7 @@ test.skipIf(!process.env.T3_ROOT)('the town keeps a blocked grandchild reachable
       });
       const read = window.client.invoke;
       window.client.invoke = async (...args) => {
-        if (args[1].localId === 'squad' && window.mode === 'retrying')
+        if (args[1].localId === 'roster' && window.mode === 'retrying')
           return { ok: true, value: { revision: 1, state: 'retrying', threads: [], next: null } };
         return read(...args);
       };

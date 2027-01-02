@@ -301,7 +301,7 @@ test.skipIf(Boolean(skip))('a first visit opens the world during roster paging w
     const thread = { type: 'thread', threadId: 'first', revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
       actors: [{ id: JSON.stringify(['thread', 'first']), name: 'First resident', provider: 'codex', parentId: null,
         link: 'root', status: 'running', startedAt: null, endedAt: null }] };
-    const read: Read = async (operation, input) => operation.localId !== 'squad' ? forbidden
+    const read: Read = async (operation, input) => operation.localId !== 'roster' ? forbidden
       : input.cursor ? new Promise<object>(resolve => { finish = resolve; })
       : { ok: true, value: { revision: 1, state: 'ready', next: { revision: 1, afterKey: 'first' }, threads: [thread] } };
     const panel = await mount(t, { scope: project, ...destinations().travel }, read);
@@ -331,7 +331,7 @@ test.skipIf(Boolean(skip))('a world moved across projects starts every reading a
     const roster = (id: string) => ({ ok: true, value: { revision: 1, state: 'ready', next: null, threads: [thread(id)] } });
     const held: (() => void)[] = [];
     let hold = false;
-    const read: Read = async (operation, _input, { scope }) => operation.localId !== 'squad' ? forbidden
+    const read: Read = async (operation, _input, { scope }) => operation.localId !== 'roster' ? forbidden
       : hold ? new Promise<object>(resolve => held.push(() => resolve(roster(scope.projectId)))) : roster(scope.projectId);
     const at = (projectId: string) => ({ scope: { environmentId: origin.environmentId, projectId }, ...destinations().travel });
     const panel = await mount(t, at('alpha'), read);
@@ -363,7 +363,7 @@ test.skipIf(Boolean(skip))('losing a project during a move takes its world away'
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
     let refuse = false;
-    const read: Read = async operation => operation.localId !== 'squad' || refuse ? forbidden
+    const read: Read = async operation => operation.localId !== 'roster' || refuse ? forbidden
       : { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
     const at = (projectId: string) => ({ scope: { environmentId: origin.environmentId, projectId }, ...destinations().travel });
     const panel = await mount(t, at('alpha'), read);
@@ -530,7 +530,7 @@ test.skipIf(Boolean(skip))('another project’s agents are read in its own scope
     assert.deepEqual(ready.squad.actors.map(actor => actor.name), ['t0', 't1', 't2', 't3']);
     assert.equal(ready.squad.coverage.actors, 'partial', 'An unread page is reported, not hidden');
     assert.equal(reads.length, 4, 'A neighbor never reads its whole history');
-    assert.ok(reads.every(([id, scope]) => id === 'squad' && scope.type === 'project' && scope.projectId === 'beta' &&
+    assert.ok(reads.every(([id, scope]) => id === 'roster' && scope.type === 'project' && scope.projectId === 'beta' &&
       scope.environmentId === origin.environmentId && !('threadId' in scope)));
     reply = input => ({ ok: true, value: { revision: input.knownRevision, state: 'unchanged', threads: [], next: null } });
     assert.deepEqual(await reader('beta', 3, signal), { state: 'unchanged' });
@@ -598,7 +598,7 @@ async function observeVillage(t: TestContext, walkOnFirst = false) {
 
 test.skipIf(Boolean(skip))('the world opens on foot with a thread in hand and on the map without one, and a trip changes neither', async t => {
     const views = await observeVillage(t);
-    const read: Read = async ({ localId }) => localId === 'squad'
+    const read: Read = async ({ localId }) => localId === 'roster'
       ? { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } } : forbidden;
     for (const scope of [project, origin]) {
       const panel = await mount(t, { scope, ...destinations().travel }, read);
@@ -613,7 +613,7 @@ test.skipIf(Boolean(skip))('a new scene returns from a request to the walk that 
     const scope = { environmentId: 'env', projectId: 'alpha' };
     const lead = { name: 'Lead', id: JSON.stringify(['thread', 'lead']), provider: 'codex', parentId: null,
       link: 'root', status: 'waiting', startedAt: null, endedAt: null };
-    const read: Read = async ({ localId }) => localId !== 'squad' ? forbidden : { ok: true, value: {
+    const read: Read = async ({ localId }) => localId !== 'roster' ? forbidden : { ok: true, value: {
       revision: 1, state: 'ready', next: null, threads: [{ type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
         actors: [lead], operations: [], requests: [{ owner: { ...scope, threadId: 'lead', requestId: 'review' }, kind: 'command',
           reason: 'Check', implicated: { actorId: lead.id, precision: 'exact' }, response: { type: 'live' } }] }],
@@ -683,7 +683,7 @@ test.skipIf(Boolean(skip))('a new scene restores the lead request once when T3 c
         count: 0, total: 0, partial: true, observedAt: 1, tips: [], largest: [], changes: [], entries: [],
       } };
       if (operation.localId === 'project-repositories') return { ok: true, value: { repositories: [{ id, name: 'api' }] } };
-      return operation.localId === 'squad' ? { ok: true, value: {
+      return operation.localId === 'roster' ? { ok: true, value: {
         revision: 1, state: catchingUp ? 'updating' : 'ready', next: null, threads: [{
           type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
           actors: [lead, tester, reviewer], operations: [], requests: [{

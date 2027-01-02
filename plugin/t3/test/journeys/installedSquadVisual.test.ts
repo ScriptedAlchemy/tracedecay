@@ -28,7 +28,7 @@ type Host = {
   release: Pick<FeaturePluginRelease, 'artifacts'>;
   addNeighbour(id: string, title: string): Promise<void>;
   writeActivity(events: unknown[]): Promise<unknown>;
-  read(operation: 'squad-screen', input: unknown, project?: string,
+  read(operation: 'bramblewick-screen', input: unknown, project?: string,
     principal?: { sessionId: string; scopes: readonly string[] }): Promise<PluginScreenView>;
 };
 declare const window: Window & {
@@ -45,11 +45,11 @@ test.skipIf(!process.env.T3_ROOT)('the installed phone scene walks a resident to
     const run = recordedRun(thread) as { begin(): unknown[]; read(path: string, start: number, end?: number): unknown[] };
     await host.addNeighbour(thread, 'Moving agent');
     await host.writeActivity([...run.begin(), ...run.read(join(host.workspaceRoot, from), 1, 2)]);
-    const input = { screenId: 'squad', parameters: {}, canShowVisual: true };
+    const input = { screenId: 'bramblewick', parameters: {}, canShowVisual: true };
     const responseAt = async (path: string) => {
       let answer: NonNullable<PluginScreenView['visual']> | undefined;
       await rs.waitFor(async () => {
-        const view: PluginScreenView = await host.read('squad-screen', input);
+        const view: PluginScreenView = await host.read('bramblewick-screen', input);
         assert.ok(view.visual);
         const model: PortableSquad = JSON.parse(view.visual.data);
         assert.ok(!model.coverage.stale);
@@ -138,7 +138,7 @@ test.skipIf(!process.env.T3_ROOT)('the installed phone scene walks a resident to
     assert.deepEqual(await page.evaluate(() => window.ready), ['t3-visual-ready']);
     assert.deepEqual(errors, []);
 
-    const viewer: PluginScreenView = await host.read('squad-screen', input, host.scope.projectId,
+    const viewer: PluginScreenView = await host.read('bramblewick-screen', input, host.scope.projectId,
       { sessionId: 'viewer', scopes: [AuthOrchestrationReadScope] });
     const visible: PortableSquad = JSON.parse(viewer.visual!.data);
     assert.equal(visible.residentSurvey, undefined);

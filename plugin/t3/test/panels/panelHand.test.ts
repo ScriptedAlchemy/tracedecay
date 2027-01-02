@@ -35,7 +35,7 @@ const install = () => {
       async invoke(_identity: unknown, operation: { localId: string }, _input: unknown, { scope, signal }: { scope: Scope; signal: AbortSignal }) {
         window.calls.push({ operation: operation.localId, scope });
         if (!mayUse(scope)) return { ok: false, code: 'invalid-scope', retryable: false };
-        if (operation.localId !== 'squad') return { ok: false, code: 'unavailable', retryable: true };
+        if (operation.localId !== 'roster') return { ok: false, code: 'unavailable', retryable: true };
         while (window.held.has(scope.projectId) && !signal.aborted) await new Promise(next => setTimeout(next, 20));
         return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: rosters[scope.projectId] } };
       },

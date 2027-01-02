@@ -21,7 +21,7 @@ type Request = Parameters<NonNullable<SquadViewProps['onOpenRequest']>>[0];
 type Host = {
   actions?: { openRuntimeRequest: (request: Request) => Promise<{ status: 'completed' }> };
   navigation?: { subscribe: () => () => void; getSnapshot: () => { projectId: string; label: string }[] };
-} & Partial<Record<'squad' | 'code-repositories' | 'checkout-map' | 'project-repositories' |
+} & Partial<Record<'roster' | 'code-repositories' | 'checkout-map' | 'project-repositories' |
   'project-map' | 'project-graph' | 'project-places' | 'open-issues' | 'open-pull-requests' | 'project-worktrees', Handler>>;
 
 declare const globalThis: typeof global & {
@@ -105,7 +105,7 @@ async function mount(t: TestContext, scope: Scope, host: Host, popout = false) {
       // T3 refuses a longer read before it leaves the browser.
       assert.ok(deadlineMs === undefined || deadlineMs <= PLUGIN_OPERATION_MAX_DEADLINE_MS, operation.localId + ' asks for ' + deadlineMs + ' ms');
       calls.push({ operation: operation.localId, input, scope });
-      if (operation.localId === 'squad' && !host.squad) return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
+      if (operation.localId === 'roster' && !host.roster) return { ok: true, value: { revision: 1, state: 'ready', threads: [], next: null } };
       const handler = host[operation.localId as keyof Host];
       return (typeof handler === 'function' ? handler(input, signal) : undefined) ?? forbidden;
     },
@@ -200,7 +200,7 @@ test.skipIf(Boolean(skip))('only the pop-out document controls its roster refres
   const panel = await mount(t, thread, {}, true);
   const doc = panel.container.ownerDocument;
   assert.notEqual(doc, opener);
-  const reads = () => panel.reads('squad').length;
+  const reads = () => panel.reads('roster').length;
   assert.equal(reads(), 1);
   async function visibility(hidden: boolean) {
     Object.defineProperty(doc, 'hidden', { configurable: true, value: hidden });
@@ -451,7 +451,7 @@ test.skipIf(Boolean(skip))('an opened project with no threads owns its repositor
     await panel.read(world => world.readMap!(page, signal));
     await panel.choose(a);
     const last = panel.world();
-    host.squad = () => forbidden;
+    host.roster = () => forbidden;
     await panel.refresh();
     assert.equal(panel.control(), undefined);
     assert.match(panel.container.textContent, /evidence is unavailable/);

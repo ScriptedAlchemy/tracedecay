@@ -37,7 +37,7 @@ test.skipIf(!process.env.T3_ROOT)('Tools opened while the village loads is usabl
         commandAvailability: () => ({ available: true }),
         async invoke(identity, operation, input) {
           if (operation.localId === 'impact') window.inspected.push(input.path);
-          if (operation.localId !== 'squad') return { ok: false, code: 'unavailable', retryable: true };
+          if (operation.localId !== 'roster') return { ok: false, code: 'unavailable', retryable: true };
           if (window.state === 'retrying')
             return { ok: true, value: { revision: 1, state: 'retrying', next: null, threads: [] } };
           return { ok: true, value: { revision: 2, state: 'ready', next: null, threads: [{
@@ -126,7 +126,7 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
     const client: Client = {
       commandAvailability: () => ({ available: false }),
       async invoke(_identity, operation) {
-        if (operation.localId === 'squad')
+        if (operation.localId === 'roster')
           return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
         return { ok: false, code: 'unavailable', retryable: true };
       },

@@ -810,13 +810,13 @@ async function travel(t: TestContext, id: CaseId) {
         // The click starts navigation. The source can still refresh until the host switches scope.
         const from = visits.at(-1)!.from;
         await rs.waitFor(() => assert.ok(calls.slice(since).some(call =>
-          call.operationId === 'squad' && call.scope.projectId === project.id &&
+          call.operationId === 'roster' && call.scope.projectId === project.id &&
           call.result?.ok && call.result.value.state === 'ready')), { timeout: 20_000 });
         const first = calls.findIndex((call, index) => index >= since && call.scope.projectId !== from);
         assert.ok(first >= since);
         onlyReads(first, project, from);
         // Nearby projects can answer first. Those reads carry the navigation route, and `onlyReads` has checked them.
-        const roster = calls.slice(first).find(call => call.operationId === 'squad' && !call.route);
+        const roster = calls.slice(first).find(call => call.operationId === 'roster' && !call.route);
         assert.deepEqual(roster!.scope, { type: 'project', environmentId, projectId: project.id });
       }
 
@@ -829,7 +829,7 @@ async function travel(t: TestContext, id: CaseId) {
           !(index < entered && call.scope.projectId === from && !call.route));
         const expectedRead = (call: OperationCall) => call.operationId === 'project-members'
           ? isDeepStrictEqual(call.input, {}) && planted.has(call.scope.projectId)
-          : ['project-map', 'project-graph', 'project-land', 'squad'].includes(call.operationId);
+          : ['project-map', 'project-graph', 'project-land', 'roster'].includes(call.operationId);
         assert.deepEqual(foreign.filter(call => !expectedRead(call) || call.route !== 'project-navigation' ||
           !isDeepStrictEqual(call.scope, { type: 'project', environmentId, projectId: call.scope.projectId }))
           .map(call => [call.operationId, call.route, call.scope]), [], 'an unexpected read for another project after arriving in ' + project.id);
@@ -1391,7 +1391,7 @@ async function travel(t: TestContext, id: CaseId) {
           if (second.resident) {
             await gate.getByRole('group', { name: 'Agents in ' + second.label, exact: true })
               .getByRole('group', { name: second.resident, exact: true }).waitFor();
-            assert.ok(calls.slice(beforeWalk).some(call => call.operationId === 'squad' && call.scope.projectId === second.id &&
+            assert.ok(calls.slice(beforeWalk).some(call => call.operationId === 'roster' && call.scope.projectId === second.id &&
               call.route === 'project-navigation' && call.result?.ok));
             await shot('second-agents-in-place');
             await inView('project gate', 'walker');
@@ -1602,7 +1602,7 @@ async function travel(t: TestContext, id: CaseId) {
           // A roster refresh can start while the old page is still on screen.
           await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
           await rs.waitFor(() => assert.ok(calls.slice(since).some(call =>
-            call.operationId === 'squad' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
+            call.operationId === 'roster' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
           const leaving = await renderedGate();
           await page.evaluate(() => { window.crossingFrames = []; });
           await button('Open workspace · ' + origin.label, gate).tap();

@@ -77,7 +77,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted assisted review is explicit, recovers
           return { ok: false, commandId, code: 'unavailable', retryable: false };
         },
         async invoke(_identity, operation, input, { scope }) {
-          if (operation.localId === 'squad') return { ok: true, value: {
+          if (operation.localId === 'roster') return { ok: true, value: {
             revision: 1, state: 'ready', threads: [], next: null,
           } };
           if (operation.localId === 'decision-curation' && s.retracted) return { ok: true, value: {

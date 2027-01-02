@@ -43,7 +43,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted decision panel retracts one decision,
           return { ok: true, commandId, replayed, revision: 1, value: { projectRevision: input.projectRevision + 1 } };
         },
         async invoke(_identity, operation, input) {
-          if (operation.localId === 'squad')
+          if (operation.localId === 'roster')
             return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
           if (operation.localId !== 'impact') return { ok: false, code: 'unavailable', retryable: false };
           window.reads++;

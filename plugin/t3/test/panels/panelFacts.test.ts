@@ -100,7 +100,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
           return { ok: true, commandId, replayed: false, revision: 1, value: { memoryRevision: state.revision } };
         },
         async invoke(_identity, operation, input) {
-          if (operation.localId === 'squad')
+          if (operation.localId === 'roster')
             return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
           if (operation.localId !== 'memory-search') return { ok: false, code: 'unavailable', retryable: false };
           state.reads.push(input);

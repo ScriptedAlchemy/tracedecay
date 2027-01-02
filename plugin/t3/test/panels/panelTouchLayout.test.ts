@@ -46,7 +46,7 @@ async function mount(page: Page, threadId?: string) {
       watchProjectCollection: (_identity, _collection, { signal }) =>
         new Promise(resolve => signal?.addEventListener('abort', () => resolve(), { once: true })),
       async invoke(_identity, operation) {
-        if (operation.localId !== 'squad') return { ok: false, code: 'unavailable', retryable: true };
+        if (operation.localId !== 'roster') return { ok: false, code: 'unavailable', retryable: true };
         return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [{
           type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: [], operations: [], requests: [],
           actors: [{ id: actor, name: 'Scout', provider: 'codex', status: 'running', parentId: null, link: 'root',
@@ -139,7 +139,7 @@ test.skipIf(!process.env.T3_ROOT)('a finger traces a resident’s edit evidence 
         window.opened.push([operation.localId, input]);
         if (operation.localId === 'code-lineage') return { ok: true, value: traced };
         if (operation.localId === 'project-summary') return { ok: true, value: run };
-        if (operation.localId !== 'squad') return { ok: false, code: 'unavailable', retryable: true };
+        if (operation.localId !== 'roster') return { ok: false, code: 'unavailable', retryable: true };
         return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [{
           type: 'thread', threadId: 'parent', revision: 'opaque', watermark: 1, gaps: [], operations: [], requests: [], actors: [builder],
         }] } };
@@ -176,7 +176,7 @@ test.skipIf(!process.env.T3_ROOT)('a decision found by search opens as a card in
       commandAvailability: () => ({ available: false }),
       projectCollectionAvailability: () => ({ available: false }),
       async invoke(_identity, { localId }) {
-        if (localId === 'squad') return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
+        if (localId === 'roster') return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
         return localId === 'decision-search' ? { ok: true, value: { state: 'ready', decisions: [citation] } }
           : { ok: false, code: 'unavailable', retryable: true };
       },

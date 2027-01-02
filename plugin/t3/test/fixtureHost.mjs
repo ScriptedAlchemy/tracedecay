@@ -313,7 +313,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const keepReading = (...projectIds) => Effect.gen(function* () {
     const runtime = yield* Runtime.FeatureRuntime;
     for (const id of projectIds) yield* Effect.suspend(() => runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
-      operationId: 'squad', operationVersion: '1', requestId: 'panel-' + (++reads),
+      operationId: 'roster', operationVersion: '1', requestId: 'panel-' + (++reads),
       scope: { type: 'project', environmentId, projectId: id }, input: {}, deadlineMs: 10000 }, principal)).pipe(
         Effect.ignore, Effect.repeat(Schedule.spaced('1 second')), Effect.forkScoped);
   });
@@ -331,7 +331,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
           return saved;
         }
         const response = await execute(runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
-          operationId: 'squad', operationVersion: '1', requestId: 'roster-' + (++reads),
+          operationId: 'roster', operationVersion: '1', requestId: 'roster-' + (++reads),
           scope: { type: 'project', environmentId, projectId }, input }, principal).pipe(
             Effect.map(({ value }) => ({ ok: true, value })),
             Effect.catch(error => Effect.succeed({ ok: false, code: error.code,
