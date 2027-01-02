@@ -38,10 +38,10 @@ The agent is `agent.mjs`, a script. No model is called. All projects are synthet
 
 The host also has a harbor project. Two of its threads change `quay/berths.ts` and then ask for the same command approval. One works in the project folder, the other in a linked worktree that T3 creates. `travel.mjs` does the following in the browser:
 
-1. Visits the harbor from the library page, without reloading the app.
-2. Opens the linked thread's request, goes back without answering and finds focus on the same **Open request** button.
+1. Visits the harbor from Bramblewick in the library project, without reloading the app.
+2. Opens the linked thread's request over the world, closes it without answering and finds focus on the same **Open request** button.
 3. Opens it again and approves it. The agent offers three options and replies with the one it received.
-4. Goes back. The answered request is gone, focus is on **Attention** and the other thread's request still waits.
+4. Closes the conversation. The answered request is gone, focus is on **Attention** and the other thread's request still waits.
 5. Selects the linked thread's resident and opens its current file. T3's source dialog must name that thread and show the worktree's text. Closing it returns focus to the button.
 
 `harbor.mjs` then checks the host without T3: the two checkouts hold different text, and the agent received one answer, for the linked worktree.
@@ -54,7 +54,7 @@ T3_ROOT=/path/to/t3code pnpm exec rstest run --root plugin/t3 test/host/twoMachi
 
 The host restarts in a network namespace that has only loopback. A Unix socket is the one way in, so the machine itself stays online. `online.mjs` records that the process cannot reach the internet.
 
-T3 opens a source line only where it mounts its source dialog. In a conversation it mounts none, so **Open** from the code tools there is refused, and `sourceFromConversation` in `steps.json` records what the user saw. The project page opens the cited file of a decision.
+T3 opens a source line only where it mounts its source dialog. In a conversation it mounts none, so **Open** from the code tools there is refused, and `sourceFromConversation` in `steps.json` records what the user saw. Bramblewick opens the cited file of a decision.
 
 During each browser visit the run checks that every plugin file the client received is a web file of the installed release with the same SHA-256, that the server files answer 404, that a host process loads the addon the release declares, and that no process of the client's browser has an addon open.
 

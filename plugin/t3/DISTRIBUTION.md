@@ -207,6 +207,9 @@ also require T3's project storage scan API. Use the host revision pinned by the
 [qualification workflow](../../.github/workflows/td-remote-t3-bazel.yml) or a
 newer host with both APIs. The standalone CLI and server need no T3.
 
+Bramblewick is a live screen view, so TraceDecay also needs a T3 whose screen
+declaration has `view`. The build and the installer refuse an older T3.
+
 Project Memory also requires a host that supports project collection revision
 notifications (`projectStorageWatch: "1"`). The host and companion installer
 refuse a release that requires this capability if it is missing.
