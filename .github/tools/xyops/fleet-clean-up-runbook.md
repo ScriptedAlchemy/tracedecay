@@ -23,11 +23,11 @@ The queue need not be drained, and no step needs a quiet machine.
 
 - The new clean-up touches only folders with the fleet's mark. Older scripts never wrote one. So nothing that an old
   job uses can go, and no new job uses what an old job left.
-- Old and new jobs both lock the workspace that they work in. An old job that ends can remove an idle new workspace, as it
-  does with its own. It cannot remove one in use.
+- They share nothing. New workspaces are in `~/.cache/xyops-fleet/checkouts`, and package stores and downloads in `shared`. Old
+  jobs look in `workspaces`, `pnpm-stores` and `downloads`.
 - After step 1 no job of the old script starts. Those that run end within an hour. Step 3 refuses to mark anything until then.
-- After a rollback an old job can meet a new workspace that a clean-up had begun to delete. It then fails with `git failed`,
-  and passes with `--clean`. Going back on steps 5 and 6 before step 1 makes that unlikely.
+- After a rollback old jobs start from nothing where step 3 is done. What new jobs left stays, and only the new clean-up limits
+  it. So run `ask` with `clean` once more on each worker before you go back on step 1, and go forward again soon.
 
 ## Before you start
 
@@ -123,7 +123,7 @@ Nothing deletes folders without the fleet's mark, so the old ones stay until you
 
   | Folder | Answer |
   | --- | --- |
-  | Everything in `~/.cache/xyops-fleet`: each of `workspaces/*`, and `retired`, `tmp`, `pnpm-stores`, `downloads` | `delete` |
+  | `workspaces`, `retired`, `tmp`, `pnpm-stores` and `downloads` in `~/.cache/xyops-fleet` | `delete` |
   | MacBook: `npm` and `pnpm` in `~/cache/t3code`. In `~/cache/tracedecay` also `electron`, `bazelisk`, `bazel-disk`, `bazel-repo`, `playwright` | `keep` |
   | MacBook: `ios-evidence` and `native-clients-*` in `~/cache/t3code`. T3 Code's script limits them itself | leave `?` |
   | ubuntu-main: `~/cache/bazel-bases/*` | `delete` |
@@ -135,9 +135,9 @@ Nothing deletes folders without the fleet's mark, so the old ones stay until you
 - **After:** on each machine
 
   - each `deleted` line is in the request: `sed -n 's/^deleted //p' "$saved/MAC.log" | while read -r f; do grep -qxF "delete $f" <(sed 's/  # .*//' "$saved/MAC.request") || echo "NOT ASKED: $f"; done`.
-    A folder that the limits remove is new and marked. Its line names `shared/`, `workspaces/` or a cache that you kept;
+    A folder that the limits remove is new and marked. Its line names `shared/`, `checkouts/` or a cache that you kept;
   - the workspaces that `before` lists as in use are also in the `after` line, unless their job has ended;
-  - the `after` line shows `0 folders to delete, 0 without the fleet's mark`;
+  - the `after` line shows `0 folders to delete, 0 without the fleet's mark`. A job that was killed while it made a folder can leave an empty one. Ask with `mark` to see which;
   - on the MacBook `bazel-disk` is still there: `fleet --on mac --no-setup -- ls /Users/xyops-ci/cache/tracedecay/bazel-disk`. It has 12 GiB when
     full and its limit is 16. Without it `tdmac` builds everything, and nobody has shown that it then ends in time.
 - **Back:** there is none for what it deleted. The next jobs fetch it again. A folder that it only marked becomes unmanaged again

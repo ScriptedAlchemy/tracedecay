@@ -423,7 +423,8 @@ that finds too little free space cleans up first and then starts, or ends with t
   deleted because of its name, place or age alone.
 - **Only ready folders are used.** The file `.xyops-ready` comes last, once a folder is complete. For a workspace that is
   after Git has compared it with your checkout. It goes first when a folder is deleted. So a folder without it is garbage, however the last
-  clean-up ended, and the next one goes on. A clean-up that is killed right after it has removed the mark leaves an empty folder.
+  clean-up ended, and the next one goes on. A kill right after a folder was made, or right before it goes, leaves an empty one
+  without a mark. Nobody uses it, and it takes no space.
 - **Nothing in use goes.** A folder is in use if a process of this account works in it or has a file, a mapped file or a socket
   in it. Jobs hold their folders open until they end. If the system cannot answer for one process, everything stays until the next run.
 - **No clean-up fails a job.** An error after a job's command is a line in its output, or in the next summary of the schedule.
@@ -455,7 +456,7 @@ jobs: `xyops-ci` on the MacBook, `xyops-worker` on ubuntu-main and `builder` on 
 
 | Place | Folders | Made by |
 | --- | --- | --- |
-| `~/.cache/xyops-fleet/workspaces`, `~/.cache/xyops-fleet/shared` | Workspaces, package stores, downloads | `fleet-worker.py` |
+| `~/.cache/xyops-fleet/checkouts`, `~/.cache/xyops-fleet/shared` | Workspaces, package stores, downloads | `fleet-worker.py` |
 | `/tmp`, `/dev/shm` | Temporary folders of jobs | `fleet-worker.py` and the job scripts |
 | `~/jobs`, `~/pr-checks` | Folders of jobs | `mac-job.sh`, `t3-linux.sh`, `td-pr-checks.sh` |
 | `~/cache/bazel-bases` | Bazel bases that a job script has given up | `t3-linux.sh` |

@@ -37,7 +37,7 @@ worker = load("fleet_worker", "fleet-worker.py")
 OPTIONS = Namespace(timeout=60, setup="auto", clean=False)
 # Each test sets its own folders. A thread that outlives its test must not find the real ones of this account.
 NOWHERE = Path("/nonexistent")
-PLACES = {"HOME": Path(), "ROOT": Path(".cache/fleet"), "WORKSPACES": Path(".cache/fleet/workspaces"), "SHARED": Path(".cache/fleet/shared")}
+PLACES = {"HOME": Path(), "ROOT": Path(".cache/fleet"), "WORKSPACES": Path(".cache/fleet/checkouts"), "SHARED": Path(".cache/fleet/shared")}
 vars(worker).update({name: NOWHERE / path for name, path in PLACES.items()}, TEMPORARY=(NOWHERE,))
 # main() puts this folder into the environment. So every process of this run can be told from the others on a busy machine.
 RUN = os.environ.get("FLEET_TEST_RUN", "")
@@ -295,6 +295,14 @@ class FleetTests(TestCase):
         self.assertGreater(self.sent[-1], self.sent[0])  # Every commit was sent, and not only the last one.
         self.run_whole()
 
+    def test_a_commit_that_lacks_a_file_is_not_whole(self):
+        old = git(self.src, "rev-parse", "HEAD:tracked").decode().strip()
+        (self.src / "tracked").write_text("changed\n")
+        git(self.src, "commit", "-qam", "changed")
+        self.assertTrue(worker.whole("", self.src, None))
+        (self.src / ".git" / "objects" / old[:2] / old[2:]).unlink()
+        self.assertFalse(worker.whole("", self.src, None))
+
     def test_only_a_new_workspace_beside_a_warm_one_waits_for_the_check_of_all_packs(self):
         calls, original = [], worker.whole
         with patch.object(worker, "whole", lambda *args: calls.append(1) or original(*args)):
@@ -338,8 +346,9 @@ class FleetTests(TestCase):
     def test_clean_gives_up_the_warm_workspace_and_starts_an_empty_one(self):
         self.run_fleet("mkdir node_modules; touch node_modules/warm")
         old, = self.workspaces()
-        self.assertEqual(self.run_fleet("test ! -e node_modules", clean=True)[0], 0)
-        new, = self.workspaces()
+        with patch.object(worker, "WARM_WORKSPACES", 2):
+            self.assertEqual(self.run_fleet("test ! -e node_modules", clean=True)[0], 0)
+            new, = self.workspaces()
         self.assertNotEqual(new, old)
 
     def folder(self, place, name, *, ready=True, megabytes=0, used=0):
@@ -499,8 +508,9 @@ class FleetTests(TestCase):
         job = self.root / "jobs" / "anything odd"
         job.mkdir(parents=True)
         with patch.object(worker, "SMALL", True), self.disk(100, CACHE_CAP=4, BAZEL_CAP=8):
+            markers = [(cache / worker.READY).stat().st_ino for cache in caches]
             worker.clean()
-            self.assertEqual(self.left(*caches), [True] * 3)
+            self.assertEqual([(cache / worker.READY).stat().st_ino for cache in caches], markers)  # Never away for a moment.
             job.rmdir()
             worker.clean()
             self.assertEqual(self.left(*caches), [True, False, True])
@@ -572,7 +582,8 @@ class FleetTests(TestCase):
                 for stream in (1, 2):
                     os.dup2(writer, stream)
                 os.close(writer)
-                with worker.workspace("other", False) as slot:
+                kept = worker.lock(worker.ROOT / "kept.lock")
+                with kept, worker.workspace("other", False) as slot:
                     print(slot, flush=True)
             finally:
                 os._exit(0)
@@ -587,6 +598,7 @@ class FleetTests(TestCase):
         with suppress(ProcessLookupError):
             os.killpg(job, signal.SIGKILL)  # What is left of the session goes too.
         self.assertFalse(worker.in_use(slot, worker.processes()))
+        self.assertTrue(worker.lock(worker.ROOT / "kept.lock", wait=False))
         self.assertTrue(older.exists())
         blocked.close()
         for _ in range(400):
@@ -632,6 +644,12 @@ class FleetTests(TestCase):
         # It cannot keep the list of closed branches, so it fails and the bridge sends the list again.
         self.assertFalse(clean(json.dumps({"c" * 64: {"topic": time.time()}})))
         self.assertEqual(self.left(newer, closed), [True, False])
+
+    def test_a_folder_that_cannot_be_marked_is_not_left_behind(self):
+        worker.make_folders()
+        with patch.object(Path, "write_text", side_effect=OSError("No space left on device")), self.assertRaises(OSError):
+            worker.create(worker.SHARED, "store")
+        self.assertEqual(list(worker.SHARED.iterdir()), [])
 
     @contextmanager
     def volume(self, place, megabytes=64):
@@ -820,7 +838,7 @@ class FleetTests(TestCase):
             for folder in folders:
                 change(folder)
             with self.disk(1, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
-                worker.clean()
+                self.assertEqual(self.clean(), "")
             self.assertEqual(self.left(*folders), [True] * 7, change)
             for folder in folders:
                 with self.assertRaises(OSError):
@@ -835,12 +853,13 @@ class FleetTests(TestCase):
 
     def test_folders_of_older_versions_go_only_if_someone_asks_for_each(self):
         worker.make_folders()
-        names = (".cache/fleet/workspaces/repo-old00000", ".cache/fleet/retired", ".cache/fleet/pnpm-stores", "cache/repo/bazel-disk",
+        names = (".cache/fleet/workspaces", ".cache/fleet/retired", ".cache/fleet/pnpm-stores", "cache/repo/bazel-disk",
                  "tmp/fleet-evidence-20270101", "jobs/j1.AAAA")
         old, retired, stores, cache, other, job = folders = [self.root / name for name in names]
         for folder in folders:
             (folder / "deep").mkdir(parents=True)
-        (old / "lock").touch()
+        (old / "repo-old00000").mkdir()
+        (old / "repo-old00000" / "lock").touch()
 
         def mark(request):
             with redirect_stdout(StringIO()) as log:
@@ -851,7 +870,7 @@ class FleetTests(TestCase):
         self.assertEqual(sorted(re.findall(r"(?m)^\? (.*)  # \d+\.\d GiB, last used \d{4}-\d\d-\d\d$", listed)), sorted(map(str, folders)))
         request = "".join(line.replace("?", "keep" if str(cache) in line else "?" if str(other) in line else "delete", 1)
                           for line in listed.splitlines(True)) + f"delete {self.root}\ndelete {worker.WORKSPACES}\n"
-        with worker.lock(old / "lock"), self.assertRaisesRegex(worker.WorkerError, "old script still runs"):
+        with worker.lock(old / "repo-old00000" / "lock"), self.assertRaisesRegex(worker.WorkerError, "old script still runs"):
             mark(request)
         self.assertFalse(any(map(worker.marked, folders)))
         with self.process_in(job):
@@ -1008,7 +1027,7 @@ class FleetTests(TestCase):
     @contextmanager
     def process_in(self, folder, code="pass"):
         """Run a process of this account that works in a folder, and then in `/` if `code` says so."""
-        with subprocess.Popen([sys.executable, "-c", f"import ctypes, mmap, os, socket\n{code}\nprint(flush=True)\ninput()"], cwd=folder,
+        with subprocess.Popen([sys.executable, "-c", f"import ctypes, os, socket\n{code}\nprint(flush=True)\ninput()"], cwd=folder,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
             process.stdout.readline()
             try:
@@ -1021,7 +1040,7 @@ class FleetTests(TestCase):
         "open file": "file = open('file', 'w'); os.chdir('/')",
         "open folder": "file = os.open('.', os.O_RDONLY); os.chdir('/')",
         "deleted file": "file = open('file', 'w'); os.unlink('file'); os.chdir('/')",
-        "mapped file": "f = open('m', 'w+b'); f.write(b'x' * 4096); f.flush(); m = mmap.mmap(f.fileno(), 4096); f.close(); os.chdir('/')",
+        "mapped file": "import _ctypes, shutil; shutil.copy(_ctypes.__file__, 'm.so'); ctypes.CDLL(folder + '/m.so'); os.chdir('/')",
         "socket": "s = socket.socket(socket.AF_UNIX); os.chdir('/'); s.bind(folder + '/s'); s.listen()",
         "socket bound by a relative path": "s = socket.socket(socket.AF_UNIX); s.bind('s'); s.listen(); os.chdir('/')",
     }
@@ -1030,10 +1049,10 @@ class FleetTests(TestCase):
         for use, code in self.uses.items():
             left = self.folder(worker.TEMPORARY[0], "left", ready=False)
             neighbour = self.folder(worker.TEMPORARY[0], "left", ready=False)
-            neighbour.rename(f"{left}-longer")
+            neighbour.rename(str(left)[:-1])
             with self.subTest(use), self.process_in(left, f"folder = {str(left)!r}\n{code}"):
                 self.clean()
-                self.assertEqual(self.left(left / "content", Path(f"{left}-longer")), [True, False])
+                self.assertEqual(self.left(left / "content", Path(str(left)[:-1])), [True, False])
             self.clean()
             self.assertEqual(self.left(left), [False])
 
@@ -1207,11 +1226,13 @@ class FleetTests(TestCase):
                 raise PermissionError("not this one")
             original(name, **options)
 
-        (stuck / "stuck").touch()
+        for name in ("stuck", *map(str, range(20)), *(f"z{n}" for n in range(20))):  # Before and after it, in any order.
+            (stuck / name).touch()
         os.utime(stuck, (1, 1))
         with patch.object(os, "unlink", unlink):
             self.assertRegex(self.clean(), f"{stuck} stays for now: not this one")
-        self.assertEqual(self.left(stuck / "stuck", stuck / "content", other), [True, False, False])
+        self.assertEqual(sorted(path.name for path in stuck.iterdir()), [worker.OWNER, "stuck"])
+        self.assertFalse(other.exists())
         self.clean()
         self.assertFalse(stuck.exists())
 
@@ -1240,6 +1261,21 @@ class FleetTests(TestCase):
         with patch.object(os, "scandir", scandir):
             self.assertEqual(self.clean(SMALL=True, folder_size=count), "")
         self.assertEqual(self.left(slot, cache, left), [True, False, False])
+
+        original, folders = os.unlink, worker.real_folders
+        left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+
+        def unlink(name, **options):
+            if name == "content":
+                original(name, **options)  # Right before the clean-up does.
+            original(name, **options)
+
+        with patch.object(os, "unlink", unlink), patch.object(worker, "real_folders", lambda place: [*folders(place), place / "gone"]), \
+                redirect_stdout(StringIO()) as log:
+            worker.clean_on_request("")
+            worker.mark_old_folders("")
+        self.assertNotIn("stays for now", log.getvalue())
+        self.assertFalse(left.exists())
 
     def test_a_job_does_not_leave_processes_behind(self):
         with worker.workspace("repo", False) as slot:
@@ -1506,7 +1542,7 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         cleaned = subprocess.run([sys.executable, str(script)], env={**env, "data_clean": ""}, stdout=subprocess.PIPE)
         self.assertEqual((cleaned.returncode, sorted(path.name for path in backups.iterdir())), (0, ["1", "2", "3"]))
         self.assertIn(b"after: 0 workspaces, in use: none; 0 folders to delete", cleaned.stdout)
-        self.assertTrue((self.root / ".cache" / "xyops-fleet" / "workspaces").is_dir())
+        self.assertTrue((self.root / ".cache" / "xyops-fleet" / "checkouts").is_dir())
         launcher = subprocess.Popen([sys.executable, str(script)], env=env, stdout=subprocess.PIPE)
         self.addCleanup(launcher.stdout.close)
         self.assertEqual(launcher.stdout.readline().split()[0], b"payload")

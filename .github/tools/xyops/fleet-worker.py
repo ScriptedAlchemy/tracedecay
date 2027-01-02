@@ -42,7 +42,7 @@ def fleet_root():
 
 
 HOME, ROOT = fleet_root()
-WORKSPACES = ROOT / "workspaces"
+WORKSPACES = ROOT / "checkouts"  # Not `workspaces`, where jobs of older scripts still look.
 SHARED = ROOT / "shared"  # Package stores and downloads.
 PROC = Path("/proc")
 TEMPORARY = (Path("/tmp").resolve(), Path("/dev/shm"))  # A job's own folder is in the first.
@@ -641,7 +641,7 @@ def clean_in_background():
         return
     try:
         os.setsid()
-        for file in map(int, os.listdir("/dev/fd")):  # An inherited lease would outlast its job.
+        for file in map(int, os.listdir("/dev/fd")):  # An inherited lock would stay taken after its job.
             if file > 2:
                 with contextlib.suppress(OSError):
                     os.close(file)
@@ -707,7 +707,7 @@ def mark_old_folders(request):
         return
     wanted = [line.split("  # ")[0].split(" ", 1) for line in request.splitlines() if line.startswith(("delete ", "keep "))]
     use = processes()
-    if any(in_use(folder, use) for folder in found if folder.parent == WORKSPACES):
+    if in_use(ROOT / "workspaces", use):
         raise WorkerError("a job of the old script still runs, and it does not name everything that it uses. Nothing was marked")
     for answer, folder in wanted:
         folder = Path(folder)

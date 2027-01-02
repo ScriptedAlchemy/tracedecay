@@ -196,7 +196,7 @@ class Run:
         home = self.home = Folder(tempfile.mkdtemp(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)).resolve()
         root = home / "fleet"
         vars(worker).update(
-            HOME=home, ROOT=root, WORKSPACES=root / "workspaces", SHARED=root / "shared", TEMPORARY=(home / "tmp",), Path=Folder,
+            HOME=home, ROOT=root, WORKSPACES=root / "checkouts", SHARED=root / "shared", TEMPORARY=(home / "tmp",), Path=Folder,
             lock=self.lock, processes=self.processes, free_space=self.free_space, clean_in_background=self.clean_in_background,
             folder_size=lambda folder: (self.size(folder), [], []), read_json=lambda _: {}, write_json=lambda *_: None,
             whole=lambda _listed, src, _env: FILES <= set(os.listdir(src / PACKS.relative_to("src"))),
@@ -450,7 +450,7 @@ def explore(model, source: str) -> tuple[int, str | None]:
     return len(seen), None
 
 
-SLOTS, STORES, CACHE = "fleet/workspaces", "fleet/shared", "cache/repo"
+SLOTS, STORES, CACHE = "fleet/checkouts", "fleet/shared", "cache/repo"
 ROOMY = {"BUDGET": 99, "MIN_FREE": 0, "TRIM_BELOW": 0}
 
 
