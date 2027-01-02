@@ -5,7 +5,7 @@ Use the [standalone reference](STANDALONE.md) for the commands and
 
 | Entry point | What the caller can verify | Behavioral tests |
 | --- | --- | --- |
-| CLI and worker | File impact, reaching tests, saved edits, query cancellation and checkout replacement | [Caller and test fixture](test/standalone/standaloneCallerMatrix.test.ts), [worker lifecycle](test/workers/workerLifecycleNative.test.ts), [deadlines](test/standalone/standaloneDeadline.test.ts) |
+| CLI and worker | File impact, reaching tests, saved edits, query cancellation and checkout replacement | [Callers and reaching tests](test/release/standalonePortable.test.ts), [worker lifecycle](test/workers/workerLifecycleNative.test.ts), [deadlines](test/standalone/standaloneDeadline.test.ts) |
 | MCP | Four code tools by default. Explicit history adds read-only conversation and decision tools. | [Framed MCP requests](test/standalone/standaloneMcp.test.ts) |
 | LSP | Full-text editor buffers, source evidence, UTF-16 positions, cancellation and close | [Protocol](test/standalone/lspServer.test.ts), [native reader](test/standalone/lspNative.test.ts) |
 | Decisions | Project sharing, citation freshness, feedback conflicts, retraction and captures during a pending save | [Installed decision requests](test/memory/standaloneDecisions.test.ts) |

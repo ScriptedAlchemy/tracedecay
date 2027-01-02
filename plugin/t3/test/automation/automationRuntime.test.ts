@@ -9,16 +9,21 @@ import * as Layer from 'effect/Layer';
 import * as TestClock from 'effect/testing/TestClock';
 import {
   AutomationConfig, ContentGenerator, GenerationFailure, SummaryGenerator,
-  type AutomationSettings, type Billing, type FileJob, type SummaryClaim,
+  type AutomationSettings, type Billing, type FileJob, type SummaryClaim, type SummaryKey,
 } from '../../src/automation/contracts.ts';
 import { RunLedger } from '../../src/automation/runLedger.ts';
 import {
-  automationStoreLayer, automationTick, observeSummarySource, readJobState, readSummaryState, retrySummaryExplicitly,
+  automationStoreLayer, automationTick, observeSummarySource, retrySummaryExplicitly,
   runAutomation, runJobExplicitly, withAutomationLease,
 } from '../../src/automation/runtime.ts';
+import { SummaryQueue } from '../../src/automation/summaryQueue.ts';
+import { summaryRequest } from '../summaryRequest.ts';
 
 const hour = 3_600_000;
 const job = (id: string, patch: Partial<FileJob> = {}): FileJob => ({ id, enabled: true, schedule: { kind: 'interval', everyMs: hour }, output: id + '.md', paid: true, ...patch });
+
+const records = (jobId: string) => RunLedger.use(ledger => ledger.records('user_job:' + jobId));
+const summaryOf = (key: SummaryKey) => SummaryQueue.use(queue => queue.read(key));
 
 type State = { settings: AutomationSettings; jobs: readonly FileJob[]; content: string[]; summaries: string[] };
 type Options = {
@@ -44,10 +49,10 @@ function harness(t: TestContext, {
       state.content.push(item.id);
       return onContent(item, runId, state);
     }) }),
-    Layer.succeed(SummaryGenerator, { generate: claim => Effect.suspend(() => {
+    Layer.succeed(SummaryGenerator, summaryRequest(claim => {
       state.summaries.push(claim.sessionId);
       return onSummary(claim, state);
-    }) }),
+    })),
   );
   type Services = Layer.Success<typeof services>;
   const run = <A, E>(effect: Effect.Effect<A, E, Services>) => Effect.runPromise(effect.pipe(Effect.provide(services)));
@@ -105,8 +110,8 @@ test('opting out or closing the billing fence mid-pass stops the next paid step'
   });
   await h.tick(Date.now() + hour);
   assert.deepEqual(h.state.content, ['first']);
-  const second = await h.run(readJobState('second'));
-  assert.deepEqual([second.records[0]?.status, second.records[0]?.failure?.code], ['skipped', 'paid-refused']);
+  const [second] = await h.run(records('second'));
+  assert.deepEqual([second?.status, second?.failure?.code], ['skipped', 'paid-refused']);
   assert.equal(existsSync(join(h.dir, 'out/second.md')), false);
 
   // The summary worker re-reads opt-in before each dispatch, not once per pass.
@@ -122,7 +127,10 @@ test('opting out or closing the billing fence mid-pass stops the next paid step'
   for (const sessionId of ['a', 'b']) await summaries.run(observeSummarySource({ provider: 'codex', sessionId }, 1));
   await summaries.tick(Date.now());
   assert.deepEqual(summaries.state.summaries, ['a']);
-  const b = await summaries.run(readSummaryState({ provider: 'codex', sessionId: 'b' }));
+  // The opt-out arrived while the first request was out, so its paid answer is not published.
+  const a = await summaries.run(summaryOf({ provider: 'codex', sessionId: 'a' }));
+  assert.deepEqual([a?.state, a?.failureCode, a?.billing], ['unavailable', 'automation-disabled', 'charged']);
+  const b = await summaries.run(summaryOf({ provider: 'codex', sessionId: 'b' }));
   assert.deepEqual([b?.state, b?.dispatchedAtMs, b?.billing], ['pending', null, 'none']);
 });
 
@@ -138,10 +146,10 @@ test('an ambiguous paid dispatch parks until an operator explicitly accepts the 
   const base = Date.now();
   await h.run(observeSummarySource(key, 4));
   await h.tick(base);
-  const { records: [run] } = await h.run(readJobState('nightly'));
+  const [run] = await h.run(records('nightly'));
   assert.deepEqual([run?.status, run?.billing], ['indeterminate', 'uncertain']);
   assert.ok(run);
-  assert.equal((await h.run(readSummaryState(key)))?.state, 'uncertain');
+  assert.equal((await h.run(summaryOf(key)))?.state, 'uncertain');
 
   // Time, new source and later passes never retry it automatically, even once the provider recovers.
   fail = false;
@@ -156,18 +164,18 @@ test('an ambiguous paid dispatch parks until an operator explicitly accepts the 
   assert.equal(ran.status, 'ran');
   assert.equal(ran.result.record.trigger, 'explicit');
   assert.equal(ran.result.record.status, 'succeeded');
-  const after = await h.run(readJobState('nightly'));
-  assert.equal(typeof after.records.find(record => record.runId === runId)?.acknowledgedAtMs, 'number');
+  const after = await h.run(records('nightly'));
+  assert.equal(typeof after.find(record => record.runId === runId)?.acknowledgedAtMs, 'number');
   assert.equal(readFileSync(join(h.dir, 'out/nightly.md'), 'utf8'), 'ok');
 
-  const entry = await h.run(readSummaryState(key));
+  const entry = await h.run(summaryOf(key));
   assert.ok(entry);
   assert.deepEqual(await h.leased(retrySummaryExplicitly({ key, expectedGeneration: entry.generation, acknowledgeUncertainBilling: false })),
     { status: 'refused', reason: 'uncertain-unacknowledged' });
   assert.equal((await h.leased(retrySummaryExplicitly({ key, expectedGeneration: entry.generation, acknowledgeUncertainBilling: true }))).status,
     'queued');
   await h.tick(base + 13 * hour);
-  const converged = await h.run(readSummaryState(key));
+  const converged = await h.run(summaryOf(key));
   assert.deepEqual([converged?.state, converged?.attemptedSourceId], ['current', 9]);
   assert.equal(h.state.summaries.length, 2);
 });
@@ -183,6 +191,6 @@ test('a restarted authority recovers a lost run instead of repeating it', async 
   }));
   for (let hours = 0; hours < 3; hours++) await h.tick(base + hours * hour);
   assert.deepEqual(h.state.content, []);
-  const { records } = await h.run(readJobState('nightly'));
-  assert.deepEqual(records.map(record => [record.runId, record.status, record.billing]), [['lost', 'indeterminate', 'uncertain']]);
+  const runs = await h.run(records('nightly'));
+  assert.deepEqual(runs.map(record => [record.runId, record.status, record.billing]), [['lost', 'indeterminate', 'uncertain']]);
 });

@@ -5,7 +5,7 @@
 // its files to the graph. T3 finishes every search that it starts, and here each takes as long as the first. A user can
 // already stand in the first sample. T3 waits 18 seconds, and needs up to 2 of them for its own checks of the answer.
 // Both stop by the rules of walkTime.ts.
-import { roundDeadline, searchFits } from '../src/core/walkTime.ts';
+import { lateWalk, roundDeadline, searchFits } from '../src/core/walkTime.ts';
 
 type Clock = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24;
 type Index = 0 | 1 | 2;
@@ -21,7 +21,7 @@ let latest: Clock = 0; // when the last look at the clock let a walk with a user
 const empty = () => rounds === 0 && !userInSample;
 const late = () => clock > roundDeadline(0, empty(), { walkMs: walkSeconds, wordMs: wordSeconds });
 const stop = () => {
-  phase = empty() ? 'timeout' : 'answered';
+  phase = lateWalk(empty());
 };
 
 export const begin = () => {

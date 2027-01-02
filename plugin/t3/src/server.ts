@@ -61,7 +61,7 @@ import { projectSymbolSearchScreen } from './symbolSearchScreen.ts';
 import { askRoster, awaitRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
   askedSince, currentOutsideWindow, isUnattended, lookAgain, parentHolds, partialPosition, resumedWindow,
-  revisionSequence, rowsHoldThrough, savedStart, threadCurrent, type SavedRow, type Scan,
+  revisionSequence, rowsHoldThrough, savedStart, stateAfter, threadCurrent, type SavedRow, type Scan,
 } from './core/scanRules.ts';
 import { activeWorkspace, hasGit, registeredWorkspace, repositoryChoice } from './workspaceScope.ts';
 
@@ -645,9 +645,8 @@ const follow = Effect.fn('TraceDecay.follow')(function* (progress: Progress) {
     } else {
       if (woke.success === 'unattended') return;
       progress.delay = 100;
+      progress.state = stateAfter(woke.success);
       if (woke.success === 'changed') {
-        // Something changed that this worker has not read, so it is not current while it waits.
-        progress.state = 'updating';
         const rest = windowAt + refreshMs - (yield* nowMs);
         if (rest > 0 && !askedSince(demand.wants, windowAt))
           yield* Effect.raceFirst(Effect.sleep(rest), Deferred.await(demand.signal));
@@ -666,8 +665,8 @@ export const synchronize = Effect.gen(function* () {
       yield* untilAsked(demandFor(key));
       const result = yield* follow(progress).pipe(Effect.result);
       if (Result.isSuccess(result)) {
-        // Nobody reads the rows, so they can fall behind. The saved checkpoint says how far they got.
-        progress.state = 'updating';
+        // The saved checkpoint says how far the rows got.
+        progress.state = stateAfter('unattended');
         continue;
       }
       if (!transient(result.failure)) return yield* Effect.fail(result.failure);

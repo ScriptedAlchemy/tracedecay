@@ -357,7 +357,7 @@ each reader's coverage.
 
 ### Measure the readers side by side
 
-[surfaceOverhead.test.ts](test/workers/surfaceOverhead.test.ts) compares the
+[surfaceOverhead.bench.ts](test/benchmarks/surfaceOverhead.bench.ts) compares the
 installed T3 reader, one standalone MCP session, and a fresh standalone CLI
 process per request. Each CLI process rebuilds its generation. The test uses
 a disposable clone and two linked worktrees. A second host process reads an
@@ -370,7 +370,7 @@ pins and each other. After preparing the host imports, run this command
 from the repository root in the same guest.
 
 ```sh
-TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 test/workers/surfaceOverhead.test.ts
+TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 --include test/benchmarks/surfaceOverhead.bench.ts
 ```
 
 - `TD_SURFACE_REPOSITORY` selects a local Git repository. The default is the
@@ -387,6 +387,10 @@ TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 tes
 Pull requests skip this comparison. Start `td-remote-t3-bazel.yml` by hand with
 `benchmarks` checked, and its Linux job runs it twice with three trials: on the
 synthetic fixture, and on the pinned T3 checkout as a real repository.
+The weekly [long runs](../../.github/workflows/long-run.yml) leave it out, since a
+busy machine can fail it: T3 sends a message without context that comes too late.
+The second run fails for now, because a first `affected` query of the 43,000 files
+in T3 runs out of the plugin's time.
 [surfaceOverheadReport.mjs](test/surfaceOverheadReport.mjs) turns
 the samples into the job summary and labels each workload. It subtracts the MCP
 time from the T3 and CLI times within each trial. It refuses a report with a

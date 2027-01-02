@@ -1,6 +1,16 @@
 // Who may dispatch a summary, and what happens to a claim whose holder stopped.
 // plugin/t3/test/model/summaryDispatch.tla.ts checks these rules against
 // processes of two checkouts that see an unbound store and crash at any point.
+// The steps are lists so that the lease, the worker and the model all run them.
+
+/** What a new lease holder does before any other work. Another checkout can have bound the store since preflight. */
+export const leaseEntry = ['verify-owner', 'recover'] as const;
+
+/** What a request passes before the transport owns it. Its sources can also change while the reservation commits. */
+export const admission = ['check', 'reserve', 'check'] as const;
+
+/** What a saved answer passes before readers see it. */
+export const publication = ['check', 'publish'] as const;
 
 /** Whether a summary store may serve this history owner. An unbound store serves anyone, who then binds it. */
 export const ownerAdmits = (bound: { readonly owner: unknown } | undefined, owner: string | null) =>

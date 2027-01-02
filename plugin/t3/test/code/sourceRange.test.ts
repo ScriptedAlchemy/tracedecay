@@ -53,6 +53,9 @@ test('invalid input is refused before the file is read', async () => {
     path: 'a.ts', startLine: 1, endLine: 1, checkout: 'other',
   }, checkout.readFile)));
   assert.equal(extra.reason, 'invalid-input');
+  const missing = await Effect.runPromise(Effect.flip(readSourceRange({ path: 'gone.ts', startLine: 0, endLine: 1 },
+    checkout.readFile)));
+  assert.equal(missing.reason, 'invalid-input', 'a missing file is not reported before its query is validated');
   assert.deepEqual(checkout.reads, []);
 });
 
@@ -70,9 +73,14 @@ test('NUL in the first 8 KiB or invalid UTF-8 is binary, ahead of range checks',
   assert.equal((await failure(query, { b: 'text\0more\n' })).reason, 'binary');
   assert.equal((await failure(query, { b: Uint8Array.of(0x61, 0xff, 0x0a) })).reason, 'binary');
   assert.equal((await failure(query, { b: Uint8Array.of(0x61, 0xe2, 0x82) })).reason, 'binary', 'cut 3-byte sequence');
+  const edgeNul = `${'a'.repeat(8191)}\0\n`;
+  assert.equal((await failure(query, { b: edgeNul })).reason, 'binary', 'the last byte that is probed');
   const lateNul = `${'a'.repeat(8192)}\0\n`;
   const result = await read({ path: 'b', startLine: 1, endLine: 1 }, { b: lateNul });
   assert.equal(result.text, lateNul);
+  const lateSurrogate = Buffer.concat([Buffer.from(`first\n${'a'.repeat(8192)}`), Uint8Array.of(0xed, 0xa0, 0x80)]);
+  assert.equal((await failure({ path: 'b', startLine: 1, endLine: 1 }, { b: lateSurrogate })).reason, 'binary',
+    'invalid UTF-8 counts past the probe and outside the requested line');
 });
 
 test('a start past the end is out of range and reports the line count', async () => {
@@ -138,6 +146,16 @@ test('a first line longer than the budget stops at a UTF-8 character boundary', 
   const lastLine = await read({ path: 'a', startLine: 2, endLine: 2, maxBytes: 2 }, { a: 'x\nyyyy' });
   assert.deepEqual([lastLine.text, lastLine.truncated, lastLine.nextLine], ['yy', true, null],
     'a partial final line has no continuation');
+});
+
+test('the UTF-8 BOM is preserved and uses three bytes of the page budget', async () => {
+  const content = '\uFEFFa\nb\n', query = { path: 'a', startLine: 1, endLine: 2 };
+  const whole = await read(query, { a: content });
+  assert.deepEqual([whole.text, whole.totalLines], [content, 2]);
+  const partial = await read({ ...query, maxBytes: 4 }, { a: content });
+  assert.deepEqual([partial.text, partial.endLine, partial.truncated, partial.nextLine], ['\uFEFFa', 1, true, 2]);
+  const complete = await read({ ...query, maxBytes: 5 }, { a: content });
+  assert.deepEqual([complete.text, complete.endLine, complete.truncated, complete.nextLine], ['\uFEFFa\n', 1, true, 2]);
 });
 
 test('following nextLine reconstructs the file exactly', async () => {

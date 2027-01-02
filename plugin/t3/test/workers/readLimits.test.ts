@@ -132,7 +132,7 @@ test('time spent waiting counts against the deadline, and cleanup keeps the read
 })));
 
 for (const [name, limits] of [['default', undefined], ['configured', { deadlineMs: 300_000, maxWaiting: 0 }]] as const) {
-  test(`the hosted worker stops native indexing at its ${name} deadline and answers the next read`, async t => {
+  test(`the hosted worker cancels and closes its engine at the ${name} read deadline, then answers the next read`, async t => {
     const { api, hold, project } = await fixture(t);
     const worker = createWorker(project, api, undefined, limits);
     t.onTestFinished(() => worker.close());

@@ -15,7 +15,7 @@ import { physicalPath } from './checkoutRoot.ts';
 import { retainedCheckouts } from './codeEngines.ts';
 import { git, gitLines, type ProcessError } from './git.ts';
 import { HostFiles, hostNames, type CheckoutHost } from './hostFiles.ts';
-import { listable, sameStamps } from './listingEvidence.ts';
+import { afterLook, listable, mayKeep } from './listingEvidence.ts';
 import { readerIdleTime } from './standaloneQuerySession.ts';
 
 /** Listing a large checkout on a busy machine can take over 5 seconds. T3 gives a whole code query 18. */
@@ -163,17 +163,17 @@ const strangers = Effect.fn('TraceDecay.unlistedEntries')(function* (root: strin
 const stillHolds = Effect.fn('TraceDecay.listingStillHolds')(function* (root: string, kept: Kept) {
   const now = yield* Clock.currentTimeMillis;
   const seen = yield* observe(root, kept.folders, kept.files);
-  if (!sameStamps(kept.rules, seen.rules)) return undefined;
+  const next = afterLook(kept, seen);
+  if (next !== 'mend') return next === 'holds' ? kept : undefined;
   // Every number in `changed` is the place of a folder, in what was kept and in what was seen now.
   const changed = kept.folders.keys().filter(at => seen.folders[at] !== kept.stamps[at]).toArray();
-  if (!changed.length) return kept;
   // A save that replaces a file changes its folder, and still lists the same names.
   if (changed.length > mostFolders || changed.some(at => !seen.stats[at]?.isDirectory() || seen.stats[at].dev !== kept.dev)) return undefined;
   const folders = changed.map(at => kept.folders[at]!), found = yield* strangers(root, folders, kept);
-  const next = found && !found.length ? kept : yield* mend(root, kept, folders);
-  if (!next) return undefined;
-  for (const at of changed) if (seen.stats[at]!.ctimeNs < BigInt(now - settledMs) * 1_000_000n) next.stamps[at] = seen.folders[at]!;
-  return next;
+  const mended = found && !found.length ? kept : yield* mend(root, kept, folders);
+  if (!mended) return undefined;
+  for (const at of changed) if (seen.stats[at]!.ctimeNs < BigInt(now - settledMs) * 1_000_000n) mended.stamps[at] = seen.folders[at]!;
+  return mended;
 });
 
 const keep = Effect.fn('TraceDecay.keepListing')(function* (root: string, listing: Listing, before: Rules | null, untracked: readonly string[]) {
@@ -192,10 +192,7 @@ const keep = Effect.fn('TraceDecay.keepListing')(function* (root: string, listin
     level = [...found, ...known.keys().filter(folder => folder && !within.has(folder) && within.has(parentOf(folder)))];
   }
   const folders = [...known], seen = yield* observe(root, folders, files), top = seen.stats[0];
-  // Deleting an outside rule leaves no change time for the folder scan to see.
-  if (!sameStamps(rules, seen.rules.slice(0, rules.length))) return;
-  // Nothing changed since before Git started, or this listing can already be old.
-  if (!seen.plain || seen.newest >= BigInt(started - settledMs) * 1_000_000n) return;
+  if (!seen.plain || !mayKeep(rules, seen.rules, seen.newest >= BigInt(started - settledMs) * 1_000_000n)) return;
   if (!top || seen.stats.some(stat => stat && stat.dev !== top.dev)) return;
   // Git reads the rules of a sparse checkout from the index when the file is not there.
   if (folders.some((folder, at) => !seen.rules[seen.firstIgnore + at] && listed.has(inside(folder, '.gitignore')))) return;

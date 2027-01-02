@@ -11,7 +11,7 @@ plugin/t3/test/host/readerIdentity.test.ts
 plugin/t3/test/host/peerActivity.test.ts
 plugin/t3/test/summaries/finalization.test.ts
 plugin/t3/test/release/standalonePortable.test.ts
-plugin/t3/test/memory/runtimeImpact.test.ts
+plugin/t3/test/memory/citationHost.test.ts
 plugin/t3/test/panels/linkedPullRequest.test.ts
 plugin/t3/test/panels/panelChecksProvenance.test.ts
 plugin/t3/test/panels/panelDecisionResult.test.ts

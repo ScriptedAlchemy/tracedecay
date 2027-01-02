@@ -32,7 +32,7 @@ import {
   ProjectSummarySettings, ProjectSummaryState, ProjectSummaryUsage, setProjectSummaries, type StopReason, SummaryId, SummaryOutput,
   summarizeEarlierTurns, writeProjectSummary,
 } from './projectDefinition.ts';
-import { afterSkip, reviewHolds, sameSave } from './summaryAccounting.ts';
+import { afterSkip, reviewHolds, sameSave, sentUnder, turnWaits, wasSent } from './summaryAccounting.ts';
 
 type Settings = typeof ProjectSummarySettings.Type;
 type Usage = typeof ProjectSummaryUsage.Type;
@@ -221,7 +221,7 @@ const writeTurn = defineFeatureTask({
       /** Nothing was sent. The turn waits until this thread completes another one or the user starts it. */
       const wait = plan(held(state, id));
       let sentAt = 0;
-      let requestSettings: Pick<Settings, 'changedAt' | 'savedBy'> | undefined = settings;
+      let requestSettings: Pick<Settings, 'changedAt' | 'savedBy'> | undefined;
       let halt: Stop | undefined;
       const now = yield* Clock.currentTimeMillis;
       const took = (usage: Usage, at: number) => sentAt ? [...usage.took, at - sentAt].slice(-keptDurations) : usage.took;
@@ -260,12 +260,10 @@ const writeTurn = defineFeatureTask({
 
       const storage = yield* FeatureProjectStorage;
       const record = Option.getOrUndefined(decodeSummary((yield* storage.read(collectionId, summaryKey(id))).record?.value));
-      if (record?.status !== 'prepared' || record.optIn !== optIn) return plan(done);
+      if (!turnWaits(record, optIn)) return plan(done);
       // An earlier attempt sent this request and its answer never arrived. It may have been charged.
-      if (record.sentBy !== undefined) {
-        requestSettings = record.sentSettings;
-        return yield* skip('no-answer', { inRow: 'model-failed' });
-      }
+      requestSettings = sentUnder(record, settings);
+      if (wasSent(record)) return yield* skip('no-answer', { inRow: 'model-failed' });
       if (sentLastHour(yield* readProjectUsage(), now) >= settings.hourlyLimit) return wait;
 
       const workspace = yield* workspaceFor(claim.scope);
@@ -294,7 +292,7 @@ const writeTurn = defineFeatureTask({
         const at = yield* Clock.currentTimeMillis;
         let sentSettings: Pick<Settings, 'changedAt' | 'savedBy'> | undefined;
         const reserved = yield* commit(id, mutation('send-'), ({ record: saved, usage, settings: current }) => {
-          if (saved?.status !== 'prepared' || saved.sentBy !== undefined || !runs(current) || current.optIn !== optIn ||
+          if (saved?.status !== 'prepared' || wasSent(saved) || !runs(current) || current.optIn !== optIn ||
             sentLastHour(usage, at) >= current.hourlyLimit) return undefined;
           sentSettings = { changedAt: current.changedAt, ...(current.savedBy !== undefined && { savedBy: current.savedBy }) };
           return { record: { ...saved, sentBy: claim.taskId, sentSettings }, usage: { ...usage, sent: [...usage.sent.filter(time => time > at - hourMs), at] } };

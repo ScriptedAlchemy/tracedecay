@@ -1,9 +1,8 @@
-// scout.ts and recall/context.ts select with latestScoutItem and recentScoutEdit
-// from recall/scout.ts. Enumerate ordered file-change pages of up to three
+// scout.ts and recall/context.ts select with the rules of recall/scout.ts. Enumerate ordered file-change pages of up to three
 // items, including a tie superseded by a unique later edit. Times are
 // milliseconds relative to the user message. An ineligible latest edit blocks
 // selection instead of exposing an older decision.
-import { latestScoutItem, recentScoutEdit } from '../src/recall/scout.ts';
+import { delegatedNothing, latestScoutItem, recentScoutEdit, wholePage } from '../src/recall/scout.ts';
 
 type Edit = { updated: number; completed: number; owned: boolean };
 type Coverage = 'complete' | 'more' | 'child' | 'moved';
@@ -23,10 +22,12 @@ export function resolve(page: Coverage, elapsed: 0 | 1799998 | 1799999 | 1800000
   checked = true;
   coverage = page;
   now = elapsed;
-  if (page !== 'complete') return;
-  const latest = latestScoutItem(items.map((edit, index) => ({ ...edit, index })), item => item.updated);
+  const whole = { completeness: 'complete', nextCursor: null };
+  if (page === 'moved' || !delegatedNothing({ ...whole, items: page === 'child' ? ['subagent'] : [] })) return;
+  if (!wholePage(page === 'more' ? { completeness: 'more', nextCursor: 'next', items } : { ...whole, items })) return;
+  const latest = latestScoutItem(items.map((edit, index) => ({ ...edit, index })), item => item.updated, 0,
+    (item): item is typeof item => item.owned);
   if (!latest) return;
-  if (!latest.owned || latest.updated > 0) return;
   if (!recentScoutEdit(latest.completed, 0, now)) return;
   selected = latest.index;
 }

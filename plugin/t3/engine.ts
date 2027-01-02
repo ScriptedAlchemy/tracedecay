@@ -20,9 +20,9 @@ import { digest, jsonDigest } from './src/core/digest.ts';
 import { mustGiveUp, nameIn, placeOn } from './src/core/lastingMap.ts';
 import { homeOf, MapAsk, mapDesk } from './src/core/mapDesk.ts';
 import { folderMark, holdsCommit, isLinked, isShallow, markCommits, memberKey } from './src/core/repositoryMark.ts';
-import { sameCheckout } from './src/core/checkoutIdentity.ts';
+import { sameCheckout, unsettled } from './src/core/checkoutIdentity.ts';
 import { seekCheckout } from './src/core/seekCheckout.ts';
-import { roundDeadline } from './src/core/walkTime.ts';
+import { lateWalk, roundDeadline } from './src/core/walkTime.ts';
 import { drain, generationCensus, ownCodeEngines, rankedSources, retainedCheckouts, roster } from './src/core/codeEngines.ts';
 import { CheckoutExclusionsUnavailable, HostSources, hostReader, submoduleSources } from './src/core/hostFiles.ts';
 import { HostGit, readHostGit, submoduleHost } from './src/core/hostGit.ts';
@@ -1252,7 +1252,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     // T3 keys responses by the registered path. Keep file access, generations
     // and citations bound to the physical checkout, even through a symlink.
     let registered = yield* Effect.promise(() => binding);
-    if (registered === undefined) {
+    if (unsettled(registered)) {
       registered = yield* lookup(workspaceRoot);
       binding = Promise.resolve(registered);
     }
@@ -1769,7 +1769,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     let held = rate ? sampled.files.reduce((total, file) => total + file.size, 0) : 0;
     // Files that found no room leave none for another round. Its rebuild would add next to nothing.
     const full = () => (walk?.bytes ?? Infinity) >= sample.walk.bytes && 'rounds' in snapshot.relevant && snapshot.relevant.rounds?.slice(0, rounds.length).some(round => round.omitted);
-    // Nobody looked for users yet. An answer that names none would pass for one that found none.
+    // Nobody looked for users yet.
     const empty = () => !rounds.length && !rows.some(row => row.hop > 0);
     // Each round reaches at least one hop further.
     for (let round = 0; round <= depth; round++) {
@@ -1825,7 +1825,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
       // Small samples mostly measure the fixed cost.
       if (size > sample.context.bytes) walk.rate = rate = ((yield* Clock.currentTimeMillis) - began) / size, held = 0;
     }
-    if (stopped === 'time' && empty()) return yield* Effect.fail(new Cause.TimeoutError('No use was followed in time'));
+    if (stopped === 'time' && lateWalk(empty()) === 'timeout') return yield* Effect.fail(new Cause.TimeoutError('No use was followed in time'));
     // Until a bare-name walk takes its first step, the initial name sample still owns the graph.
     return { slot, snapshot, rows, stopped, walk: walk?.from && !rounds.length ? undefined : walk };
   });

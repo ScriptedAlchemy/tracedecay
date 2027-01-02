@@ -8,6 +8,9 @@
  */
 export const roundDeadline = (asked: number, empty: boolean, { walkMs, wordMs }: { readonly walkMs: number; readonly wordMs: number }) => asked + (empty ? wordMs : walkMs);
 
+/** How a walk ends that ran out of time. An answer that names no user would pass for one that found none. */
+export const lateWalk = (empty: boolean) => empty ? 'timeout' as const : 'answered' as const;
+
 /**
  * Whether a search that takes as long as the last one still ends in time. T3 finishes every search it starts.
  * Without a budget every search fits.

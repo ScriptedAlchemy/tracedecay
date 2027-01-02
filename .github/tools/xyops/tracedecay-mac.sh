@@ -139,7 +139,8 @@ check_package() {
   bash .github/tools/remote-canary/node-test.sh plugin/t3/test/release/release-candidate.test.ts \
     plugin/t3/test/code/nativeSelector.test.ts plugin/t3/test/release/nativeStaging.test.ts \
     plugin/t3/test/code/projectCode.test.ts plugin/t3/test/release/distribution.test.ts \
-    plugin/t3/test/release/portableParity.test.ts
+    plugin/t3/test/release/portableParity.test.ts \
+    plugin/t3/test/checkout/gitProcess.test.ts plugin/t3/test/checkout/readPolicyRepos.test.ts
   step package-lifecycle node .github/tools/remote-canary/package-lifecycle.mjs
 }
 export PLAYWRIGHT_BROWSERS_PATH="$XYOPS_CACHE/playwright"

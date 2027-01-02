@@ -16,7 +16,7 @@ import { recordReader } from '../recordReader.ts';
 import { readWhole, workspaceFor } from './turnEvidence.ts';
 import { omittedRange, summaryExcerpt, visibleParts } from './turnSelection.ts';
 import { readCited } from './projectEvidence.ts';
-import { continuation, fenceStep, touchedBy } from './summaryPage.ts';
+import { continuation, continues, fenceStep, touchedBy } from './summaryPage.ts';
 import {
   maxEarlierTurns, maxListed, maxListedExcerpt, projectSummaryCollection, projectSummaryDomain,
   type ProjectSummaryRecord, ProjectSummaryState, type ThreadSearchSource, threadReadEvidence,
@@ -132,7 +132,7 @@ export const summarySources = Effect.fn('TraceDecay.summarySources')(function* (
 
 export const projectSummarySearch = implementFeatureOperation(searchProjectSummaries, ({ query, threadId, limit = maxListed, cursor }) => Effect.gen(function* () {
   const { settings, revision } = yield* readProjectSettingsSnapshot();
-  if (cursor && cursor.revision !== revision) return conflict;
+  if (!continues(cursor, revision)) return conflict;
   if (!settings?.enabled) return {
     state: 'ready', enabled: false, generation: { state: settings ? 'paused' : 'off' },
     coverage: 'complete', summaries: [], hidden: 0, next: null,

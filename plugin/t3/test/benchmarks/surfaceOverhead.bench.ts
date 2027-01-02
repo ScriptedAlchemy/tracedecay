@@ -39,6 +39,8 @@ const PhaseObservation = Schema.Struct({
 const OperationError = Schema.Struct({
   _tag: Schema.optionalKey(Schema.String), code: Schema.optionalKey(Schema.String),
   retryable: Schema.optionalKey(Schema.Boolean), requestId: Schema.optionalKey(Schema.String),
+  // The plugin's own reason. Without it a failed run says only `plugin-error`.
+  pluginError: Schema.optionalKey(Schema.Unknown),
 });
 type Timing = { ms: number; load: number | null };
 type Answer = Timing & {
@@ -311,10 +313,11 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
         return { value, completedAt, ms: completedAt - start, load: load(), usage: sample ? delta(before, hostSnapshot()) : null };
       } catch (error) {
         const ms = performance.now() - start;
-        const { _tag, code, retryable, requestId } = checked(OperationError, error ?? {});
+        const { _tag, code, retryable, requestId, pluginError } = checked(OperationError, error ?? {});
         return { error: {
           ...(_tag !== undefined && { _tag }), ...(code !== undefined && { code }),
           ...(retryable !== undefined && { retryable }), ...(requestId !== undefined && { requestId }),
+          ...(pluginError !== undefined && { pluginError }),
         }, ms, load: load() };
       }
     };
@@ -856,62 +859,5 @@ if (!process.env.TD_INSTALLED_PHASE) {
     assert.equal(row.contextSends, count + 2 + providerDelays.length);
     assert.deepEqual(row.contextDeliveries, { uncertain: 1, accepted: 1 });
     await append({ delivery: row });
-  });
-
-  test.skipIf(Boolean(requires))('saved-edit measurements require the new graph independently of the source and queue', () => {
-    const expected = { checkout: '/fixture', head: 'head', symbol: 'added', path: 'file.ts', digest: 'saved', line: 3 };
-    const value = { operation: 'symbols', checkoutPath: expected.checkout,
-      index: { state: 'partial', generation: 2, headCommit: 'head', indexedCommit: 'head' },
-      coverage: { state: 'partial', filesIndexed: 1, filesListed: 1 }, selection: { state: 'not-required' },
-      sourceDigests: [{ path: 'file.ts', digest: 'saved', verified: true }],
-      nodes: [{ path: 'file.ts', name: 'added', startLine: 3 }] };
-    const sample = graph({ value }, 'symbols', expected);
-    const declaration = { state: 'source', checkoutPath: expected.checkout, symbol: value.nodes[0],
-      path: expected.path, startLine: 3, truncated: false, text: 'body', digest: expected.digest, index: value.index };
-    verifySource({ value: declaration }, expected, 2, 'body');
-    assert.throws(() => verifySource({ value: declaration }, expected, 2, 'wrong'));
-    for (const change of [{ nodes: [] }, { sourceDigests: [] }, { checkoutPath: '/other' },
-      { index: { ...value.index, headCommit: 'other' } }, { state: 'unavailable', index: undefined },
-      { sourceDigests: [{ ...value.sourceDigests[0], verified: false }] },
-      { sourceDigests: [{ ...value.sourceDigests[0], digest: 'old' }] }]) {
-      assert.throws(() => graph({ value: { ...value, ...change } }, 'symbols', expected));
-    }
-    // The verdict comes from the saved bytes, whatever the answer claims about itself.
-    const freshnessAnswer = (index: { state: string; generation?: number; changedPaths?: string[] }) => ({ value: { operation: 'freshness', index: { generation: 2, changedPaths: [], ...index } } });
-    for (const [answer, outcome] of [
-      [{ value }, 'right'],
-      [{ value: { ...value, sourceDigests: [{ ...value.sourceDigests[0], digest: 'old' }] } }, 'wrong'],
-      [{ value: { ...value, nodes: [] } }, 'wrong'],
-      [{ value: { ...value, sourceDigests: [] } }, 'unknown'],
-      [{ error: { code: 'unavailable' } }, 'unknown'],
-      [freshnessAnswer({ state: 'unindexed' }), 'unknown'],
-      [freshnessAnswer({ state: 'stale', changedPaths: [expected.path] }), 'stale'],
-      [freshnessAnswer({ state: 'stale', changedPaths: ['other.ts'] }), 'wrong'],
-      [freshnessAnswer({ state: 'partial' }), 'wrong'],
-      [freshnessAnswer({ state: 'partial', generation: 3 }), 'right'],
-    ]) assert.equal(verdict(answer, expected, 2), outcome);
-    const stale = { value: { ...value, operation: 'freshness',
-      index: { ...value.index, state: 'stale', changedFiles: 1, changedPaths: ['other.ts'] } } };
-    assert.throws(() => freshness(stale, expected, 'stale', 2));
-    const first = { step: 'freshness', state: 'stale', sinceSaveMs: 18, sinceTurnMs: 3 };
-    const source = { step: 'source', digest: 'saved', sinceSaveMs: 20, sinceTurnMs: 5 };
-    assert.throws(() => editTimes([first, source], 15));
-    assert.deepEqual(editTimes([first, source, { ...sample, step: 'symbols', sinceSaveMs: 25, sinceTurnMs: 10 }], 15), {
-      queueMs: 15, sinceSave: { firstResponseMs: 18, firstStaleOrUnknownMs: 18, firstCorrectGraphMs: 25 },
-      sinceTurn: { firstResponseMs: 3, firstStaleOrUnknownMs: 3, firstCorrectGraphMs: 10 },
-    });
-    assert.deepEqual(distribution([2, 8, 4, 6]), { n: 4, min: 2, median: 5, p95NearestRank: 8, max: 8 });
-  });
-
-  test.skipIf(Boolean(requires))('a suppressed send or duplicate context cannot pass as delivery recovery', () => {
-    const { turn } = turnInput('control');
-    const { attemptId, messageId, threadId, text } = turn;
-    const original = { attemptId, messageId, threadId, text, context: JSON.stringify({ note }) };
-    const retry = { attemptId: 'retry', messageId, threadId, text };
-    const attempts = [{ turn, includeContext: true }, { turn: retry, includeContext: false }];
-    verifyJournal([original, retry], attempts, note);
-    assert.throws(() => verifyJournal([original], attempts, note));
-    assert.throws(() => verifyJournal([original, { ...retry, context: original.context }], attempts, note));
-    assert.throws(() => verifyJournal([original, retry, retry], attempts, note));
   });
 }

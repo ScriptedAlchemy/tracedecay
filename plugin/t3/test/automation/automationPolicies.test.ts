@@ -151,7 +151,7 @@ test('the lease admits one live owner and recovery closes open work without re-r
     const claims = yield* queue.claimDue(0, 8);
     const sent = claims.find(claim => claim.sessionId === 'sent');
     assert.ok(sent);
-    yield* queue.dispatch(sent, 1);
+    yield* queue.dispatch(sent, 1, 'approved');
 
     const services = Layer.mergeAll(Layer.succeed(RunLedger, ledger), Layer.succeed(SummaryQueue, queue),
       config({ paid: { ...job, id: 'paid', paid: false }, free: { ...job, id: 'free', paid: false } }));

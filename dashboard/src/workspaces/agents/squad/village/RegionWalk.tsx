@@ -3,7 +3,7 @@ import type { ProjectTravel, ProjectWork, RepositorySurvey, TravelPlace } from '
 import { fileAddress, gateAddress, openable, regionStreet, surveySize, withoutGlimpses, type DistrictSite } from './coastalDistrict.ts';
 import { addresses as landmarks } from './coastalRoutes.ts';
 import { useRegionLand } from './regionLand.ts';
-import { destinationStands } from './walkDestination.ts';
+import { walkGoesOn } from './walkDestination.ts';
 import { EntranceCard } from './EntranceCard.tsx';
 import { buildingDescription, type BuildingProfile } from './buildingProfile.ts';
 import { worldMap } from './worldmap.ts';
@@ -148,8 +148,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     setWorld({ scopeKey, registry, readGraph, regionPlaces, canRead, waiting: false, streets: retained });
     // The walk samples geometry per course. Replan if its destination still stands.
     const reachable = { civic, gates: [...projects.keys()].map(gateAddress), streets: retained, focused: (to: string) => !!focused(to) };
-    const stands = (to: string) => destinationStands(to, reachable) || waiting;
-    const next = course && !lost && stands(course.to) ? { ...course } : undefined;
+    const next = course && walkGoesOn(!!lost, waiting, course.to, reachable) ? { ...course } : undefined;
     walk(next);
     if (course && !next) fail(lost ?? 'road');
     tell('');
