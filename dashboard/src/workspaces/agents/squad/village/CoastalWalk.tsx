@@ -17,6 +17,7 @@ import { closedReason, memberPlace } from './members.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { EntranceCard } from './EntranceCard.tsx';
+import { FindFile, NearestFiles } from './FindFile.tsx';
 import { folderFacts } from './quarter.ts';
 import { buildingDescription } from './buildingProfile.ts';
 import { sameReading, useWorldMap } from './useWorldMap.ts';
@@ -464,6 +465,18 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
   }, [reader, value, location, directory, offset, destination, following, overview, region.settled, returnGate]);
+  // A visit that the user asked for leads to the square, on the road to that project. A door they left open there
+  // comes first, and whoever already stands on its land stays.
+  const visited = projectTravel?.visited;
+  const trips = useRef(visited);
+  useLayoutEffect(() => {
+    const currentId = projectTravel?.currentId;
+    if (!visited || trips.current === visited || overview || holding || !region.settled || pendingGate.current || !currentId) return;
+    trips.current = visited;
+    const { manual } = location.bookmark;
+    if (!manual && !region.course && !destination && !following && !(departure?.lane && standsOn(region.table, currentId, departure.lane)))
+      region.go(JSON.stringify(['project', currentId]), 'square');
+  });
   const guided = useThreadTravel({
     leg, journey,
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
@@ -474,7 +487,11 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     travel: projectTravel, names: discriminators, homes: housing.doors, find: region.find,
     enter: relocate,
   });
-  const follow = guided && { ...guided, resume: elsewhere(guided.resume) };
+  const follow = guided && { ...guided, resume: elsewhere(guided.resume), cancel() {
+    guided.cancel();
+    // A trip to a file is over at its door. Only an agent can still be followed after that.
+    if (destination && guided.phase === 'arrived') setRequest(null);
+  } };
   // A walk chosen for the last thread ends with it.
   const ledBy = useRef(leg);
   useLayoutEffect(() => {
@@ -1142,22 +1159,20 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
       ))}
     </section>
   );
-  const search = value && survey?.nearby && !workspace && <details className="td-street-search">
+  const finder = useRef<HTMLDetailsElement>(null);
+  function goToFile(path: string) {
+    region.cancel();
+    if (path === destination) follow?.resume();
+    setRequest({ file: path });
+    finder.current?.removeAttribute('open');
+    town.current?.querySelector<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+  }
+  const search = value && reader && !workspace && <details className="td-street-search" ref={finder}>
     <summary>Find file</summary>
-    <form onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
-      onSubmit={event => {
-        event.preventDefault();
-        const path = String(new FormData(event.currentTarget).get('path'));
-        region.cancel();
-        if (path === destination) follow?.resume();
-        setRequest({ file: path });
-        event.currentTarget.closest('details')?.removeAttribute('open');
-        event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
-      }}>
-      <input required name="path" aria-label="Project file path" placeholder="Path from project root" maxLength={360} />
-      <button type="submit">Walk to file</button>
-    </form>
+    <FindFile read={reader.read} go={goToFile} />
   </details>;
+  const nearest = destination && reader && !trip && follow?.failure === 'missing'
+    ? <NearestFiles read={reader.read} path={destination} go={goToFile} /> : undefined;
   const lastStreetOffset = Math.floor(((value?.total ?? 0) - 1) / surveySize) * surveySize;
   const navigation = value && (
     <nav className="td-coast-pages" aria-label="Repository streets">
@@ -1386,7 +1401,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
         </button>}
       </>,
       inner: site => site.entry && memberPlace(projectTravel?.places, projectTravel?.currentId, site.entry)?.label,
-      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, directoryRead, search, symbols }}
+      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, directoryRead, search, nearest, symbols }}
     residents={residents} visitResident={id => {
       const post = life.posts.find(({ row }) => row.actor.id === id);
       if (post) region.go(post.visit.key);

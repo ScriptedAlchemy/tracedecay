@@ -599,7 +599,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.getByText('Check the library changes').waitFor({ state: 'detached' });
       await page.getByText('Check the build').waitFor();
       await backToPanel();
-      await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+      await page.getByRole('heading', { name: 'Needs you' }).and(page.locator(':focus')).waitFor();
       await page.getByText('Check the build', { exact: true }).waitFor();
       assert.equal(await card.count(), 0);
       assert.deepEqual(await page.evaluate(() => window.destinations), [request, request]);
@@ -921,7 +921,7 @@ villageTest('the installed project page returns from a lead-owned request to its
     await visit();
     await host.expire();
     await back();
-    await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+    await page.getByRole('heading', { name: 'Needs you' }).and(page.locator(':focus')).waitFor();
     await selected.waitFor();
     assert.equal(await card.count(), 0);
     await page.getByText('Check the build', { exact: true }).waitFor();

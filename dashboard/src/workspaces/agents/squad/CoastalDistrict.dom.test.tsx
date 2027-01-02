@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { SquadView } from './SquadView.tsx';
 import {
   FileAccessError,
-  SourceVerificationError, type Actor, type GraphQuery, type MapQuery, type ProjectWork, type PullRequest, type RepositoryEntry,
+  SourceVerificationError, type Actor, type GraphQuery, type MapQuery, type ProjectTravel, type ProjectWork, type PullRequest, type RepositoryEntry,
   type RepositoryGraph, type RepositorySurvey, type Squad, type VerifiedSource,
 } from './model.ts';
 import { coastalHarbor } from './village/coastalHarbor.ts';
@@ -4382,4 +4382,105 @@ it('carries a neighbour’s partial roster and every request to its own gate', a
   runFrames(240);
   await waitFor(() => expect(mounted.sites.find(site => site.project?.id === 'away')?.town).toEqual({ branch: 'main', coverage: 'Surveyed',
     agents: 1, moreAgents: true, requests: 2, moreRequests: true }));
+});
+
+it('takes the walker to the square of a project the user visits, and names it, but not when the host moves by itself', async () => {
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'visited' }));
+  const page = (id: string) => projectMap([{ ...entry(id + '.ts'), parcel: 0 }], 0, { checkoutId: id + '-tree', branch: 'main' });
+  const readers = new Map(places.map(({ id }) => [id, async () => page(id)]));
+  const view = (id: string, more: Partial<ProjectTravel> = {}, work: Partial<ProjectWork> = {}) => <SquadView model={{ ...live, scope: id }} selectedId={null}
+    onSelect={vi.fn()} projectWork={{ readMap: readers.get(id)!, startOnFoot: true, ...work }}
+    projectTravel={{ title: id, places, currentId: id, visit: vi.fn(), picker: null, readRegion: async other => page(other), ...more }} />;
+  const ui = render(view('home'));
+  const walk = await standingWalk();
+  await within(walk).findByRole('option', { name: 'home.ts' });
+  chooseFootpath(walk, 'home.ts');
+  walkTo(walk, 'ArrowUp');
+  expect(walk.dataset.zone).toBe('Gate');
+  const heading = () => walk.querySelector('.td-walk-sign strong, .td-walk-sign [aria-hidden]')!.textContent;
+  const settle = () => waitFor(() => { runFrames(5); expect(walk.dataset.follow).toBeUndefined(); });
+
+  // The host opened the other project by itself, as with a link. Nobody asked the walker to move.
+  ui.rerender(view('away'));
+  await within(walk).findByRole('option', { name: 'away.ts' });
+  await settle();
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(heading()).toContain('home.ts');
+
+  ui.rerender(view('home'));
+  await settle();
+  expect(heading()).toContain('home.ts');
+
+  const trip = {};
+  ui.rerender(view('away', { visited: trip }));
+  await waitFor(() => { runFrames(5); expect(walk.dataset.zone).toBe('Market square'); });
+  await settle();
+  expect(heading()).toContain('Project · away');
+  // One trip moves the walker once. What they do next is theirs.
+  await within(walk).findByRole('option', { name: 'away.ts' });
+  chooseFootpath(walk, 'away.ts');
+  walkTo(walk, 'ArrowUp');
+  ui.rerender(view('away', { visited: trip, title: 'away again' }));
+  await settle();
+  expect(walk.dataset.zone).toBe('Gate');
+  expect(heading()).toContain('away.ts');
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+});
+
+const checkoutFiles = ['lib/readText.ts', 'src/readPages.test.ts', 'src/readPages.ts'];
+/** Answers a search and a lookup as the survey does: any part of a path, whatever its case. */
+const searchable = vi.fn(async ({ locate, search }: MapQuery) => {
+  if (locate) return checkoutFiles.includes(locate) ? located(locate) : projectMap([entry('src', true)]);
+  return search ? projectMap(checkoutFiles.filter(path => path.toLowerCase().includes(search.toLowerCase())).map(path => entry(path)))
+    : projectMap([entry('src', true)]);
+});
+
+it('names a trip to a file as one, ends it at the door, and never calls it following', async () => {
+  const { walk } = await findFile(searchable, 'src/readPages.ts');
+  const ui = within(walk);
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  expect(ui.getByText('Going to src/readPages.ts')).toBeTruthy();
+  fireEvent.click(ui.getByRole('button', { name: 'Stop' }));
+  fireEvent.click(ui.getByRole('button', { name: 'Go to src/readPages.ts' }));
+  await waitFor(() => { runFrames(3); expect(walk.dataset.zone).toBe('Gate'); });
+  expect(ui.getByText('Selected file')).toBeTruthy();
+  fireEvent.click(ui.getByRole('button', { name: 'Return to square' }));
+  expect(walk.textContent).not.toMatch(/Follow|Go to src|Going to/);
+  expect(walk.dataset.follow).toBeUndefined();
+});
+
+it('offers files while a name is typed, and walks to the only match', async () => {
+  render(squad({ readMap: searchable, startOnFoot: true }));
+  const walk = await standingWalk(), ui = within(walk);
+  const field = await openFileSearch(walk);
+  fireEvent.change(field, { target: { value: 'readp' } });
+  const offers = async (...names: string[]) => waitFor(() => expect(ui.getByText('Find file').closest('details')!
+    .querySelectorAll('form div button')).toHaveLength(names.length));
+  await offers('src/readPages.ts', 'src/readPages.test.ts');
+  // The shorter of two names that start alike comes first.
+  expect(ui.getAllByRole('button', { name: /^src\/readPages/ }).map(({ textContent }) => textContent)).toEqual(['src/readPages.ts', 'src/readPages.test.ts']);
+  fireEvent.change(field, { target: { value: 'readTe' } });
+  await offers('lib/readText.ts');
+  fireEvent.click(ui.getByRole('button', { name: 'Walk to file' }));
+  await waitFor(() => { runFrames(3); expect(walk.dataset.zone).toBe('Gate'); });
+  expect(ui.getByTitle(JSON.stringify(['path', 'project', 'lib/readText.ts']))).toBeTruthy();
+});
+
+it('says at once that a file is not in this checkout, and offers the nearest ones', async () => {
+  const { walk, search } = await findFile(searchable, 'src/readPage.tsx');
+  const ui = within(walk);
+  await ui.findByText('No file at this path in the checkout.');
+  expect(ui.queryByText(/^Following/)).toBeNull();
+  await ui.findByText('Nearest files');
+  fireEvent.click(ui.getByRole('button', { name: 'src/readPages.ts' }));
+  await waitFor(() => { runFrames(3); expect(walk.dataset.zone).toBe('Gate'); });
+  expect(ui.queryByText('Nearest files')).toBeNull();
+  // Nothing in the checkout is like this one, and the form says so before anyone sets out.
+  fireEvent.click(ui.getByRole('button', { name: 'Return to square' }));
+  fireEvent.change(await openFileSearch(walk), { target: { value: 'qqq.rs' } });
+  await ui.findByText('“qqq.rs” is not in this checkout.');
+  expect(ui.queryByText('Nearest files')).toBeNull();
+  await search('qqq.rs');
+  await ui.findByText('No file at this path in the checkout.');
+  expect(walk.dataset.zone).toBe('Market square');
 });

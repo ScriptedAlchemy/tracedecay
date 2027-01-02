@@ -356,7 +356,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
       }
       await button('Visit workshop').click();
       await page.waitForFunction(() => !!window.workshop);
-      await walk.getByText('Following src/lib.rs', { exact: true }).waitFor();
+      await walk.getByText('Looking for src/lib.rs', { exact: true }).waitFor();
       assert.equal(await walk.getAttribute('data-zone'), 'Market square');
       assert.equal(await walk.getAttribute('data-follow'), 'finding');
       assert.equal(await button('Inspect file').count(), 0);

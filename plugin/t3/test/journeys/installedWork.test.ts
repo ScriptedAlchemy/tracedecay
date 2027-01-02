@@ -317,7 +317,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       await page.locator('.td-symbols').getByRole('button', { name: 'Street', exact: true }).click();
       assert.equal(await walk.getAttribute('data-road'), gate);
       await page.getByRole('button', { name: 'Requests', exact: true }).click();
-      const attention = page.getByRole('region', { name: 'Attention' });
+      const attention = page.getByRole('region', { name: 'Needs you' });
       const request = attention.getByRole('listitem').filter({ hasText: 'check-weight' });
       await request.getByText('thinks', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Close details', exact: true }).click();

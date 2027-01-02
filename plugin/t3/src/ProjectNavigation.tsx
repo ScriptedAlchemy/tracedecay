@@ -103,6 +103,8 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
   if (choice !== selectedId && choice !== projectId) choose(projectId);
   const attempt = useScopedRef<object | undefined>(visit, () => undefined);
   const pending = outcome === 'pending' || movingTo !== null;
+  // Where the user last asked to go. The world takes the walker there once T3 has moved it.
+  const [trip, setTrip] = useState<{ readonly to: string }>();
 
   async function depart(trip: () => Promise<WorkspaceActionResult>) {
     if (pending || attempt.current) return;
@@ -120,7 +122,14 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
       recheck();
       return setOutcome({ status: 'refused', reason: 'unavailable' });
     }
-    void depart(() => go(destination));
+    const made = { to: destination };
+    setTrip(made);
+    void depart(async () => {
+      const result = await go(destination);
+      // A trip that T3 refused is not made later, when something else brings the world there.
+      if (result.status !== 'completed') setTrip(current => current === made ? undefined : current);
+      return result;
+    });
   }
 
   const message = projects.length === 0 ? 'Project navigation is unavailable.'
@@ -210,6 +219,7 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
       },
     }),
     visit: (id: string) => openProject(select(id).scope.projectId),
+    ...(trip?.to === projectId && { visited: trip }),
     picker: <button type="button" onClick={() => selector.current?.focus()}>Choose project</button>,
   } : undefined;
 

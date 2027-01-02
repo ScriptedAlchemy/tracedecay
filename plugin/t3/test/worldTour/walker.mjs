@@ -43,7 +43,7 @@ export function player({ page, reads, errors, cdp }) {
       const at = document.querySelector(gate)?.dataset.road;
       if (at?.startsWith('["path"') && JSON.parse(at)[2] === path) return { arrived: true };
       const walk = document.querySelector('.td-walk'), reason = walk?.dataset.routeFailure;
-      const asked = [...walk?.querySelectorAll('.td-walk-sign button') ?? []].some(button => button.textContent === 'Follow ' + path);
+      const asked = [...walk?.querySelectorAll('.td-walk-sign button') ?? []].some(button => button.textContent === 'Go to ' + path);
       return reason && asked && { reason };
     }, { gate, path }, { timeout: 90_000 }).then(handle => handle.jsonValue(), error => {
       if (error.name === 'TimeoutError') return { reason: 'no answer in 90 s' };

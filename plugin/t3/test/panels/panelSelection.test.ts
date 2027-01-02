@@ -158,7 +158,7 @@ async function mountSquad(t: TestContext) {
 }
 
 const selectedHeading = (page: Page) => page.getByRole('region', { name: 'Selected agent' }).locator('h3');
-const attention = (page: Page) => page.getByRole('region', { name: 'Attention' });
+const attention = (page: Page) => page.getByRole('region', { name: 'Needs you' });
 
 test.skipIf(!process.env.T3_ROOT)('the world sends only the selected project ID to T3, with a thread in hand and without one', async t => {
     const { page } = await mountSquad(t);
@@ -229,7 +229,7 @@ const focusedRequest = (page: Page) => page.evaluate(() => {
 const takeAway = (page: Page, away = true) => page.evaluate(away => { document.getElementById('root')!.hidden = away; }, away);
 async function remount(page: Page, next?: Scope) {
   await page.evaluate(() => window.unmount());
-  await page.getByRole('region', { name: 'Attention' }).waitFor({ state: 'detached' });
+  await page.getByRole('region', { name: 'Needs you' }).waitFor({ state: 'detached' });
   await takeAway(page, false);
   await page.evaluate(next => window.show(next), next ?? scope);
   await openAttention(page);

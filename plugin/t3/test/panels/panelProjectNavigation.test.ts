@@ -906,3 +906,32 @@ test.skipIf(Boolean(skip))('the next thread of a project keeps the roster on sho
     assert.match(container.textContent, /second/);
     assert.doesNotMatch(container.textContent, /Showing (stale|saved)/, 'the roster was current a moment ago');
   }, 30000);
+
+test.skipIf(Boolean(skip))('the world hears of a trip once it arrives, from either way to ask for one, and never of a refused one', async t => {
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, viewProps } = await load();
+    let travel: ReturnType<typeof useProjectTravel>;
+    function Probe() { travel = useProjectTravel(); return null; }
+    let answer: WorkspaceActionResult = { status: 'completed' };
+    const host = destinations(projects, async () => answer);
+    const view = createRoot(document.createElement('div'));
+    t.onTestFinished(() => act(() => view.unmount()));
+    const at = (projectId: string) => act(() => view.render(createElement(ProjectNavigation, {
+      ...viewProps({ scope: { ...project, projectId }, ...host.travel }), children: createElement(Probe) })));
+    const visit = (id: string) => act(async () => { travel?.visit?.(id); });
+    await at('alpha');
+    await at('beta');
+    assert.equal(travel?.visited, undefined, 'T3 moved the world by itself');
+    await visit('alpha');
+    assert.equal(travel?.visited, undefined, 'the trip has not arrived');
+    await at('alpha');
+    const first = travel?.visited;
+    assert.ok(first);
+    await at('alpha');
+    assert.equal(travel?.visited, first, 'one trip stays one trip');
+    answer = { status: 'refused', reason: 'permission-denied' };
+    await visit('beta');
+    await at('alpha');
+    assert.equal(travel?.visited, undefined);
+    await at('beta');
+    assert.equal(travel?.visited, undefined, 'a refused trip is not made later by someone else');
+  }, 30000);

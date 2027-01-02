@@ -225,7 +225,7 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   await open.waitFor();
   if (!touch) {
     result.requestPath = await page.evaluate(() => window.log.requestPath);
-    const attention = page.getByRole('heading', { name: 'Attention', exact: true });
+    const attention = page.getByRole('heading', { name: 'Needs you', exact: true });
     assert.ok(await attention.evaluate(node => node.matches(':focus')), 'Requests did not focus Attention');
     assert.deepEqual(await page.evaluate(() => window.log.opened), [], 'opening the drawer dispatched a request');
   }

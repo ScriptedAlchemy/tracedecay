@@ -652,6 +652,8 @@ export interface ProjectTravel {
   /** The host is naming its projects afresh. These places are still the last ones, and their streets go on under the new names. */
   readonly settling?: boolean;
   readonly visit?: (id: string) => void;
+  /** The trip that the user made to the current project, a new one each time. Absent when the host moved the world by itself. */
+  readonly visited?: object;
 }
 
 export interface SquadViewProps {

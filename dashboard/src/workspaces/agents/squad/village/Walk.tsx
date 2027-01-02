@@ -94,6 +94,8 @@ type GuidedProps = {
     directoryStatus?: ReactNode;
     directoryRead?: { reader: NonNullable<ProjectWork['readMap']>; address: string; verified: boolean } | undefined;
     search?: ReactNode;
+    /** Files like the one that was asked for and is not there. */
+    nearest?: ReactNode;
     shop: readonly Resident[];
   };
 };
@@ -903,7 +905,7 @@ export function GuidedWalk({
         {course && view.express && <small>Fast travel · following the road</small>}
         {follow && <div className="td-coast-pages">
           {follow.phase === 'walking' || follow.phase === 'finding' || follow.phase === 'unknown' ? <>
-            <small>{follow.phase === 'unknown' ? follow.name + ' · Location unknown' : 'Following ' + follow.name}</small>
+            <small>{follow.phase === 'unknown' ? follow.name + ' · Location unknown' : (follow.agent ? 'Following ' : follow.phase === 'finding' ? 'Looking for ' : 'Going to ') + follow.name}</small>
             <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop</button>
           </> : follow.phase === 'arrived' ? <>
             <small>{follow.name === selected?.entry?.path ? follow.reason : follow.name + ' · ' + follow.reason}</small>
@@ -911,7 +913,8 @@ export function GuidedWalk({
           </> : <>
             {follow.phase === 'blocked' && <small>{follow.problem}</small>}
             {follow.failure && follow.problem === 'Route unavailable' && <small>{routeFailures[follow.failure]}</small>}
-            <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
+            {village.nearest}
+            <button type="button" onClick={follow.resume}>{follow.agent ? 'Follow ' : 'Go to '}{follow.name}</button>
           </>}
         </div>}
         {region?.failure && <small>Route unavailable. {routeFailures[region.failure]}</small>}

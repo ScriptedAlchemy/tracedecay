@@ -345,7 +345,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await button('Residents').waitFor();
   assert.equal(await requests.getAttribute('data-attention'), 'true');
   await activate(requests, 'Shift+Tab');
-  if (!touch) await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+  if (!touch) await page.getByRole('heading', { name: 'Needs you' }).and(page.locator(':focus')).waitFor();
   const request = page.locator('li.td-squad-request').filter({ has: page.getByText(requestId, { exact: true }) });
   await request.getByRole('button', { name: /Reviewer/ }).waitFor();
   await activate(button('Open request', request));

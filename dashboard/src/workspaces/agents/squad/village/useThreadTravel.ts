@@ -231,7 +231,7 @@ export function useThreadTravel({ leg = 0, journey, destination, following, thre
   const phase = paused ? 'paused' : unknown ? 'unknown' : current?.phase ?? 'finding';
   const name = destination || (actor ? actorLabel(actor, names) : 'resident');
   return {
-    name, reason, phase, problem, explicit, failure: phase === 'blocked' ? current?.failure : undefined,
+    name, reason, phase, problem, explicit, agent: !destination, failure: phase === 'blocked' ? current?.failure : undefined,
     target: destination ? undefined : target, path,
     course: phase === 'walking' ? current?.course : undefined,
     destination: phase === 'walking' || phase === 'arrived' ? current?.course?.to : undefined,
