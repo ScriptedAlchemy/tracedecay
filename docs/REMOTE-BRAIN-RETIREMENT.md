@@ -232,9 +232,13 @@ Current evidence on `master`:
   refusal before any request leaves, cancellation, revocation of a read in
   flight, re-pairing and refusal without local fallback after disconnect.
   Both endpoints run on one machine, so it does not qualify two hosts.
-- [The two-machine check](../plugin/t3/test/twoMachines/README.md) runs those
-  cases between a Linux host and a macOS client, then with installed
-  companions. Repeat it by hand after a release.
+- No test links two machines. A harness that ran those cases between a Linux
+  host and a macOS client over ssh was removed on 2027-01-02, because no CI job
+  could run it. Its last revision is
+  [`4b1925420f`](https://github.com/ScriptedAlchemy/tracedecay/tree/4b1925420fe135cc7a67c816df75d9992a4e4b32/plugin/t3/test/twoMachines).
+  [`realRun.test.ts`](../plugin/t3/test/journeys/realRun.test.ts) runs the
+  installed companion in one whole T3 server on every pull request. It makes no
+  linked reads.
 - [`test-remote-brain-retirement-check.py`](../scripts/test-remote-brain-retirement-check.py)
   covers the readiness verdicts and exit codes.
 

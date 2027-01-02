@@ -8,5 +8,4 @@ plugin/t3/test/journeys/installedLinkReturn.test.ts
 plugin/t3/test/panels/panelProjectNavigation.test.ts
 plugin/t3/test/panels/panelSavedRoster.test.ts
 plugin/t3/test/journeys/installedChange.test.ts
-plugin/t3/test/journeys/installedJourney.test.ts
 plugin/t3/test/journeys/installedWorld.test.ts
