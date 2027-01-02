@@ -23,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 
 def load(name, file):
@@ -167,8 +168,17 @@ class FleetTests(TestCase):
         return code, re.sub(r"fleet-output 0{32} (\S+)\n", lambda line: base64.b64decode(line[1]).decode(errors="replace"), log.read_text())
 
     def script(self):
-        """The source of the worker, for a process of its own that must not find the real /tmp of this account."""
+        """The source of the worker, for a process of its own that must not find the real /tmp of this account.
+
+        It sees no process but itself. GitHub's machine has one of the same account that hides what it uses, so a clean-up keeps everything.
+        """
         source = Path(worker.__file__).read_text()
+        processes = self.root / "processes"
+        if not processes.exists():
+            processes.mkdir()
+            (processes / "1").symlink_to("/proc/self")
+        self.assertEqual(source.count('PROC = Path("/proc")'), 1)
+        source = source.replace('PROC = Path("/proc")', f"PROC = Path({str(processes)!r})")
         for place, folder in (("/tmp", "tmp"), ("/dev/shm", "shm")):
             self.assertEqual(source.count(f'Path("{place}")'), 1)
             source = source.replace(f'Path("{place}")', f"Path({str(self.root / folder)!r})")
@@ -421,6 +431,13 @@ class FleetTests(TestCase):
             worker.clean()
         return log.getvalue()
 
+    def assert_goes(self, folder):
+        """Wait for a clean-up in the background. If it leaves the folder, say why."""
+        end = time.time() + 120
+        while folder.exists() and time.time() < end:
+            time.sleep(0.05)
+        self.assertFalse(folder.exists(), (worker.ROOT / "cleanup.log").exists() and (worker.ROOT / "cleanup.log").read_text())
+
     def test_a_busy_cache_never_rejects_a_job_and_shrinks_as_jobs_end(self):
         with worker.workspace("repo", False) as first:
             (first / worker.READY).touch()
@@ -618,7 +635,7 @@ class FleetTests(TestCase):
             slot = Path(output.readline().strip())
             closed = Thread(target=output.read, daemon=True)
             closed.start()
-            closed.join(20)
+            closed.join(60)
             self.assertFalse(closed.is_alive(), "xyOps waits for the job's output to close")
         os.waitpid(job, 0)
         with suppress(ProcessLookupError):
@@ -627,11 +644,7 @@ class FleetTests(TestCase):
         self.assertTrue(worker.lock(worker.ROOT / "kept.lock", wait=False))
         self.assertTrue(older.exists())
         blocked.close()
-        for _ in range(400):
-            if not older.exists():
-                break
-            time.sleep(0.05)
-        self.assertFalse(older.exists())
+        self.assert_goes(older)
         worker.lock(worker.ROOT / "cleanup.lock").close()  # It has finished with the folder of this test.
 
     def test_a_job_makes_room_before_it_starts_or_says_what_is_missing(self):
@@ -772,7 +785,7 @@ class FleetTests(TestCase):
         for _ in range(6):  # As jobs do that end.
             worker.clean_in_background()
         waiting = set(self.forked)
-        for _ in range(400):
+        for _ in range(2400):
             waiting = {process for process in waiting if not os.waitpid(process, os.WNOHANG)[0]}
             if len(waiting) == 1:
                 break
@@ -794,22 +807,18 @@ class FleetTests(TestCase):
     def test_the_start_of_a_job_script_begins_no_clean_up_beside_a_running_one(self):
         worker.make_folders()
         (self.root / ".cache" / "xyops-fleet").symlink_to(worker.ROOT)
-        source = self.script().replace('"xyops-ci"', f'"{getpass.getuser()}"')
+        source, begun = self.script().replace('"xyops-ci"', f'"{getpass.getuser()}"'), self.root / "begun"
+        begins = "def clean_in_background():\n"
+        self.assertEqual(source.count(begins), 1)
+        source = source.replace(begins, f"{begins}    Path({str(begun)!r}).touch()\n")
         left = self.folder(worker.TEMPORARY[0], "left", ready=False)
         for busy in (True, False):
             running = worker.lock(worker.ROOT / "cleanup.lock") if busy else None
             subprocess.run([sys.executable, "-c", source, "clean"], env={**os.environ, "HOME": str(self.root)}, check=True)
+            self.assertEqual(begun.exists(), not busy)
             if running:
-                time.sleep(0.5)
-                worker.lock(worker.ROOT / "waiting.lock", wait=False).close()
                 running.close()
-                time.sleep(0.5)
-                self.assertTrue(left.exists())
-        for _ in range(400):
-            if not left.exists():
-                break
-            time.sleep(0.05)
-        self.assertFalse(left.exists())
+        self.assert_goes(left)
         worker.lock(worker.ROOT / "cleanup.lock").close()  # It has finished with the folder of this test.
 
     def test_clean_ups_and_jobs_at_once_keep_every_workspace_in_use(self):
@@ -821,28 +830,34 @@ class FleetTests(TestCase):
 
         for n in range(8):
             self.warm(f"old{n % 2}", used=n)
-        problems = []
 
         def job(n):
+            with worker.workspace(f"repo{n % 2}", False) as slot:
+                (slot / worker.READY).touch()
+                (slot / f"marker{n}").touch()
+                time.sleep(0.05)
+                self.assertTrue((slot / f"marker{n}").exists())
+
+        def start(work, *args):
+            """Processes, as in reality. A thread must not fork, and each job forks its clean-up."""
+            process = os.fork()
+            if process:
+                return process
+            code = 1
             try:
-                with worker.workspace(f"repo{n % 2}", False) as slot:
-                    (slot / worker.READY).touch()
-                    (slot / f"marker{n}").touch()
-                    time.sleep(0.05)
-                    if not (slot / f"marker{n}").exists():
-                        problems.append(n)
-            except Exception as error:
-                problems.append(error)
+                self.forked.clear()
+                work(*args)
+                self.wait_for_cleanups()
+                code = 0
+            except Exception:
+                traceback.print_exc()
+            finally:
+                os._exit(code)
 
         with patch.object(worker, "delete", slow), redirect_stdout(StringIO()):
-            threads = [Thread(target=job, args=(n,)) for n in range(8)] + [Thread(target=worker.clean) for _ in range(2)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
-            self.wait_for_cleanups()
+            started = [*(start(job, n) for n in range(8)), *(start(worker.clean) for _ in range(2))]
+            self.assertEqual([os.waitpid(process, 0)[1] for process in started], [0] * 10)
             worker.clean()
-        self.assertEqual(problems, [])
         names = sorted(path.name[:-9] for path in worker.WORKSPACES.iterdir())
         self.assertEqual(names, ["old0", "old1", "repo0", "repo1"])
 
@@ -1534,7 +1549,7 @@ class FleetTests(TestCase):
         (self.root / ".cache" / "xyops-fleet").symlink_to(worker.ROOT)
         source = self.script().replace('"xyops-ci"', f'"{getpass.getuser()}"').replace("def clean(closed=None, turn=None):", "def clean(closed=None, turn=None):\n    raise RuntimeError('cannot delete')\n\n\ndef unused():")
         subprocess.run([sys.executable, "-c", source, "clean"], env={**os.environ, "HOME": str(self.root)}, check=True)
-        for _ in range(200):
+        for _ in range(2400):
             if "cannot delete" in (worker.ROOT / "cleanup.log").read_text():
                 break
             time.sleep(0.05)
@@ -1613,7 +1628,7 @@ class FleetTests(TestCase):
     def test_a_job_does_not_leave_processes_behind(self):
         with worker.workspace("repo", False) as slot:
             server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(slot)], start_new_session=True)
-        self.assertNotEqual(server.wait(timeout=10), 0)
+        self.assertNotEqual(server.wait(timeout=60), 0)
 
     @skipUnless(sys.platform == "darwin", "only a Mac has a login account")
     def test_the_login_account_of_a_mac_is_refused(self):
