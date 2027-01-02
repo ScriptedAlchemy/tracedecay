@@ -43,7 +43,8 @@ linux() { ssh -o BatchMode=yes -o IdentityAgent=none ubuntu-main "$@"; }    # Ac
 # save NAME WHERE FILE: keep a copy of an installed file, or the fact that there is none. It never overwrites a copy.
 save() {
   [ ! -e "$saved/$1" ] && [ ! -e "$saved/$1.none" ] || { echo "$1 is saved already"; return; }
-  "$2" "sudo -n cat '$3' 2>/dev/null || cat '$3' 2>/dev/null || { test -e '$3' && exit 4; exit 3; }" > "$saved/$1.new"
+  "$2" "if sudo -n cat '$3' 2>/dev/null || cat '$3' 2>/dev/null; then exit 0; fi
+    if sudo -n test -e '$3' 2>/dev/null || test -e '$3'; then exit 4; fi; exit 3" > "$saved/$1.new"
   case $? in
     0) mv "$saved/$1.new" "$saved/$1"; shasum -a 256 "$saved/$1" ;;
     3) rm "$saved/$1.new"; touch "$saved/$1.none"; echo "$1: nothing was installed" ;;

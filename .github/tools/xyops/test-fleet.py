@@ -1007,19 +1007,20 @@ class FleetTests(TestCase):
     def test_nothing_that_a_job_names_like_a_fleet_file_stops_a_clean_up_or_a_job(self):
         for make in (os.mkfifo, os.mkdir, lambda path: path.symlink_to(self.root / "target")):
             slots = [self.warm("repo", used=-worker.MAX_AGE, branches=["topic"]) for _ in range(3)]
-            for slot, name in zip(slots, ("lock", "branches", "snapshots")):
+            for at, (slot, name) in enumerate(zip(slots, ("branches", "snapshots", "lock"))):  # A job looks at the last one first.
                 (slot / name).unlink(missing_ok=True)
                 make(slot / name)
-                os.utime(slot)
+                os.utime(slot, (time.time() - 10 + at,) * 2)
             with worker.workspace("repo", False) as used:
-                self.assertNotEqual(used, slots[0])
-            os.utime(slots[0], (1, 1))
+                self.assertEqual(used, slots[1])
+            os.utime(slots[2], (1, 1))
             done = Thread(target=worker.clean, daemon=True)
             done.start()
             done.join(60)
             self.assertFalse(done.is_alive(), make)
             self.wait_for_cleanups()
-            self.assertEqual((self.left(slots[0]), len(self.workspaces())), ([False], 1))
+            self.assertEqual((self.left(slots[2]), len(self.workspaces())), ([False], 1))
+            worker.delete(slots[1])
             self.assertFalse((self.root / "target").exists())
 
     # What is in use stays, and a process that nobody can look into counts as one that uses everything.
