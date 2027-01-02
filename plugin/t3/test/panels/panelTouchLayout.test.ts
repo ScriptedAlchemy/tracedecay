@@ -205,16 +205,16 @@ test.skipIf(!process.env.T3_ROOT)('a finger replays recorded work with every pla
     await page.setViewportSize({ width, height });
     await button('Replay').tap();
     await shows('src/one.ts');
-    assert.deepEqual(await playback(page), ['Back to live', 'Play', 'Previous observation', 'Replay position', 'Next observation', 'Playback speed']
+    assert.deepEqual(await playback(page), ['Back to live', 'Play', 'Previous step', 'Replay position', 'Next step', 'Playback speed']
       .map(control => ({ name: control, reached: true, inside: true, tall: true })), `a finger reaches every playback control on a ${name}`);
-    await button('Next observation').tap();
+    await button('Next step').tap();
     await shows('src/two.ts');
     await position.tap();
     assert.equal(await position.getAttribute('aria-valuetext'), '2 of 3', 'the middle of the bar is the middle observation');
     await page.getByRole('combobox', { name: 'Playback speed' }).selectOption('2×');
     await button('Play').tap();
     await shows('src/three.ts');
-    await button('Previous observation').tap();
+    await button('Previous step').tap();
     await shows('src/two.ts');
     await button('Back to live').tap();
     await position.waitFor({ state: 'detached' });
