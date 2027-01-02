@@ -36,14 +36,16 @@ const reason = async (promise: Promise<unknown>) => {
   return error.reason;
 };
 
-test('delivery receipts use the native framing for run, task and disposition identity', () => {
+test('a delivery receipt digests the length-framed run, task and outcome', () => {
   const base = { runId: 'run-7', taskKey: 'user_job:nightly', targetDigest: 'a'.repeat(64), contentDigest: 'b'.repeat(64) };
-  const delivered = deliveryReceipt({ ...base, disposition: 'file-delivered' });
-  const indeterminate = deliveryReceipt({ ...base, disposition: 'delivery-indeterminate' });
-  assert.match(delivered.manifestDigest, /^sha256:[0-9a-f]{64}$/);
-  assert.notEqual(delivered.manifestDigest, indeterminate.manifestDigest);
-  assert.notEqual(delivered.manifestDigest, deliveryReceipt({ ...base, runId: 'run-8', disposition: 'file-delivered' }).manifestDigest);
-  assert.deepEqual(deliveryReceipt({ ...base, disposition: 'file-delivered' }), delivered);
+  // SHA-256 of 5:run-7, 16:user_job:nightly and 134:file:<target>:<content>, or 148:indeterminate:file:<target>:<content>.
+  for (const [disposition, digest] of [
+    ['file-delivered', 'dfd9d5f6d22faff6455e60b3213e0bd7883936dfea95660c375b2cda7e0e8cc2'],
+    ['delivery-indeterminate', '1586ecf068b7144bdd0de8cc6eceebf617baa2564ce375c41adf61d71c28c6be'],
+  ] as const) {
+    const { targetDigest, contentDigest } = base;
+    assert.deepEqual(deliveryReceipt({ ...base, disposition }), { disposition, targetDigest, contentDigest, manifestDigest: 'sha256:' + digest });
+  }
 });
 
 test('file job usage survives interruption and cannot be rewritten after settlement', async t => {
