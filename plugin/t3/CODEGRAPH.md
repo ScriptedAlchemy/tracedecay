@@ -384,14 +384,15 @@ TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 --i
 - `TD_SURFACE_RECEIPTS` defaults to 1,000 unrelated messages. Set it to zero
   for the short history control. The journal records sends without a provider.
 
-Pull requests skip this comparison. Start `td-remote-t3-bazel.yml` by hand with
-`benchmarks` checked, and its Linux job runs it twice with three trials: on the
-synthetic fixture, and on the pinned T3 checkout as a real repository.
+The [long-run workflow](../../.github/workflows/long-run.yml) runs this comparison
+every week, twice with three trials: on the synthetic fixture, and on the pinned
+T3 checkout as a real repository. Other pull requests skip it. To measure the
+companion of one run, start `td-remote-t3-bazel.yml` by hand with `benchmarks` checked.
 [surfaceOverheadReport.mjs](test/surfaceOverheadReport.mjs) turns
 the samples into the job summary and labels each workload. It subtracts the MCP
 time from the T3 and CLI times within each trial. It refuses a report with a
-missing reader, planned trial or restart. The job keeps the raw samples for 14
-days. The saves are synthetic in both workloads, and a shared runner is not an
+missing reader, planned trial or restart. The weekly run keeps the raw
+samples for 30 days, and a run by hand for 14. The saves are synthetic in both workloads, and a shared runner is not an
 idle machine.
 
 Each phase appends one JSON line. Readers take turns in rotating order after

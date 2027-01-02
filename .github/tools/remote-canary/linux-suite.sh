@@ -3,7 +3,7 @@
 # Run at the TraceDecay root with built remotes: linux-suite.sh <part>...
 # Parts: native, host, evidence, installed, overhead, soak, scale. The files of the
 # first four share one queue, so no part waits for the slowest file of another.
-# The last two are the scheduled benchmarks of long-run.yml.
+# The last three are the benchmarks that long-run.yml schedules.
 set -euo pipefail
 : "${T3_ROOT:?Set T3_ROOT to the pinned host checkout}"
 : "${TRACEDECAY_ENGINE_ADDON:?Set TRACEDECAY_ENGINE_ADDON to the built engine}"
