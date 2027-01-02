@@ -41,7 +41,8 @@ const local = { revision: 'core:2:12', counts: { messages: 3, runs: 1 }, coverag
 const peer = { revision: 'core:2:51', counts: { messages: 100, runs: 2 }, coverage: 'partial' };
 // Set T3_ROOT to run the T3 host fixture.
 const hostOptions = { timeout: 10_000 };
-function acrossHosts(name: string, scenario: Scenario, options?: Options) {
+// Two T3 runtimes in this process. The peer client between them is the fixture's, so nothing travels.
+function betweenRuntimes(name: string, scenario: Scenario, options?: Options) {
   test.skipIf(!process.env.T3_ROOT)(name, hostOptions, async () => {
     await Effect.runPromise(Effect.flatMap(openFixture(options), scenario).pipe(Effect.scoped));
   });
@@ -55,7 +56,7 @@ const expectFailure = (result: Result, code: string) => {
   assert.doesNotMatch(JSON.stringify(result), /synthetic private text/);
 };
 
-acrossHosts('compares metadata for the requested peer despite matching project and thread IDs', fixture => Effect.gen(function* () {
+betweenRuntimes('compares metadata for the requested peer despite matching project and thread IDs', fixture => Effect.gen(function* () {
   const result = yield* fixture.run();
   assert.deepEqual(decode(result).value, { local, peer });
   assert.equal(fixture.requests.length, 1);
@@ -113,7 +114,7 @@ test.skipIf(!process.env.T3_ROOT || !process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT
   }));
 });
 
-acrossHosts('refuses a second hop even with the exact operation from an admitted comparison', fixture => Effect.gen(function* () {
+betweenRuntimes('refuses a second hop even with the exact operation from an admitted comparison', fixture => Effect.gen(function* () {
   assert.deepEqual(decode(yield* fixture.run()).value, { local, peer });
   const peerOperation = fixture.requests[0]?.arguments.peerOperation;
     assert.ok(peerOperation !== undefined);
@@ -125,7 +126,7 @@ acrossHosts('refuses a second hop even with the exact operation from an admitted
   assert.equal(fixture.requests.length, 1);
 }));
 
-acrossHosts('refuses an unversioned linked read, an incoming comparison and a private forwarding selector', fixture => Effect.gen(function* () {
+betweenRuntimes('refuses an unversioned linked read, an incoming comparison and a private forwarding selector', fixture => Effect.gen(function* () {
   const activity = yield* fixture.incoming(fixture.activity, {}, target);
   expectFailure(activity, 'capability_denied');
   assert.deepEqual(fixture.remoteReads, []);
@@ -148,12 +149,12 @@ acrossHosts('refuses an unversioned linked read, an incoming comparison and a pr
   assert.deepEqual(fixture.requests, []);
 }));
 
-acrossHosts('managed policy denies comparison before any peer request', fixture => Effect.gen(function* () {
+betweenRuntimes('managed policy denies comparison before any peer request', fixture => Effect.gen(function* () {
   expectFailure(yield* fixture.run(), 'unavailable');
   assert.deepEqual(fixture.requests, []);
 }), { disableOrigin: true });
 
-acrossHosts('requires the caller thread and selected link without falling back to local activity', fixture => Effect.gen(function* () {
+betweenRuntimes('requires the caller thread and selected link without falling back to local activity', fixture => Effect.gen(function* () {
   expectFailure(yield* fixture.run({ ...target, environmentId: fixture.here }), 'unavailable');
   expectFailure(yield* fixture.run({ ...target, environmentId: 'unlinked' }), 'unavailable');
   expectFailure(yield* fixture.run(target, { threadId: fixture.otherThread.id }), 'unavailable');
@@ -182,7 +183,7 @@ const refusedPeers: [name: string, options: Options][] = [
   ['a missing coverage bound', { malformed: { revision: peer.revision, counts: peer.counts } }],
   ['an out-of-bounds peer count', { malformed: { ...peer, counts: { ...peer.counts, messages: 101 } } }],
 ];
-for (const [name, options] of refusedPeers) acrossHosts(
+for (const [name, options] of refusedPeers) betweenRuntimes(
   'returns unavailable for ' + name,
   fixture => Effect.gen(function* () {
     expectFailure(yield* fixture.run(), 'unavailable');
@@ -198,7 +199,7 @@ const mismatches: [mismatch: string, options: Options][] = [
   ['plugin release', { releaseId: 'tracedecay-other' }],
   ['pairing after the handshake', { resolvedPairing: 'fixture:replacement' }],
 ];
-for (const [mismatch, options] of mismatches) acrossHosts('refuses a different ' + mismatch + ' before executing the read', fixture => Effect.gen(function* () {
+for (const [mismatch, options] of mismatches) betweenRuntimes('refuses a different ' + mismatch + ' before executing the read', fixture => Effect.gen(function* () {
   expectFailure(yield* fixture.run(), 'unavailable');
   assert.equal(fixture.requests.length, 1);
   assert.deepEqual(fixture.remoteReads, []);
@@ -211,7 +212,7 @@ const revocations: [event: string, revoke: (fixture: Fixture) => void][] = [
   ['the receiving session is revoked', fixture => { fixture.state.remoteSession = false; }],
   ['the peer is unlinked', fixture => { fixture.state.linked = false; }],
 ];
-for (const [event, revoke] of revocations) acrossHosts('discards a result when ' + event + ' during the peer read', fixture => Effect.gen(function* () {
+for (const [event, revoke] of revocations) betweenRuntimes('discards a result when ' + event + ' during the peer read', fixture => Effect.gen(function* () {
   const pending = yield* Effect.forkChild(fixture.run());
   yield* Deferred.await(fixture.started);
   assert.deepEqual(fixture.remoteReads, [target.environmentId]);
@@ -220,7 +221,7 @@ for (const [event, revoke] of revocations) acrossHosts('discards a result when '
   expectFailure(yield* Fiber.join(pending), 'unavailable');
 }), { pause: true });
 
-acrossHosts('revoking the caller session withholds both the late reply and later reads', fixture => Effect.gen(function* () {
+betweenRuntimes('revoking the caller session withholds both the late reply and later reads', fixture => Effect.gen(function* () {
   const pending = yield* Effect.forkChild(fixture.run());
   yield* Deferred.await(fixture.started);
   fixture.state.localSession = false;
@@ -230,7 +231,7 @@ acrossHosts('revoking the caller session withholds both the late reply and later
   assert.equal(fixture.requests.length, 1);
 }), { pause: true });
 
-acrossHosts('cancels the pending peer read on interruption', fixture => Effect.gen(function* () {
+betweenRuntimes('cancels the pending peer read on interruption', fixture => Effect.gen(function* () {
   const pending = yield* Effect.forkChild(fixture.run());
   yield* Deferred.await(fixture.started);
   yield* Fiber.interrupt(pending);
@@ -238,7 +239,7 @@ acrossHosts('cancels the pending peer read on interruption', fixture => Effect.g
   assert.deepEqual(fixture.remoteReads, [target.environmentId]);
 }), { pause: true });
 
-acrossHosts('fails stale local evidence before querying the peer', fixture => Effect.gen(function* () {
+betweenRuntimes('fails stale local evidence before querying the peer', fixture => Effect.gen(function* () {
   const result = yield* fixture.run();
   expectFailure(result, 'unavailable');
   assert.equal(decode(result).retryable, false);
