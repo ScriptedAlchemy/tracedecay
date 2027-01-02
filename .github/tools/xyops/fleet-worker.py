@@ -202,17 +202,15 @@ def owned(path):
 def delete(path):
     """Delete a file, a folder or a link, and never what a link leads to."""
     place = owned(path)
-    if not real_folder(place):
-        return place.unlink()
     remove = ["rm", "-rf", str(place)]
-    if subprocess.run(remove, stderr=subprocess.DEVNULL).returncode:
+    if subprocess.run(remove, stderr=subprocess.DEVNULL).returncode and real_folder(place):
         # Bazel leaves read-only folders. Other workspaces can link the files, so their modes stay.
         place.chmod(0o700)
         for folder, names, _ in os.walk(place):
             for inner in filter(real_folder, (Path(folder, name) for name in names)):
                 inner.chmod(0o700)
         subprocess.run(remove, stderr=subprocess.DEVNULL)
-    if place.exists():
+    if os.path.lexists(place):
         raise OSError(f"could not delete {place}")
 
 

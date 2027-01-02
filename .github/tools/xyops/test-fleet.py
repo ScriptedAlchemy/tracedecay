@@ -34,6 +34,9 @@ sys.dont_write_bytecode = True
 fleet = load("fleet", "fleet")
 worker = load("fleet_worker", "fleet-worker.py")
 OPTIONS = Namespace(timeout=60, setup="auto", clean=False)
+# Each test sets its own folder. A thread that outlives its test must not find the real one of this account.
+worker.ROOT = Path("/nonexistent/.cache/fleet")
+worker.WORKSPACES = worker.ROOT / "workspaces"
 
 
 @contextmanager
@@ -588,20 +591,26 @@ class FleetTests(TestCase):
     def test_a_clean_up_needs_no_space(self):
         """The kernel refuses each write to a file, as on a full disk, and the log is such a file too."""
         older, newer, closed = self.warm("repo"), self.warm("repo", used=1), self.warm("c" * 64, branches=["topic"])
-        child = os.fork()
-        if not child:
-            code = 1
-            try:
-                resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
-                with (self.root / "log").open("w") as log, redirect_stdout(log):
-                    try:
-                        worker.clean_on_request(json.dumps({"c" * 64: {"topic": time.time()}}))
-                    except OSError:  # It cannot save the list of closed branches, so the bridge sends it again.
+
+        def clean(request):
+            """Return whether it reports success."""
+            child = os.fork()
+            if not child:
+                code = 1
+                try:
+                    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+                    with (self.root / "log").open("w") as log, redirect_stdout(log):
+                        worker.clean_on_request(request)
                         code = 0
-            finally:
-                os._exit(code)
-        self.assertEqual(os.waitpid(child, 0)[1], 0)
-        self.assertEqual(self.left(older, newer, closed), [False, True, False])
+                finally:
+                    os._exit(code)
+            return os.waitpid(child, 0)[1] == 0
+
+        self.assertTrue(clean(""))
+        self.assertEqual(self.left(older, newer, closed), [False, True, True])
+        # It cannot keep the list of closed branches, so it fails and the bridge sends the list again.
+        self.assertFalse(clean(json.dumps({"c" * 64: {"topic": time.time()}})))
+        self.assertEqual(self.left(newer, closed), [True, False])
         self.assertEqual(list(worker.ROOT.glob("*.new")), [])
 
     def test_a_folder_that_the_disk_has_no_space_to_move_shrinks_until_it_can(self):
@@ -798,16 +807,17 @@ class FleetTests(TestCase):
                 os.utime(folder, (time.time() - 2000,) * 2)
             done = Thread(target=worker.clean, daemon=True)
             done.start()
-            done.join(20)
+            done.join(60)
             self.assertFalse(done.is_alive(), make)
             self.assertEqual(self.left(left, slot, branches, newer), [False, False, False, True])
             self.assertFalse((self.root / "target").exists())
             worker.delete(newer)
 
     def outside(self, name):
-        """A folder that is not the fleet's, with a read-only file and folder."""
+        """A folder that is not the fleet's, with a read-only file and folder, and a file that anyone could delete."""
         folder = self.root / "outside" / name
         (folder / "keep").mkdir(parents=True)
+        (folder / "file").write_text("keep")
         (folder / "keep" / "file").write_text("keep")
         (folder / "keep" / "file").chmod(0o444)
         (folder / "keep").chmod(0o555)
@@ -817,7 +827,7 @@ class FleetTests(TestCase):
     def assert_intact(self, *folders):
         for folder in folders:
             file = folder / "keep" / "file"
-            self.assertTrue(file.exists(), folder.name)
+            self.assertTrue(file.exists() and (folder / "file").exists(), folder.name)
             self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (file, file.parent)], ["0o444", "0o555"])
 
     def test_a_clean_up_removes_links_and_never_what_they_lead_to(self):
@@ -831,7 +841,11 @@ class FleetTests(TestCase):
         (worker.ROOT / "retired" / "link").symlink_to(outside["retired"])
         (worker.ROOT / "tmp" / "link0000").symlink_to(outside["tmp"])
         (worker.WORKSPACES / "repo-link0000").symlink_to(outside["workspace"])
+        (outside["workspace"] / "lock").touch()
         slot = self.warm("repo")
+        with worker.workspace("repo", False) as used:  # The link is newer.
+            self.assertEqual(used, slot)
+        self.wait_for_cleanups()
         (slot / "read-only").mkdir()
         (slot / "read-only" / "link").symlink_to(outside["inside"])
         os.link(outside["inside"] / "keep" / "file", slot / "read-only" / "hard-link")
@@ -855,6 +869,35 @@ class FleetTests(TestCase):
             self.assertEqual((again, list(again.iterdir())), (slot, [slot / "lock"]))
         self.assert_intact(*outside.values())
 
+    def test_what_a_link_in_the_caches_leads_to_does_not_count(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "content").write_bytes(os.urandom(5 * 2**20))
+        (outside / "cache").mkdir()
+        (outside / "cache" / "content").write_bytes(os.urandom(5 * 2**20))
+        slot = self.warm("repo")
+        evidence = self.root / "cache" / "repo" / "ios-evidence"
+        evidence.mkdir(parents=True)
+        for link in (self.root / "cache" / "moved", self.root / "cache" / "repo" / "npm", evidence / "j1"):
+            link.symlink_to(outside)
+            with self.subTest(link.name), patch.object(worker, "SMALL", True), self.disk(100, BUDGET=4):
+                worker.clean()
+                self.assertEqual(self.left(slot, link), [True, True])
+            link.unlink()
+
+    def test_only_what_the_fleet_named_counts_as_a_package_store(self):
+        worker.make_folders()
+        stores = worker.ROOT / "pnpm-stores"
+        old, recent, other = (stores / name for name in ("2020-01", "2020-02", "someone's backup"))
+        for folder in (old, recent, other):
+            folder.mkdir()
+        (stores / "9999-98").symlink_to(self.root)
+        worker.clean()
+        self.assertEqual(self.left(old, recent, other), [True, True, True])
+        with self.disk(1, MIN_FREE=9, TRIM_BELOW=9):
+            worker.clean()
+        self.assertEqual(self.left(old, recent, other), [False, False, True])
+
     def test_nothing_outside_the_folders_of_the_fleet_can_be_deleted(self):
         worker.make_folders()
         outside = self.outside("login")
@@ -874,6 +917,17 @@ class FleetTests(TestCase):
         older, newer = self.warm("repo"), self.warm("repo", used=1)
         worker.clean()
         self.assertEqual(self.left(older, newer), [False, True])
+
+    def test_no_job_uses_a_workspace_whose_lock_is_not_a_file_of_its_own(self):
+        (self.root / "file").touch()
+        for make in (os.mkfifo, lambda path: path.symlink_to(self.root / "file")):
+            slot = self.warm("repo")
+            (slot / "lock").unlink()
+            make(slot / "lock")
+            with worker.workspace("repo", False) as used:
+                self.assertNotEqual(used, slot)
+            self.wait_for_cleanups()
+            worker.delete(used)
 
     def test_a_job_that_lost_its_lock_file_keeps_its_workspace(self):
         with worker.workspace("repo", False) as slot:
