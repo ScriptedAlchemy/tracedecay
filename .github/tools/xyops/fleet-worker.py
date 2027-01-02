@@ -801,9 +801,10 @@ if __name__ == "__main__":
         if getpass.getuser() == JOB_ACCOUNT:
             stop_when_input_closes()
         elif os.path.exists(SWITCH_ACCOUNT):
-            # The job account cleans up its own files. These belong to the account of the xyOps worker.
-            prune_backups(Path.home() / ".t3" / "operational-backups")
-            prune_temporary_files()
+            if "data_clean" in os.environ:
+                # The job account cleans up its own files. These belong to the account of the xyOps worker.
+                prune_backups(Path.home() / ".t3" / "operational-backups")
+                prune_temporary_files()
             sys.exit(run_as_job_account())
         if "data_clean" in os.environ:
             sys.exit(clean_on_request(os.environ["data_clean"]))

@@ -697,6 +697,7 @@ exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
         sudo.chmod(0o755)
         script = self.root / "job.py"
         source = Path(worker.__file__).read_text().replace('"/usr/local/libexec/xyops-mac-fleet"', repr(str(sudo)))
+        source = source.replace('if sys.platform != "darwin":', "if True:")  # Spare the files of whoever runs this.
         script.write_text(source.replace("def execute():", f"""def execute():
     if os.environ["data_fleet"] == "quick":
         return 7
@@ -713,6 +714,14 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         quick = subprocess.run([sys.executable, str(script)], env={**env, "data_fleet": "quick"},
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.assertEqual((quick.returncode, quick.stderr), (7, b""))
+        backups = self.root / ".t3" / "operational-backups"
+        for at in range(1, 4):
+            (backups / str(at)).mkdir(parents=True)
+            os.utime(backups / str(at), (at, at))
+        cleaned = subprocess.run([sys.executable, str(script)], env={**env, "data_clean": ""}, stdout=subprocess.PIPE)
+        self.assertEqual((cleaned.returncode, sorted(path.name for path in backups.iterdir())), (0, ["2", "3"]))
+        self.assertIn(b"after: 0 workspaces, 0 retired", cleaned.stdout)
+        self.assertTrue((self.root / ".cache" / "xyops-fleet" / "workspaces").is_dir())
         launcher = subprocess.Popen([sys.executable, str(script)], env=env, stdout=subprocess.PIPE)
         self.addCleanup(launcher.stdout.close)
         self.assertEqual(launcher.stdout.readline().split()[0], b"payload")
