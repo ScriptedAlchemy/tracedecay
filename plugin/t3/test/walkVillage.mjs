@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { villageFrames } from './villageFrames.mjs';
+import { drawn, villageFrames } from './villageFrames.mjs';
 
 const square = 'Market square';
 
@@ -17,7 +17,8 @@ export function villageControls(page, touch) {
   };
 }
 
-export async function walkVillage(t, page, { target, touch, advance, checkSource, requestId }) {
+/** `answered` resolves when the host has answered every read of the checkout that the page made. */
+export async function walkVillage(t, page, { target, touch, advance, checkSource, requestId, answered }) {
   const activate = villageControls(page, touch);
   const choose = locator => touch ? locator.tap() : locator.click();
   const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
@@ -265,14 +266,14 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   const hall = touch ? walk.locator('[data-interior="civic"]') : walk;
   // Going up walks to the enclosing folder's gate. This project has no files at its root, which shares the first gate inside it.
   const parentGate = JSON.stringify(['path', checkout, 'app']);
-  // Going up surveys the parent street with Git. That read has twenty seconds of its own.
+  // Going up surveys the parent street with Git. T3 bounds those reads, so their time is not the walk's.
   await activate(button('Parent folder', hall));
-  const upward = Date.now();
+  await answered();
   await page.waitForFunction(key => {
     const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
-    return stopped?.dataset.road === key && document.querySelector('.td-town canvas')?.dataset.gate === key;
-  }, parentGate, { timeout: 20000 });
-  console.log('Waited for the parent street', Date.now() - upward, 'ms');
+    return stopped?.dataset.road === key;
+  }, parentGate);
+  await drawn(page, key => document.querySelector('.td-town canvas')?.dataset.gate === key, parentGate);
   assert.ok(await walk.evaluate(node => node === document.activeElement));
   await capture('08-folder-return');
   await hold('ArrowDown', square);
