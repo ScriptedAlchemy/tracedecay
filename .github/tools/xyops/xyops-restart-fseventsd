@@ -9,10 +9,22 @@ swap=$(sysctl -n vm.swapusage | awk '{ printf "%d", $6 }')
 size=$(top -l 1 -pid "$(pgrep -x fseventsd)" -stats mem | tail -1 |
   awk '{ printf "%d", $1 * ($1 ~ /G/ ? 1024 : $1 ~ /M/ ? 1 : 0) }')
 ((swap > limit && size > limit / 2)) || exit 0
+# The scheduled clean-up uses the same launcher every five minutes, as this program does. It is not a job.
+scheduled_clean_up() {
+  local pid=$1 found
+  while found=$(ps -ww -o ppid=,command= -p "$pid" 2>/dev/null) && [[ -n $found ]]; do
+    [[ $found != *"/.local/share/xyops-fleet/fleet-worker.py"* ]] || return 0
+    pid=$(awk '{ print $1 }' <<<"$found")
+    ((pid > 1)) || break
+  done
+  return 1
+}
 # Every xyOps job of the MacBook runs through one of these launchers, and every GitHub job in a Runner.Worker.
-if pgrep -f '/usr/local/libexec/xyops-mac-(fleet|job)|/Runner\.Worker' >/dev/null; then
-  echo "$(date '+%F %T') swap ${swap} MiB, fseventsd ${size} MiB: waiting for the running job"
-  exit 0
-fi
+while read -r pid; do
+  if ! scheduled_clean_up "$pid"; then
+    echo "$(date '+%F %T') swap ${swap} MiB, fseventsd ${size} MiB: waiting for the running job"
+    exit 0
+  fi
+done < <(pgrep -f '/usr/local/libexec/xyops-mac-(fleet|job)|/Runner\.Worker')
 echo "$(date '+%F %T') swap ${swap} MiB, fseventsd ${size} MiB: restarting fseventsd"
 killall fseventsd
