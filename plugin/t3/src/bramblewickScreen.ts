@@ -1,3 +1,4 @@
+import { ProjectId, RuntimeRequestId, ThreadId } from '@t3tools/contracts';
 import { defineFeatureScreenOperation, type PluginScreenItem, type PluginScreenParameters, type PluginScreenView } from '@t3tools/plugin-api/feature';
 import * as Schema from 'effect/Schema';
 import * as Struct from 'effect/Struct';
@@ -334,7 +335,7 @@ export function screenView(squad: Squad, page: Page, { after, agent, only, now, 
     kind: 'link' as const, label: clip(label, 512) || 'Pending request', detail: clip(detail, 512) || 'Open this request',
     screenId: bramblewickScreen.localId, parameters,
     presentation: { icon: 'warning' as const, status: response.type === 'not_resumable' ? 'negative' as const : 'warning' as const },
-    request: { threadId, requestId, projectId },
+    request: { threadId: ThreadId.make(threadId), requestId: RuntimeRequestId.make(requestId), projectId: ProjectId.make(projectId) },
   });
   const operationRow = ({ label, status }: Operation) =>
     text(clip(join(label, words(status))), { icon: 'activity', status: toneOf(status) });
