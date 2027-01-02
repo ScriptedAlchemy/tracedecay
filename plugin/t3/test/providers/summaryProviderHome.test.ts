@@ -69,16 +69,23 @@ function refuse(operation) {
 for (const api of [fs, promises]) {
   for (const name of Object.keys(api)) {
     if (!/^(open|read|opendir|stat|lstat|realpath|exists|access|glob|watch)/.test(name) || typeof api[name] !== 'function') continue;
-    const original = api[name];
-    api[name] = function (path, ...args) {
-      const raw = path instanceof URL && path.protocol === 'file:' ? fileURLToPath(path) : path;
-      const candidate = typeof raw === 'string' || Buffer.isBuffer(raw) ? resolve(String(raw)) : undefined;
-      if (candidate && roots.some(root => candidate === root || candidate.startsWith(root + sep))) {
-        refuse('Unexpected provider home access: ' + name + ' ' + candidate);
-      }
-      return original.call(this, path, ...args);
-    };
+    api[name] = guarded(api[name], name);
   }
+}
+function guarded(original, name) {
+  const guard = function (path, ...args) {
+    const raw = path instanceof URL && path.protocol === 'file:' ? fileURLToPath(path) : path;
+    const candidate = typeof raw === 'string' || Buffer.isBuffer(raw) ? resolve(String(raw)) : undefined;
+    if (candidate && roots.some(root => candidate === root || candidate.startsWith(root + sep))) {
+      refuse('Unexpected provider home access: ' + name + ' ' + candidate);
+    }
+    return original.call(this, path, ...args);
+  };
+  // T3 calls fs.realpath.native, so a variant hung on a guarded function is guarded too, not dropped.
+  for (const key of Object.keys(original)) {
+    if (typeof original[key] === 'function') guard[key] = guarded(original[key], name + '.' + key);
+  }
+  return guard;
 }
 for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync', 'fork']) {
   const original = childProcess[name];
