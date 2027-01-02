@@ -86,7 +86,7 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
     void depart(() => go(destination));
   }
 
-  const message = projects.length === 0 ? 'Project navigation is unavailable.'
+  const message = projects.length === 0 ? 'Other projects can’t be listed right now.'
     : pending ? 'Opening project…'
     : outcome?.status === 'failed' ? 'T3 could not open this project. Try again.'
     : outcome?.status === 'refused' ? outcome.reason === 'permission-denied'
@@ -179,7 +179,7 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
   const home = hand.at === 'elsewhere' ? hand : undefined;
   return <div className="td-project-navigation-shell">
     <div className="td-project-navigation-controls" aria-busy={pending}>
-      <label>Project
+      <label><span>Project</span>
         <select ref={selector} value={selectedId} disabled={projects.length === 0 || pending}
           onChange={event => {
             choose(event.currentTarget.value);

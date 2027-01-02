@@ -129,8 +129,8 @@ test.skipIf(!process.env.T3_ROOT)('a visit keeps the tools waiting with their te
   // Another thread of the same project. The roster stays although the next read has not answered.
   await page.evaluate(() => { window.held.add('home'); });
   await show({ project: 'home', thread: second });
-  assert.equal(await page.getByText('Reading project evidence…').count(), 0);
-  await page.getByRole('button', { name: 'Loom', exact: true }).waitFor();
+  assert.equal(await page.getByText('Reading this project…').count(), 0);
+  await page.getByRole('button', { name: 'Timeline', exact: true }).waitFor();
   assert.equal(await tools.evaluate(element => (element as HTMLDetailsElement).open), false, 'the last thread’s Tools are gone');
   await tools.locator(':scope > summary').click();
   await tools.getByText('Code impact and decisions', { exact: true }).click();

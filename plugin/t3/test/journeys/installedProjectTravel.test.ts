@@ -553,7 +553,7 @@ async function travel(t: TestContext, id: CaseId) {
       await install();
 
       const street$ = page.getByRole('group', { name: 'Walk Bramblewick' });
-      const footpath = street$.getByRole('combobox', { name: 'Village footpath' });
+      const footpath = street$.getByRole('combobox', { name: 'Choose a road' });
       const sign = street$.locator('.td-walk-sign strong');
       // The walk is disabled until its coast stands. Keys pressed before that are dropped.
       const zone = (name: string) => page.locator('.td-walk[data-zone="' + name + '"]:not([aria-disabled="true"])');
@@ -609,7 +609,7 @@ async function travel(t: TestContext, id: CaseId) {
         const signs = [...(directory || offset ? [] : ['Project root']),
           ...expected.map(entry => entry.folder ? gateOf(project.paths, entry.path) : entry.path)];
         await street$.getByRole('navigation', { name: 'Repository streets' }).waitFor({ state: 'attached' });
-        await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
+        await page.waitForFunction(first => [...document.querySelectorAll('[aria-label="Choose a road"] option')]
           .some(option => option.textContent === first), signs[0]);
         // A street the walker approached earlier was already read.
         // Every root is listed as "Project root", so the option above can still be the last project's.
@@ -1253,7 +1253,7 @@ async function travel(t: TestContext, id: CaseId) {
           const head = git(primary.root, ['rev-parse', 'HEAD']);
           assert.notEqual(head, other.head);
           await refresh();
-          await street$.getByText('No verified link in this view', { exact: true }).waitFor();
+          await street$.getByText('No imports found here', { exact: true }).waitFor();
           assert.equal(await link.count(), 0);
           assert.deepEqual((await renderedGate({ address: source })).foundation, before.foundation);
           await button('Return to square', street$).click();
@@ -1276,7 +1276,7 @@ async function travel(t: TestContext, id: CaseId) {
           await noLanding();
           await button('Return to square', street$).click();
           await walkTo(source);
-          await street$.getByText('No verified link in this view', { exact: true }).waitFor();
+          await street$.getByText('No imports found here', { exact: true }).waitFor();
           assert.deepEqual((await renderedGate({ address: source })).foundation, before.foundation);
           assert.equal(visits.length, 0);
           assert.equal(git(other.root, ['rev-parse', 'HEAD']), other.head);

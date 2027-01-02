@@ -271,11 +271,11 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     await button('Pause animation').click();
     await explore.click();
     await button('Explore open issues').click();
-    await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
+    await page.locator('.td-town-caption').getByText(/No agent here is linked to it/).waitFor();
     await explore.click();
     await page.getByText(/Partial list · 2 open · 1 linked here/).waitFor();
     await visit.selectOption('issue-2');
-    await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
+    await page.locator('.td-town-caption').getByText(/No agent here is linked to it/).waitFor();
     await explore.click();
     await visit.selectOption('issue-3');
     await page.getByText('Open · In progress').waitFor();
@@ -346,7 +346,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
       const zone = (name: string) => page.locator('.td-walk[data-zone="' + name + '"]:not([aria-disabled="true"])');
       const address = async (): Promise<string[]> =>
         JSON.parse(String(await walk.locator('.td-walk-sign strong').getAttribute('title')));
-      const footpath = walk.getByLabel('Village footpath');
+      const footpath = walk.getByLabel('Choose a road');
       async function walkTo(path: string) {
         await zone('Market square').waitFor();
         await footpath.selectOption(JSON.stringify(['path', 'one', path]));
@@ -468,7 +468,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     await button('Requests').click();
     const openRequest = page.getByRole('button', { name: 'Open request' });
     const change = (state: string) => page.evaluate(state => { window.state = state; window.refresh(); }, state);
-    assert.match(await compaction.textContent() ?? '', /Provider unconfirmed/);
+    assert.match(await compaction.textContent() ?? '', /provider not recorded/);
     const refreshRoster = (state: string) => page.evaluate(state => {
       window.rosterRevision = (window.rosterRevision ?? 1) + 1;
       window.state = state;
@@ -481,17 +481,17 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     for (const state of ['retrying', 'offline']) {
       await openRequest.waitFor();
       await change(state);
-      await page.getByText('Showing stale observations').waitFor();
+      await page.getByText('Showing older activity').waitFor();
       assert.equal(await compaction.count(), 0);
       assert.equal(await openRequest.count(), 0);
       assert.ok(await page.getByText('Check the proposal').isVisible());
       await change('ready');
       await openRequest.waitFor();
       await compaction.waitFor();
-      assert.equal(await page.getByText('Showing stale observations').count(), 0);
+      assert.equal(await page.getByText('Showing older activity').count(), 0);
     }
     await change('denied');
-    await page.getByText(/Project evidence is unavailable/).waitFor();
+    await page.getByText(/T3 did not allow this project to be read/).waitFor();
     assert.equal(await compaction.count(), 0);
     assert.equal(await page.getByText('Scout', { exact: true }).count(), 0);
     assert.equal(await page.getByText('Check the proposal').count(), 0);
@@ -662,7 +662,7 @@ describe.skipIf(!process.env.T3_ROOT)('Bramblewick replays recorded work from ca
     await playback.getByRole('listitem').filter({ hasText: /Pump repair.*command.*completed/i }).waitFor();
     await page.evaluate(() => { window.splitNext = true; });
     await page.clock.fastForward(6000);
-    const refreshing = page.getByText('Refreshing project evidence…');
+    const refreshing = page.getByText('Reading the latest activity…');
     await refreshing.waitFor();
     assert.ok(await moment(2).isVisible());
     await page.evaluate(() => window.finishPage());
@@ -682,9 +682,9 @@ describe.skipIf(!process.env.T3_ROOT)('Bramblewick replays recorded work from ca
     const slider = playback.getByRole('slider');
     await slider.press('Home');
     await moment(1).waitFor();
-    await button('Next observation').click();
+    await button('Next step').click();
     await moment(2).waitFor();
-    await button('Previous observation').click();
+    await button('Previous step').click();
     await moment(1).waitFor();
     await button('Back to live').click();
     await button('Watch').waitFor();

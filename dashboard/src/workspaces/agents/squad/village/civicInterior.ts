@@ -1,4 +1,4 @@
-import { actorLabel, type FileObservation, type RepositoryEntry, type RepositorySurvey, type ToolObservation,
+import { actorLabel, providerName, type FileObservation, type RepositoryEntry, type RepositorySurvey, type ToolObservation,
   type TravelPlace } from '../model.ts';
 import { tipKind } from './checkoutLandings.ts';
 import { doorstepFile } from './coast.ts';
@@ -105,7 +105,7 @@ function residentRoom(row: Resident, abilities: CivicAbilities, file?: string): 
   if (row.requests > 0 && abilities.requests) actions.push({ kind: 'requests', actorId: actor.id, label: 'Show requests' });
   if (file && abilities.openSource && abilities.selectedId === actor.id)
     actions.push({ kind: 'open-source', actorId: actor.id, path: file, label: 'Open source · ' + file });
-  const detail = [actor.provider, actor.status ?? 'Status unknown',
+  const detail = [providerName(actor.provider), actor.status ?? 'Status unknown',
     row.requests ? plural(row.requests, 'pending request') : '',
     row.active.length ? plural(row.active.length, 'active operation') : '',
     file ? 'At ' + file : ''].filter(Boolean).join(' · ');
@@ -224,7 +224,7 @@ export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): 
       const { rooms, omitted } = bound([...residents, ...changeRooms(rows, abilities), ...toolRooms(rows, abilities)]);
       return {
         key: source.key, theme: 'home', title: source.home.label, subtitle: 'Resident home',
-        facts: rows.length ? rows.map(row => row.actor.checkout?.branch ?? row.actor.checkout?.name ?? row.actor.provider) : [],
+        facts: rows.length ? rows.map(row => row.actor.checkout?.branch ?? row.actor.checkout?.name ?? providerName(row.actor.provider)) : [],
         rooms, omitted, actions: [], provenance: [residentProvenance],
         empty: 'Nobody lives here now.',
       };

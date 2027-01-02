@@ -5,9 +5,9 @@ import type { TravelSummary } from './travel.ts';
 /** Coverage belongs to the whole sample, never to an individual doorstep. */
 export function graphCoverage({ filesIndexed, filesListed, unresolved, truncated }: RepositoryGraph['coverage']) {
   return [
-    `${filesIndexed} of ${filesListed} listed files indexed`,
-    unresolved > 0 && `${unresolved} unresolved reference${unresolved === 1 ? '' : 's'} in this sample`,
-    truncated && 'Results truncated',
+    `TraceDecay has read ${filesIndexed} of ${filesListed} files`,
+    unresolved > 0 && `${unresolved} name${unresolved === 1 ? '' : 's'} here could not be traced`,
+    truncated && 'more links exist than are shown',
   ].filter(Boolean).join(' · ');
 }
 

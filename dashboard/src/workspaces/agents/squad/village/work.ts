@@ -63,14 +63,14 @@ export function activitySummary({ activity, parts }: Extract<BoatReport, { state
     at == null ? 'Activity time unknown' : 'Activity observed ' + new Date(at).toLocaleString(),
     activity.commentsShown + ' of ' + activity.commentCount + ' comments returned',
     activity.commentsTruncated && 'Comments truncated',
-    activity.reviewThreadsTruncated === null ? 'Review thread coverage unknown' :
+    activity.reviewThreadsTruncated === null ? 'Review threads could not all be read' :
       activity.reviewThreadsTruncated && 'Review threads truncated',
     activity.commits.length + ' of ' + activity.commitCount + ' commit IDs included',
   ].filter(Boolean).join(' · ');
 }
 
 /** Without a full roster, a missing link shows only what the loaded threads say. */
-export const unlinkedWork = (partial: boolean) => partial ? 'No link observed in loaded threads' : 'No linked thread';
+export const unlinkedWork = (partial: boolean) => partial ? 'No linked thread among those loaded' : 'No linked thread';
 
 export const failedCI = (item: LinkedWork) =>
   item.kind === 'pr' && item.snapshot?.state === 'open' && item.snapshot.checks === 'failing';

@@ -145,7 +145,7 @@ function waitForFootpath(walk: HTMLElement, name: string) {
 }
 
 function chooseFootpath(walk: HTMLElement, path: string, address?: string) {
-  const picker = within(walk).getByRole('combobox', { name: 'Village footpath' });
+  const picker = within(walk).getByRole('combobox', { name: 'Choose a road' });
   const option = within(picker).getByRole('option', { name: path }) as HTMLOptionElement;
   if (address) expect(option.value).toBe(address);
   fireEvent.change(picker, { target: { value: option.value } });
@@ -822,13 +822,13 @@ it.each(['stale', 'refused'])('rechecks a %s graph from the same gate and uses t
     }, expect.any(AbortSignal));
     expect(coverage.queryByText('Reading links…')).toBeNull();
   });
-  fireEvent.click(coverage.getByText('Indexed files · Partial directory'));
+  fireEvent.click(coverage.getByText('Some files not shown'));
   expect(coverage.queryByText('Different generation coverage')).toBeNull();
   chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
-  const retry = await ui.findByRole('button', { name: 'Retry connections' });
-  expect(ui.getByText(state === 'stale' ? 'Graph changed. Links hidden until refreshed.'
-    : 'Graph unavailable. You can still explore.')).toBeTruthy();
+  const retry = await ui.findByRole('button', { name: 'Read links again' });
+  expect(ui.getByText(state === 'stale' ? 'The code changed. Links are hidden until they are read again.'
+    : 'Links between files can’t be read right now. You can still walk.')).toBeTruthy();
   expect(ui.queryByText(/Code link/)).toBeNull();
   expect(ui.queryByText('Guide me to tests')).toBeNull();
   retry.focus();
@@ -838,12 +838,12 @@ it.each(['stale', 'refused'])('rechecks a %s graph from the same gate and uses t
   expect(readMap.mock.calls[1]![0]).toEqual(readMap.mock.calls[0]![0]);
   expect(readGraph.mock.calls.map(([query]) => query.generation)).toEqual(['old', 'new']);
   expect(walk.dataset.zone).toBe('Gate');
-  expect(ui.queryByRole('button', { name: 'Retry connections' })).toBeNull();
+  expect(ui.queryByRole('button', { name: 'Read links again' })).toBeNull();
   fireEvent.click(link);
   expect(ui.getByRole('button', { name: 'Guide me to tests' })).toBeTruthy();
   walkTo(walk, 'ArrowDown');
   const refreshed = within(ui.getByRole('navigation', { name: 'Repository streets' }));
-  fireEvent.click(refreshed.getByText('Indexed files · Partial directory'));
+  fireEvent.click(refreshed.getByText('Some files not shown'));
   expect(refreshed.getByText('Current generation coverage')).toBeTruthy();
 });
 
@@ -865,14 +865,14 @@ it.each(['current', 'stale', 'guessed'])('guides a walker only along a current a
   chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
   if (state === 'stale') {
-    expect(within(walk).getByText(/Graph changed/)).toBeTruthy();
+    expect(within(walk).getByText(/The code changed/)).toBeTruthy();
     expect(within(walk).queryByText(/unresolved references/)).toBeNull();
   } else {
-    fireEvent.click(within(walk).getByText(state === 'current' ? 'Graph coverage' : 'No verified link in this view'));
+    fireEvent.click(within(walk).getByText(state === 'current' ? 'About these links' : 'No imports found here'));
     expect(within(walk).getByText('docs/api.ts · 2')).toBeTruthy();
     fireEvent.click(within(walk).getByRole('button', { name: 'Inspect file docs/api.ts' }));
     expect(inspectFile).toHaveBeenCalledWith('docs/api.ts');
-    expect(within(walk).getByText('2 of 640 listed files indexed · 3 unresolved references in this sample · Results truncated')).toBeTruthy();
+    expect(within(walk).getByText('TraceDecay has read 2 of 640 files · 3 names here could not be traced · more links exist than are shown')).toBeTruthy();
   }
   if (state !== 'current') {
     expect(within(walk).queryByText(/Code link/)).toBeNull();
@@ -950,7 +950,7 @@ it('keeps ordinary graph evidence until a walker explicitly samples a featured g
   const sampleHere = ui.getByRole('button', { name: 'Sample connections here' });
   sampleHere.focus();
   expect(ui.getByText('Outside this street’s graph sample.')).toBeTruthy();
-  expect(ui.queryByText('No verified link in this view')).toBeNull();
+  expect(ui.queryByText('No imports found here')).toBeNull();
   expect(readGraph.mock.calls.map(([query]) => query.paths)).toEqual([standard, standard]);
   fireEvent.click(sampleHere);
   const link = await ui.findByText('area-01 · Code link');
@@ -1016,7 +1016,7 @@ it.each(['page', 'checkout'])('drops a focused sample and its late reply on a %s
   walkTo(walk, 'ArrowUp');
   fireEvent.click(ui.getByRole('button', { name: 'Sample connections here' }));
   const [focused, signal] = readGraph.mock.calls[1]!;
-  expect(ui.getByText('Checking connections…')).toBeTruthy();
+  expect(ui.getByText('Reading links…')).toBeTruthy();
 
   if (boundary === 'page') {
     walkTo(walk, 'ArrowDown');
@@ -1630,7 +1630,7 @@ it('walks a selected sibling repository while retaining the thread actor on its 
 
   view.rerender(squad({ startOnFoot: true, selectedRepository: 'registered-web', readMap: readSibling }));
   await ui.findByRole('option', { name: 'src/index.ts' });
-  expect(ui.queryByText('The survey describes a different checkout or branch.')).toBeNull();
+  expect(ui.queryByText('These streets were read from another checkout or branch.')).toBeNull();
 
   view.rerender(squad({ ...props, readMap: readFolder }, model));
   expect(ui.queryByRole('option', { name: 'src/index.ts' })).toBeNull();
@@ -1654,7 +1654,7 @@ it('walks a workspace directory without offering Git inspection or a code graph'
   await waitForFootpath(walk, 'garden/rose.py');
   chooseFootpath(walk, 'garden/rose.py');
   walkTo(walk, 'ArrowUp');
-  expect(walk.textContent).toContain('Workspace file');
+  expect(walk.textContent).toContain('This file is not in Git');
   expect(within(walk).queryByRole('button', { name: 'Inspect file' })).toBeNull();
   fireEvent.click(within(walk).getByRole('button', { name: 'Symbols' }));
   expect(within(walk).queryByLabelText('Open local index')).toBeNull();
@@ -1783,9 +1783,9 @@ it('retries the exact street after a failed census without leaving the current f
   chooseFootpath(walk, 'garden');
   walkTo(walk, 'ArrowUp');
   fireEvent.click(within(walk).getByRole('button', { name: 'Enter folder' }));
-  await within(walk).findByText('Directory unavailable');
+  await within(walk).findByText('This folder can’t be read right now.');
   expect(within(walk).queryByRole('option', { name: 'garden' })).toBeNull();
-  fireEvent.click(within(walk).getByRole('button', { name: 'Retry directory' }));
+  fireEvent.click(within(walk).getByRole('button', { name: 'Try again' }));
   await within(walk).findByRole('option', { name: 'garden/rose.ts' });
   expect(readMap.mock.calls.filter(([query]) => query.directory === 'garden')).toHaveLength(2);
 });
@@ -1798,10 +1798,10 @@ it('names missing file access and advises a repair only for a checkout that coul
   await walk.findByText(/could not read this checkout.*git worktree repair/);
   expect(walk.queryByText(/file access/)).toBeNull();
   failure = new FileAccessError('Repository map unavailable');
-  fireEvent.click(walk.getByRole('button', { name: 'Retry directory' }));
+  fireEvent.click(walk.getByRole('button', { name: 'Try again' }));
   await walk.findByText(/does not allow this view to read project files/);
   expect(walk.queryByText(/git worktree repair|core\.worktree/)).toBeNull();
-  expect(walk.getByRole('button', { name: 'Retry directory' })).toBeTruthy();
+  expect(walk.getByRole('button', { name: 'Try again' })).toBeTruthy();
 });
 
 it('returns from a request to the walk or the map that the user left, even from a saved roster', async () => {
@@ -2108,7 +2108,7 @@ it('reports incomplete PR lists and missing thread links independently', async (
   const notice = 'Some open pull requests could not be listed.';
   expect(await controls.findByText(notice)).toBeTruthy();
   expect(controls.getByText('Some linked pull requests may be missing')).toBeTruthy();
-  expect(controls.getByRole('button', { name: 'PR #2 · No link observed in loaded threads' })).toBeTruthy();
+  expect(controls.getByRole('button', { name: 'PR #2 · No linked thread among those loaded' })).toBeTruthy();
   refresh(work, { actors: 'complete', links: 'complete' });
   expect(controls.getByText(notice)).toBeTruthy();
   expect(controls.queryByText('Some linked pull requests may be missing')).toBeNull();
@@ -2606,7 +2606,7 @@ it.each([
   view.rerender(squad({ startOnFoot: true, readMap: outside }));
   expect(first.mock.lastCall![1].aborted).toBe(true);
   expect(ui.queryByRole('option', { name: 'old.ts' })).toBeNull();
-  await ui.findByText('The survey describes a different checkout or branch.');
+  await ui.findByText('These streets were read from another checkout or branch.');
   expect(ui.queryByRole('option', { name: 'foreign.ts' })).toBeNull();
   await act(async () => finish(projectMap([entry('late.ts')])));
   expect(ui.queryByRole('option', { name: 'late.ts' })).toBeNull();
@@ -3146,10 +3146,12 @@ it('keeps the connecting road out of the manual route picker and arrow cycle', a
   runFrames(2);
   fireEvent.click(within(walk).getByRole('button', { name: 'Return to square' }));
   const paths = within(walk).getAllByRole('option');
-  expect(within(walk).getByRole('status').textContent).toContain(paths.length + ' footpaths');
+  // The sign names the square. Its roads are the options of the list, and their number is not spelled out.
+  expect(paths.length).toBeGreaterThan(0);
+  expect(within(walk).getByRole('status').textContent).toContain('Market square');
   chooseFootpath(walk, paths[0]!.textContent!);
   fireEvent.keyDown(walk, { key: 'ArrowLeft' });
-  expect((within(walk).getByRole('combobox') as HTMLSelectElement).selectedIndex).toBe(paths.length - 1);
+  expect((within(walk).getByRole('combobox', { name: 'Choose a road' }) as HTMLSelectElement).selectedIndex).toBe(paths.length - 1);
 });
 
 it('shows the scope of a partial unused candidate review at the owning gate and opens its source', async () => {
@@ -3174,7 +3176,7 @@ it('shows the scope of a partial unused candidate review at the owning gate and 
   const gate = within(walk).getByRole('region', { name: 'Neighbourhood entrance' });
   fireEvent.click(within(gate).getByText('⚠ 1 unused candidate', { selector: 'summary' }));
   expect(gate.textContent).toContain('head · checked');
-  expect(gate.textContent).toContain('Partial sample · 2 of 127 listed files indexed');
+  expect(gate.textContent).toContain('Partial sample · TraceDecay has read 2 of 127 files');
   expect(gate.textContent).toContain('no observed use and one whole-word match in Git-visible text');
   expect(gate.textContent).toContain('Some review results were withheld.');
   fireEvent.click(within(gate).getByRole('button', { name: 'Inspect draft · docs/helper.rs:3' }));
@@ -3375,10 +3377,10 @@ it('says a street of plain files has no code links and offers no retry', async (
   chooseFootpath(walk, 'LICENSE');
   walkTo(walk, 'ArrowUp');
   await within(walk).findByText('No supported code on this street, so its doors have no code links.');
-  expect(within(walk).queryByRole('button', { name: 'Retry connections' })).toBeNull();
+  expect(within(walk).queryByRole('button', { name: 'Read links again' })).toBeNull();
   // A graph that failed to load is still worth another try.
   rerender(squad({ readMap, readGraph: graph(false) }));
-  await within(walk).findByRole('button', { name: 'Retry connections' });
+  await within(walk).findByRole('button', { name: 'Read links again' });
 });
 
 it('keeps the start and the ending of a long name on its map plate and shows the whole path on focus', async () => {
@@ -4005,7 +4007,7 @@ it('walks to local and linked tips without rebinding files or guessing residents
   walkTo(walk, 'ArrowDown');
   chooseFootpath(walk, 'one.ts');
   walkTo(walk, 'ArrowUp');
-  expect(ui.getByText('No verified link in this view')).toBeTruthy();
+  expect(ui.getByText('No imports found here')).toBeTruthy();
   expect(readGraph).toHaveBeenCalledOnce();
 });
 

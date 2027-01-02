@@ -319,7 +319,7 @@ test.skipIf(Boolean(skip))('a first visit opens the world during roster paging w
     await denied.act(() => finish?.(forbidden));
     await denied.settle();
     assert.equal(denied.container.querySelector('.td-squad'), null);
-    assert.match(denied.container.textContent, /Project evidence is unavailable for this project/);
+    assert.match(denied.container.textContent, /T3 did not allow this project to be read/);
   }, 30000);
 
 test.skipIf(Boolean(skip))('a world moved across projects starts every reading again and ignores the last project’s late replies', async t => {
@@ -341,7 +341,7 @@ test.skipIf(Boolean(skip))('a world moved across projects starts every reading a
     await panel.render(at('beta'));
     assert.equal(panel.container.querySelector('.td-squad'), board, 'The world stays mounted');
     assert.doesNotMatch(panel.container.textContent, /alpha resident/);
-    assert.match(panel.container.textContent, /Reading project evidence/);
+    assert.match(panel.container.textContent, /Reading this project/);
     assert.equal(panel.picker().value, 'beta');
     hold = false;
     await panel.render(at('alpha'));
@@ -372,7 +372,7 @@ test.skipIf(Boolean(skip))('losing a project during a move takes its world away'
     await panel.render(at('beta'));
     await panel.settle();
     assert.equal(panel.container.querySelector('.td-squad'), null);
-    assert.match(panel.container.textContent, /Project evidence is unavailable for this project/);
+    assert.match(panel.container.textContent, /T3 did not allow this project to be read/);
   }, 30000);
 
 test.skipIf(Boolean(skip))('a recreated project exposes its unchanged checkout only after a fresh listing', async t => {

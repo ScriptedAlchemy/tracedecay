@@ -133,7 +133,7 @@ export function player({ page, reads, errors, cdp }) {
     if (!await walk.count()) await start.click();
     await walk.waitFor({ timeout: 120_000 });
     // The first street has to be surveyed before a file can be found.
-    await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Village footpath"] option')]
+    await page.waitForFunction(() => [...document.querySelectorAll('[aria-label="Choose a road"] option')]
       .some(option => option.value.startsWith('["path"')), undefined, { timeout: 180_000 }).catch(error => {
       throw new Error('No street in 180 s. Reads: ' + JSON.stringify(reads.slice(-12).map(({ operationId, ms, ok, code }) =>
         [operationId, ms, ok ? 'ok' : code])), { cause: error });
@@ -145,7 +145,7 @@ export function player({ page, reads, errors, cdp }) {
 
   /** From the quay, choose the first street, hold the forward key to its first gate, then walk past folder gates to a file. */
   async function setOut(isFile = () => true) {
-    const footpath = walk.getByRole('combobox', { name: 'Village footpath' });
+    const footpath = walk.getByRole('combobox', { name: 'Choose a road' });
     for (let i = 0; i < 400 && !(await footpath.inputValue()).startsWith('["path"'); i++) await press('right');
     await hold('up', () => page.locator('.td-walk[data-zone="Gate"]').waitFor({ timeout: 180_000 }));
     // A folder is a gate, never a building. Walk on to a file's door.

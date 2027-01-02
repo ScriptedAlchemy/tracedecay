@@ -321,7 +321,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       assert.deepEqual(opened as readonly unknown[], []);
       // Current-project tools must still work when the host withdraws project travel.
       await page.evaluate(() => window.projectNavigationCapability(false));
-      await page.getByText('Project navigation is unavailable.').waitFor();
+      await page.getByText('Other projects can’t be listed right now.').waitFor();
       const attention = page.getByRole('region', { name: 'Attention' });
       const selected = page.getByRole('region', { name: 'Selected agent' });
       const showAttention = async () => {
@@ -332,7 +332,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       // Header utilities and observation details must leave the walking controls reachable.
       for (const width of [1280, 1024, 600, 546, 320, 390]) {
         await page.setViewportSize({ width, height: 844 });
-        await button('Loom').click({ trial: true });
+        await button('Timeline').click({ trial: true });
         await button('Requests').click({ trial: true });
       }
       // A second edit of the same file and two requests arrive after the return.

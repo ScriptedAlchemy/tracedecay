@@ -69,7 +69,7 @@ async function openWalk() {
   return walk;
 }
 function choose(walk: HTMLElement, name: string) {
-  const picker = within(walk).getByRole('combobox', { name: 'Village footpath' });
+  const picker = within(walk).getByRole('combobox', { name: 'Choose a road' });
   const option = within(picker).getByRole('option', { name }) as HTMLOptionElement;
   fireEvent.change(picker, { target: { value: option.value } });
 }
@@ -138,7 +138,7 @@ it.each(['immediately', 'before Space', 'while inside'])('keeps keyboard focus a
     projectWork={{ readMap, readPlaces: async () => ({ state: 'unavailable' }) }}
     projectTravel={{ title: 'Orchard', currentId: 'orchard', places, picker: null, readRegion, visit }} />);
   const walk = await openWalk();
-  if (timing === 'immediately') await within(walk).findByText('No surveyed doors here.');
+  if (timing === 'immediately') await within(walk).findByText('No files here.');
   else await waitFor(() => expect(readMap).toHaveBeenCalled());
   const ui = within(walk);
   choose(walk, 'Project · Harbor');
@@ -177,7 +177,7 @@ async function holdAtHarborGate(readRegion: (id: string) => Promise<RepositorySu
       picker: null, readRegion, visit: vi.fn() }} />);
   const walk = await openWalk();
   // The local map must not arrive halfway through the held stop.
-  await within(walk).findByText('No surveyed doors here.');
+  await within(walk).findByText('No files here.');
   choose(walk, 'Project · Harbor');
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   holdToGate(walk);

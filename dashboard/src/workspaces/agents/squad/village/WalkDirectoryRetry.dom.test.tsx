@@ -54,14 +54,14 @@ it.each(['waiting', 'moved', 'denied', 'removed'] as const)('recovers the direct
   await waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
   const ui = within(walk);
   const door = await ui.findByRole<HTMLOptionElement>('option', { name: 'main.ts' });
-  fireEvent.change(ui.getByRole('combobox', { name: 'Village footpath' }), { target: { value: door.value } });
+  fireEvent.change(ui.getByRole('combobox', { name: 'Choose a road' }), { target: { value: door.value } });
   fireEvent.click(ui.getByRole('button', { name: 'Go to gate' }));
   expect(walk.dataset.road).toBe(door.value);
   expect(walk.dataset.zone).toBe('Gate');
 
   failure = state === 'denied' ? new FileAccessError('Access withdrawn') : new Error('Temporary survey failure');
   fireEvent(document, new Event('visibilitychange'));
-  await ui.findByText('Directory unavailable');
+  await ui.findByText('This folder can’t be read right now.');
   expect(ui.queryByRole('option', { name: 'main.ts' })).toBeNull();
 
   const fallback = walk.dataset.road;
@@ -70,7 +70,7 @@ it.each(['waiting', 'moved', 'denied', 'removed'] as const)('recovers the direct
   if (state === 'moved') expect(interimRoad).not.toBe(fallback);
   failure = undefined;
   present = state !== 'removed';
-  fireEvent.click(ui.getByRole('button', { name: 'Retry directory' }));
+  fireEvent.click(ui.getByRole('button', { name: 'Try again' }));
   await ui.findByText('Find file');
   expect(walk.dataset.road).toBe(state === 'waiting' ? door.value : interimRoad);
   if (state === 'waiting') expect(walk.dataset.zone).toBe('Gate');
@@ -84,7 +84,7 @@ it('returns to the saved file when the reopened project starts in overview', asy
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
   const ui = within(walk);
   const door = await ui.findByRole<HTMLOptionElement>('option', { name: 'main.ts' });
-  fireEvent.change(ui.getByRole('combobox', { name: 'Village footpath' }), { target: { value: door.value } });
+  fireEvent.change(ui.getByRole('combobox', { name: 'Choose a road' }), { target: { value: door.value } });
   fireEvent.click(ui.getByRole('button', { name: 'Go to gate' }));
   await waitFor(() => expect(saved?.path).toBe('main.ts'));
   first.unmount();

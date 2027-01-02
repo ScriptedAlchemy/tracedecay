@@ -175,7 +175,7 @@ export function RegionAgents({ life, project, door, entry, walk, open, openSourc
   const { roster, posts } = near;
   if (!roster) return <small role="status">Reading agents…</small>;
   if (roster === 'unavailable') return <small>Agents unavailable for this project.</small>;
-  if (!roster.live) return <small role="status">Agent observations are out of date. Retrying.</small>;
+  if (!roster.live) return <small role="status">The agents shown here are out of date. Reading again…</small>;
   const { squad, people } = roster;
   const atGate = door === gateAddress(project.id);
   const visits = new Map(posts.map(({ row, visit }) => [row.actor.id, visit]));
@@ -188,7 +188,7 @@ export function RegionAgents({ life, project, door, entry, walk, open, openSourc
   const reads = ({ actor }: Resident) => !actor.retained && !!actor.threadId && !!actor.checkout?.digest &&
     actor.checkout.id === near.survey.checkoutId;
   const reader = file && openSource ? (rows.find(reads) ?? people.find(reads))?.actor : undefined;
-  if (!rows.length && !unattributed.length && !file) return atGate ? <small>No agents observed in this project.</small> : undefined;
+  if (!rows.length && !unattributed.length && !file) return atGate ? <small>No agents in this project yet.</small> : undefined;
   const fileButton = (actor: Actor, path: string) => openSource && <button type="button"
     onClick={() => void over(() => openSource(project.id, actor, path))}>Open {path}</button>;
   const request = ({ owner, kind, reason }: AttentionRequest) => <div key={JSON.stringify([owner.threadId, owner.requestId])}>
@@ -213,7 +213,7 @@ export function RegionAgents({ life, project, door, entry, walk, open, openSourc
     {rows.length > rosterLimit && <small>{rows.length - rosterLimit} more in this project’s workspace</small>}
     {unattributed.length > 0 && <small>{unattributed.length} pending without a known agent</small>}
     {openRequest && unattributed.slice(0, rosterLimit).map(request)}
-    {squad.coverage.actors !== 'complete' && <small>Partial roster</small>}
+    {squad.coverage.actors !== 'complete' && <small>More agents may exist</small>}
     {opening === 'pending' && <small role="status">Opening in T3…</small>}
     {opening && opening !== 'pending' && <small role="alert">{opening.message}</small>}
     {!openSource && <small>T3 opens this project’s source and requests from its own workspace.</small>}

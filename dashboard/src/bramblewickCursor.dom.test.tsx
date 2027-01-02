@@ -84,11 +84,11 @@ it('shows the second page again after a commit changes the generation its cursor
   fireEvent(document, new Event('visibilitychange'));
   await pause(500);
   for (let presses = 0; presses < 5; presses++) {
-    const retry = within(walk).queryByRole('button', { name: 'Retry directory' });
+    const retry = within(walk).queryByRole('button', { name: 'Try again' });
     if (!retry) break;
     fireEvent.click(retry);
     await pause(500);
   }
   expect(within(walk).queryByRole('option', { name: 'file-13.ts' }), JSON.stringify(log)).not.toBeNull();
-  expect(within(walk).queryByRole('button', { name: 'Retry directory' })).toBeNull();
+  expect(within(walk).queryByRole('button', { name: 'Try again' })).toBeNull();
 });

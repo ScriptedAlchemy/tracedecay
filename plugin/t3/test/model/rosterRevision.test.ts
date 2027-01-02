@@ -61,7 +61,7 @@ panelTest('a panel that was refused asks for the whole roster again', { timeout:
   await page.evaluate(() => window.notice());
   assert.equal(await known(2), 7, 'a panel that shows a roster names it');
   await page.evaluate(() => window.answer({ ok: false, code: 'forbidden', retryable: false }));
-  await page.getByText('Project evidence is unavailable for this project.').waitFor();
+  await page.getByText('T3 did not allow this project to be read.').waitFor();
   await page.evaluate(() => window.notice());
   // T3 would answer a known revision with `unchanged`, and the panel has nothing left to show for it.
   assert.equal(await known(3), undefined);
@@ -80,7 +80,7 @@ panelTest('a late reply to a replaced reader changes nothing', { timeout: 90_000
   await page.evaluate(() => window.notice());
   // The new reader still waits for its first reply, so nothing has failed yet.
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
-  assert.equal(await page.getByText('Project evidence is temporarily unavailable. Retrying…').count(), 0);
+  assert.equal(await page.getByText('Can’t reach T3 right now. Trying again…').count(), 0);
   await ready();
   await residents.waitFor();
 });

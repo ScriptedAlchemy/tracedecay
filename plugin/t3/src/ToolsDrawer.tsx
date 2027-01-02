@@ -1,7 +1,7 @@
 import { FeatureClientProvider, useFeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { OpenWorkspaceSource } from '@t3tools/plugin-api/ui';
 import { Activity, useLayoutEffect, useRef, type Ref, type RefObject } from 'react';
-import type { Actor, ProjectWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { providerName, type Actor, type ProjectWork } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { FactsPanel } from './FactsPanel.tsx';
 import type { Hand } from './hand.ts';
 import { ImpactPanel } from './ImpactPanel.tsx';
@@ -62,7 +62,7 @@ export function ToolsDrawer({ ref, hand, openSource, ready, refused, work, compa
         </FeatureClientProvider>
       </Activity>}
       {live && compaction && <p role="status" className="td-world-tools-note">
-        Provider compaction {compaction.status} · {compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={compaction.updatedAt}>
+        Context compaction {compaction.status} · {compaction.provider ? providerName(compaction.provider) : 'provider not recorded'} · <time dateTime={compaction.updatedAt}>
           {new Date(compaction.updatedAt).toLocaleString()}
         </time>
       </p>}

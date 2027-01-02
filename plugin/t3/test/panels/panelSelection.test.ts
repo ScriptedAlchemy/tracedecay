@@ -201,7 +201,7 @@ test.skipIf(!process.env.T3_ROOT)('the world sends only the selected project ID 
       await page.getByText('This project is no longer available.').waitFor();
       assert.equal((await page.evaluate(() => window.visits)).at(index), 'another-orchard');
       await page.evaluate(threadId => window.showTravel(threadId, false), threadId);
-      await page.getByText('Project navigation is unavailable.').waitFor();
+      await page.getByText('Other projects can’t be listed right now.').waitFor();
       assert.equal(await picker.isDisabled(), true);
     }
     await page.evaluate(() => {
@@ -209,7 +209,7 @@ test.skipIf(!process.env.T3_ROOT)('the world sends only the selected project ID 
       window.showTravel('lead', true);
       window.refresh();
     });
-    await page.getByText('Project evidence is unavailable for this project.').waitFor();
+    await page.getByText('T3 did not allow this project to be read.').waitFor();
     await picker.selectOption('another-orchard');
     await visit.click();
     assert.equal((await page.evaluate(() => window.visits)).at(2), 'another-orchard');
@@ -429,7 +429,7 @@ test.skipIf(!process.env.T3_ROOT)('a remembered selection never leaks into a for
     assert.equal(await selectedHeading(page).count(), 0, JSON.stringify(foreign));
     await page.getByRole('button', { name: 'Residents', exact: true }).click();
     await page.getByRole('region', { name: 'Agent roster' })
-      .getByRole('button', { name: 'Delegate, codex, running', exact: true }).click();
+      .getByRole('button', { name: 'Delegate, Codex, running', exact: true }).click();
     assert.equal(await selectedHeading(page).textContent(), 'Delegate');
   }
   await remount(page);
@@ -452,7 +452,7 @@ test.skipIf(!process.env.T3_ROOT)('an in-place thread scope change clears select
   assert.equal(await selectedHeading(page).count(), 0);
   await page.getByRole('button', { name: 'Residents', exact: true }).click();
   await page.getByRole('region', { name: 'Agent roster' })
-    .getByRole('button', { name: 'Delegate, codex, running', exact: true }).click();
+    .getByRole('button', { name: 'Delegate, Codex, running', exact: true }).click();
   assert.equal(await selectedHeading(page).textContent(), 'Delegate');
   await changeScope(page, scope);
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
@@ -492,7 +492,7 @@ test.skipIf(!process.env.T3_ROOT)('a remembered selection is released when proje
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
 
     await page.evaluate(() => { window.mode = 'denied'; window.refresh(); });
-    await page.getByText('Project evidence is unavailable for this project.').waitFor();
+    await page.getByText('T3 did not allow this project to be read.').waitFor();
     assert.equal(await attention(page).count(), 0);
     await page.evaluate(() => { window.mode = 'ready'; });
     await page.evaluate(() => window.unmount());
@@ -508,7 +508,7 @@ test.skipIf(!process.env.T3_ROOT)('a remembered selection is released when proje
       return window.unmount();
     });
     await page.evaluate(() => window.show());
-    await page.getByRole('heading', { name: 'Selected agent unavailable' }).waitFor();
+    await page.getByRole('heading', { name: 'This agent is no longer listed' }).waitFor();
     assert.equal(await selectedHeading(page).filter({ hasText: /^(Lead|Delegate)$/ }).count(), 0);
     assert.deepEqual(errors, []);
   }, 90000);
@@ -594,10 +594,10 @@ test.skipIf(!process.env.T3_ROOT)('the town keeps a blocked grandchild reachable
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.match(await focusedRequest(page), /root-approval/);
     await page.evaluate(() => { window.mode = 'retrying'; window.refresh(); });
-    await page.getByText('Showing stale observations').waitFor();
+    await page.getByText('Showing older activity').waitFor();
     assert.equal(await button('Open request').count(), 0);
     await page.evaluate(() => { window.requests = []; window.mode = 'ready'; window.refresh(); });
-    await page.getByText('No requests observed.').waitFor();
+    await page.getByText('Nothing here waits on you.').waitFor();
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.equal(await button('Open request').count(), 0);
     assert.deepEqual(errors, []);
@@ -607,7 +607,7 @@ test.skipIf(!process.env.T3_ROOT)('a lost WebGL context shows an active map and 
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => window.show());
     await page.locator('.td-town[data-ready=true] canvas').dispatchEvent('webglcontextlost');
-    await page.getByText(/3D is unavailable/).waitFor();
+    await page.getByText(/3D isn’t available/).waitFor();
     await page.getByRole('region', { name: 'Squad map' }).waitFor();
     assert.equal(await page.locator('.td-town canvas').count(), 0);
     await openAttention(page);
@@ -810,7 +810,7 @@ test.skipIf(!process.env.T3_ROOT)('the village walk reaches a real doorstep with
     await street.waitFor();
     await street.getByRole('button', { name: 'Overlook' }).click();
     await page.keyboard.press('ArrowRight');
-    assert.equal(await street.getByRole('combobox', { name: 'Village footpath' }).inputValue(), 'workshop');
+    assert.equal(await street.getByRole('combobox', { name: 'Choose a road' }).inputValue(), 'workshop');
     await page.keyboard.down('ArrowUp');
     const door = street.getByRole('region', { name: 'Doorstep' });
     await door.getByText('src/shore.ts').waitFor();

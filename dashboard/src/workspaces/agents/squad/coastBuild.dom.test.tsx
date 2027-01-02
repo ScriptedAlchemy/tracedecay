@@ -107,7 +107,7 @@ it('holds the walker until the coast stands and keeps nothing pressed before tha
   forward.setPointerCapture = vi.fn();
   fireEvent.pointerDown(forward, { pointerId: 3, pointerType: 'touch', isPrimary: true, button: 0 });
   for (const name of ['Go to gate', 'Free walk', 'Harbor']) fireEvent.click(button(name));
-  const footpath = within(walk).getByRole('combobox', { name: 'Village footpath' }) as HTMLSelectElement;
+  const footpath = within(walk).getByRole('combobox', { name: 'Choose a road' }) as HTMLSelectElement;
   const road = footpath.value;
   fireEvent.change(footpath, { target: { value: JSON.stringify(['path', 'p', 'a.ts']) } });
   const drag = () => {

@@ -37,7 +37,7 @@ export function MapDoors({ survey, travel, inspect }: {
         {inspect && <button type="button" onClick={() => inspect(entry.path)}>Inspect file</button>}
       </details>;
     })}
-    {!value.entries.length && <p>No surveyed doors here.</p>}
+    {!value.entries.length && <p>No files here.</p>}
     {offset > 0 && <button type="button" onClick={() => visit(directory, Math.max(0, offset - surveySize))}>Previous street</button>}
     {offset + surveySize < value.total && <button type="button" onClick={() => visit(directory, offset + surveySize)}>Next street</button>}
   </section>;

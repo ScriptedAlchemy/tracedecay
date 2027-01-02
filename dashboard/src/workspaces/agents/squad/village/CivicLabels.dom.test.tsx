@@ -33,13 +33,13 @@ it('keeps the actual civic button clear of a growing overview title and a pendin
   const { unmount } = render(<section className="td-squad">
     <div className="td-squad-status">
       <details className="td-squad-coverage">
-        <summary>Partial observations</summary>
+        <summary>Some activity may be missing</summary>
         <div>Coverage details</div>
       </details>
     </div>
     <div className="td-town">
       <div className="td-town-viewport">
-        <div className="td-town-title">Bramblewick<br />Village overview<br />The harbor</div>
+        <div className="td-town-title">Bramblewick<br />Map<br />The harbor</div>
         <div className="td-town-tools"><button>Walk</button></div>
         <button className="td-town-work td-town-request-landmark">Pending requests</button>
         <button className="td-town-label">Reviewer</button>
@@ -68,7 +68,7 @@ it('keeps the actual civic button clear of a growing overview title and a pendin
   expect(gate.classList.contains('td-town-gate-offscreen')).toBe(false);
   expect(gate.style.translate).toMatch(/^104px(?: 0px)?$/);
 
-  const observations = screen.getByText('Partial observations').closest('details')!;
+  const observations = screen.getByText('Some activity may be missing').closest('details')!;
   gate.focus();
   observations.open = true;
   fireEvent(observations, new Event('toggle'));

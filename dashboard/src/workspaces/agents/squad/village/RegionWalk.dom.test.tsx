@@ -48,7 +48,7 @@ it('withdraws a visited project’s doors and readers when its survey becomes em
 
   await enter();
   expect(doors(away.id)).toEqual([]);
-  expect(result.current.notice).toBe('No surveyed doors here.');
+  expect(result.current.notice).toBe('No files here.');
 });
 
 it('withdraws a visited project after a failed re-read and restores it from the next survey', async () => {

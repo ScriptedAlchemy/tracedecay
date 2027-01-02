@@ -229,24 +229,24 @@ test.skipIf(!process.env.T3_ROOT)('a person picks a delegation in the Loom, zoom
 
   await act(async () => root.render(createElement(ThreadLoom, { snapshot: { squad, threads }, notice: null, currentId: undefined, onClose: () => { closed++; } })));
   await draw();
-  assert.deepEqual(shown(), ['Following latest', 'lead · test · completed']);
+  assert.deepEqual(shown(), ['Following the latest', 'lead · test · completed']);
   frames(-1, 41);
 
   await press(find('[role=option]', 'lead → child'));
   assert.equal(choice(), threadKey('child'));
-  assert.deepEqual(shown(), ['Following latest', 'child · Delegation ended']);
+  assert.deepEqual(shown(), ['Following the latest', 'child · Delegation ended']);
   frames(7.4, 32.6); // The 20 minutes of the delegation, 8% around them and a minute on each side.
   await press(find('button[aria-label="Zoom in"]'));
   frames(18.7, 31.3); // Half as wide around minute 30, which is being read.
   await press(find('button', 'Fit'));
   frames(-1, 41);
 
-  await press(find('button[aria-label="Previous observation"]'));
-  await press(find('button[aria-label="Previous observation"]'));
+  await press(find('button[aria-label="Previous event"]'));
+  await press(find('button[aria-label="Previous event"]'));
   assert.deepEqual(shown(), ['Paused', 'child · Message received']);
   assert.match(find('.loom-reading')?.textContent ?? '', /3\/5 · From lead/);
   await press(find('button', 'Follow latest'));
-  assert.deepEqual(shown(), ['Following latest', 'child · Delegation ended']);
+  assert.deepEqual(shown(), ['Following the latest', 'child · Delegation ended']);
 
   await escape();
   assert.deepEqual([choice(), closed], ['', 0]);

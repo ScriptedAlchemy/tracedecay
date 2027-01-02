@@ -371,7 +371,7 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     await next.locator('canvas[data-level]:not([data-operator])').waitFor();
 
     // Keep the lead's editor focused while T3 withdraws and restores access to both panels.
-    const denied = page.getByText('Project evidence is unavailable for this project.');
+    const denied = page.getByText('T3 did not allow this project to be read.');
     for (const change of ['operate', 'read', 'connected'] as const) {
       await page.keyboard.type('abc');
       await expectOwner(lead, 'composing · Lead');
@@ -658,7 +658,7 @@ villageTest('Map refuses a late method read and opens a fresh inspection in the 
       await rs.waitFor(() => assert.ok(surveyed), { timeout: 30000 });
       if (await overview.isVisible()) await choose(overview);
       await page.locator('.td-town[data-ready=true] canvas').dispatchEvent('webglcontextlost');
-      await page.getByText(/3D is unavailable/).waitFor();
+      await page.getByText(/3D isn’t available/).waitFor();
       await page.getByRole('region', { name: 'Squad map' }).waitFor();
       await button('Retry village').waitFor();
       await choose(page.locator('.td-world-tools > summary'));
@@ -907,7 +907,7 @@ villageTest('the installed project page returns from a lead-owned request to its
         else window.permissions = [];
       }, state);
       await back();
-      await page.getByText('Project evidence is unavailable for this project.').waitFor();
+      await page.getByText('T3 did not allow this project to be read.').waitFor();
       assert.equal(await selected.count(), 0);
       assert.equal(await card.count(), 0);
       await page.reload();
@@ -940,7 +940,7 @@ villageTest('installed village walks to a linked checkout and a local branch on 
     const activate = villageControls(page, touch);
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const walk = page.locator('.td-walk');
-    const picker = walk.getByLabel('Village footpath');
+    const picker = walk.getByLabel('Choose a road');
     const card = walk.getByRole('region', { name: 'Checkout landing' });
     const canvas = page.locator('.td-town canvas');
     const capture = async (name: string) => {

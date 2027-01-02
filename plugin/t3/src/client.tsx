@@ -20,6 +20,7 @@ import { heldRoster, readPages } from './readPages.ts';
 import { requestRead, type RefreshPlan } from './refreshPlan.ts';
 import { createRepositorySelection, projectFolderLabel, repositoryLabels, type RepositoryChoice } from './repositorySelection.ts';
 import { ToolsDrawer } from './ToolsDrawer.tsx';
+import { WorldNotice } from './WorldNotice.tsx';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
 import { DecisionCard, useSavedDecision } from './DecisionCard.tsx';
@@ -119,7 +120,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
   const model: Squad | undefined = snapshot?.squad;
   const [loomOpen, setLoomOpen] = useScopedState(leg, () => false);
   const loomButton = useRef<HTMLButtonElement>(null);
-  const [warning, setWarning] = useScopedState<string | null>(visiting, () => 'Reading project evidence…');
+  const [warning, setWarning] = useScopedState<string | null>(visiting, () => 'Reading this project…');
   // A read in progress keeps the last evidence. Only a warning withholds it.
   const [progress, setProgress] = useScopedState<string | null>(visiting, () => null);
   const notice = warning;
@@ -191,7 +192,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
     setReturn({ left: undefined });
     setSourceError(null);
     saveSelection(memory, null);
-    setWarning('Project evidence is unavailable for this project.');
+    setWarning('T3 did not allow this project to be read. Check this connection’s access in T3, then open the project again.');
   });
   useEffect(() => {
     const doc = world.current!.ownerDocument;
@@ -223,9 +224,9 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
         updatingSince ??= performance.now();
         if (performance.now() - updatingSince > evidenceLifetimeMs) setWarning(message);
       }
-      const updating = 'Refreshing project evidence…';
-      const offline = 'Project evidence is temporarily unavailable. Retrying…';
-      const changed = 'Project evidence changed while loading. Reading the latest revision…';
+      const updating = 'Reading the latest activity…';
+      const offline = 'Can’t reach T3 right now. Trying again…';
+      const changed = 'The project changed while it was being read. Reading it again…';
       try {
         const outcome = await readPages({
           signal: abort.signal, held: roster,
@@ -270,7 +271,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
           // An unchanged answer must not leave saved threads in place of the current ones.
           if (outcome.status === 'saved') revision = undefined;
           // While the server retries it may have missed events, so the last evidence is not current.
-          if (outcome.state === 'retrying') setWarning('Recovering project evidence…');
+          if (outcome.state === 'retrying') setWarning('T3 is catching up after a restart. What you see may be behind…');
           else if (confirmed || outcome.status === 'busy') waitForUpdate(updating);
           else setWarning(waiting = 'Showing saved activity while T3 catches up…');
           return;
@@ -315,7 +316,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
       try {
         requireOpened(await openSource({ kind: 'workspace', environmentId, projectId, ...owner, path }));
       } catch (cause) {
-        setSourceError(navigationNotice(cause, 'Source navigation is unavailable.') ?? null);
+        setSourceError(navigationNotice(cause, 'This file can’t be opened right now.') ?? null);
       }
     } : undefined;
 
@@ -359,7 +360,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
     {model && <button ref={loomButton} type="button" onClick={() => {
       if (drawer.current) drawer.current.open = false;
       setLoomOpen(true);
-    }}>Loom</button>}
+    }}>Timeline</button>}
     {toolsDrawer}
   </div>;
 
@@ -383,7 +384,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
     {!shown && <div className="td-crossing" ref={parked} aria-hidden="true" />}
     {model && (repositoryChoice.offered.length > 0 || repositoryChoice.withdrawn || repositoryChoice.worktree) &&
       <div className="td-project-navigation-controls">
-        {(repositoryChoice.offered.length > 0 || repositoryChoice.worktree) && <label>Repository
+        {(repositoryChoice.offered.length > 0 || repositoryChoice.worktree) && <label><span>Repository</span>
           <select value={repository ?? ''} onFocus={() => { if (currentChoice()) repositories.refresh(2000); }}
             onChange={event => { if (currentChoice()) repositories.choose(event.currentTarget.value || undefined); }}>
             <option value="">{projectFolderLabel}</option>
@@ -393,7 +394,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
         </label>}
         {repositoryChoice.withdrawn && <p role="status">That {repositoryChoice.withdrawn} is no longer available. Showing the project folder.</p>}
       </div>}
-    {(progress || notice || sourceError) && <p className="td-project-world-notice" role="status">{sourceError || progress || notice}</p>}
+    {(progress || notice || sourceError) && <WorldNotice text={(sourceError || progress || notice)!} alone={!shown} />}
     {cited && <DecisionCard key={cited.key} decision={cited} openSource={openSource} />}
     {shown && <SquadView
       model={model && warning ? { ...model, coverage: { ...model.coverage, stale: true } } : shown}
