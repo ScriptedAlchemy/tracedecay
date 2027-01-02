@@ -11,11 +11,12 @@ import * as Layer from 'effect/Layer';
 import type * as Scope from 'effect/Scope';
 import {
   AutomationConfig, AutomationError, GenerationFailure, SummaryGenerator,
-  type AutomationSettings, type PreparedSummary, type SummaryClaim, type SummaryGeneration,
+  type AutomationSettings, type PreparedSummary, type SummaryClaim,
 } from '../../src/automation/contracts.ts';
 import { makeRunLedger, RunLedger } from '../../src/automation/runLedger.ts';
 import { makeSummaryQueue, SummaryQueue, type SummaryQueueShape } from '../../src/automation/summaryQueue.ts';
 import { convergeOnce, retryDelayMs } from '../../src/automation/summaryWorker.ts';
+import { summaryRequest } from '../summaryRequest.ts';
 
 const settings: AutomationSettings = { enabled: true, backend: 'codex', paidGeneration: 'allowed' };
 const key = { provider: 'codex', sessionId: 'summary' };
@@ -36,21 +37,20 @@ function withQueue(
   })));
 }
 
-type Generate = Extract<SummaryGeneration, { generate: unknown }>['generate'];
 const approved: AutomationConfig['Service'] = {
   settings: Effect.succeed(settings), job: () => Effect.succeed(null), summaryConsent: () => Effect.succeed(true),
 };
 
-function worker(queue: SummaryQueueShape, generate: Generate, config: Partial<AutomationConfig['Service']> = {}) {
+function worker(queue: SummaryQueueShape, send: Parameters<typeof summaryRequest>[0], config: Partial<AutomationConfig['Service']> = {}) {
   const layer = Layer.mergeAll(
     Layer.succeed(SummaryQueue, queue),
-    Layer.succeed(SummaryGenerator, { generate }),
+    Layer.succeed(SummaryGenerator, summaryRequest(send)),
     Layer.succeed(AutomationConfig, { ...approved, ...config }),
   );
   return (nowMs: number, limit = 4) => convergeOnce({ nowMs, limit }).pipe(Effect.provide(layer));
 }
 
-test('convergence dispatches before generation and settles the returned billing', t => withQueue(t, function* (queue) {
+test('convergence records the dispatch before sending and settles the returned billing', t => withQueue(t, function* (queue) {
   yield* queue.observe(key, 4);
   yield* queue.observe(nextKey, 8);
   const converge = worker(queue, claim => Effect.gen(function* () {
@@ -58,7 +58,7 @@ test('convergence dispatches before generation and settles the returned billing'
     assert.ok(entry);
     assert.equal(entry.dispatchedAtMs, 1_000);
     assert.equal(entry.claimId, claim.claimId);
-    assert.equal(entry.generation, claim.generation);
+    assert.equal(entry.generation, claim.generation + 1);
     return { billing: 'charged' as const };
   }));
   assert.deepEqual(yield* converge(1_000, 1), { ...emptyReport, claimed: 1, current: 1 });
@@ -194,7 +194,7 @@ test('interrupting the consent check releases the undispatched batch', t => with
     }),
   });
   const fiber = yield* Effect.forkChild(converge(1_000));
-  yield* Deferred.await(checking);
+  yield* Deferred.await(checking).pipe(Effect.timeout(5000));
   assert.equal((yield* queue.abandonedClaims()).length, 2);
   assert.equal((yield* queue.read(key))?.dispatchedAtMs, null);
   yield* Fiber.interrupt(fiber);
@@ -215,7 +215,7 @@ test('interrupting a dispatched generator settles it as uncertain and releases t
     return yield* Deferred.await(blocked);
   }));
   const fiber = yield* Effect.forkChild(converge(1_000));
-  const claim = yield* Deferred.await(generating);
+  const claim = yield* Deferred.await(generating).pipe(Effect.timeout(5000));
   assert.equal(claim.sessionId, key.sessionId);
   assert.equal((yield* queue.read(key))?.dispatchedAtMs, 1_000);
   yield* Fiber.interrupt(fiber);
