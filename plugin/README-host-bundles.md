@@ -151,5 +151,6 @@ No host receives the retired daemon guidance, transcript imports, or native diag
 The [isolated CLI test](t3/test/providers/providerHook.test.ts) replays
 [packaged host captures](../tests/fixtures/packaged_host_events) and negotiates stdio with the standalone executable.
 That test does not establish live registration in any host.
+The [stock host test](../scripts/test-stock-hosts.sh) has a scripted model call TraceDecay from Claude Code and OpenCode.
 The [stock Pi test](../scripts/test-stock-pi.test.mjs) installs the extension in Pi itself
 and records both events from a turn answered by a local model.

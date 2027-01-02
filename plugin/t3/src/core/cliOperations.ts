@@ -8,6 +8,7 @@ import { deadlineMs, defaultDeadlineMs } from './deadline.ts';
 import { clientMethods } from './standaloneClient.ts';
 import { SourceRangeQuery } from './sourceRange.ts';
 import { hookProvider } from './providerHook.ts';
+import { requestSchema } from './toolSchema.ts';
 
 export interface Operation {
   readonly name: string;
@@ -60,7 +61,8 @@ export const operations: readonly Operation[] = [
   {
     name: 'survey', flag: '--survey', usage: '<checkout> --survey <json>', input: clientMethods.survey.input, inputFrom: 'argument',
     summary: 'List, search or locate checkout paths and report changes. Start at offset 0. ' +
-      'To continue, copy next into the same request and omit locate.',
+      'To continue, copy next into the same request and omit locate. ' +
+      'Locate finds the page that holds one path. It needs offset 0 and branches false, without search or filesOnly.',
     replaces: [],
   },
   {
@@ -162,14 +164,8 @@ export const options: readonly Option[] = [
   { name: 'help', flag: '--help', appliesTo: [], value: null, summary: 'Print usage and exit.' },
 ];
 
-const jsonSchema = (schema: Schema.Top | null) => {
-  if (schema === null) return null;
-  const document = Schema.toJsonSchemaDocument(schema, { onExcessProperty: 'error' });
-  return {
-    $schema: 'https://json-schema.org/draft/2020-12/schema',
-    ...document.schema,
-    ...(Object.keys(document.definitions).length > 0 ? { $defs: document.definitions } : {}),
-  };
+const jsonSchema = (schema: Schema.Top | null) => schema && {
+  $schema: 'https://json-schema.org/draft/2020-12/schema', ...requestSchema(schema),
 };
 
 export const describeOperations = () => ({

@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.165](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.164...v1.0.0-beta.165) (2027-01-02)
+
+
+### Bug Fixes
+
+* **engine:** recover import type calls and verify Blood decisions ([#6109](https://github.com/ScriptedAlchemy/tracedecay/issues/6109)) ([88dc01a](https://github.com/ScriptedAlchemy/tracedecay/commit/88dc01ad20088f2789a7182a7567a926ba7a98a8))
+
 ## [1.0.0-beta.164](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.163...v1.0.0-beta.164) (2027-01-01)
 
 

@@ -30,6 +30,21 @@ The check covers names. It does not judge whether the advice is good, and it can
 see a retired capability described in plain words. Run each documented command once
 against a disposable checkout when you change it.
 
+## Check tool schemas
+
+```sh
+node scripts/check-tool-schemas.mjs
+node --test tests/tool_schema_check_test.mjs
+```
+
+The Repository gates run this check on every tool that the MCP server and the Pi
+extension offer. It fails when a tool's input schema is not a plain object.
+Claude Code leaves out a tool with `anyOf`, `oneOf` or `allOf` at the root, and Pi
+sends a Claude model such a tool without its arguments. Describe a request with
+several shapes through `requestSchema`. Its decoder still refuses a wrong call.
+The [served tool test](../plugin/t3/test/providers/servedToolSchemas.test.ts) applies the
+same rule to the tools T3 serves for the plugin.
+
 ## Add or change a skill
 
 1. Put the skill in `plugin/skills/<skill-name>/SKILL.md`. Match `name` to the directory.

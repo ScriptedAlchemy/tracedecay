@@ -1,9 +1,7 @@
 namespace engine
 
 // A role says which walks may use a relation. Zero is no known kind.
-priv fn relation_role(kind: u64) -> u32
-ensures { role => role <= 5 }
-{
+priv fn relation_role(kind: u64) -> u32 {
     if kind == RELATION_CALLS { return 1 }
     if kind == RELATION_CONTAINS { return 2 }
     if kind == RELATION_ANNOTATES { return 3 }

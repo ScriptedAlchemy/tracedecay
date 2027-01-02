@@ -145,6 +145,7 @@ hermetic_evals() {
   prepare_bazel
   bazel test --jobs=12 --test_output=errors //evals/agent_adoption:selftest
   python3 evals/agent_adoption/stock_check_selftest.py
+  python3 scripts/test-portable-process.py
 }
 
 upstream_compat() {

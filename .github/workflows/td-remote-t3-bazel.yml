@@ -14,6 +14,7 @@ on:
       - ".github/actions/setup-bazel/**"
       - ".github/actions/setup-pnpm/**"
       - "engine/**"
+      - "tests/fixtures/**"
       - "dashboard/src/workspaces/agents/**"
       - "dashboard/scripts/bramblewick-*/**"
       - "dashboard/package.json"
@@ -33,10 +34,10 @@ permissions:
   contents: read
 
 env:
-  T3_PIN_SHA: b9b75484c8e6879fb78191961899d89368b905a1
+  T3_PIN_SHA: 66194ba7a18b569595ad1894e6f1e3bad5b73b27
   T3_PLUGINS_PIN_SHA: 38e3537b7ca5fa5daad89d8e8e957c859f1c9d3f
   # T3's mobile plugin runtime, which can be ahead of T3_PIN_SHA. Only the runtime candidate job uses it.
-  T3_RUNTIME_SHA: b9b75484c8e6879fb78191961899d89368b905a1
+  T3_RUNTIME_SHA: 66194ba7a18b569595ad1894e6f1e3bad5b73b27
   RELEASE_CANDIDATE: ${{ github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && github.repository == 'ScriptedAlchemy/tracedecay' }}
 
 concurrency:

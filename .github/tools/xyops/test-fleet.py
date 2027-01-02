@@ -13,6 +13,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -358,6 +359,110 @@ class FleetTests(TestCase):
         self.assertEqual(self.run_fleet("test -e node_modules/custom")[0], 0)
         self.assertEqual(installs(), 4)
 
+    def run_prepared(self, script="true", setup="auto", **kwargs):
+        """Run a command as the client sends it, with the environment completed first."""
+        return self.run_fleet(argv=fleet.prepared(["sh", "-c", script], setup), setup=setup, **kwargs)
+
+    def test_a_prepared_command_keeps_its_arguments_and_exit_code(self):
+        code, log = self.run_fleet(argv=fleet.prepared(["sh", "-c", 'printf "%s|" "$@"; echo; exit 7', "x", "a b", "$HOME"], "auto"))
+        self.assertEqual(code, 7, log)
+        self.assertIn("a b|$HOME|", log)
+        self.assertEqual(self.run_fleet(argv=fleet.prepared(["missing-command"], "auto"))[0], 127)
+
+    def test_preparing_fetches_what_packages_leave_to_their_user(self):
+        scripts = {"playwright-core@1.0.0": "cli.js", "playwright-core@2.0.0": "cli.js", "electron@9": "install.js"}
+        install = " && ".join(
+            f"mkdir -p {folder} && touch {folder}/{script}" for package, script in scripts.items()
+            for folder in [f"node_modules/.pnpm/{package}/node_modules/{package.partition('@')[0]}"])
+        tools = self.root / "bin"
+        tools.mkdir()
+        (tools / "node").write_text('#!/bin/sh\necho "${1##*/} $2 $3 $4 $PLAYWRIGHT_BROWSERS_PATH" >> "$NODE_LOG"\n'
+                                    'test ! -e "$NODE_LOG.fail"\n')
+        (tools / "node").chmod(0o755)
+        calls = self.root / "node.log"
+        (self.src / ".fleet-setup").write_text(install + "\n")
+
+        def toolchain(_src, _cwd, env, *_):
+            env["PATH"] = f"{tools}:{env['PATH']}"
+            env["NODE_LOG"] = str(calls)
+
+        with patch.object(worker, "toolchain", toolchain):
+            self.assertEqual(self.run_prepared(setup="skip")[0], 0)
+            self.assertFalse(calls.exists())
+            failed = Path(f"{calls}.fail")
+            failed.touch()
+            code, log = self.run_prepared()
+            self.assertEqual(code, 0, log)  # The command may not need what is missing.
+            self.assertIn("could not fetch browsers", log)
+            failed.unlink()
+            calls.unlink()
+            for _command in range(2):
+                code, log = self.run_prepared()
+                self.assertEqual(code, 0, log)
+            browsers = worker.ROOT / "downloads" / "browsers"
+            fetches = [f"cli.js install --only-shell chromium {browsers}"] * 2 + [f"install.js    {browsers}"]
+            self.assertEqual(sorted(calls.read_text().splitlines()), fetches)
+            calls.unlink()
+            self.run_prepared(setup="force")  # Installs the same packages again, which can remove what was fetched.
+            self.assertEqual(sorted(calls.read_text().splitlines()), fetches)
+
+    def test_temporary_files_stay_out_of_dot_folders_and_are_removed(self):
+        code, log = self.run_prepared('touch "$TMPDIR/file" && echo "tmp=$TMPDIR" && exit 3')
+        self.assertEqual(code, 3, log)
+        folder = Path(re.search("tmp=(.*)", log)[1])
+        self.assertNotIn("/.", str(folder))
+        self.assertFalse(folder.exists())
+        left = folder.with_name(folder.name[:-8] + "leftover")  # By a stopped job.
+        left.mkdir()
+        (left / "old").touch()
+        code, log = self.run_prepared('ls "$TMPDIR" | wc -l && echo "tmp=$TMPDIR" && stat -c %a "$TMPDIR" 2>/dev/null || stat -f %Lp "$TMPDIR"')
+        self.assertEqual(code, 0, log)
+        self.assertRegex(log, r"(?m)^\s*0$")
+        self.assertRegex(log, r"(?m)^700$")
+        self.assertFalse(left.exists())
+        self.assertNotIn(f"tmp={folder}\n", log)  # Another job may still be removing the old name.
+
+    def test_a_job_removes_only_folders_that_no_running_job_can_own(self):
+        with patch.object(fleet, "TEMPORARY", self.root):
+            running = Path(fleet.temporary_folder(Path("repo-aaaaaaaa")))
+            os.utime(running, (1, 1))  # As unpacking an archive into it does.
+            fleet.temporary_folder(Path("repo-bbbbbbbb"))
+            self.assertTrue(running.exists())
+            with patch.object(fleet.time, "time", return_value=fleet.time.time() + 2 * 86400):
+                fleet.temporary_folder(Path("repo-bbbbbbbb"))
+            self.assertFalse(running.exists())
+
+    def test_a_checkout_cannot_replace_the_modules_that_prepare_it(self):
+        (self.src / "gzip.py").write_text("raise SystemExit(9)\n")
+        code, log = self.run_prepared()
+        self.assertEqual(code, 0, log)
+
+    def test_files_have_normal_modes(self):
+        (self.src / "tool").write_text("#!/bin/sh\n")
+        (self.src / "tool").chmod(0o755)
+        (self.src / "link").symlink_to("nowhere")
+        code, log = self.run_prepared("touch new && ls -l tracked new tool | cut -c1-10")
+        self.assertEqual(code, 0, log)
+        self.assertEqual((log.count("-rw-r--r--"), log.count("-rwxr-xr-x")), (2, 1), log)
+        copy, = self.workspaces()
+        before = (copy / "tracked").stat()
+        code, log = self.run_prepared("git diff-files --quiet")  # Fails if Git's index has other file times.
+        self.assertEqual(code, 0, log)
+        after = (copy / "tracked").stat()
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
+    def test_commands_get_the_rust_of_the_machine(self):
+        account = self.root / "account"
+        cargo = account / ".cargo" / "bin" / "cargo"
+        cargo.parent.mkdir(parents=True)
+        cargo.write_text('#!/bin/sh\necho "$RUSTUP_HOME $CARGO_HOME"\n')
+        cargo.chmod(0o755)
+        root = account / ".cache" / "xyops-fleet"
+        with patch.object(worker, "ROOT", root), patch.object(worker, "WORKSPACES", root / "workspaces"):
+            code, log = self.run_fleet(argv=fleet.prepared(["cargo"], "auto"))
+        self.assertEqual(code, 0, log)
+        self.assertIn(f"{account}/.rustup {root}/downloads/cargo\n", log)
+
     def test_job_account_runs_the_script_and_stops_when_its_launcher_dies(self):
         # Stands in for sudo and the root-owned wrapper, which read one JSON line and run its script.
         sudo = self.root / "bin" / "sudo"
@@ -507,7 +612,8 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         self.assertIn({"type": "time", "enabled": True, "abort": True, "duration": OPTIONS.timeout * 60},
                       start[1]["limits"])
         manifest = json.loads(base64.b64decode(start[1]["input"]["data"]["fleet"]))
-        self.assertEqual(manifest["argv"], ["echo", "$(pwd)"])
+        self.assertEqual(manifest["argv"][-2:], ["echo", "$(pwd)"])
+        self.assertEqual(manifest["argv"][:3], ["python3", "-I", "-c"])
         api.call.assert_called_with("abort_job", {"id": "job1"})
 
 

@@ -384,11 +384,14 @@ test('a hosted file that came without its bytes is read when they come', async (
 });
 
 // Windows has no small limit of open files to run into.
-if (process.platform !== 'win32') test('a file that could not be opened once is read by the next refresh', () => {
+if (process.platform !== 'win32') test('a file that could not be opened once is read by the next refresh', t => {
+  const root = mkdtempSync(join(tmpdir(), 'td-words-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, 'late.ts'), 'export const late = 1;\n');
   const script = `
     const { openSync, closeSync } = require('node:fs'), { resolve } = require('node:path');
     const { WordIndex } = require(resolve(process.env.TRACEDECAY_ENGINE_ADDON));
-    const index = new WordIndex(), refresh = ticket => index.refresh(process.argv[1], ['words.cjs'], ticket);
+    const index = new WordIndex(), refresh = ticket => index.refresh(process.argv[1], ['late.ts'], ticket);
     (async () => {
       const held = [];
       try { for (;;) held.push(openSync('/dev/null')); } catch {}
@@ -397,7 +400,7 @@ if (process.platform !== 'win32') test('a file that could not be opened once is 
       console.log(JSON.stringify([refused.leftOut().length, (await refresh(2)).leftOut().length]));
     })();`;
   const run = 'ulimit -n 100 && exec "$0" "$@"';
-  assert.equal(execFileSync('sh', ['-c', run, process.execPath, '-e', script, __dirname],
+  assert.equal(execFileSync('sh', ['-c', run, process.execPath, '-e', script, root],
     { encoding: 'utf8' }).trim(), '[1,0]');
 });
 
