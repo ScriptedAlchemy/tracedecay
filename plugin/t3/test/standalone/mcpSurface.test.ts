@@ -41,7 +41,7 @@ type Tool = {
   name: string;
   description: string;
   annotations: { readOnlyHint: boolean };
-  inputSchema: { type: string; anyOf: { properties: { operation: { enum: string[] } }; required: string[] }[] };
+  inputSchema: { type: string; properties: { operation: { enum: string[]; description: string } }; required: string[] };
 };
 type Reply = {
   protocolVersion?: string;
@@ -134,14 +134,15 @@ test('tools/list publishes the path, recall, range and survey rules used by tool
     call(2, decisions, recall), call(3, decisions, recall),
     call(4, decisions, { ...recall, query: '?!' }),
     call(5, history, { ...conversation, query: '  ' }),
-    call(6, history, { ...conversation, query: '?!' }));
+    call(6, history, { ...conversation, query: '?!' }), call(7, history, conversation), call(8, decisions, { operation: 'context' }));
   await mcp.end();
   const { tools } = result(mcp.frames, 'catalog');
   const object = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown));
   function input(name: string, operation?: string) {
     const schema = tools.find(tool => tool.name === name)?.inputSchema;
     assert.ok(schema, name);
-    return object(operation ? schema.anyOf.find(row => row.properties.operation.enum.includes(operation)) : schema);
+    if (operation) assert.ok(schema.properties.operation.enum.includes(operation), operation);
+    return object(schema);
   }
   const property = (schema: unknown, key: string) => object(object(object(schema).properties)[key]);
   const pattern = (schema: unknown) => new RegExp(Schema.decodeUnknownSync(Schema.String)(object(schema).pattern), 'u');
@@ -160,16 +161,7 @@ test('tools/list publishes the path, recall, range and survey rules used by tool
   const cursor = pattern(property(page, 'continuation'));
   assert.match('a'.repeat(64), cursor);
   for (const invalid of ['', 'a', 'G'.repeat(64)]) assert.doesNotMatch(invalid, cursor);
-  assert.partialDeepStrictEqual(page, {
-    required: ['directory', 'offset', 'branches'],
-    allOf: [{
-      if: { required: ['continuation'] }, then: { properties: { offset: { minimum: 1 } } },
-      else: { properties: { offset: { const: 0 } } },
-      dependentSchemas: { locate: { properties: {
-        offset: { const: 0 }, branches: { const: false }, filesOnly: { const: false }, search: { const: '' },
-      } } },
-    }],
-  });
+  assert.deepEqual(page.required, ['directory', 'offset', 'branches']);
   const decisionText = property(input(decisions, 'recall'), 'query');
   const historyText = property(input(history, 'recall'), 'query');
   for (const field of [decisionText, historyText]) {
@@ -181,6 +173,13 @@ test('tools/list publishes the path, recall, range and survey rules used by tool
   assert.match('?!', pattern(historyText));
   for (const id of [2, 3, 6]) assert.equal(result(mcp.frames, id).isError, false);
   for (const id of [4, 5]) assert.equal(result(mcp.frames, id).structuredContent.reason, 'invalid-input');
+  // A refusal names what the requested operation lacks, and nothing that only another operation takes.
+  for (const [id, missing, unrelated] of [[7, /"query"/, /revision|budget/], [8, /"path"/, /query/]] as const) {
+    const { reason, detail } = result(mcp.frames, id).structuredContent;
+    assert.equal(reason, 'invalid-input');
+    assert.match(detail, missing);
+    assert.doesNotMatch(detail, unrelated);
+  }
 });
 
 test('each MCP history read checks checkout ownership with one Git process', async t => {
@@ -214,8 +213,8 @@ test('graph arguments describe and validate only the requested operation', async
   await mcp.end();
   const schema = result(mcp.frames, 'catalog').tools.find(tool => tool.name === projectCode)?.inputSchema;
   assert.ok(schema);
-  const symbols = schema.anyOf.filter(branch => branch.properties.operation.enum.includes('symbols'));
-  assert.deepEqual(symbols.map(branch => branch.required), [['operation', 'name'], ['operation', 'filePath']]);
+  assert.deepEqual(schema.required, ['operation']);
+  assert.match(schema.properties.operation.description, /; symbols: name \[filePath, limit\] or filePath \[name, limit\];/);
   const detail = (id: number) => result(mcp.frames, id).structuredContent.detail;
   assert.match(detail(2), /limit/);
   assert.doesNotMatch(detail(2), /"text"/);

@@ -30,8 +30,7 @@ test('CLI discovery describes the LSP server, request deadlines and history-boun
   assert.match(help.stdout, /<checkout> --lsp/);
   const list = invoke('--list-operations');
   assert.equal(list.status, 0, list.stderr);
-  type Branch = { properties: { operation: { const?: string; enum?: string[] }; after: { type: string; required: string[] } } };
-  type InputSchema = { anyOf?: Branch[]; oneOf?: Branch[] };
+  type InputSchema = { properties: { operation: { enum: string[]; description: string }; after: { type: string; required: string[] } } };
   const { operations, options }: {
     operations: { name: string; inputSchema: InputSchema | null }[];
     options: { name: string; appliesTo: string | string[] }[];
@@ -41,12 +40,11 @@ test('CLI discovery describes the LSP server, request deadlines and history-boun
   assert.ok(options.find(option => option.name === 'history')?.appliesTo.includes('automation'));
   const history = operations.find(op => op.name === 'conversation')?.inputSchema;
   assert.ok(history);
-  const branches = history.anyOf ?? history.oneOf;
-  const exported = branches?.find(({ properties: { operation } }) =>
-    operation.const === 'export' || operation.enum?.includes('export'));
-  assert.ok(exported);
-  assert.equal(exported.properties.after.type, 'object');
-  assert.deepEqual(exported.properties.after.required.slice().sort(), ['previousPage', 'revision', 'sequence']);
+  const { operation, after } = history.properties;
+  assert.ok(operation.enum.includes('export'));
+  assert.match(operation.description, /; export: \[after\]\.$/);
+  assert.equal(after.type, 'object');
+  assert.deepEqual(after.required.slice().sort(), ['previousPage', 'revision', 'sequence']);
 });
 
 test('automation needs no checkout and distinguishes usage, malformed input and disabled scheduling', async t => {
