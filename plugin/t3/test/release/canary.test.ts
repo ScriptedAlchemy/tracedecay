@@ -274,7 +274,7 @@ test.skipIf(!ready)('a consumer on another OS cannot install the server package 
     }
   });
 
-// The single-archive workflow has no predecessor. A rollback rehearsal needs both inputs.
+// pack.sh always supplies the earlier release. A local run of one archive can leave it out.
 if (previous.directory || previous.pin) {
   test.skipIf(!ready)('a failed or interrupted upgrade keeps the previous release working, then upgrade and rollback succeed',
     { timeout: 600000 }, async () => {

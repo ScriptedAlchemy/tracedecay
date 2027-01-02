@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { workerResources } from '../../../plugin/t3/distribution.ts';
 import { packageRelease } from '../../../plugin/t3/package.ts';
 
-const { T3_ROOT, FEATURE_SDK, TRACEDECAY_ENGINE_ADDON } = process.env;
+const { T3_ROOT, FEATURE_SDK, TRACEDECAY_ENGINE_ADDON, RUNNER_TEMP } = process.env;
 for (const name of ['T3_ROOT', 'FEATURE_SDK', 'TRACEDECAY_ENGINE_ADDON'])
   assert.ok(process.env[name], `Set ${name} for the native package lifecycle test.`);
 
@@ -48,6 +48,8 @@ try {
       TD_PREVIOUS_DISTRIBUTION: previous, TD_PREVIOUS_SHA256: prior.sha256,
       TD_CANDIDATE_DISTRIBUTION: candidate, TD_CANDIDATE_SHA256: companion.sha256 },
   });
+  // pack.sh upgrades from this release and rolls back to it. The job removes its temporary folder.
+  if (RUNNER_TEMP) await cp(previous, join(RUNNER_TEMP, 'previous-companion'), { recursive: true });
 } finally {
   await rm(stage, { recursive: true, force: true });
 }
