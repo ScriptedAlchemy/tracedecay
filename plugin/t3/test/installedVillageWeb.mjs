@@ -60,7 +60,7 @@ export const environmentThreadDetails = {
   statusAtom: () => Atom.make('live'),
 };
 
-window.startVillage = async ({ scope, entry, workspaceRoot, permissions, projection, projects, projectRelease }) => {
+window.startVillage = async ({ scope, entry, workspaceRoot, permissions, projection, projects, projectRelease, listed }) => {
   const load = () => loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
   const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadProjectionJson);
   const { environmentId, projectId, threadId } = scope;
@@ -179,8 +179,11 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     navigation: () => navigation,
     destination() {},
   });
+  // T3 lists the projects that the world can name. A fixed list offers them without a way to travel.
+  const listedProjects = listed && Object.freeze(listed);
   const state = {
     scope,
+    ...(listedProjects && { projects: { getSnapshot: () => listedProjects, subscribe: () => () => {} } }),
     activity: feed.controller,
     actions: {
       async openSource(location) {
