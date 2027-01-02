@@ -7,6 +7,7 @@ import { featureSdk, type ArtifactStaging, type ArtifactStore } from './sdk.ts';
 import * as Digest from 'effect/crypto/Digest';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
+import { PluginScreenDeclaration } from '@t3tools/contracts';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { decodeFeaturePluginSelection, type FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
 import {
@@ -359,8 +360,15 @@ export function requireCheckoutReads(protocol: Schema.Constraint = FeatureProjec
     throw new Error('This T3 does not provide checkout reads to plugins (query-v3), which TraceDecay requires. Update T3 first, or keep the TraceDecay release that is installed.');
 }
 
+/** The world is the live view of a T3 screen. An earlier host refuses the field too, and also names only that. */
+export function requireScreenViews(declaration: { readonly fields: object } = PluginScreenDeclaration) {
+  if (!('view' in declaration.fields))
+    throw new Error('This T3 cannot show a plugin screen’s live view, which TraceDecay requires. Update T3 first, or keep the TraceDecay release that is installed.');
+}
+
 export function decodeRelease(release: unknown, mismatch: string): FeaturePluginRelease {
   requireCheckoutReads();
+  requireScreenViews();
   const selection = decodeFeaturePluginSelection(selectionFor(release));
   const decoded = selection.plugins[0]!.release; // `selectionFor` puts one in.
   if (canonicalArtifactJson(decoded) !== canonicalArtifactJson(release)) throw new Error(mismatch);
@@ -380,6 +388,7 @@ export async function stageSelection(stage: ArtifactStaging, directory: string, 
 
 async function inspectCompanion(bytes: Buffer, directory: string) {
   requireCheckoutReads();
+  requireScreenViews();
   const manifest = await Effect.runPromise(decodeCompanionManifest(bytes));
   if (manifest.pluginId !== identity.pluginId) throw new Error('Invalid TraceDecay companion.');
   const canonical = companionManifest(manifest.variants);

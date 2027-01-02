@@ -7,10 +7,11 @@ import { basename, join } from 'node:path';
 import { test } from '@rstest/core';
 import * as Schema from 'effect/Schema';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { PluginScreenDeclaration } from '@t3tools/contracts';
 import { canonicalArtifactJson } from '@t3tools/plugin-api/artifacts';
 import { featureResourceDirectory } from '@t3tools/plugin-api/feature-resources';
 import { boundedFile, buildSnapshot, companionManifest, companionName, hostTarget, installDistribution, mergeDistributions,
-  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireCheckoutReads, selectedCompanion, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.ts';
+  nativeTarget, pinnedVariants, publish, releaseSnapshot, requireCheckoutReads, requireScreenViews, selectedCompanion, stagingPrefix, supportedTarget, targetKey as keyForTarget } from '../../distribution.ts';
 import { packageRelease as packRelease } from '../../package.ts';
 import { identity } from '../../src/schema.ts';
 import { elf, machO, pe, syntheticBuild } from '../syntheticTargets.mjs';
@@ -171,10 +172,13 @@ test('companion inspection checks SDK versions without activating the release', 
   await assert.rejects(inspect({ effectVersion: '9.5.4' }), /different version of T3 Code \(Effect\)/);
 });
 
-test('a T3 host without checkout byte reads refuses the release', async t => {
+test('a T3 host without checkout byte reads or screen views refuses the release', async t => {
   // The prior host protocol shared the file index alone.
   assert.throws(() => requireCheckoutReads(Schema.optionalKey(Schema.Literal('query-v2'))), /query-v3.*Update T3 first/);
   requireCheckoutReads();
+  const earlier = Object.fromEntries(Object.entries(PluginScreenDeclaration.fields).filter(([name]) => name !== 'view'));
+  assert.throws(() => requireScreenViews({ fields: earlier }), /live view.*Update T3 first/);
+  requireScreenViews();
   const directory = await mkdtemp(join(tmpdir(), 'td-companion-host-'));
   t.onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const { napi: _, ...host } = hostTarget();
