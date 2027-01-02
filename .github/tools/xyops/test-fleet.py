@@ -1279,27 +1279,35 @@ class FleetTests(TestCase):
         original, slot = worker.processes, self.warm("repo", used=-worker.MAX_AGE)
         store = self.folder(worker.SHARED, "store", used=-worker.MAX_AGE)
 
-        def take(hold):
-            def processes():
-                use = original()
-                if not taken:
-                    taken.append(None)
-                    hold()
-                return use
-            return patch.object(worker, "processes", processes)
+        @contextmanager
+        def change():  # By a job that has ended meanwhile.
+            for folder in (slot, store):
+                os.utime(folder)
+            yield
 
+        @contextmanager
         def job():
-            context = worker.workspace("repo", False, lambda _: [worker.shared("store")])
-            self.assertEqual(context.__enter__(), (slot, store))
-            self.addCleanup(context.__exit__, None, None, None)
+            with worker.workspace("repo", False, lambda _: [worker.shared("store")]) as held:
+                self.assertEqual(held, (slot, store))
+                yield
 
-        for hold in (job, lambda: [os.utime(folder) for folder in (slot, store)]):  # And one that has ended meanwhile.
+        for hold in (change(), self.held(slot, store), job()):
             for folder in (slot, store):
                 os.utime(folder, (1, 1))
-            taken = []
-            with take(hold):
-                self.clean()
-            self.assertEqual((len(taken), self.left(slot, store), worker.is_ready(slot), worker.is_ready(store)), (1, [True, True], True, True))
+            began = []
+
+            def processes():
+                use = original()
+                if not began:
+                    began.append(hold)
+                    hold.__enter__()
+                return use
+
+            with patch.object(worker, "processes", processes):
+                self.clean(BUDGET=-1)
+            self.assertEqual((began, self.left(slot, store), worker.is_ready(slot), worker.is_ready(store)), ([hold], [True, True], True, True))
+            hold.__exit__(None, None, None)
+            self.wait_for_cleanups()
 
     def test_nobody_looks_at_all_processes_while_jobs_wait_for_the_lock(self):
         self.warm("other", used=-worker.MAX_AGE)

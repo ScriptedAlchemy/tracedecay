@@ -1189,7 +1189,7 @@ class JobScriptTests(unittest.TestCase):
         outside = self.outside()
         for script in self.openings:
             with self.subTest(script):
-                job, folders = self.start(script)
+                job, folders = self.start(script, "export HOME=/nonexistent; read -r _" if script == "mac-job.sh" else "read -r _")  # As it does.
                 self.assertEqual([worker.marked(folder) for folder in folders], [True] * len(folders))
                 self.assertEqual([self.used(folder, job) for folder in folders], [True] * len(folders))
                 inner = folders[0] / "read-only"

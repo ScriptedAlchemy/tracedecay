@@ -643,7 +643,8 @@ def take_sizes(counted):
 
 def choose(sizes, closed, problems):
     """Return folders that no job can use any more, and who uses what. There are none if all that is left should stay."""
-    since = time.time()
+    time.sleep(0.02)  # A change gets a time that can be one tick of the kernel too early. WSL1 has the longest, 16 ms.
+    since = time.time() - 0.016
     # First, because job scripts open a folder and then mark it.
     folders, others = [folder for folder in fleet_folders() if folder not in problems], old_t3_code_jobs()
     use = processes()

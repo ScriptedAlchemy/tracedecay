@@ -203,7 +203,7 @@ class Run:
             whole=lambda _listed, src, _env: FILES <= set(os.listdir(src / PACKS.relative_to("src"))),
             shortage=str, say=lambda _: None, print=lambda *_, **__: None, os=System(self),
             subprocess=types.SimpleNamespace(run=lambda *_, **__: None, TimeoutExpired=TimeoutError),
-            tempfile=types.SimpleNamespace(mkdtemp=self.mkdtemp), time=types.SimpleNamespace(time=lambda: 2**50),
+            tempfile=types.SimpleNamespace(mkdtemp=self.mkdtemp), time=types.SimpleNamespace(time=lambda: 2**50, sleep=lambda _: None),
             WARM_WORKSPACES=1, GIB=1, MAX_AGE=float("inf"), SMALL=True, CACHE_CAP=0, **model.limits)
         for place in (worker.WORKSPACES, worker.SHARED, home / "tmp", home / "jobs", home / "cache" / "repo"):
             place.mkdir(parents=True)
