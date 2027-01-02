@@ -30,7 +30,7 @@ export const recallPersonMessages = defineFeatureOperation({
     Schema.Struct({
       state: Schema.Literal('ready'),
       matches: Schema.Array(Schema.Struct({
-        threadId: ThreadId, itemId: TurnItemId, messageId: MessageId, link: Schema.String,
+        threadId: ThreadId, itemId: TurnItemId, messageId: MessageId, threadTitle: Schema.String,
         createdAt: Schema.String, match: Match, text: Schema.String, truncated: Schema.Boolean,
       })).check(Schema.isMaxLength(10)),
       skipped: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
@@ -43,5 +43,5 @@ export const recallPersonMessages = defineFeatureOperation({
 export const personRecallTool = {
   localId: recallPersonMessages.localId, access: 'read', operationId: recallPersonMessages.localId,
   title: 'Recall what a person said',
-  description: 'Search original messages a person typed in this T3 project on web or phone, even in a delegated child or while its turn is running. Each result says whether it matched the exact words (literal) or another word form or near spelling (related). Quote a phrase to require it verbatim apart from case and whitespace. Returns individual messages with thread links and item IDs. Follow next as cursor with the same query, even after an empty page; restart without a cursor on conflict. Optional threadId restricts the search. Works with conversation summaries off and never calls a model.',
+  description: 'Search original messages a person typed in this T3 project on web or phone, even in a delegated child or while its turn is running. Each result says whether it matched the exact words (literal) or another word form or near spelling (related). Quote a phrase to require it verbatim apart from case and whitespace. Returns individual messages with thread title, thread ID and item ID; t3_thread_read on that thread gives its link. Follow next as cursor with the same query, even after an empty page; restart without a cursor on conflict. Optional threadId restricts the search. Works with conversation summaries off and never calls a model.',
 } as const satisfies FeatureToolDeclaration;

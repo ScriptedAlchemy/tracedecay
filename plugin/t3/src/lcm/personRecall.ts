@@ -3,7 +3,6 @@ import { type FeatureEvidence, type FeatureEvidencePage, FeatureEvidenceError, F
 import type { FeatureProjectWorker } from '@t3tools/plugin-api/feature-project-workers';
 import { implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { FeatureServiceInvocation } from '@t3tools/plugin-api/feature-services';
-import { formatThreadLink } from '@t3tools/shared/threadLinks';
 import * as Clock from 'effect/Clock';
 import * as DateTime from 'effect/DateTime';
 import * as Effect from 'effect/Effect';
@@ -113,7 +112,7 @@ export const personRecall = (worktreesFor: (scope: { environmentId: string; proj
         if (!itemId) { skipped++; continue; }
         const text = summaryExcerpt(message.text, excerptSize);
         fromPage.push({ threadId, itemId, messageId: message.id, match, text, truncated: text.length < message.text.length,
-          link: formatThreadLink({ environmentId: scope.environmentId, threadId }, workspace.threadTitle),
+          threadTitle: workspace.threadTitle,
           createdAt: DateTime.formatIso(message.createdAt) });
         if (matches.length + fromPage.length === limit) { offset++; break; }
       }
