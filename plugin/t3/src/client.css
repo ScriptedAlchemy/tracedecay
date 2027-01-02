@@ -75,25 +75,18 @@
  * the thread's tools at the end. A notice under the project row needs its own line, so the rows part while it shows.
  * The timeline takes the world's place and hides its toolbar, so the project row stands alone above it.
  */
-.td-project-navigation-shell:has(.td-world-toolbar):not(:has(> .td-project-map-notice, .td-thread-loom))
-  > .td-project-navigation-controls:not(:has(> p)) {
-  position: absolute;
-  z-index: 41;
-  inset-block-start: 0;
-  inset-inline: 0 var(--thread-tools);
-  flex-wrap: nowrap;
-  padding-inline-end: 0;
-  border-bottom-color: transparent;
-  background: none;
-}
-
-/* A folded phone has no room for one row. The project keeps a row of its own there. */
-@media (max-width: 26rem) {
-  .td-project-navigation-shell:has(.td-world-toolbar) > .td-project-navigation-controls:not(:has(> p)) {
-    position: static;
-    padding-inline-end: 0.75rem;
-    border-bottom-color: var(--contrast-toolbar-border, var(--toolbar-border, var(--td-line)));
-    background: var(--toolbar-background, var(--td-surface));
+/* A phone has no room for one row: the project's name would fold to a letter. There the project keeps its own row. */
+@media (min-width: 26.0625rem) {
+  .td-project-navigation-shell:has(.td-world-toolbar):not(:has(> .td-project-map-notice, .td-thread-loom))
+    > .td-project-navigation-controls:not(:has(> p)) {
+    position: absolute;
+    z-index: 41;
+    inset-block-start: 0;
+    inset-inline: 0 var(--thread-tools);
+    flex-wrap: nowrap;
+    padding-inline-end: 0;
+    border-bottom-color: transparent;
+    background: none;
   }
 }
 
