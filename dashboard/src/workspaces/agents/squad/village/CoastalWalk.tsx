@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
+import { agentWord } from '../agentState.ts';
 import { nameParts } from './fileName.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
 import { locateStreet, roadPosition, type Crossing, type Stance, type Stride } from './threadTravel.ts';
@@ -925,7 +926,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
         <small>{tipLabel(tip, landings.shown.observedAt, landings.shown.baseline)}</small>
         <small>Footpaths show walking access only. Git history, imports and execution need separate evidence.</small>
         {observed.map(({ actor }) => <button key={actor.id} type="button" onClick={() => visit(actor.id)}>
-          Visit resident · {actorLabel(actor, discriminators)}
+          Visit agent · {actorLabel(actor, discriminators)}
         </button>)}
         {tip.prunable && projectWork?.findWorktree && <small>Git cannot find this worktree. {repairHint}</small>}
         {tip.current && projectWork?.worktree && <button type="button" onClick={event => crossWorktree(projectWork.worktree!.leave, event.currentTarget)}>
@@ -989,12 +990,12 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
       <section className={'td-coast-card' + (gateway ? ' td-gate-card' : '') + (row ? ' td-gate-card-low' : '')} aria-label={gateway ? 'Neighbourhood entrance' : 'Doorstep'}>
         {row && <>
           <strong>{path ?? name}</strong>
-          <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
+          <small>{[name, checkout?.branch, agentWord(row)].filter(Boolean).join(' · ')}</small>
           <RunningWork row={row} />
           <div data-subject={row.actor.id}>
             {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path)}>Open source</button>}
             {!!row.requests && requests && <button type="button" onClick={event => requests(event.currentTarget, row.actor.id)}>Show requests</button>}
-            <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
+            <button type="button" onClick={() => visit(row.actor.id)}>Visit agent</button>
           </div>
         </>}
         {gateway && <>
@@ -1380,7 +1381,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
       requests: <>{agentsControl}
         {requests && <button type="button" ref={requestsControl} aria-label="Requests" onClick={event => requests(event.currentTarget)}
           aria-description={requestCount === undefined ? undefined
-            : `${requestCount}${partialRequests ? '+' : ''} pending ${requestCount === 1 && !partialRequests ? 'request' : 'requests'}`}>
+            : requestCount === 1 && !partialRequests ? '1 request needs you' : `${requestCount}${partialRequests ? '+' : ''} requests need you`}>
           Requests{!!requestCount && <b aria-hidden="true">{requestCount}{partialRequests && '+'}</b>}
         </button>}
       </>,

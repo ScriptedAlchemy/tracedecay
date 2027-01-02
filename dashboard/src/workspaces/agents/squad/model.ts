@@ -568,6 +568,11 @@ export interface AttentionRequest {
   readonly implicated: { readonly actorId: string; readonly precision: 'exact' | 'ancestor' } | null;
   readonly kind: string;
   readonly reason: string | null;
+  /** When it was made. */
+  readonly at?: string;
+  /** What the call that waits for it would do. Absent when T3's records do not say. */
+  readonly target?: { readonly kind: 'file'; readonly path: string; readonly more?: number; readonly outside?: true } |
+    { readonly kind: 'command'; readonly text: string };
   readonly response:
     | { readonly type: 'live' | 'message' }
     | { readonly type: 'not_resumable'; readonly reason: string };
@@ -659,13 +664,6 @@ export interface SquadViewProps {
   readonly onInspectFile?: (actor: Actor, path: string) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
   readonly projectTravel?: ProjectTravel | undefined;
-}
-
-export function actorStatus(actor: Actor): string {
-  if (actor.settled && !['running', 'waiting', 'pending', 'starting', 'in_progress', 'active'].includes(actor.status ?? ''))
-    return 'Settled';
-  if (!actor.status && actor.quiet) return 'No active run';
-  return actor.status?.replaceAll('_', ' ') || (actor.retained ? 'Retained session' : 'Status unavailable');
 }
 
 export function sessionDiscriminators(actors: readonly Actor[]): ReadonlyMap<string, string> {

@@ -415,7 +415,7 @@ it('takes a project with no residents into a real folder and back, and inspects 
   fireEvent.keyDown(returned, { key: 'ArrowDown' });
   expect(document.activeElement).toBe(walk);
   fireEvent.keyUp(walk, { key: 'ArrowDown' });
-  expect(within(walk).queryByRole('button', { name: 'Visit resident' })).toBeNull();
+  expect(within(walk).queryByRole('button', { name: 'Visit agent' })).toBeNull();
 
   walkTo(walk, 'ArrowDown');
   chooseFootpath(walk, 'Guild hall · docs', 'hall');
@@ -683,7 +683,7 @@ it.each([
   view.rerender(squad(projectWork, { ...model, coverage: { ...model.coverage, stale: true } }, resident.id));
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   expect(within(walk).queryByRole('button', { name: 'Open source' })).toBeNull();
-  expect(within(walk).queryByRole('button', { name: 'Visit resident' })).toBeNull();
+  expect(within(walk).queryByRole('button', { name: 'Visit agent' })).toBeNull();
 });
 
 it('keeps a held walk going while the roster is reread, without its agents', async () => {
@@ -773,7 +773,7 @@ it('uses a path match before putting a resident at a repository door', async () 
   await within(walk).findByRole('option', { name: 'docs' });
   chooseFootpath(walk, 'docs');
   walkTo(walk, 'ArrowUp');
-  expect(within(walk).queryByRole('button', { name: 'Visit resident' })).toBeNull();
+  expect(within(walk).queryByRole('button', { name: 'Visit agent' })).toBeNull();
   walkTo(walk, 'ArrowDown');
   chooseFootpath(walk, 'guides');
   walkTo(walk, 'ArrowUp');
@@ -1699,7 +1699,7 @@ it('shows how many requests wait while walking', async () => {
   const walk = await standingWalk();
   const button = () => within(walk).getByRole('button', { name: 'Requests' });
   expect(button().textContent).toBe('Requests1');
-  expect(button().getAttribute('aria-description')).toBe('1 pending request');
+  expect(button().getAttribute('aria-description')).toBe('1 request needs you');
   page.rerender(squad({ startOnFoot: true }, model([request], 'partial')));
   expect(button().textContent).toBe('Requests1+');
   page.rerender(squad({ startOnFoot: true }, model([], 'complete')));
@@ -1819,7 +1819,7 @@ it('returns from a request to the walk or the map that the user left, even from 
   for (const returnOnFoot of [true, false]) for (const stale of [false, true]) {
     const back = render(<SquadView model={{ ...model, coverage: { ...live.coverage, stale } }} selectedId={null} onSelect={vi.fn()}
       returnToRequest={owner} projectWork={{ startOnFoot: true, readMap, returnOnFoot, rememberView }} />);
-    expect(screen.getByRole('region', { name: 'Attention' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Needs you' })).toBeTruthy();
     if (returnOnFoot) await standingWalk();
     expect(rememberView).toHaveBeenLastCalledWith(returnOnFoot);
     back.unmount();
@@ -1854,7 +1854,7 @@ it('closing the drawer of a returned request on foot leaves focus on the walk’
   const open = screen.getByRole('button', { name: 'Open request' });
   await waitFor(() => expect(document.activeElement).toBe(open));
   fireEvent.keyDown(open, { key: 'Escape' });
-  await waitFor(() => expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull());
   expect(document.activeElement).toBe(within(walk).getByRole('button', { name: 'Requests' }));
 });
 
@@ -3116,7 +3116,7 @@ it('closes the details opened for the last thread and keeps the roster as it was
   expect(details.textContent).toContain('Briar');
   ui.rerender(view(briar, [active, briar]));
   expect(screen.queryByRole('complementary')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: 'Residents' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
   expect(screen.getByRole('complementary', { name: 'Agents' }).textContent).toMatch(/Aster[^]*Briar/);
 });
 
@@ -3995,7 +3995,7 @@ it('walks to local and linked tips without rebinding files or guessing residents
   chooseFootpath(walk, 'Linked worktree · work/topic · lib');
   walkTo(walk, 'ArrowUp');
   const card = within(ui.getByRole('region', { name: 'Checkout landing' }));
-  expect(card.getByRole('button', { name: /Visit resident · Bee/ })).toBeTruthy();
+  expect(card.getByRole('button', { name: /Visit agent · Bee/ })).toBeTruthy();
   expect(card.getAllByRole('button')).toHaveLength(1);
   expect(card.getByText(/walking access only/)).toBeTruthy();
   walkTo(walk, 'ArrowDown');

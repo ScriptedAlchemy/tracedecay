@@ -100,7 +100,12 @@ const request = Schema.Struct({
     // Saved when the actor belongs to another thread's row. If that thread leaves the project, the ancestor stands in.
     childThreadId: Schema.optionalKey(Schema.String), ancestorId: Schema.optionalKey(Schema.String),
   })),
-  kind: Schema.String, reason: nullable,
+  kind: Schema.String, reason: nullable, at: Schema.optionalKey(Schema.String),
+  target: Schema.optionalKey(Schema.Union([
+    Schema.Struct({ kind: Schema.Literal('file'), path: Schema.String, more: Schema.optionalKey(PositiveInt),
+      outside: Schema.optionalKey(Schema.Literal(true)) }),
+    Schema.Struct({ kind: Schema.Literal('command'), text: Schema.String }),
+  ])),
   response: Schema.Union([
     Schema.Struct({ type: Schema.Literals(['live', 'message']) }),
     Schema.Struct({ type: Schema.Literal('not_resumable'), reason: Schema.String }),

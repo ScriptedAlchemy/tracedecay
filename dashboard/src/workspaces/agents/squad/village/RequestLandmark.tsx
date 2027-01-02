@@ -1,4 +1,5 @@
 import type { CSSProperties } from 'react';
+import { needsYou } from '../agentState.ts';
 import { actorLabel } from '../model.ts';
 import type { Resident } from './residents.ts';
 
@@ -13,13 +14,13 @@ export function FoldedRequests({ rows, place, names, show }: {
   names: ReadonlyMap<string, string>;
   show: ShowRequests;
 }) {
-  const waiting = rows.filter(row => row.requestIds?.length);
+  const waiting = needsYou(rows).filter(row => row.requestIds?.length);
   const first = waiting[0];
   if (!first) return null;
   const ids = waiting.flatMap(row => row.requestIds!);
   const label = ids.length === 1
-    ? `Show the pending request from ${actorLabel(first.actor, names)} in ${place}`
-    : `Show ${ids.length} pending requests in ${place}, starting with ${actorLabel(first.actor, names)}`;
+    ? `${actorLabel(first.actor, names)} needs you in ${place}`
+    : `${ids.length} requests need you in ${place}, starting with ${actorLabel(first.actor, names)}`;
   return <button type="button" className="td-town-work td-town-request-landmark" data-subject={first.actor.id}
     aria-label={label} title={label}
     onClick={event => show(event.currentTarget, first.actor.id, ids.length === 1 ? ids[0] : undefined,
@@ -36,7 +37,7 @@ export function RequestLandmark({ resident, names, at, show }: {
 }) {
   const { actor, requests, requestIds } = resident;
   if (!requests || !requestIds?.length) return null;
-  const label = `${requests} pending ${requests === 1 ? 'request' : 'requests'} at ${actorLabel(actor, names)}'s door`;
+  const label = [`${actorLabel(actor, names)} needs you`, requests > 1 ? `${requests} requests` : resident.wants].filter(Boolean).join(': ');
   return <button type="button" className="td-town-work td-town-request-landmark" style={at}
     aria-label={label} title={label}
     onClick={event => show(event.currentTarget, actor.id, requestIds.length === 1 ? requestIds[0] : undefined)}>

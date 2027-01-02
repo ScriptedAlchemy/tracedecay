@@ -2,6 +2,7 @@ import { areaOf, completed, observations, currentHomes } from './history.ts';
 import { failedCI, workName, workStatus } from './work.ts';
 import type { Actor, FileObservation, ToolObservation } from '../model.ts';
 import type { RecordedActivity } from './activity.ts';
+import { agentState, needsYou, recordWord, stateWords } from '../agentState.ts';
 import { assignDistricts, streets as arrange, type Resident } from './residents.ts';
 
 export type Streets = readonly (readonly Resident[])[];
@@ -9,19 +10,22 @@ export interface Shot {
   actor: string;
   caption: string;
   priority: number;
+  /** Work of an agent that is stopped on a request. It is no news until someone answers. */
+  stopped?: boolean;
 }
 
+const attention = 6;
 // A sync timestamp, a reordered list or an unchanged request is not new work.
 export function shots(people: readonly Resident[]) {
   const result = new Map<string, Shot>();
-  for (const { actor, active, requests, requestIds } of people) {
+  for (const row of [...needsYou(people), ...people.filter(({ requests }) => !requests)]) {
+    const { actor, active, requestIds } = row;
     const add = (key: unknown[], priority: number, caption: string) => {
-      result.set(JSON.stringify([actor.id, ...key]), { actor: actor.id, priority, caption });
+      result.set(JSON.stringify([actor.id, ...key]), { actor: actor.id, priority, caption, ...(row.requests && priority < attention && { stopped: true }) });
     };
-    if (requests) {
-      for (const id of requestIds?.length ? requestIds : [requests]) add(['attention', id], 6, 'Needs attention');
-    }
-    if (actor.status === 'failed') add(['failed', actor.endedAt], 5, 'Run failed');
+    if (row.requests) for (const id of requestIds?.length ? requestIds : [row.requests])
+      add(['attention', id], attention, [stateWords['needs-you'], row.wants].filter(Boolean).join(' · '));
+    if (agentState(row) === 'failed') add(['failed', actor.endedAt], 5, stateWords.failed);
     for (const item of actor.work ?? []) {
       if (item.kind !== 'pr' || !item.snapshot) continue;
       const label = workStatus(item);
@@ -31,16 +35,18 @@ export function shots(people: readonly Resident[]) {
       add(['operation', operation.id, operation.kind, operation.status], 3, operation.label);
     const last = observations(actor).at(-1);
     if (last)
-      add(['file', last.checkoutId, last.id, last.path, last.status], 2, last.path + ' · ' + last.status);
-    if (actor.settled && !active.length && !requests) add(['settled', actor.endedAt], 1, 'Settled');
+      add(['file', last.checkoutId, last.id, last.path, last.status], 2, [last.path, recordWord(last.status)].filter(Boolean).join(' · '));
+    if (actor.settled && !active.length) add(['settled', actor.endedAt], 1, stateWords.done);
   }
   return result;
 }
 
+/** The next thing to watch. While anyone needs you, nobody else's work takes the view away from them. */
 export function nextShot(current: ReadonlyMap<string, Shot>, seen: ReadonlySet<string>) {
   let best: string | undefined;
+  const asked = [...current.values()].some(shot => shot.priority === attention);
   for (const [key, shot] of current)
-    if (!seen.has(key) && (!best || shot.priority > current.get(best)!.priority)) best = key;
+    if (!seen.has(key) && !shot.stopped && (!asked || shot.priority === attention) && (!best || shot.priority > current.get(best)!.priority)) best = key;
   return best;
 }
 

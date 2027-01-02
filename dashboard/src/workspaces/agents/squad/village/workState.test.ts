@@ -27,13 +27,13 @@ it.each([
   ['working', person({}, [op('tool_call', 'Tool call')]), 'Tool call'],
   ['working', person(), 'Working'],
   ['delegating', person({}, [op('subagent', 'Review a'), op('subagent', 'Review b')]), 'Waiting for 2 agents'],
-  ['asking', person({ status: 'waiting' }, [], 1), 'Waiting for you'],
-  ['blocked', person({ status: 'waiting' }), 'Blocked'],
+  ['asking', person({ status: 'waiting' }, [], 1), 'Needs you'],
+  ['blocked', person({ status: 'waiting' }), 'Waiting'],
   ['failed', person({ status: 'failed' }), 'Failed'],
-  ['interrupted', person({ status: 'interrupted' }), 'Interrupted'],
-  ['interrupted', person({ status: null, lastRun: { status: 'cancelled', at: '2026-12-22T00:00:00Z' } }), 'Interrupted'],
+  ['interrupted', person({ status: 'interrupted' }), 'Paused'],
+  ['interrupted', person({ status: null, lastRun: { status: 'cancelled', at: '2026-12-22T00:00:00Z' } }), 'Paused'],
   ['failed', person({ status: null, lastRun: { status: 'failed', at: '2026-12-22T00:00:00Z' } }), 'Failed'],
-  ['finished', person({ status: null, quiet: true, lastRun: { status: 'completed', at: '2026-12-22T00:00:00Z' } }), 'Completed'],
+  ['finished', person({ status: null, quiet: true, lastRun: { status: 'completed', at: '2026-12-22T00:00:00Z' } }), 'Done'],
 ] as const)('shows %s from its own evidence', (kind, row, line) => {
   expect(workOf(row)).toBe(kind);
   expect(workLines(row, kind)).toEqual([line]);
@@ -51,7 +51,8 @@ it('names every overlapping call and lets a parent’s own work outrank its wait
   const row = person({}, [op('subagent', 'Review'), op('file_change', 'Editing files', 'src/a.ts'), op('test')]);
   expect(workOf(row)).toBe('testing');
   expect(workLines(row, 'testing')).toEqual(['Editing a.ts', 'Running tests', 'Waiting for 1 agent']);
-  expect(workLines({ ...row, requests: 2 }, 'asking')[0]).toBe('Waiting for you · 2 requests');
+  // The calls behind a request wait with it. Only the request is news.
+  expect(workLines({ ...row, requests: 2, wants: 'Wants to edit a.ts' }, 'asking')).toEqual(['Needs you', 'Wants to edit a.ts', '2 requests']);
 });
 
 const found: ToolObservation = { id: 'search', kind: 'file_search', status: 'completed', at: '2026-12-22T00:00:02Z', checkoutId: 'work',

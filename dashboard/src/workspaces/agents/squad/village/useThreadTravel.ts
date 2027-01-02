@@ -7,7 +7,8 @@ import { residentThread } from './walkPeople.ts';
 import type { CoastalSurvey } from './CoastalWalk.tsx';
 import { fileAddress } from './coastalDistrict.ts';
 import { ownerOf } from './members.ts';
-import { locateStreet, observedDestination, surveyAuthority, type Course, type Journey, type RoomAddress } from './threadTravel.ts';
+import { locateStreet, surveyAuthority, type Course, type Journey, type RoomAddress } from './threadTravel.ts';
+import { observedDestination } from './workPlace.ts';
 
 type Visit = { actor: string; file: string | undefined; at: number | undefined };
 type Guidance = {

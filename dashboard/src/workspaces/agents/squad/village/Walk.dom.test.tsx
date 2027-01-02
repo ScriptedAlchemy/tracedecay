@@ -426,7 +426,7 @@ it('opens the character’s own agent details and retires the label when the thr
   expect(button.getAttribute('aria-description')).toBe('Failed');
   rerender(<GuidedWalk {...props} residents={() => [{ ...stalled, requests: 2 }]} visitResident={visitResident} />);
   expect(button.textContent).toContain('2 requests');
-  expect(button.getAttribute('aria-description')).toBe('Request pending');
+  expect(button.getAttribute('aria-description')).toBe('Needs you · 2 requests');
   expect(button.title.endsWith(' · gate')).toBe(true);
   fireEvent.click(button);
   expect(visitResident).toHaveBeenLastCalledWith(gate.actor.id);
@@ -486,7 +486,7 @@ it('says where work without a file was last seen, and who matched the file at th
   const { key, entry } = sites[0]!;
   const post = (target: boolean) => ({
     row: { place: 0, requests: 0, actor: { id: 'scout', threadId: 'scout', name: 'Scout', provider: 'test', link: 'root' as const, parentId: null,
-      status: 'running', startedAt: null, endedAt: null },
+      checkout: { id: 'fixture', name: 'fixture', branch: 'main' }, status: 'running', startedAt: null, endedAt: null },
       active: [{ id: 'call', actorId: 'scout', kind: target ? 'file_change' : 'test', label: 'Work', status: 'running',
         ...(target && { target: { path: entry!.path, checkoutId: 'fixture', at: '2026-12-22T00:00:00Z' } }) }] },
     visit: { key, path: entry!.path, scope: 's', at: 1, reason: target ? 'Editing now' : 'Last edit' },

@@ -161,7 +161,7 @@ it('keeps the bench beside the body and nearer the camera at doors on both sides
   const doors = [sites.find(({ side }) => side > 0)!, sites.find(({ side }) => side < 0)!];
   for (const site of doors) for (const aspect of [1.6, .51]) {
     const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
-    cast.update([{ role: 'gate', name: 'Agent', actorId: 'one', threadId: 'thread', active: true, status: 'active', requests: 0,
+    cast.update([{ role: 'gate', name: 'Agent', actorId: 'one', threadId: 'thread', active: true, status: 'active', word: 'Working', requests: 0,
       work: 'testing', visit: { ...first, key: site.key, path: site.entry!.path } }]);
     cast.advance(roads, 0, false);
     const road = roads.get(site.key)!, camera = new PerspectiveCamera(50, aspect, .055, 145);

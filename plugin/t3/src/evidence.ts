@@ -1,4 +1,4 @@
-import { isAbsolute } from 'node:path';
+import { basename, isAbsolute } from 'node:path';
 import { toolActivity } from './toolActivity.ts';
 import {
   OrchestrationV2AppThreadJson, OrchestrationV2ExecutionNodeJson,
@@ -873,6 +873,17 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   }
   const childrenAbove = new Map<ThreadId, string | null>();
   const requests: ThreadSummary['requests'][number][] = [];
+  /** The files of the call that waits for a request. T3 puts the request below its call, or gives both one native item. */
+  const filesAsked = (nodeId: NodeId): ThreadSummary['requests'][number]['target'] => {
+    const asking = byNode.get(nodeId), ref = asking?.nativeItemRef;
+    const calls = nodes.filter(node => node.kind === 'tool_call' && (node.id === asking?.parentNodeId ||
+      (ref?.nativeId != null && node.nativeItemRef?.driver === ref.driver && node.nativeItemRef.nativeId === ref.nativeId)));
+    const named = calls.length === 1 ? activity.get(calls[0]!.id)?.files?.paths : undefined;
+    if (!named?.length) return;
+    const local = named.flatMap(path => workspacePath(workspace.cwd, path) ?? []);
+    const more = named.length - 1;
+    return { kind: 'file', path: local[0] ?? basename(named[0]!), ...(more > 0 && { more }), ...(!local.length && { outside: true }) };
+  };
   for (const request of pending) {
     const actorId = owner(request.nodeId);
     // T3 names who asked. Trust it only below the child that the request's own node already names.
@@ -887,7 +898,11 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       ? item.type === 'approval_request' ? item.reason ?? item.prompt : item.questions[0]?.question
       : null;
     const capability = request.responseCapability;
+    const prompt = item?.type === 'approval_request' && 'prompt' in item ? item.prompt?.trim() : undefined;
+    const target = request.kind === 'command' ? prompt && { kind: 'command' as const, text: prompt.slice(0, 512) }
+      : request.kind === 'file-change' || request.kind === 'file-read' ? filesAsked(request.nodeId) : undefined;
     requests.push({
+      at: DateTime.formatIso(request.createdAt), ...(target && { target }),
       owner: { ...scope, requestId: request.id },
       implicated: exact ?? (actorId === null ? null : { actorId, precision: 'ancestor' }),
       kind: request.kind,

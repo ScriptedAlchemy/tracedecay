@@ -17,7 +17,7 @@ it('projects an actionable gate label next to the persistent canvas slot and hid
   const camera = new OrthographicCamera(-5, 5, 5, -5, .1, 10);
   const cast = walkCharacters(scene, springTraveller(group(scene)), .32);
   cast.update([{ role: 'gate', name: 'Pip', actorId: 'pip', threadId: 'worker', active: false,
-    status: 'request', requests: 1 }]);
+    status: 'request', word: 'Needs you', requests: 1 }]);
   cast.gate!.position.set(1, 0, -3);
   cast.labels(canvas, camera);
   expect(label.style.getPropertyValue('--character-x')).toBe('60cqi');
@@ -45,7 +45,7 @@ it('raises the label of the thread behind when two stand at one door', () => {
   });
   const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
   const visit = { key: 'door', path: 'a.ts', scope: 'work', at: 1, reason: 'Last edit' };
-  cast.update((['gate', 'file-0'] as const).map(role => ({ role, name: role, actorId: role, threadId: role, active: true, status: 'active', requests: 0, visit })));
+  cast.update((['gate', 'file-0'] as const).map(role => ({ role, name: role, actorId: role, threadId: role, active: true, status: 'active', word: 'Working', requests: 0, visit })));
   const [front, behind] = scene.children.filter(part => part.userData.visit);
   front!.position.set(0, 0, -3);
   behind!.position.set(.3, .2, -4);

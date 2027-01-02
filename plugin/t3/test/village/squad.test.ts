@@ -22,7 +22,7 @@ import { readThread as readThreadOnce, type ThreadHistory } from '../../src/evid
 import { changeStages } from '../../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
 import { changeWitness } from '../../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
-import { observedDestination } from '../../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
+import { observedDestination } from '../../../../dashboard/src/workspaces/agents/squad/village/workPlace.ts';
 import { squadForProject, threadKey, unreadGap } from '../../src/projection.ts';
 import { stackGaps } from '../../src/stackGaps.ts';
 import { worker } from '../../src/release.ts';
@@ -1187,11 +1187,13 @@ test('the native list pages the project roster and refuses foreign or stale cont
   await store.run(ids, undefined, { records, archived: ['archived'], onReady: async () => {
     const first = await open();
     assert.equal(first.waitedMs, 0, 'a current roster answers at once');
-    assert.match(first.text, /2 of 33 agents working/);
+    // An agent that is stopped on a request needs you, whatever its run says.
+    assert.match(first.text, /32 agents need you · 1 of 33 agents working/);
     // The fixture gives each of the 32 threads the same request.
     assert.deepEqual(first.metrics, {});
-    assert.match(first.text, /lead · Command/);
-    assert.match(first.text, /Review 0 .*Running · codex/);
+    assert.match(first.text, /Review 0 x+ · Wants to run a command/);
+    assert.match(first.text, /Review 0 .*Needs you · Wants to run a command · codex/);
+    assert.match(first.text, /lead · Working/);
     assert.match(first.text, /other-9 ·/);
     assert.doesNotMatch(first.text, /archived|reviewer|providerSessionId|session/);
     const tail = await open({ list: 'requests', offset: '30' });
@@ -1236,7 +1238,7 @@ test('an agent opens from the native list with its requests, team and activity',
     const all = await openList(store);
     const child = await openList(store, all.follow(/^Review 0/));
     assert.match(child.view.title!, /^Review 0/);
-    assert.match(child.text, /Running · codex · started 5 min ago/);
+    assert.match(child.text, /Needs you · codex · started 5 min ago/);
     assert.equal(child.metrics.Requests, '1');
     assert.match(child.text, /It waits in the thread “lead”/);
     // Both pages open the same request. A client that cannot open it stays where the row says what waits.
@@ -1277,8 +1279,8 @@ test('a large list page stays inside one answer and says what it left out', () =
     id: JSON.stringify(['thread', 'agent-' + i]), name: `Agent ${i} ` + '漢'.repeat(100), provider: 'codex', parentId: null,
     link: 'root' as const, status: i % 2 ? 'running' : 'completed', startedAt: timestamp, endedAt: null,
   }));
-  const requests = actors.map((_, i) => ({ kind: 'command', reason: '漢'.repeat(500), implicated: null, response: { type: 'live' as const },
-    owner: { environmentId: 'environment', projectId: 'project', threadId: 'agent-' + i, requestId: 'request-' + i } }));
+  const requests = Array.from({ length: 300 }, (_, i) => ({ kind: 'command', reason: '漢'.repeat(500), implicated: null, response: { type: 'live' as const },
+    owner: { environmentId: 'environment', projectId: 'project', threadId: 'agent-' + i * 2, requestId: 'request-' + i } }));
   const next = { pluginId: 'tracedecay/workspace', collectionId: 'execution', environmentId: 'environment', projectId: 'project',
     revision: 1, prefix: 'thread/', afterKey: 'thread/agent-599' };
   const page = { revision: 1, state: 'ready', next,
@@ -1288,7 +1290,7 @@ test('a large list page stays inside one answer and says what it left out', () =
   Schema.decodeUnknownSync(readBramblewickScreen.output)(view);
   assert.ok(Buffer.byteLength(JSON.stringify(view)) < 64 * 1024);
   const footers = view.sections.flatMap(({ title, footer }) => footer ? [[title, footer] as const] : []);
-  assert.deepEqual(footers.map(([title]) => title), ['Pending requests', 'Working', 'Other agents']);
+  assert.deepEqual(footers.map(([title]) => title), ['Needs you', 'Working', 'Other agents']);
   for (const [, footer] of footers) assert.match(footer, /^Showing (0|1–\d+) of \d+ on this page\.$/);
   assert.ok(view.sections.at(-1)!.items.some(item => item.kind === 'submit' && item.label === 'Next page'));
 });
@@ -1321,7 +1323,7 @@ test('every request and agent that one list answer cannot hold is reachable from
       at = undefined;
       for (const item of items) {
         if (item.kind === 'link' && item.label.startsWith('Show more ') && item.parameters) {
-          assert.match(item.label, /^Show more (pending requests|agents|delegates)$/);
+          assert.match(item.label, /^Show more (requests|agents|delegates)$/);
           assert.equal(item.parameters.after, place.after);
           assert.equal(item.parameters.agent, place.agent);
           at = item.parameters;
@@ -1333,7 +1335,7 @@ test('every request and agent that one list answer cannot hold is reachable from
   };
   const expected = requests.map((_, i) => i);
   for (const place of [{}, { agent: threadKey('lead'), after: 'earlier' }]) {
-    const { rows, reads } = readAll(place, 'Pending requests');
+    const { rows, reads } = readAll(place, 'Needs you');
     assert.ok(reads > 1);
     assert.deepEqual(rows.map(row => Number(/Request (\d+)\./.exec(row.text)?.[1])), expected);
     assert.deepEqual(rows.map(row => row.request), requests.map(({ owner: { environmentId: _, ...request } }) => request), 'each row opens its own request');
@@ -1344,7 +1346,7 @@ test('every request and agent that one list answer cannot hold is reachable from
   ] as const) {
     const { rows } = readAll(place, title);
     assert.deepEqual(rows.map(row => row.parameters?.agent).sort(), [...ids].sort());
-    assert.equal(new Set(rows.map(row => row.text.split(' Completed')[0])).size, ids.length, 'clipped names stay distinct');
+    assert.equal(new Set(rows.map(row => row.text.split(' Done')[0])).size, ids.length, 'clipped names stay distinct');
   }
 });
 
@@ -4451,4 +4453,35 @@ test('a roster row too large for its budget never calls an older edit the last o
     assert.ok(actor!.files!.length < items.length, 'the row was cut');
     assert.match(observedDestination({ actor: actor!, active: [] })!.path!, /w61\.ts$/);
   } });
+});
+
+test('a request says which file or command it is about, from the call that waits for it', async () => {
+  const claude = claudeTool('edit');
+  const pendingRequest = (id: string, nodeId: string, kind: string, at = timestamp) => ({ id, nodeId, providerTurnId: null, nativeRequestRef: null, kind,
+    status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' }, createdAt: at, resolvedAt: null });
+  const ask = (id: string, requestKind: string, prompt: string) => fileItem('ask-' + id, 'wait-' + id,
+    { type: 'approval_request', requestId: id, requestKind, prompt, status: 'waiting', completedAt: null });
+  const waits = (id: string, parentNodeId: string, nativeItemRef: object | null) =>
+    ({ ...executionNode('wait-' + id, 'approval_request', parentNodeId), status: 'waiting', nativeItemRef });
+  const running = { status: 'running', completedAt: null };
+  const target = async (file: string, wait: object, items: object[] = []) => {
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')],
+      node: [{ ...executionNode('root', 'root_turn', null), status: 'running' },
+        { ...executionNode('edit', 'tool_call', 'root'), nativeItemRef: claude }, wait],
+      'runtime-request': [pendingRequest('request-1', 'wait-request-1', 'file-change')],
+      'turn-item': [claudeEdit('edit', 1, file, running), ask('request-1', 'file-change', 'Edit: ' + file), ...items] }), 'lead'));
+    return summary.requests[0]!.target;
+  };
+  const file = workspaceRoot + '/src/readPages.ts';
+  // Claude and Codex put the request below its call. An ACP agent gives both the same native item.
+  assert.deepEqual(await target(file, waits('request-1', 'edit', null)), { kind: 'file', path: 'src/readPages.ts' });
+  assert.deepEqual(await target(file, waits('request-1', 'root', claude)), { kind: 'file', path: 'src/readPages.ts' });
+  assert.deepEqual(await target('/etc/private/hosts', waits('request-1', 'edit', null)), { kind: 'file', path: 'hosts', outside: true });
+  assert.equal(await target(file, waits('request-1', 'root', null)), undefined, 'an unrelated call names nothing');
+
+  const command = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), waits('request-1', 'root', null)],
+    'runtime-request': [pendingRequest('request-1', 'wait-request-1', 'command')],
+    'turn-item': [ask('request-1', 'command', 'pnpm test')] }), 'lead'));
+  assert.deepEqual(command.requests.map(({ at, target }) => [at, target]), [[timestamp, { kind: 'command', text: 'pnpm test' }]]);
 });

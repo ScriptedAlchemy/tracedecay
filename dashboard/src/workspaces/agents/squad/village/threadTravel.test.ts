@@ -8,7 +8,8 @@ import { avenuePitch } from './avenue.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import type { Resident } from './residents.ts';
 import { landTable } from './landTable.testHelper.ts';
-import { crossing, journeys, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
+import { observedDestination } from './workPlace.ts';
+import { crossing, journeys, locateStreet, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
 
 const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
   at: '2026-12-14T00:00:01Z' } as const;
