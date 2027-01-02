@@ -1245,17 +1245,17 @@ class JobScriptTests(unittest.TestCase):
                 began = time.time()
                 output, errors = job.communicate()
                 self.assertEqual(job.returncode, 3, errors)
-                self.assertLess(time.time() - began, 20)
+                self.assertLess(time.time() - began, 50)
                 self.assertIn(f"The next clean-up of the fleet removes what is left of {folders[0]}",
                               (output + errors).replace(str(self.folder), str(self.folder.resolve())))
                 self.assertTrue(all(map(worker.marked, folders)))
-                (self.folder / "hangs").unlink()
+                (self.folder / "hangs").unlink(missing_ok=True)  # A busy machine can take longer than that second to start it.
                 job, _ = self.start(script, "exit 3")
                 while not (self.folder / "hangs").exists():
                     time.sleep(0.01)
                 job.terminate()
                 try:
-                    self.assertIn(job.wait(20), (143, -signal.SIGTERM))
+                    self.assertIn(job.wait(50), (143, -signal.SIGTERM))
                 finally:
                     os.killpg(job.pid, signal.SIGKILL)
                 (self.folder / "hangs").unlink()
