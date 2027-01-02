@@ -59,7 +59,7 @@ checkout() {
 }
 if [[ ${1:-} == --current-worktree ]]; then
   # fleet sends a shallow snapshot. Fetch history from the published candidate
-  # branch for the commit policy and search-quality fixtures.
+  # branch for the commit policy.
   if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
     git fetch --quiet --unshallow https://github.com/ScriptedAlchemy/tracedecay.git "${TD_CI_VALIDATION_REF:?}"
   fi
