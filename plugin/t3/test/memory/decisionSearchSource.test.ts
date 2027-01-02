@@ -4,7 +4,7 @@ import * as Schema from 'effect/Schema';
 import { FeatureProjectStorageRecord } from '@t3tools/plugin-api/feature-project-storage';
 import type { PluginSearchQuery } from '@t3tools/plugin-api/ui';
 import {
-  boundedDecisionTitle, decisionResultKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
+  decisionResultKey, decisionTitle, readDecisionResultKey, searchDecisions, stableDecisionKey,
 } from '../../src/decisionSearchSource.ts';
 import { readDecisions } from '../../src/decisionSearch.ts';
 import { decisionKey } from '../../src/impactHost.ts';
@@ -50,7 +50,7 @@ test('search source maps ready decisions to validated palette destinations', asy
   assert.match(resultKey, /^decision:7:[0-9a-f]{8}$/);
   assert.deepEqual(page.results, [{
     id: resultKey,
-    title: 'src/foo.ts · revision 7',
+    title: 'Decision · src/foo.ts',
     destination: { pageId: 'tracedecay/workspace/bramblewick', resultKey: decisionResultKey('src/foo.ts', 7) },
   }]);
 });
@@ -81,8 +81,12 @@ test('search result keys and titles stay within the host palette contract', () =
   const key = stableDecisionKey(path, 9007199254740991);
   assert.match(key, /^[A-Za-z0-9:._~-]{1,128}$/);
   assert.ok(key.length <= 128);
-  const title = boundedDecisionTitle(path, 9007199254740991);
-  assert.ok(title.length <= 200);
+  // The decision's own words come first. The file keeps its name, and neither pushes the other out.
+  const title = decisionTitle('Keep the reader\n  synchronous. '.repeat(20), path);
+  assert.equal(title.length, 200);
+  assert.match(title, /^Keep the reader synchronous\. Keep .*… · ….*\/file\.ts$/);
+  assert.equal(decisionTitle('Keep it  small.', 'src/readPages.ts'), 'Keep it small. · src/readPages.ts');
+  assert.ok(decisionTitle('😀'.repeat(200), path).isWellFormed());
   for (const path of ['src/文件.ts', '界'.repeat(360), 'src/' + '😀'.repeat(175), 'src/"quoted".ts']) {
     const resultKey = decisionResultKey(path, 9007199254740991);
     assert.match(resultKey, /^[A-Za-z0-9:._~-]{1,2048}$/);

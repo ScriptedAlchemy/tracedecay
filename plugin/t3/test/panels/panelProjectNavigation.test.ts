@@ -935,3 +935,20 @@ test.skipIf(Boolean(skip))('the world hears of a trip once it arrives, from eith
     await at('beta');
     assert.equal(travel?.visited, undefined, 'a refused trip is not made later by someone else');
   }, 30000);
+
+test.skipIf(Boolean(skip))('a found decision says what its file is like now, and calls a file just saved against unchanged', async t => {
+    const { decisionResultKey } = await load();
+    let source = 'matching';
+    const host = destinations();
+    const read: Read = async operation => operation.localId !== 'decision-search' ? forbidden : { ok: true, value: { state: 'ready', decisions: [{
+      path: 'src/readPages.ts', revision: 1, note: 'Keep the reader synchronous.', digest: 'a', worktree: 'b', threadId: 'origin-thread', source }] } };
+    const panel = await mount(t, { scope: origin, resultKey: decisionResultKey('src/readPages.ts', 1), ...host.travel }, read);
+    const card = () => panel.container.querySelector('[aria-label="Saved decision"]')?.textContent ?? '';
+    assert.match(card(), /^src\/readPages\.tsKeep the reader synchronous\.The file is unchanged since this was saved\./);
+    for (const [state, words] of [['changed', /has changed since/], ['other-worktree', /another checkout/], ['unavailable', /could not be checked/]] as const) {
+      source = state;
+      await panel.act(() => window.dispatchEvent(new window.Event('focus')));
+      await panel.settle();
+      assert.match(card(), words);
+    }
+  }, 30000);

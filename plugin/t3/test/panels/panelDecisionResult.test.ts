@@ -38,7 +38,7 @@ test.skipIf(!process.env.T3_ROOT)('a found decision opens in the world only for 
           if (threadId === 'denied') return { ok: false, code: 'forbidden', retryable: false };
           return { ok: true, value: { state: 'ready', decisions: [{
             path: 'src/account.ts', revision: threadId === 'first' ? 9 : 10,
-            note: threadId === 'first' ? 'Check invoice totals.' : 'Different revision.',
+            note: threadId === 'first' ? 'Check invoice totals.' : 'Different revision.', source: 'matching',
           }] } };
         },
       };
@@ -67,7 +67,7 @@ test.skipIf(!process.env.T3_ROOT)('search opens only the current citation in the
     const page: Page = await openPanel(t);
     const scope = { environmentId: 'env', projectId: 'project', threadId: 'reader' };
     const citation = { path: 'src/account.ts', revision: 9, threadId: 'author',
-      digest: 'a'.repeat(64), worktree: 'b'.repeat(64), note: 'Check invoice totals.' };
+      digest: 'a'.repeat(64), worktree: 'b'.repeat(64), note: 'Check invoice totals.', source: 'matching' };
     const key = decisionResultKey(citation.path, citation.revision);
     await page.evaluate(async ({ scope, citation, key }) => {
       window.reads = [];

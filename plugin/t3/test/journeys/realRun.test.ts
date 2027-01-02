@@ -143,7 +143,7 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     assert.deepEqual(await recalled(), [saved]);
     await page.keyboard.press('ControlOrMeta+k');
     await dialog.getByRole('combobox').or(dialog.getByRole('textbox')).first().fill(note);
-    await page.getByRole('option', { name: /app\/index\.ts · revision 1/ }).first().click();
+    await page.getByRole('option', { name: `${note} · ${edited}` }).first().click();
     const card = page.getByRole('region', { name: 'Saved decision' });
     await card.getByText(note, { exact: true }).waitFor();
     await button('Open cited file', card).click();
