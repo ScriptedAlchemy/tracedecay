@@ -550,7 +550,7 @@ jobs:
         with:
           name: debug-tracedecay-cli
           path: ${{ runner.temp }}
-      - name: Connect both stock MCP clients to the installed CLI
+      - name: Call TraceDecay from stock Claude Code and OpenCode
         run: bash scripts/test-stock-hosts.sh "$RUNNER_TEMP/tracedecay-standalone.tgz"
       # This Rust release installed its own Pi extension, which called a hook
       # command the standalone CLI does not have.
