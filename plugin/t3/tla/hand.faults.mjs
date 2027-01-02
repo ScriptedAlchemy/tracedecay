@@ -52,6 +52,7 @@ export default [
   {
     name: 'a reply from an ended stay counts',
     file: 'hand.tla.ts',
+    provenBy: '../../../dashboard/src/workspaces/agents/squad/scopedState.dom.test.tsx',
     find: '  if (!current) return;\n',
     replace: '',
     breaks: 'noToolsAfterAVisitWithoutARoster',
