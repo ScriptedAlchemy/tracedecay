@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
 import { nameParts } from './fileName.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
-import { locateStreet, roadPosition, type Passage, type Stance, type Stride } from './threadTravel.ts';
+import { locateStreet, roadPosition, type Crossing, type Stance, type Stride } from './threadTravel.ts';
 import { townFacts } from './townFacts.ts';
 import { landingResidents, tipKind, worktreeDoor, worktreeLanding } from './checkoutLandings.ts';
 import { useCheckoutLandings } from './useCheckoutLandings.tsx';
@@ -89,8 +89,8 @@ function onward({ pose, lane, look, free }: Stance): Pick<Location, 'bookmark' |
     ...(road && { route: { path: road.path, near: road.near, far: road.far, length: road.length } }) } };
 }
 
-function streetGraphics(ready: (available: boolean) => void, continuous: boolean,
-  leaving: () => { keepCoast: boolean; stride?: Stride | undefined }, town: RefObject<HTMLElement | null>) {
+/** `leaving` is there only for a world whose scene can come back to another mount. */
+function streetGraphics(ready: (available: boolean) => void, leaving: (() => Stride) | undefined, town: RefObject<HTMLElement | null>) {
   let scene: Scene | undefined;
   let surface: ReturnType<World['streets']> | undefined;
   let interior: InteriorView | undefined;
@@ -189,9 +189,8 @@ function streetGraphics(ready: (available: boolean) => void, continuous: boolean
     clear() { surface?.clearSoftwareFrame(); },
     release() {
       clearTimeout(ripple);
-      const { keepCoast, stride } = leaving();
-      const neutral = !!(continuous && last && scene?.depart?.(last[0], stride));
-      const coast = scene?.close(keepCoast && neutral);
+      const neutral = !!(leaving && last && scene?.depart?.(last[0], leaving()));
+      const coast = scene?.close(neutral);
       scene = undefined;
       surface?.release(neutral, coast);
       surface = undefined;
@@ -212,8 +211,8 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   leg?: number;
   town: RefObject<HTMLDivElement | null>;
   world: World | null;
-  bridge?: Passage | undefined;
-  /** Where the host's last surface left the walker. */
+  bridge?: Crossing | undefined;
+  /** Where the last mount left the walker. */
   stance?: Stance | undefined;
   unavailable: () => void;
   outing: CoastalOuting | null;
@@ -258,7 +257,6 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   const scope = leg ? JSON.stringify([place, leg]) : place;
   const held = useRef(new Map<string, Set<string | number>>());
   const underfoot = useRef<readonly DistrictSite[]>([]);
-  const [arrival] = useState(() => projectWork?.pageBridge && returnGate && !stance ? world?.departure : undefined);
   const [location, setLocation] = useScopedState<Location>(scope, before => {
     const street = { directory: '', offset: 0 };
     if (before) {
@@ -269,12 +267,11 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
       return { ...street, ...next, bookmark: { ...next.bookmark, ...((free || held.current.size) && { manual: true }) } };
     }
     if (stance) return { ...street, ...onward(stance) };
-    const origin = journey?.switched ? journey.origin : arrival;
-    return { ...street, bookmark: origin ? { pose: origin.pose } : {}, ...(origin?.lane && { lane: origin.lane }) };
+    return { ...street, bookmark: {} };
   });
   const [{ departure, moved }] = useScopedState<{ departure: Stance | undefined; moved: boolean }>(scope, before => {
     const { bookmark: { pose }, lane } = location;
-    return before ? { departure: pose && { pose, ...(lane && { lane }) }, moved: true } : { departure: arrival, moved: false };
+    return { departure: before && pose && { pose, ...(lane && { lane }) }, moved: !!before };
   });
   // T3 empties the project list of a page it is about to replace. The gates go at once. The walker keeps
   // standing on the road to one, and the next page starts from there.
@@ -291,7 +288,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   // Settle in the update that follows, before anything is painted, so no building is torn down between them.
   const [landed, land] = useScopedState(place, before => before === undefined);
   useLayoutEffect(() => land(true), [place]);
-  const holding = !landed || !!projectWork?.settling;
+  const holding = !landed || !!projectTravel?.settling;
   // Pages left through a gate that a reader without a census had to open.
   const trail = useScopedRef<DistrictLocation[]>(scope, () => []);
   const { directory, offset } = location;
@@ -441,15 +438,11 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     const gate = inside ? undefined : returnGate(value.checkoutId);
     if (!gate || bookmark.manual || (moved && region.course) || destination || following || directory || offset || value.source) {
       pendingGate.current = false;
-      if (departure && !moved && !settled && !bookmark.manual && !destination && !following) region.go('hall', 'square');
       return;
     }
     function missed() {
       pendingGate.current = false;
-      if (!bookmark.manual) {
-        setMissedGate(true);
-        if (departure && !moved && !settled) region.go('hall', 'square');
-      }
+      if (!bookmark.manual) setMissedGate(true);
     }
     const address = fileAddress(value.checkoutId, gate.path);
     if (gate.checkoutId !== value.checkoutId || gate.head !== value.head || gate.branch !== value.branch ||
@@ -678,18 +671,14 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   // A plate shows part of a long name. The one with focus also shows its whole path.
   const [namedKey, setNamed] = useScopedState<string | undefined>(scope, () => undefined);
   const [streetReady, setStreetReady] = useState<boolean>();
-  const page = !!projectWork?.pageBridge;
-  // Fixed with the scene. Follow data comes and goes with the roster and must not rebuild the coast.
-  const continuous = !!bridge;
-  const leaving = useRef<Parameters<typeof streetGraphics>[2]>(() => ({ keepCoast: page }));
+  const leaving = useRef<() => Stride>(() => ({}));
   useLayoutEffect(() => {
     leaving.current = () => {
       const { look, free } = location.bookmark;
-      return { keepCoast: page || !!bridge?.shared, ...(bridge?.shared && { stride: { look, free, keys: [...held.current.keys()],
-        ...(overview && world && { overview: world.viewpoint() }) } }) };
+      return { look, free, keys: [...held.current.keys()], ...(overview && world && { overview: world.viewpoint() }) };
     };
   });
-  const graphics = useMemo(() => streetGraphics(setStreetReady, continuous, () => leaving.current(), town), [continuous, town]);
+  const graphics = useMemo(() => streetGraphics(setStreetReady, bridge && (() => leaving.current()), town), [bridge, town]);
   // A project that this owner can no longer open must not stay in view until the next frame.
   const shown = useRef(projectTravel?.places);
   useLayoutEffect(() => {
@@ -1006,7 +995,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
           <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
           <RunningWork row={row} />
           <div data-subject={row.actor.id}>
-            {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path, world?.viewpoint())}>Open source</button>}
+            {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path)}>Open source</button>}
             {!!row.requests && requests && <button type="button" onClick={event => requests(event.currentTarget, row.actor.id)}>Show requests</button>}
             <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
           </div>
@@ -1270,7 +1259,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
         return;
       case 'open-source':
         if (resident && inspect && selectedId === action.actorId && doorstepFile(resident) === action.path)
-          inspect(resident.actor, action.path, world?.viewpoint());
+          inspect(resident.actor, action.path);
         return;
       case 'inspect':
         if (inspectPath && value && value.checkoutId === action.checkoutId) inspectPath(action.path);
@@ -1379,7 +1368,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     {!overview && world && blank && !stance && <span className="td-town-loading" role="status">Opening streets…</span>}
     <GuidedWalk opening={opening} unavailable={replay || !!(projectWork?.readMap && !reader)} overview={overview} review={review} plots={stops} graphics={graphics} start={start}
     operator={!journey && operator && operator.actorId === traveller?.actor.id ? operator.state : undefined}
-    held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={continuous || !actorsAvailable || replay ? undefined : traveller} boats={boats}
+    held={held} carried={stance?.keys} bookmark={location.bookmark} exit={exit} traveller={bridge || !actorsAvailable || replay ? undefined : traveller} boats={boats}
     village={{ posts: everyone, matched, benches, attending, stand: setDoorstep, workspace, projects: !!projectTravel, graph: gateSample.length ? beyond.world : map, journey, follow, region: walked, settle,
       enterRegion,
       rememberGate: value && !value.source && projectWork?.rememberGate

@@ -2,7 +2,7 @@ import * as T from 'three';
 import { coastalMap } from './coastalMap.ts';
 import { streetKit } from './streetKit.ts';
 import { closeGraphics, drawResources } from './worldGraphics.ts';
-import type { Passage } from './threadTravel.ts';
+import type { Crossing } from './threadTravel.ts';
 import type { PublicCoast } from './coastalScene.ts';
 
 export interface Tag {
@@ -23,7 +23,7 @@ export function mountWorld(
   visitWork: (id: string) => void,
   walk: (street: number, district: boolean) => void,
   seed: number,
-  bridge?: Passage,
+  bridge?: Crossing,
 ) {
   const doc = canvas.ownerDocument;
   const transfer = bridge?.take(canvas);
@@ -38,7 +38,6 @@ export function mountWorld(
   // during layout before its first draw, especially under React StrictMode.
   let neutral = !!transfer;
   let coast = transfer?.coast;
-  let departure = coast?.origin;
   // Three reads each program's log and waits for the GPU even when it linked. `verify` reports the broken ones.
   renderer.debug.checkShaderErrors = false;
   renderer.toneMapping = T.ACESFilmicToneMapping;
@@ -251,14 +250,12 @@ export function mountWorld(
     zoom: map.zoom,
     reset: map.reset,
     visit: map.visit,
-    get departure() { return departure; },
     seed, software, wake,
     /** A retained coast needs no building. */
     get raised() { return !!coast; },
     // One render loop owns every camera position, including the trip between views.
     streets(redraw: () => void) {
       graphics.discardStaged();
-      departure = undefined;
       const resume = coast;
       coast = undefined;
       streetView = redraw;

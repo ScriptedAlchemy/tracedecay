@@ -422,23 +422,14 @@ export interface ProjectWork {
   readonly startFile?: string;
   /** Called once the first picture of the coast is on show. */
   drawn?: () => void;
-  /** The host keeps this page mounted when its project changes, so the scene and the walker stay. */
-  readonly continuous?: boolean;
-  /** The host is replacing its project list. What it leaves out is not yet withdrawn. */
-  readonly settling?: boolean;
   /** The walk is already underway while this scope's first roster is read. */
   readonly arriving?: boolean;
-  readonly pageBridge?: import('./village/threadTravel.ts').Passage | undefined;
+  /** Keeps the cleared scene and the walker while the host takes this world off its mount. */
+  readonly bridge?: import('./village/threadTravel.ts').Crossing;
   /** The visit to the thread in hand. Another one on a mounted world is a thread change, and the walker sets out for it. */
   readonly journey?: import('./village/threadTravel.ts').Journey;
   readonly followFile?: string;
   readonly source?: 'indexed';
-  readonly sourceReturn?: {
-    readonly actorId: string;
-    readonly checkoutDigest: string;
-    readonly path: string;
-    readonly camera?: VillageViewpoint;
-  };
   /** Opaque ID of a repository or linked worktree explicitly selected in the owner's project. */
   readonly selectedRepository?: string;
   /** Set while the streets belong to a linked worktree. */
@@ -650,6 +641,8 @@ export interface ProjectTravel {
   readonly picker: ReactNode;
   readonly places?: readonly TravelPlace[];
   readonly currentId?: string;
+  /** The host is naming its projects afresh. These places are still the last ones, and their streets go on under the new names. */
+  readonly settling?: boolean;
   readonly visit?: (id: string) => void;
 }
 
@@ -660,7 +653,7 @@ export interface SquadViewProps {
   readonly returnToRequest?: RequestOwner;
   readonly projectWork?: ProjectWork;
   readonly renderEvidence?: (actor: Actor) => ReactNode;
-  readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
+  readonly onInspectFile?: (actor: Actor, path: string) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
   readonly projectTravel?: ProjectTravel | undefined;
 }

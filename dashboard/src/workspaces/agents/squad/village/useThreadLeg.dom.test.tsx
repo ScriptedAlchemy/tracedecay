@@ -1,12 +1,12 @@
 import { renderHook } from '@testing-library/react';
 import { expect, it } from 'vitest';
 import type { ProjectWork } from '../model.ts';
-import { beginVisit, passage } from './threadTravel.ts';
+import { journeys } from './threadTravel.ts';
 import { useThreadLeg } from './useThreadLeg.ts';
 
-const session = {};
-const hold = (actor: string, handed = true): ProjectWork =>
-  ({ currentActorId: actor, journey: beginVisit(session, 'env', 'app', actor, passage(), handed).journey });
+const begin = journeys();
+const hold = (actor: string, switched = true): ProjectWork =>
+  ({ currentActorId: actor, journey: begin('app', actor, switched).journey });
 
 it.each<[string, (ProjectWork | undefined)[], number[]]>([
   ['each thread taken in hand', [hold('a'), hold('b'), hold('a')], [0, 1, 2]],

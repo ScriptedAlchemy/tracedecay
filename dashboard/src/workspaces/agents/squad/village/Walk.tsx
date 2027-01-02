@@ -9,7 +9,7 @@ import { operatorLabels } from './operatorVisit.ts';
 import type { Plot } from './useSurvey.ts';
 import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
-import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
+import { streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
 import { openable } from './coastalDistrict.ts';
 import { quayPlace } from './neighborhood.ts';
@@ -304,7 +304,6 @@ export function GuidedWalk({
     function paint(lift = 0, express = false) {
       bookmark.pose = pose;
       if (journey && !overview && !bookmark.free) {
-        if (!interruptedWalk.current) journey.remember(roadPosition(pose, road.site));
         target.dataset.distance = pose.distance.toFixed(4);
       }
       const angle = bookmark.free ? graphics.step(pose, phase, undefined, overview, bookmark.free)

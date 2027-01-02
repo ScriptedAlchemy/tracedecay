@@ -23,18 +23,21 @@ export function useProjectTravel() {
 /**
  * The projects that T3 lists. T3 fills a fresh list in a layout effect, so the first render that brings one
  * finds it empty. Until the update that follows, the last list stands, and no project seems withdrawn.
+ * A fresh list also names every generation anew, so the world has to know that the two lists are of one place.
  */
-function useListedProjects({ getSnapshot, subscribe }: ScreenViewProps['travel']['projects']): readonly Destination[] {
+function useListedProjects({ getSnapshot, subscribe }: ScreenViewProps['travel']['projects']):
+  { readonly projects: readonly Destination[]; readonly settling: boolean } {
   const listed = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const [held, hold] = useState({ getSnapshot, listed });
   useLayoutEffect(() => hold({ getSnapshot, listed }), [getSnapshot, listed]);
-  return held.getSnapshot === getSnapshot ? listed : held.listed;
+  const settling = held.getSnapshot !== getSnapshot;
+  return { projects: settling ? held.listed : listed, settling };
 }
 
 export function ProjectNavigation({ environmentId, place: { projectId, stay, actions }, hand, travel: { projects: list, movingTo, go }, children }:
   Pick<ScreenViewProps, 'environmentId' | 'place' | 'hand' | 'travel'> & { children: ReactNode }) {
   const selector = useRef<HTMLSelectElement>(null);
-  const projects = useListedProjects(list);
+  const { projects, settling } = useListedProjects(list);
   // A new generation renames the region, so a replaced root withdraws its streets and rooms.
   const read = list.readProject;
   const members = useProjectMembers(read && __TRACEDECAY_HAS_ENGINE__ ? read : undefined, environmentId, projectId, projects);
@@ -156,6 +159,7 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
     title: current.label,
     currentId: projectId,
     places,
+    settling,
     ...(read && regionPlaces && readRegionGraph && readLand && __TRACEDECAY_HAS_ENGINE__ && {
       regionPlaces, readRegionGraph, readLand, ...(readRegionSquad && { readRegionSquad }),
       async readRegion(id, query, signal) {

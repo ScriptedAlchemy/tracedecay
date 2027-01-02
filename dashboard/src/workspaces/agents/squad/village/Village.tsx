@@ -50,8 +50,6 @@ interface VillageProps {
   projectTravel?: SquadViewProps['projectTravel'];
   subtitle?: string;
   scope?: string;
-  /** Names the mounted scene. It stays the same where the host keeps the world across projects. */
-  stage?: string | undefined;
   /** Counts the threads handed to this world. What belongs to one thread starts again with the next. */
   leg?: number;
   projectWork?: ProjectWork | undefined;
@@ -162,7 +160,6 @@ export function Village({
   stale,
   subtitle,
   scope,
-  stage = scope,
   leg = 0,
   projectTravel,
   survey,
@@ -186,9 +183,11 @@ export function Village({
   const exploreButton = useRef<HTMLButtonElement>(null);
   const walkButton = useRef<HTMLButtonElement>(null);
   const returnToWalk = useRef(false);
+  // The first project decides how the land is trimmed for as long as the world stands.
+  const [seed] = useState(() => squadHash(scope ?? 'Bramblewick'));
   // The scene's own way on and off this surface. It outlives every thread and project shown in it.
-  const [bridge] = useState(() => projectWork?.journey?.bridge ?? projectWork?.pageBridge);
-  // The last surface's view, read before its scene is taken over.
+  const [bridge] = useState(() => projectWork?.bridge);
+  // The last mount's view, read before its scene is taken over.
   const [stance] = useState(() => bridge?.stance);
   const [mapped, setOverview] = useState<boolean>();
   const [outing, setOuting] = useScopedState<(CoastalOuting & {
@@ -197,7 +196,7 @@ export function Village({
   }) | null>(stay, before => {
     const onFoot = before !== undefined ? !!before && !mapped
       : live && projectWork?.startOnFoot && (projectWork.returnOnFoot ??
-        (!projectWork.sourceReturn && !drawerOpen && (stance ? !stance.overview : !selectedId || projectWork.journey?.switched)));
+        (!drawerOpen && (stance ? !stance.overview : !selectedId || projectWork.journey?.switched)));
     return onFoot ? { owner: projectWork?.currentActorId, gate: projectWork?.returnGate, file: projectWork?.startFile } : null;
   });
   const overview = mapped ?? !outing;
@@ -211,8 +210,6 @@ export function Village({
   const graphics = useRef<Scene | null>(null);
   const replayWasOpen = useRef(false);
   const openedStreet = useRef<{ scene: Scene; leg: number }>(undefined);
-  const sourceButton = useRef<HTMLButtonElement>(null);
-  const sourceReturn = useScopedRef(stay, () => projectWork?.sourceReturn);
   const [view, show] = useState<WorldView | null>(null);
   const tags = view?.tags ?? [];
   const far = view?.level === 'district';
@@ -307,14 +304,11 @@ export function Village({
   });
   const [paused, pause] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [links, toggleLinks] = useState(false);
-  const [mounted, setMounted] = useState<{ stage: string | undefined; scene: Scene }>();
-  const loaded = mounted && mounted.stage === stage ? mounted.scene : null;
+  const [loaded, setLoaded] = useState<Scene | null>(null);
   const ready = loaded !== null;
   // Streets, surveys and travel stay verified without the roster. Only the agents are withheld while it is stale.
   const onFoot = !overview && live;
   useLayoutEffect(() => projectWork?.rememberView?.(onFoot), [onFoot]);
-  // A parked page canvas can supply an anonymous departure position when adopted.
-  const awaitingDeparture = !ready && bridge?.canvas && projectWork?.pageBridge && outing?.gate && !stance;
   const lastStreetOwner = useScopedRef<CoastalOuting['previousCheckout']>(scope ?? '', () => undefined);
   const streetActor = outing?.owner === undefined ? undefined : actors.get(outing.owner);
   const currentActor = projectWork?.currentActorId === undefined ? undefined : actors.get(projectWork.currentActorId);
@@ -630,13 +624,6 @@ export function Village({
     }
     // The resident to return to arrives with the roster.
     if (projectWork?.arriving) return;
-    const origin = sourceReturn.current;
-    sourceReturn.current = undefined;
-    if (origin && !stale && origin.actorId === frame && sourceButton.current &&
-        origin.checkoutDigest === chosen?.actor.checkout?.digest) {
-      if (origin.camera) loaded.restore(origin.camera);
-      sourceButton.current.focus({ preventScroll: true });
-    }
     if (replayWasOpen.current && recording && !replayMoment && !frame) loaded.reset();
     replayWasOpen.current = !!replayMoment;
   }, [visible, frame, links, paused, replayMoment, replay?.selectedRecord, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId, people, streets, anchor, index, leg, projectWork?.currentActorId]);
@@ -649,7 +636,7 @@ export function Village({
     slot.replaceChildren(canvas);
     host.current = canvas;
     return () => { host.current = null; };
-  }, [stage, bridge]);
+  }, [bridge]);
   useEffect(() => {
     const canvas = host.current!;
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -688,11 +675,11 @@ export function Village({
             (id) => select.current(id),
             (id) => travel.current(id),
             (index, fit) => travelStreet.current(index, fit),
-            squadHash(stage ?? 'Bramblewick'),
+            seed,
             bridge,
           );
           graphics.current = scene;
-          setMounted({ stage, scene });
+          setLoaded(scene);
           if (stance?.overview) scene.restore(stance.overview);
         } catch {
           fallback();
@@ -709,7 +696,7 @@ export function Village({
       graphics.current?.close();
       graphics.current = null;
     };
-  }, [stage, bridge]);
+  }, [bridge]);
   function walk(next: number, fit = false) {
     if (replay) {
       setRecording(stopReplay(replay));
@@ -839,9 +826,9 @@ export function Village({
           onWheel={() => navigation.current++}
         >
           <div ref={canvasSlot} style={{ display: 'contents' }} />
-          {awaitingDeparture ? openingStreet : <Suspense fallback={stance ? null : openingStreet}>
+          <Suspense fallback={stance ? null : openingStreet}>
             {onFoot && !ready && !stance && <span className="td-town-loading">Opening streets…</span>}
-            <CoastalWalk key={stage} leg={leg} town={town} world={loaded} bridge={bridge} stance={stance} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
+            <CoastalWalk leg={leg} town={town} world={loaded} bridge={bridge} stance={stance} unavailable={unavailableGraphics} people={people} actorsAvailable={actorsAvailable && live && !stale && !scrubbing && !replay}
               partialRoster={partialRoster} partialLinks={partialLinks} requestCount={requestCount} partialRequests={partialRequests} ownerId={outing ? outing.owner : streetOwner()?.actor.id}
               outing={outing} returnGate={outing?.gate} overview={!onFoot}
               mapTags={live && !replay && !stale && !drawerOpen && !exploring ? tags : []}
@@ -863,7 +850,7 @@ export function Village({
               }} inspect={inspect}
               openPullRequests={openPullRequests}
               requests={onShowRequests} requestsControl={requestsControl} discriminators={discriminators} />
-          </Suspense>}
+          </Suspense>
           {onFoot && ready && (action === 'sent' || action === 'approved') && targetActor &&
             <span className="td-town-operator td-walk-action" role="status">{operatorLabels[action]} · {actorLabel(targetActor, discriminators)}</span>}
           {!onFoot && <>
@@ -1209,8 +1196,7 @@ export function Village({
                 restoreCaptionFocus.current = true;
                 follow(id);
               }}
-              inspect={inspect && ((actor, path) => inspect(actor, path, graphics.current?.viewpoint()))}
-              returnButton={projectWork?.sourceReturn && { path: projectWork.sourceReturn.path, ref: sourceButton }}
+              inspect={inspect}
               visitFile={!replay && !stale && survey?.projectCheckout && chosen.actor.checkout?.id === survey.projectCheckout.id &&
                 chosen.actor.checkout.branch === survey.projectCheckout.branch ? enterStreet : undefined}
             />

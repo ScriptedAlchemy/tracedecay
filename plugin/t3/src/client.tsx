@@ -3,7 +3,7 @@ import type { ScreenViewProps } from '@t3tools/plugin-api/ui';
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { navigationNotice, NavigationRefusal, type Actor, type RequestOwner, type Squad, type ProjectWork, type FileGate } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { useScopedRef, useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
-import { beginVisit, crossing, passage } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
+import { crossing, journeys, type Journey } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
 import { operatorVisit } from '../../../dashboard/src/workspaces/agents/squad/village/operatorVisit.ts';
 import { useHeldVisit } from '../../../dashboard/src/workspaces/agents/squad/village/useHeldVisit.ts';
 import { ResidentEvidence } from './ResidentEvidence.tsx';
@@ -78,13 +78,6 @@ function unreadSquad(scope: string): Squad {
     actors: 'unavailable', operations: 'unavailable', requests: 'unavailable', stale: false, reasons: [] } };
 }
 
-/** Keeps the cleared scene while the world is off this mount, as after T3 refused a project. */
-function openCrossing() {
-  const bridge = passage();
-  bridge.share(crossing());
-  return bridge;
-}
-
 /**
  * Bramblewick, with a place and perhaps a thread in hand. T3 mounts it once in a window and moves it by new props,
  * so neither the place nor the thread is ever a key here.
@@ -99,9 +92,9 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
   Pick<ScreenViewProps, 'environmentId' | 'place' | 'hand' | 'ready'>) {
   const client = useFeatureClient();
   const projectTravel = useProjectTravel();
-  const [bridge] = useState(openCrossing);
-  // Joins the walker's journeys from thread to thread.
-  const [session] = useState(() => ({}));
+  // Keeps the scene while the world is off this mount, as after T3 refused a project.
+  const [bridge] = useState(crossing);
+  const [beginJourney] = useState(journeys);
   const scope = JSON.stringify([environmentId, projectId]);
   // What was read belongs to one stay in the place. The same project can come back with another root.
   const visiting = JSON.stringify([scope, stay]);
@@ -154,9 +147,8 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
   const repositoryNames = useMemo(() => repositoryLabels(repositoryChoice.offered), [repositoryChoice.offered]);
   const [sourceError, setSourceError] = useScopedState<string | null>(leg, () => null);
   // A journey begins with each thread. After the first render, the world it begins in is already mounted.
-  const [{ visit }] = useScopedState(leg, (before?: { visit: ReturnType<typeof beginVisit> | undefined }) => ({
-    visit: threadId !== undefined
-      ? beginVisit(session, environmentId, projectId, memory, bridge, before !== undefined) : undefined,
+  const [{ visit }] = useScopedState(leg, (before?: { visit: { journey: Journey; activate: () => void } | undefined }) => ({
+    visit: threadId !== undefined ? beginJourney(scope, memory, before !== undefined) : undefined,
   }));
   useLayoutEffect(() => { visit?.activate(); }, [visit]);
   const [selectedId, select] = useScopedState<string | null>(leg, () => selections.get(memory) ?? null);
@@ -412,9 +404,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
           actor={actor} stale={!!notice || model.coverage.stale} />,
       })}
       projectWork={{
-        pageBridge: bridge,
-        // Whatever changes while this stays mounted, the scene stays too.
-        continuous: true,
+        bridge,
         drawn: ready,
         returnOnFoot: left?.onFoot,
         rememberView: walking => { onFoot.current = walking; },

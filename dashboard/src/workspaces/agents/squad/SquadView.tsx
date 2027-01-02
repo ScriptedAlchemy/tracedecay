@@ -498,10 +498,8 @@ function supportsVillage() {
     && typeof ResizeObserver === 'function';
 }
 
-function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, stage, returnToRequest, projectTravel }: SquadViewProps & {
+function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, returnToRequest, projectTravel }: SquadViewProps & {
   slots: ReadonlyMap<string, number>;
-  /** Names the mounted scene. It outlives `model.scope` where the host keeps the world across projects. */
-  stage: string;
 }) {
   const { scope } = model;
   const leg = useThreadLeg(projectWork);
@@ -818,7 +816,6 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 renderEvidence={liveDrawer ? undefined : renderEvidence}
                 onReplayChange={setReplaying}
                 scope={model.scope}
-                stage={stage}
                 leg={leg}
                 survey={readMap ? survey : undefined}
                 actorsAvailable={coverage.actors !== 'unavailable'}
@@ -1050,12 +1047,5 @@ export function SquadView(props: SquadViewProps) {
     setHistory(next);
   }
 
-  // One host page can outlive its project. Its scene stays, and every scoped state below starts again.
-  const [stage, setStage] = useState({ scope: model.scope, key: model.scope });
-  let { key } = stage;
-  if (stage.scope !== model.scope) {
-    if (!props.projectWork?.continuous) key = model.scope;
-    setStage({ scope: model.scope, key });
-  }
-  return <SquadBoard key={key} {...props} model={normalizedModel} slots={slots} stage={key} />;
+  return <SquadBoard {...props} model={normalizedModel} slots={slots} />;
 }

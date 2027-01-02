@@ -14,7 +14,7 @@ export function useThreadLeg(work: ProjectWork | undefined) {
   const journey = work?.journey ?? (arriving || actor !== undefined ? held.journey : undefined);
   if (journey === held.journey && actor === held.actor && arriving === held.arriving) return held.leg;
   // Follow data that arrives late for a world without a thread is not a thread that someone took in hand.
-  const handed = journey !== held.journey && (held.journey !== undefined || !!journey?.handed);
+  const handed = journey !== held.journey && (held.journey !== undefined || !!journey?.switched);
   const changed = arriving ? actor !== held.actor : !held.arriving && handed;
   const leg = held.leg + Number(changed);
   hold({ journey, actor, arriving, leg });

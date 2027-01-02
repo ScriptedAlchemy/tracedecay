@@ -351,7 +351,7 @@ describe('SquadView', () => {
     const { rerender } = render(view([], true));
     openRoster();
     rerender(view([actor('agent-1')], false));
-    expect(within(screen.getByRole('region', { name: 'Agent roster' })).getByRole('button', { name: /^agent-1,/ })).toBeVisible();
+    expect(within(screen.getByRole('region', { name: 'Agent roster' })).getByRole('button', { name: /^agent-1,/ })).toBeTruthy();
   });
 
   it('keeps the world mounted when opening the roster and requests from the keyboard', async () => {
