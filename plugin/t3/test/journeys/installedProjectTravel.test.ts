@@ -567,7 +567,7 @@ async function travel(t: TestContext, id: CaseId) {
       const remembered = () => page.evaluate(() =>
         JSON.parse(sessionStorage.getItem('tracedecay.workspace.selection') ?? '[]').map(([panel]: [string]) => JSON.parse(panel)) as [string, string, string | null][]);
       const choose = async (resident: string | undefined) => {
-        await button('Residents').click();
+        await button('Agents').click();
         await page.getByRole('region', { name: 'Agent roster' })
           .getByRole('button', { name: new RegExp('^' + resident + ',') }).click();
         assert.equal(await selectedAgent.textContent(), resident);

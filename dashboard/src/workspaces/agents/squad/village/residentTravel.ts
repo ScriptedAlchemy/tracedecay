@@ -3,7 +3,8 @@ import type { RepositorySurvey } from '../model.ts';
 import { addresses } from './coastalRoutes.ts';
 import { districtRoute, matchesCheckout, type DistrictSite } from './coastalDistrict.ts';
 import type { Resident } from './residents.ts';
-import { observedDestination, walkCourse, type Street as Road } from './threadTravel.ts';
+import { walkCourse, type Street as Road } from './threadTravel.ts';
+import { observedDestination } from './workPlace.ts';
 import type { WalkPose } from './walkRoad.ts';
 import { validPath } from './worldmap.ts';
 

@@ -767,11 +767,14 @@ span.td-town-loading {
 }
 .td-street-coverage small { display: block; margin-block: .375rem; color: var(--td-ink-muted); }
 .td-street-search form { display: flex; flex-wrap: wrap; gap: .375rem; padding-block: .375rem; }
-/* Files that match what was typed. Each is a row that walks there. */
-.td-file-suggestions { display: grid; width: 100%; margin: 0; padding: 0; list-style: none; }
-.td-town-viewport .td-walk .td-file-suggestions button {
-  width: 100%;
+/* What Find file offers while a path is typed: a quiet line when the path is not here, then each file as a row. */
+.td-street-search form > div { display: grid; gap: .125rem; width: 100%; }
+.td-street-search form > div:empty { display: none; }
+.td-street-search form > div > small { color: var(--td-ink-muted); font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font); }
+/* A file to walk to, in Find file and under a trip that found nothing: a path in T3's monospace, as a menu row. */
+.td-town-viewport .td-walk .td-file-choice {
   justify-content: flex-start;
+  max-width: 100%;
   border-color: transparent;
   background: transparent;
   font-family: var(--td-font-mono);
@@ -780,7 +783,24 @@ span.td-town-loading {
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.td-town-viewport .td-walk .td-file-suggestions button:hover { background: var(--td-control-hover); }
+.td-town-viewport .td-walk .td-file-choice:hover { background: var(--td-control-hover); }
+.td-street-search .td-file-choice { width: 100%; }
+/* In the sign the nearest files take a line each, under their label. */
+.td-walk-sign .td-coast-pages > small:has(+ .td-file-choice),
+.td-walk-sign .td-coast-pages > .td-file-choice { flex: 1 1 100%; }
+/* How many agents wait, beside Needs you: T3's small rectangular count. */
+.td-town [data-attention='true'] > b {
+  display: inline-grid;
+  place-items: center;
+  margin-inline-start: .25rem;
+  min-width: 1rem;
+  padding: 0 .25rem;
+  border-radius: var(--td-radius-6);
+  background: color-mix(in srgb, var(--td-warning) 22%, transparent);
+  color: inherit;
+  font: var(--td-weight-600) var(--td-text-11)/1.4545 var(--td-font);
+  font-variant-numeric: tabular-nums;
+}
 .td-street-search input {
   min-width: 0;
   width: 100%;

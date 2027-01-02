@@ -18,7 +18,7 @@ import { routeFailures, type useThreadTravel } from './useThreadTravel.ts';
 import type { ResidentPost } from './residentTravel.ts';
 import type { SearchSign } from './searchSigns.ts';
 import type { Attendance } from './useSymbolBench.ts';
-import { doorGuests, residentStatusLabels, walkPeople, type WalkCharacter } from './walkPeople.ts';
+import { doorGuests, walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
 import { chosenAgent, walkToGroups } from './walkTo.ts';
 
@@ -98,6 +98,8 @@ type GuidedProps = {
     directoryStatus?: ReactNode;
     directoryRead?: { reader: NonNullable<ProjectWork['readMap']>; address: string; verified: boolean } | undefined;
     search?: ReactNode;
+    /** Files like the one that was asked for and is not there. */
+    nearest?: ReactNode;
     shop: readonly Resident[];
   };
 };
@@ -940,7 +942,7 @@ export function GuidedWalk({
         {course && view.express && <small>Fast travel · following the road</small>}
         {follow && <div className="td-coast-pages">
           {follow.phase === 'walking' || follow.phase === 'finding' || follow.phase === 'unknown' ? <>
-            <small>{follow.phase === 'unknown' ? follow.name + ' · Location unknown' : 'Following ' + follow.name}</small>
+            <small>{follow.phase === 'unknown' ? follow.name + ' · Location unknown' : (follow.agent ? 'Following ' : follow.phase === 'finding' ? 'Looking for ' : 'Going to ') + follow.name}</small>
             <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop</button>
           </> : follow.phase === 'arrived' ? <>
             <small>{follow.name === selected?.entry?.path ? follow.reason : follow.name + ' · ' + follow.reason}</small>
@@ -948,7 +950,8 @@ export function GuidedWalk({
           </> : <>
             {follow.phase === 'blocked' && <small>{follow.problem}</small>}
             {follow.failure && follow.problem === 'Route unavailable' && <small>{routeFailures[follow.failure]}</small>}
-            <button type="button" onClick={follow.resume}>Follow {follow.name}</button>
+            {village.nearest}
+            <button type="button" onClick={follow.resume}>{follow.agent ? 'Follow ' : 'Go to '}{follow.name}</button>
           </>}
         </div>}
         {region?.failure && <small>Route unavailable. {routeFailures[region.failure]}</small>}
@@ -1031,19 +1034,18 @@ export function GuidedWalk({
         <div ref={compass}>{['E', 'S', 'W', 'N', 'E', 'S', 'W'].map((name, i) =>
           <b key={i} style={{ left: (i - 3) * 100 + '%' }}>{name}</b>)}</div>
       </div>
-      {characters.map(({ role, actorId, name, threadId, requests, action, status, visit, doing = [], placed, matches, others }) => (
+      {characters.map(({ role, actorId, name, threadId, action, status, word, visit, doing = [], placed, matches, others }) => (
         <button key={actorId} type="button" data-character={role} data-status={status} data-look="pin"
-          aria-description={status === 'active' && doing.length ? doing.join(' · ') : residentStatusLabels[status]}
+          aria-description={(status === 'active' || status === 'request') && doing.length ? doing.join(' · ') : word || undefined}
           title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
-            (action ? operatorLabels[action] + ' · ' : '') + [name, residentStatusLabels[status], ...doing, threadId].join(' · ') +
+            (action ? operatorLabels[action] + ' · ' : '') + [...new Set([name, word, ...doing, threadId])].filter(Boolean).join(' · ') +
               (matches ? ` · Last search matched ${matches} files. A sign marks each one on the loaded streets.` : '')}
           aria-label={'Visit ' + name + ' · ' + (!role.startsWith('file-') ? role : visit?.path === undefined ? 'doorstep' : 'file gate') + ' · ' + threadId}
           onClick={() => visitResident(actorId)}>
           <span data-character-name>{action && 'You · '}{name}</span>
           {visit && <small data-inferred style={{ display: 'none' }}>Inferred travel</small>}
-          {status !== 'unknown' && !(status === 'active' && doing.length) && <small>{requests > 0 ? requests + (requests === 1 ? ' request' : ' requests') :
-            residentStatusLabels[status]}</small>}
-          {doing.slice(0, 3).map(line => (status === 'active' || line !== residentStatusLabels[status]) && <small key={line} data-work>{line}</small>)}
+          {word && status !== 'unknown' && !(status === 'active' && doing.length) && <small>{word}</small>}
+          {doing.slice(0, 3).map(line => (status === 'active' || line !== word) && <small key={line} data-work>{line}</small>)}
           {visit?.path !== undefined && doing.length > 0 && status !== 'complete' && !placed && <small>{visit.reason} was here</small>}
           {village.benches?.filter(bench => bench.actorId === actorId).map(bench => <small key={bench.name}>Last edit in {bench.name}</small>)}
           {matches !== undefined && <small>{matches} files matched</small>}

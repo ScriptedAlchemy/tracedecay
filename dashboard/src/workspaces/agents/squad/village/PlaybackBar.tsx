@@ -1,5 +1,6 @@
 import { useId, useMemo } from 'react';
 import { actorLabel, type Actor, type ToolObservation } from '../model.ts';
+import { recordWord } from '../agentState.ts';
 import { lineCounts } from './history.ts';
 import { signature, type Moment, type Replay, type Shot } from './playback.ts';
 
@@ -22,9 +23,9 @@ function SelectedObservation({ moment, index }: { moment: Moment; index: number 
   }));
   const action = selected.kind === 'file' ? selected.file.action ?? 'File change' : toolNames[selected.tool.kind];
   return <small role="status" aria-label="Selected step">
-    {index + 1} of {moment.records.length} · {action} · {evidence.status} · {place || 'No file recorded'}
+    {index + 1} of {moment.records.length} · {action} · {recordWord(evidence.status)} · {place || 'No file recorded'}
     {evidence.checkoutId ? ' · Checkout ' + evidence.checkoutId : ' · Checkout unknown'}
-    {checkouts.size > 1 && ' · Multiple checkouts at this time. Resident location unknown.'}
+    {checkouts.size > 1 && ' · Multiple checkouts at this time. Agent location unknown.'}
   </small>;
 }
 
@@ -74,7 +75,7 @@ export function PlaybackBar({
       for (const tool of actor.tools ?? []) if (!Number.isFinite(Date.parse(tool.at))) untimed++;
     }
     return <>
-      {incomplete > 0 && <small>Incomplete history for {incomplete} {incomplete === 1 ? 'resident' : 'residents'}.</small>}
+      {incomplete > 0 && <small>Incomplete history for {incomplete} {incomplete === 1 ? 'agent' : 'agents'}.</small>}
       {untimed > 0 && <small>{untimed} observation{untimed === 1 ? '' : 's'} without a reliable time omitted.</small>}
     </>;
   }, [actors]);
@@ -176,7 +177,7 @@ export function PlaybackBar({
                     {record.kind === 'file' ? (
                       <>
                         {record.file.kind === 'checkpoint' ? 'Checkpoint' : (record.file.action ?? 'File change')} ·{' '}
-                        {record.file.status}
+                        {recordWord(record.file.status)}
                         <code>
                           {record.file.previousPath && record.file.previousPath + ' → '}
                           {record.file.path} {lineCounts(record.file)}
@@ -185,7 +186,7 @@ export function PlaybackBar({
                       </>
                     ) : (
                       <>
-                        {toolNames[record.tool.kind]} · {record.tool.status}
+                        {toolNames[record.tool.kind]} · {recordWord(record.tool.status)}
                         {record.tool.exitCode !== undefined && ` · Exit code ${record.tool.exitCode}`}
                       </>
                     )}

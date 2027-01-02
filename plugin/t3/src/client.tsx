@@ -180,6 +180,9 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
 
   const world = useRef<HTMLDivElement>(null);
   const noticeActivity = useRef<(() => void) | undefined>(undefined);
+  // The roster on show belongs to the place. T3 reads it through another client for each thread, and a thread change
+  // neither unproves it nor starts its age again. Without a confirmed one, saved threads are of unknown age.
+  const read = useScopedRef<{ confirmed: boolean; revision?: number | undefined; updatingSince?: number | undefined }>(visiting, () => ({ confirmed: false }));
   /** T3 refused this place. Whatever thread is in hand by then, nothing read here stays on show. */
   const withdraw = useEffectEvent(() => {
     repositories.revoke();
@@ -200,11 +203,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let plan: RefreshPlan = { busy: false, dirty: false };
-    let revision: number | undefined;
-    const roster = heldRoster();
-    let updatingSince: number | undefined;
-    // Whether this mount has read a current roster. Until then, saved threads are of unknown age.
-    let confirmed = false;
+    const held = read.current, roster = heldRoster();
     function schedule(delay: number) {
       if (abort.signal.aborted || doc.hidden) return;
       const next = requestRead(plan, performance.now(), delay);
@@ -221,8 +220,8 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
       let waiting: string | undefined;
       function waitForUpdate(message: string) {
         waiting = message;
-        updatingSince ??= performance.now();
-        if (performance.now() - updatingSince > evidenceLifetimeMs) setWarning(message);
+        held.updatingSince ??= performance.now();
+        if (performance.now() - held.updatingSince > evidenceLifetimeMs) setWarning(message);
       }
       const updating = 'Reading the latest activity…';
       const offline = 'Can’t reach T3 right now. Trying again…';
@@ -230,7 +229,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
       try {
         const outcome = await readPages({
           signal: abort.signal, held: roster,
-          ...(revision !== undefined && { knownRevision: revision }),
+          ...(held.revision !== undefined && { knownRevision: held.revision }),
           onRetry: ({ kind }) => {
             if (!abort.signal.aborted) setProgress(kind === 'conflict' ? changed : offline);
           },
@@ -250,8 +249,8 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
         }
         if (outcome.status === 'failed') {
           if (outcome.kind === 'denied' || outcome.kind === 'terminal') {
-            revision = undefined;
-            confirmed = false;
+            held.revision = undefined;
+            held.confirmed = false;
             withdraw();
           } else if (outcome.kind === 'conflict') waitForUpdate(changed);
           else setWarning(offline);
@@ -269,16 +268,16 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
         }
         if (outcome.status === 'busy' || outcome.status === 'saved') {
           // An unchanged answer must not leave saved threads in place of the current ones.
-          if (outcome.status === 'saved') revision = undefined;
+          if (outcome.status === 'saved') held.revision = undefined;
           // While the server retries it may have missed events, so the last evidence is not current.
           if (outcome.state === 'retrying') setWarning('T3 is catching up after a restart. What you see may be behind…');
-          else if (confirmed || outcome.status === 'busy') waitForUpdate(updating);
+          else if (held.confirmed || outcome.status === 'busy') waitForUpdate(updating);
           else setWarning(waiting = 'Showing saved activity while T3 catches up…');
           return;
         }
-        confirmed = true;
-        revision = outcome.revision;
-        updatingSince = undefined;
+        held.confirmed = true;
+        held.revision = outcome.revision;
+        held.updatingSince = undefined;
         setWarning(null);
       } catch {
         if (!abort.signal.aborted) setWarning(offline);
@@ -291,7 +290,7 @@ function World({ environmentId, place: { projectId, stay, actions }, hand: held,
     noticeActivity.current = () => schedule(250);
     const visibility = () => {
       // Nobody reads while hidden, so that time does not count against an update.
-      updatingSince = undefined;
+      held.updatingSince = undefined;
       schedule(0);
     };
     doc.addEventListener('visibilitychange', visibility);

@@ -49,7 +49,7 @@ async function open(t: TestContext) {
   };
   const ready = () => page.evaluate(() => window.answer({ ok: true,
     value: { revision: 7, state: 'ready', next: null, threads: window.presenceRoster.actors } }));
-  const residents = page.getByRole('button', { name: 'Residents', exact: true }).getByText('32', { exact: true });
+  const residents = page.getByRole('button', { name: 'Agents', exact: true }).getByText('32', { exact: true });
   return { page, known, ready, residents };
 }
 

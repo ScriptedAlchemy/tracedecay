@@ -229,7 +229,7 @@ test.skipIf(!process.env.T3_ROOT)('a person picks a delegation in the Loom, zoom
 
   await act(async () => root.render(createElement(ThreadLoom, { snapshot: { squad, threads }, notice: null, currentId: undefined, onClose: () => { closed++; } })));
   await draw();
-  assert.deepEqual(shown(), ['Following the latest', 'lead · test · completed']);
+  assert.deepEqual(shown(), ['Following the latest', 'lead · test · Done']);
   frames(-1, 41);
 
   await press(find('[role=option]', 'lead → child'));

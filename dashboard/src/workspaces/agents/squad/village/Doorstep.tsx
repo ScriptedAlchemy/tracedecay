@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { recordWord } from '../agentState.ts';
 import { actorLabel, type Actor, type FileObservation } from '../model.ts';
 import { activities, occupations } from './activity.ts';
 import { homeFor, houseNames, neighbors, lineCounts } from './history.ts';
@@ -59,7 +60,7 @@ export function Doorstep({
       {current && (
         <span>
           {stale ? 'Last seen · ' : ''}
-          {occupations(row)
+          {row.requests ? activities.waiting : occupations(row)
             .map((k) => activities[k])
             .join(' · ')}
         </span>
@@ -104,7 +105,7 @@ export function Doorstep({
               <code>{file.path}</code>
               {lineCounts(file) && <span>{lineCounts(file)}</span>}
               <span>
-                {file.kind === 'checkpoint' ? 'Checkpoint' : (file.action ?? 'File change')} · {file.status} ·{' '}
+                {file.kind === 'checkpoint' ? 'Checkpoint' : (file.action ?? 'File change')} · {recordWord(file.status)} ·{' '}
                 <time dateTime={file.at}>{new Date(file.at).toLocaleString()}</time>
               </span>
               {file.revision && <code>{file.revision}</code>}

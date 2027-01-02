@@ -127,7 +127,7 @@ function PathRow({ client, scope, actor, path, sources, stale }: {
       {trace?.state === 'reading' && 'Reading recorded edits and the current file…'}
       {trace?.state === 'unavailable' && 'Could not verify the recorded edits. Try again in a secure browser context.'}
       {done && <>
-        {done.edits.length === 0 && <p>None of this resident’s observed edits were returned for this file.</p>}
+        {done.edits.length === 0 && <p>None of this agent’s observed edits were returned for this file.</p>}
         {done.checkout !== 'verified' && <p>The current checkout could not be verified. No symbol is credited from it.</p>}
         {done.partial && <p>Coverage is partial.{done.unmatched > 0 && ` ${done.unmatched} observed ${done.unmatched === 1 ? 'edit was' : 'edits were'} not returned.`}</p>}
         {done.uncredited > 0 && <p className="td-resident-note">{done.uncredited} other recorded {done.uncredited === 1 ? 'edit belongs' : 'edits belong'} to other work.</p>}
@@ -146,7 +146,7 @@ function Body({ scope, actor, stale }: Props) {
   const client = useFeatureClient();
   const sources = useMemo(() => residentSources(actor, scope), [actor, scope]);
   const { paths, checkpoints, incomplete, unsafe } = useMemo(() => editedPaths(actor), [actor]);
-  if (sources === null) return <p>This resident has no thread identity, so its edits cannot be traced.</p>;
+  if (sources === null) return <p>This agent has no thread identity, so its edits cannot be traced.</p>;
   const shown = paths.slice(0, maxResidentPaths);
   return <>
     <p className="td-resident-note">A recorded edit shows what a tool reported. It does not establish authorship.

@@ -529,15 +529,12 @@
 
 .td-squad-request-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .5rem; }
 .td-squad-request-heading > strong { font-size: var(--td-text-14); font-weight: var(--td-weight-500); }
-.td-squad-request-heading > span {
-  padding: 0 .375rem;
-  border-radius: var(--td-radius-6);
-  background: var(--td-warning-surface);
-  color: var(--td-warning-ink);
-  font: var(--td-weight-500) var(--td-text-11)/1.6364 var(--td-font);
-}
-.td-squad-request p { font-size: var(--td-text-12); }
-.td-squad-attribution { color: var(--td-ink-muted); }
+/* Which thread holds the request, when another agent asks through it: a quiet line after the name. */
+.td-squad-request-heading > span { color: var(--td-ink-muted); font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font); }
+/* What the agent wants is the card's sentence. What it is about, such as a path, is the quiet line below. */
+.td-squad-request p { font-size: var(--td-text-14); }
+.td-squad-request p:is(.td-squad-attribution, .td-squad-muted, [role="alert"]) { font-size: var(--td-text-12); }
+.td-squad-attribution { color: var(--td-ink-muted); font-family: var(--td-font-mono); }
 .td-squad-request [role="alert"] { color: var(--td-danger-ink); }
 /* The one action of the card. */
 .td-squad .td-squad-request > .td-squad-control {

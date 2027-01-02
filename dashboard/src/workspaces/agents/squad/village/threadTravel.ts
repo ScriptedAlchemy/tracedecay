@@ -5,11 +5,9 @@ import { closeGraphics, type WorldGraphics } from './worldGraphics.ts';
 import type { FileGate, ProjectWork, RepositorySurvey, VillageViewpoint } from '../model.ts';
 import type { Look } from './springRoutes.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
-import type { Resident } from './residents.ts';
 import { restorePose, type WalkPose, type Road } from './walkRoad.ts';
 import { departingLane, streetFork, surveySize, type DistrictSite } from './coastalDistrict.ts';
 import { validPath } from './worldmap.ts';
-import { completed, observations } from './history.ts';
 import { bandSpan, placeAt } from './worldPlan.ts';
 
 export type RoomAddress = {
@@ -94,54 +92,6 @@ export function roadPosition(pose: WalkPose, site?: DistrictSite): Position {
   if (!site) return { pose: { ...pose } };
   const lane = departingLane(site);
   return { pose: { ...pose, path: lane.key }, lane };
-}
-
-type LocationResident = Pick<Resident, 'actor' | 'active' | 'home'>;
-type Observation = { at: number; reason: string; path: string | null | undefined; revision?: string };
-
-function locationEvidence(resident: LocationResident) {
-  const actor = resident.actor;
-  if (!actor.checkout) return;
-  const checkoutId = actor.checkout.id;
-  // A call still running at a file outranks finished work, even when older history has holes.
-  const running: Observation[] = resident.active.flatMap(({ kind, target }) =>
-    target?.checkoutId === checkoutId && Number.isFinite(Date.parse(target.at)) ? [{
-      at: Date.parse(target.at), reason: kind === 'file_change' ? 'Editing now' : 'Reading now', path: target.path,
-    }] : []);
-  if (actor.historyIncomplete) return { running, finished: [] };
-  const edits: Observation[] = observations(actor).filter(file => completed(file) && file.checkoutId === checkoutId)
-    .map(file => ({
-      at: Date.parse(file.at), reason: 'Last edit',
-      path: file.action === 'delete' ? null : resident.home?.resolved?.has(file)
-        ? resident.home.resolved.get(file) : file.path,
-      ...(file.revision !== undefined && { revision: file.revision }),
-    }));
-  const reads: Observation[] = (actor.tools ?? []).flatMap(tool => {
-    // A search names a place only when every match is in one file.
-    const access = tool.fileAccess;
-    if (tool.status !== 'completed' || tool.checkoutId !== checkoutId || !access ||
-      (access.kind === 'search' && access.paths.length !== 1) || (tool.exitCode !== undefined && tool.exitCode !== 0) || !Number.isFinite(Date.parse(tool.at))) return [];
-    return [{ at: Date.parse(tool.at), reason: access.kind === 'read' ? 'Last read' : 'Last search match',
-      path: access.paths.length === 1 ? access.paths[0] : null }];
-  });
-  return { running, finished: [...edits, ...reads] };
-}
-
-function destination(events: readonly Observation[], head?: string | null) {
-  const latest = events[0];
-  if (!latest) return;
-  const tied = events.filter(event => event.at === latest.at);
-  if (!latest.path || !validPath(latest.path) || tied.some(event => event.path !== latest.path))
-    return { at: latest.at, path: null, reason: 'Work location is missing or ambiguous' };
-  if (head !== undefined && tied.some(event => event.revision !== undefined && event.revision !== head))
-    return { at: latest.at, path: null, reason: 'Work was observed at a different revision' };
-  return { at: latest.at, path: latest.path, reason: latest.reason };
-}
-
-export function observedDestination(resident: LocationResident, head?: string | null) {
-  const evidence = locationEvidence(resident);
-  if (!evidence) return;
-  return destination((evidence.running.length ? evidence.running : evidence.finished).sort((a, b) => b.at - a.at), head);
 }
 
 // A path must identify one gate regardless of survey or road order.

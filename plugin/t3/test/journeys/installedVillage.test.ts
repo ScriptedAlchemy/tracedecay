@@ -6,7 +6,7 @@ import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
 import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
-import { withVillageHost } from '../installedVillageHost.mjs';
+import { asks, withVillageHost } from '../installedVillageHost.mjs';
 import { hostFixture, openPanel } from '../openPanel.mjs';
 import { ownProcessTest } from '../ownProcess.mjs';
 import { checkGraphReads } from '../projectTravelWorld.mjs';
@@ -414,7 +414,7 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     // Archive the focused thread. Its editor keeps focus, but neither panel may show an operator.
     await editor(neighbour).focus();
     await expectOwner(next, 'here · Curator');
-    const residents = page.getByRole('button', { name: 'Residents', exact: true });
+    const residents = page.getByRole('button', { name: 'Agents', exact: true });
     const expectResidents = async (count: number) => {
       // Partial coverage adds a plus sign.
       for (const index of [0, 1]) await residents.nth(index).getByText(new RegExp('^' + count + '\\+?$')).waitFor();
@@ -598,7 +598,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.locator('[data-chat-thread-key]').waitFor({ state: 'detached' });
     };
     try {
-      await walkVillage(t, page, { target, touch, advance, checkSource, requestId: request.requestId, answered });
+      await walkVillage(t, page, { target, touch, advance, checkSource, asks, answered });
       const row = page.locator('[data-runtime-request-id]:focus');
       await row.waitFor();
       assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);
@@ -611,7 +611,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await confirmRequest(page, 0);
       console.log('Walk and pending request', JSON.stringify({ request }));
       await backToPanel();
-      const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
+      const card = page.locator('li.td-squad-request').filter({ has: page.getByText(asks, { exact: true }) });
       const reopen = card.getByRole('button', { name: 'Open request' });
       await reopen.and(page.locator(':focus')).waitFor();
       assert.deepEqual(await page.evaluate(() => window.destinations), [request]);
@@ -626,7 +626,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.getByText('Check the library changes').waitFor({ state: 'detached' });
       await page.getByText('Check the build').waitFor();
       await backToPanel();
-      await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+      await page.getByRole('heading', { name: 'Needs you' }).and(page.locator(':focus')).waitFor();
       await page.getByText('Check the build', { exact: true }).waitFor();
       assert.equal(await card.count(), 0);
       assert.deepEqual(await page.evaluate(() => window.destinations), [request, request]);
@@ -874,7 +874,7 @@ villageTest('the installed project page restores the resident and zoom when the 
 villageTest('the installed project page returns from a lead-owned request to its nested worker only once', async t => {
   await withProjectPage(t, async ({ page, host, activate, button, origin, start, lookups }) => {
     const { scope: { environmentId, projectId, threadId }, request } = host;
-    const card = page.locator('li.td-squad-request').filter({ has: page.getByText(request.requestId, { exact: true }) });
+    const card = page.locator('li.td-squad-request').filter({ has: page.getByText(asks, { exact: true }) });
     const open = card.getByRole('button', { name: 'Open request' });
     const selected = page.getByRole('region', { name: 'Selected agent' }).getByText('Reviewer', { exact: true });
     const row = page.locator('[data-runtime-request-id]:focus');
@@ -948,7 +948,7 @@ villageTest('the installed project page returns from a lead-owned request to its
     await visit();
     await host.expire();
     await back();
-    await page.getByRole('heading', { name: 'Attention' }).and(page.locator(':focus')).waitFor();
+    await page.getByRole('heading', { name: 'Needs you' }).and(page.locator(':focus')).waitFor();
     await selected.waitFor();
     assert.equal(await card.count(), 0);
     await page.getByText('Check the build', { exact: true }).waitFor();

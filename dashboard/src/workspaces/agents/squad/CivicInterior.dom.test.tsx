@@ -104,7 +104,7 @@ it('enters a civic building by Enter at its gate, shows only what is known and r
   const panel = within(walk).getByRole('region', { name: 'Civic building' });
   expect(panel.dataset.interior).toBe('civic');
   expect(panel.dataset.model).toBe('ready');
-  expect(within(panel).getByText('No resident thread works here right now.')).toBeTruthy();
+  expect(within(panel).getByText('No agent works here right now.')).toBeTruthy();
   expect(civicViews().at(-1)).toMatchObject({ civic: { key: 'library', theme: 'library' }, rooms: [] });
   // Movement keys stay inside the building panel.
   fireEvent.keyDown(panel, { key: 'ArrowDown' });

@@ -1,3 +1,4 @@
+import { agentWord, recordWord } from '../agentState.ts';
 import { actorLabel, providerName, type FileObservation, type RepositoryEntry, type RepositorySurvey, type ToolObservation,
   type TravelPlace } from '../model.ts';
 import { tipKind } from './checkoutLandings.ts';
@@ -105,9 +106,8 @@ function residentRoom(row: Resident, abilities: CivicAbilities, file?: string): 
   if (row.requests > 0 && abilities.requests) actions.push({ kind: 'requests', actorId: actor.id, label: 'Show requests' });
   if (file && abilities.openSource && abilities.selectedId === actor.id)
     actions.push({ kind: 'open-source', actorId: actor.id, path: file, label: 'Open source · ' + file });
-  const detail = [providerName(actor.provider), actor.status ?? 'Status unknown',
-    row.requests ? plural(row.requests, 'pending request') : '',
-    row.active.length ? plural(row.active.length, 'active operation') : '',
+  const detail = [providerName(actor.provider), agentWord(row), row.wants,
+    row.active.length && !row.requests ? plural(row.active.length, 'active operation') : '',
     file ? 'At ' + file : ''].filter(Boolean).join(' · ');
   return { id: 'resident:' + actor.id, kind: 'resident', title: name, detail, actions, state, requests: row.requests };
 }
@@ -140,7 +140,7 @@ function changeRooms(rows: readonly Resident[], abilities: CivicAbilities) {
         actions.push({ kind: 'inspect', checkoutId: abilities.inspect, path, label: 'Inspect ' + path });
       const counts = [item.additions !== undefined && '+' + item.additions, item.deletions !== undefined && '−' + item.deletions]
         .filter(Boolean).join(' ');
-      const detail = [item.kind === 'checkpoint' ? 'Checkpoint' : 'File change', item.status, counts,
+      const detail = [item.kind === 'checkpoint' ? 'Checkpoint' : 'File change', recordWord(item.status), counts,
         path === null ? 'Since removed' : path !== item.path ? 'Recorded as ' + item.path : '',
         actorLabel(row.actor, abilities.names ?? new Map()), item.at].filter(Boolean).join(' · ');
       return {
@@ -159,7 +159,7 @@ function toolRooms(rows: readonly Resident[], abilities: CivicAbilities) {
     for (const tool of row.actor.tools ?? []) {
       if (!checkout || tool.checkoutId !== checkout || !Number.isFinite(Date.parse(tool.at))) continue;
       const paths = tool.fileAccess?.paths ?? [];
-      const detail = [tool.status, tool.exitCode !== undefined ? 'Exit ' + tool.exitCode : '',
+      const detail = [recordWord(tool.status), tool.exitCode !== undefined ? 'Exit ' + tool.exitCode : '',
         paths.length ? plural(paths.length, (tool.fileAccess!.kind === 'read' ? 'file read' : 'path searched'),
           tool.fileAccess!.kind === 'read' ? 'files read' : 'paths searched') : '',
         actorLabel(row.actor, abilities.names ?? new Map()), tool.at].filter(Boolean).join(' · ');
@@ -191,7 +191,7 @@ function surveyProvenance(survey: RepositorySurvey | undefined) {
   ];
 }
 
-const residentProvenance = 'Residents and records come from T3 thread activity in each resident’s own checkout.';
+const residentProvenance = 'Agents and records come from T3 thread activity in each agent’s own checkout.';
 
 
 export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): CivicPlan {
@@ -277,7 +277,7 @@ export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): 
       return {
         key: source.key, theme, title: source.label, subtitle: source.key === 'hall' ? 'Guild hall · Records' : 'Civic building',
         facts, rooms, omitted, actions, provenance,
-        empty: 'No resident thread works here right now.',
+        empty: 'No agent works here right now.',
       };
     }
   }

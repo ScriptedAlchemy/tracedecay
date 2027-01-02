@@ -211,7 +211,6 @@
   font: var(--td-weight-600) var(--td-text-11)/1.4545 var(--td-font);
   font-variant-numeric: tabular-nums;
 }
-.td-walk-actions [data-attention='true'] b { background: transparent; }
 /* Movement and the map, in one group at the foot of the street. */
 .td-walk-dock {
   bottom: .75rem;

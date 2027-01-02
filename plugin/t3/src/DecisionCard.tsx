@@ -68,6 +68,14 @@ export function useSavedDecision(client: FeatureClient, scope: FeatureScope | un
   return { key: owner, scope, hit: current?.hit, confirm: current?.confirm ?? (async () => null), close: result.close };
 }
 
+/** How the cited file compares with what the decision was saved against, as the server just read it. */
+const sourceWords: Readonly<Record<Hit['source'], string>> = {
+  matching: 'The file is unchanged since this was saved.',
+  changed: 'The file has changed since this was saved. Check it before you rely on this decision.',
+  'other-worktree': 'This was saved in another checkout. Check the file here before you rely on this decision.',
+  unavailable: 'The file could not be checked. Look at it before you rely on this decision.',
+};
+
 /** A decision that the user found in a search, over the world that walks to its file. */
 export function DecisionCard({ decision: { hit, scope, confirm, close }, openSource }: {
   decision: CitedDecision; openSource: OpenWorkspaceSource | undefined;
@@ -90,9 +98,9 @@ export function DecisionCard({ decision: { hit, scope, confirm, close }, openSou
 
   return <section aria-label="Saved decision" className="td-decision-card">
     {hit ? <>
-      <h3>{hit.path} · revision {hit.revision}</h3>
+      <h3>{hit.path}</h3>
       <p className="td-decision-note">{hit.note}</p>
-      <p>Source unverified. Check the file before you rely on this decision.</p>
+      <p>{sourceWords[hit.source]}</p>
     </> : <p role="status">{hit === null
       ? 'This decision is unavailable. Search again to see current results.'
       : 'Reading decision…'}</p>}

@@ -7,7 +7,7 @@ import { mountWorld } from './world.ts';
 
 vi.mock('./CoastalWalk.tsx', () => ({ default: () => null }));
 vi.mock('./world.ts', () => ({
-  mountWorld: vi.fn(() => ({ update: vi.fn(), reset: vi.fn(), presence: vi.fn(), close: vi.fn() })),
+  mountWorld: vi.fn(() => ({ update: vi.fn(), visit: vi.fn(), reset: vi.fn(), presence: vi.fn(), close: vi.fn() })),
 }));
 
 function resident(id: string): Actor {
@@ -44,28 +44,28 @@ it('opens the exact request of a folded street without visiting it, and leads wi
     act(() => show({ tags: [{ key: 'street:1', x: 180, y: 210 }], level: 'street', detailed: 10, residents: 50 }));
     const route = (name: RegExp) => screen.queryByRole('button', { name });
 
-    expect(route(/^Visit street 2, 1 pending request$/)).toBeTruthy();
-    route(/^Show the pending request from resident-7 in street 2$/)!.focus();
+    expect(route(/^Visit street 2, 1 request needs you$/)).toBeTruthy();
+    route(/^resident-7 needs you in street 2$/)!.focus();
     await user.keyboard('{Enter}');
-    const target = (thread: string) => within(screen.getByRole('region', { name: 'Attention' }))
-      .getByRole('button', { name: 'Open request', description: new RegExp(thread + '.*question-1') });
+    const target = (thread: string) => within(screen.getByRole('region', { name: 'Needs you' }))
+      .getByRole('button', { name: 'Open request', description: new RegExp('^resident-\\d+ Needs your answer ' + thread + '$') });
     expect(document.activeElement).toBe(target('thread-waiting'));
     await user.keyboard('{Enter}');
     expect(open).toHaveBeenCalledExactlyOnceWith(waiting.owner);
     await user.keyboard('{Escape}');
 
     rerender(village([elsewhere, later, waiting]));
-    await user.click(route(/^Show 2 pending requests in street 2, starting with resident-7$/)!);
+    await user.click(route(/^2 requests need you in street 2, starting with resident-7$/)!);
     expect(document.activeElement).toBe(target('thread-waiting'));
     // Both residents of the street come before the request that was observed first.
-    expect(within(screen.getByRole('region', { name: 'Attention' })).getAllByRole('button', { name: 'Open request' }))
+    expect(within(screen.getByRole('region', { name: 'Needs you' })).getAllByRole('button', { name: 'Open request' }))
       .toEqual(['thread-waiting', 'thread-later', 'thread-elsewhere'].map(target));
     await user.keyboard('{Escape}');
 
     // A neighborhood is pinned at its first street and still opens work from its second.
     rerender(village([waiting]));
     act(() => show({ tags: [{ key: 'street:0', x: 180, y: 210 }], level: 'district', detailed: 10, residents: 50 }));
-    await user.click(route(/^Show the pending request from resident-7 in the neighborhood of 50 residents$/)!);
+    await user.click(route(/^resident-7 needs you in the neighborhood of 50 agents$/)!);
     expect(document.activeElement).toBe(target('thread-waiting'));
     await user.keyboard('{Escape}');
     act(() => show({ tags: [{ key: 'street:1', x: 180, y: 210 }], level: 'street', detailed: 10, residents: 50 }));
@@ -109,7 +109,7 @@ it('opens the exact observed request from the map and reaches offscreen work fro
       level: 'district', detailed: 10, residents: 200 }));
     draw(true);
     const pin = (count: number) => screen.queryByRole('button', { name: new RegExp(
-      count + ' pending requests? at ' + waiting + "'s door") });
+      '^' + waiting + ' needs you: ' + (count > 1 ? count + ' requests' : 'Needs your answer') + '$') });
     expect(pin(1)).toBeNull();
 
     rerender(village([second, old, arriving]));
@@ -118,9 +118,9 @@ it('opens the exact observed request from the map and reaches offscreen work fro
     const button = pin(1)!;
     button.focus();
     await user.keyboard('{Enter}');
-    let drawer = within(screen.getByRole('region', { name: 'Attention' }));
+    let drawer = within(screen.getByRole('region', { name: 'Needs you' }));
     expect(document.activeElement).toBe(drawer.getByRole('button', {
-      name: 'Open request', description: /thread-arriving.*question-1/,
+      name: 'Open request', description: /^resident-200 Needs your answer thread-arriving$/,
     }));
     await user.keyboard('{Enter}');
     expect(open).toHaveBeenCalledExactlyOnceWith(arriving.owner);
@@ -131,16 +131,16 @@ it('opens the exact observed request from the map and reaches offscreen work fro
     const shortcut = screen.getByRole('button', { name: 'Requests' });
     shortcut.focus();
     await user.keyboard('r');
-    drawer = within(screen.getByRole('region', { name: 'Attention' }));
+    drawer = within(screen.getByRole('region', { name: 'Needs you' }));
     expect(document.activeElement).toBe(drawer.getByRole('button', {
-      name: 'Open request', description: /thread-arriving.*question-1/,
+      name: 'Open request', description: /^resident-200 Needs your answer thread-arriving$/,
     }));
     rerender(village([]));
-    expect(document.activeElement).toBe(drawer.getByRole('heading', { name: 'Attention' }));
+    expect(document.activeElement).toBe(drawer.getByRole('heading', { name: 'Needs you' }));
     await user.keyboard('{Escape}');
     expect(document.activeElement).toBe(shortcut);
     fireEvent.keyDown(shortcut, { key: 'r' });
-    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
     expect(select).not.toHaveBeenCalled();
     expect(inspect).not.toHaveBeenCalled();
     expect(open).toHaveBeenCalledOnce();

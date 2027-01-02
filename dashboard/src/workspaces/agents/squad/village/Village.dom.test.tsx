@@ -82,8 +82,8 @@ it('follows roster selection across streets, keeps both calls and returns to the
     expect(screen.queryByRole('button', { name: /(Previous|Next) street/ })).toBeNull();
   };
   rerender(<Village {...props} selectedId="Scout" />);
-  expect(screen.getByText('Read · Build')).toBeTruthy();
-  expect(screen.getByText(/1 pending request/)).toBeTruthy();
+  expect(screen.queryByText('Read · Build')).toBeNull();
+  expect(screen.getByText('Needs you', { selector: '.td-town-caption span' })).toBeTruthy();
   await onStreet(2);
   await user.click(screen.getByRole('button', { name: 'Close Explore' }));
   await user.click(screen.getByRole('button', { name: 'Reset view' }));
@@ -322,7 +322,7 @@ it('keeps the same Overlook and walker through on-foot roster inspection and map
   click('Map overview');
   expect(screen.getByText('Map', { selector: '.td-town-title span' })).toBeTruthy();
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Walk Bramblewick' }));
-  click('Residents');
+  click('Agents');
   expect(screen.getByRole('region', { name: 'Agent roster' })).toBeTruthy();
   expect(container.querySelector('canvas')).toBe(canvas);
 });
@@ -347,7 +347,7 @@ it('holds live shots, follows a new request once and yields the camera without c
     await act(async () => vi.advanceTimersByTimeAsync(4999));
     expect(screen.getByText('Rowan · Unit tests')).toBeTruthy();
     await act(async () => vi.advanceTimersByTimeAsync(1));
-    expect(screen.getByText('Basil · Needs attention')).toBeTruthy();
+    expect(screen.getByText('Basil · Needs you')).toBeTruthy();
     expect(scene.update.mock.calls.at(-1)?.[1]).toBe('Basil');
     rerender(<Village {...props} streets={[pending.slice().reverse()]} />);
     expect(vi.getTimerCount()).toBe(0);
@@ -366,7 +366,7 @@ it('holds live shots, follows a new request once and yields the camera without c
   }
 });
 
-it('does not revisit the owner of an already observed request when another request closes', async () => {
+it('stays with whoever needs you until nobody does, and then returns to the work', async () => {
   const props = villageFixture();
   const [lead, child] = props.streets[0]!;
   const waiting = (ids: string[]) => ({ ...child!, requests: ids.length, requestIds: ids });
@@ -377,22 +377,25 @@ it('does not revisit the owner of an already observed request when another reque
   vi.useFakeTimers();
   try {
     fireEvent.click(watch);
-    expect(screen.getByText('Basil · Needs attention')).toBeTruthy();
+    expect(screen.getByText('Basil · Needs you')).toBeTruthy();
     await tick(5000);
     await tick(5000);
-    expect(screen.getByText('Rowan · Unit tests')).toBeTruthy();
+    expect(screen.getByText('Basil · Needs you')).toBeTruthy();
     rerender(view(['two']));
+    await tick(5000);
+    expect(screen.getByText('Basil · Needs you')).toBeTruthy();
+    rerender(view([]));
     await tick(5000);
     expect(screen.getByText('Rowan · Unit tests')).toBeTruthy();
     rerender(view(['three']));
-    await tick(1);
-    expect(screen.getByText('Basil · Needs attention')).toBeTruthy();
+    await tick(5000);
+    expect(screen.getByText('Basil · Needs you')).toBeTruthy();
   } finally {
     vi.useRealTimers();
   }
 });
 
-it('watches concurrent requests and calls once each, skipping work resolved during the hold', async () => {
+it('watches every request before any call, and never a stopped agent’s own calls', async () => {
   const props = villageFixture();
   const [lead, child] = props.streets[0]!;
   const build = { ...lead!.active[0]!, id: 'build', label: 'Build' };
@@ -404,15 +407,20 @@ it('watches concurrent requests and calls once each, skipping work resolved duri
   vi.useFakeTimers();
   try {
     fireEvent.click(watch);
-    expect(screen.getByText('Basil · Needs attention')).toBeTruthy();
+    expect(screen.getByText('Basil · Needs you')).toBeTruthy();
     await tick(5000);
-    expect(screen.getByText('Rowan · Unit tests')).toBeTruthy();
+    expect(screen.getByText('Basil · Needs you')).toBeTruthy();
     const another = { ...working, requests: 1, requestIds: ['two'] };
     const resolved = { ...waiting, requestIds: ['three'] };
     rerender(<Village {...props} streets={[[another], [resolved]]} />);
     rerender(<Village {...props} streets={[[child!], [another]]} />);
     await tick(5000);
-    expect(screen.getByText('Rowan · Needs attention')).toBeTruthy();
+    expect(screen.getByText('Rowan · Needs you')).toBeTruthy();
+    await tick(5000);
+    expect(screen.getByText('Rowan · Needs you')).toBeTruthy();
+    rerender(<Village {...props} streets={[[child!], [working]]} />);
+    await tick(5000);
+    expect(screen.getByText('Rowan · Unit tests')).toBeTruthy();
     await tick(5000);
     expect(screen.getByText('Rowan · Build')).toBeTruthy();
     expect(vi.getTimerCount()).toBe(0);
@@ -429,9 +437,9 @@ it('replays only observed files, groups timestamps, pins the window and invalida
   row.requests = 1;
   row.actor.files.push({ ...row.actor.files[0]!, path: 'also.ts', status: 'failed' });
   const { rerender } = render(<Village {...props} selectedId="Basil" />);
-  await waitFor(() => expect(screen.getByText(/1 pending request/)).toBeTruthy());
+  await waitFor(() => expect(screen.getAllByText('Needs you')).not.toHaveLength(0));
   await openReplay();
-  expect(screen.queryByText(/pending request/)).toBeNull();
+  expect(screen.queryByText('Needs you')).toBeNull();
   expect(screen.queryByText('Basil.ts')).toBeNull();
   expect(screen.getByText('Rowan.ts')).toBeTruthy();
   const [streets, id, , freeze, , destinations] = scene.update.mock.calls.at(-1)!;
@@ -477,8 +485,8 @@ it('can pause on either street at one instant and return to the live selection a
   const { rerender } = render(<Village {...props} streets={streets} />);
   await openReplay();
   expect(screen.getAllByRole('listitem')).toHaveLength(4);
-  expect(screen.getByRole('list').textContent).toContain('Basil · Test command · failed · Exit code 1');
-  expect(screen.getByRole('list').textContent).toContain('Rowan · File change · completed');
+  expect(screen.getByRole('list').textContent).toContain('Basil · Test command · Failed · Exit code 1');
+  expect(screen.getByRole('list').textContent).toContain('Rowan · File change · Done');
   expect(scene.update.mock.lastCall?.[0]).toHaveLength(2);
   expect(scene.update.mock.lastCall?.[1]).toBe('Rowan');
   click('Play');
@@ -491,13 +499,13 @@ it('can pause on either street at one instant and return to the live selection a
   };
   rerender(<Village {...props} streets={[streets[1]!, [arrived]]} />);
   expect(screen.getByText('Replay · 1 of 1')).toBeTruthy();
-  expect(screen.queryByText(/pending request/)).toBeNull();
+  expect(screen.queryByText('Needs you')).toBeNull();
   expect(scene.update.mock.lastCall?.[1]).toBe('Basil');
   click('Focus Rowan in replay');
   expect(scene.update.mock.lastCall?.[1]).toBe('Rowan');
   click('Focus Basil in replay');
   click('Back to live');
-  expect(screen.getByText('1 pending request')).toBeTruthy();
+  expect(screen.getAllByText('Needs you')).not.toHaveLength(0);
   expect(scene.update.mock.lastCall?.[1]).toBe('Rowan');
   expect(props.onSelect).not.toHaveBeenCalled();
   await openReplay();
@@ -532,7 +540,7 @@ it('plays mixed history, pauses at the current frame, and stops after the final 
     expect(slider.value).toBe('1');
     const captions = within(screen.getByRole('list')).getAllByRole('listitem').map((item) => item.textContent);
     expect(captions).toEqual(expect.arrayContaining([
-      'Rowan · Test command · failed · Exit code 3',
+      'Rowan · Test command · Failed · Exit code 3',
       expect.stringContaining('Basil.ts'),
     ]));
     expect(captions).toHaveLength(2);
@@ -540,7 +548,7 @@ it('plays mixed history, pauses at the current frame, and stops after the final 
     expect(slider.value).toBe('1');
     await tick(1);
     expect(slider.value).toBe('2');
-    expect(screen.getByRole('listitem').textContent).toBe('Rowan · Message · cancelled');
+    expect(screen.getByRole('listitem').textContent).toBe('Rowan · Message · Stopped');
     await tick(2400);
     expect(slider.value).toBe('2');
     expect(screen.getByRole('button', { name: 'Play' })).toBeTruthy();
@@ -566,8 +574,8 @@ it('offers replay for tools alone and preserves recorded outcomes with reduced m
   await openReplay();
   expect(screen.getByRole('slider', { name: 'Replay position' }).hasAttribute('disabled')).toBe(true);
   expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-    'Rowan · Test command · completed · Exit code 0',
-    'Rowan · Web search · interrupted',
+    'Rowan · Test command · Done · Exit code 0',
+    'Rowan · Web search · Stopped',
   ]);
   vi.useFakeTimers();
   try {
@@ -610,7 +618,7 @@ it('stops on a user seek and exits replay for corrected evidence', async () => {
     click('Replay');
     click('Next step');
     click('Next step');
-    expect(screen.getByRole('listitem').textContent).toBe('Rowan · Command · failed · Exit code 2');
+    expect(screen.getByRole('listitem').textContent).toBe('Rowan · Command · Failed · Exit code 2');
   } finally {
     vi.useRealTimers();
   }
@@ -949,4 +957,73 @@ it('opens on the current thread’s street and lets the operator move away throu
   expect(screen.getByRole('button', { name: /^Street 1,/ }).getAttribute('aria-current')).toBe('location');
   expect(scene.visit).toHaveBeenLastCalledWith(0, false);
   expect(props.onSelect).not.toHaveBeenCalled();
+});
+
+it('turns the map to whoever has waited longest, when it opens and when a request arrives, until the user looks elsewhere', async () => {
+  const props = villageFixture();
+  const [rowan, basil] = props.streets[0]!;
+  const juniper = { ...basil!, actor: { ...basil!.actor, id: 'Juniper', name: 'Juniper', threadId: 'thread-Juniper' } };
+  const asks = (row: typeof basil, asked: string) => ({ ...row!, requests: 1, requestIds: [asked], asked, wants: 'Wants to edit readPages.ts' });
+  const view = (...rows: (typeof basil)[]) => <ControlledVillage {...props} streets={rows.map(row => [row!])} />;
+  scene.visit.mockClear();
+  const { unmount } = render(view(rowan, asks(basil, '2026-12-22T00:05:00Z'), asks(juniper, '2026-12-22T00:01:00Z')));
+  await waitFor(() => expect(scene.visit).toHaveBeenLastCalledWith(2));
+  expect(scene.visit).toHaveBeenCalledOnce();
+  unmount();
+
+  scene.visit.mockClear();
+  const calm = render(view(rowan, basil, juniper));
+  await waitFor(() => expect(calm.container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  expect(scene.visit).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: /^Needs you/ })).toBeNull();
+  calm.rerender(view(rowan, asks(basil, '2026-12-22T00:05:00Z'), juniper));
+  expect(scene.visit).toHaveBeenLastCalledWith(1);
+  // Whoever is looking around keeps their view. The control says who waits, and brings each into view in turn.
+  fireEvent.pointerDown(calm.container.querySelector('.td-town-viewport')!);
+  calm.rerender(view(rowan, asks(basil, '2026-12-22T00:05:00Z'), asks(juniper, '2026-12-22T00:01:00Z')));
+  expect(scene.visit).toHaveBeenCalledOnce();
+  click('Needs you: Juniper');
+  expect(scene.update.mock.lastCall?.[1]).toBe('Juniper');
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Juniper · codex' }));
+  expect(screen.getByText('Needs you · Wants to edit readPages.ts')).toBeTruthy();
+  click('Needs you: Basil');
+  expect(scene.update.mock.lastCall?.[1]).toBe('Basil');
+  // Saved evidence cannot tell who still waits.
+  calm.rerender(<Village {...props} streets={[[asks(basil, '2026-12-22T00:05:00Z')]]} stale />);
+  expect(screen.queryByRole('button', { name: /^Needs you/ })).toBeNull();
+});
+
+it('finds the agent that needs you from a walk, without walking to it', async () => {
+  const props = villageFixture();
+  vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+  const actors = props.streets.flat().map(row => row.actor);
+  const owner = { environmentId: 'env', projectId: 'garden', threadId: 'thread-Basil', requestId: 'request-1' };
+  function World() {
+    const [selectedId, select] = useState<string | null>(null);
+    return <SquadView selectedId={selectedId} onSelect={id => select(current => current === id ? null : id)} onInspectFile={vi.fn()}
+      projectWork={{ startOnFoot: true }} model={{ scope: 'garden', actors, operations: [],
+        requests: [{ owner, implicated: { actorId: 'Basil', precision: 'exact' }, kind: 'file-change', reason: null,
+          target: { kind: 'file', path: 'src/readPages.ts' }, response: { type: 'live' } }],
+        coverage: { actors: 'complete', operations: 'complete', requests: 'complete', stale: false, reasons: [] } }} />;
+  }
+  render(<World />);
+  const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
+  await waitFor(() => expect(walk.getAttribute('aria-disabled')).toBeNull());
+  const control = within(walk).getByRole('button', { name: 'Needs you: Basil' });
+  expect(control.getAttribute('aria-description')).toBe('Wants to edit readPages.ts');
+  fireEvent.click(control);
+  expect(screen.getByText('Village overview')).toBeTruthy();
+  expect(scene.update.mock.lastCall?.[1]).toBe('Basil');
+  expect(screen.getByText('Needs you · Wants to edit readPages.ts')).toBeTruthy();
+});
+
+it('keeps the way down to the streets while the roster is read again, and withholds only its agents', async () => {
+  const props = villageFixture();
+  const { container, rerender } = render(<Village {...props} />);
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  rerender(<Village {...props} stale />);
+  const walk = screen.getByRole('button', { name: 'Walk Bramblewick' });
+  expect(screen.getByRole('button', { name: 'Watch' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(walk);
+  expect(await screen.findByRole('group', { name: 'Walk Bramblewick' })).toBeTruthy();
 });

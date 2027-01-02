@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
+import { agentWord } from '../agentState.ts';
 import { nameParts } from './fileName.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
 import { locateStreet, roadPosition, type Crossing, type Stance, type Stride } from './threadTravel.ts';
@@ -16,6 +17,7 @@ import { closedReason, memberPlace } from './members.ts';
 import { useThreadTravel } from './useThreadTravel.ts';
 import { CandidateReview, ReviewToggle } from './CandidateReview.tsx';
 import { EntranceCard } from './EntranceCard.tsx';
+import { FindFile, NearestFiles } from './FindFile.tsx';
 import { folderFacts } from './quarter.ts';
 import { buildingDescription } from './buildingProfile.ts';
 import { sameReading, useWorldMap } from './useWorldMap.ts';
@@ -204,34 +206,10 @@ function shortName(label: string) {
   return <><span>{start}</span>{ending && <span className="td-town-gate-ending">{ending}</span>}</>;
 }
 
-/**
- * Where a path is typed. It offers the files of the streets read so far that contain what was typed, so a person
- * need not know a path by heart. Choosing one walks there. Any other path is still looked up as typed.
- */
-function PathField({ known }: { known: readonly string[] }) {
-  const [text, setText] = useState('');
-  const term = text.trim().toLowerCase();
-  const matches = term.length < 2 ? [] : known.filter(path => path !== text && path.toLowerCase().includes(term)).slice(0, 6);
-  return <>
-    <input required name="path" aria-label="Project file path" placeholder="Path from project root" maxLength={360}
-      autoComplete="off" value={text} onChange={event => setText(event.currentTarget.value)} />
-    {matches.length > 0 && <ul className="td-file-suggestions" aria-label="Files that match">
-      {matches.map(path => <li key={path}><button type="button" onClick={event => {
-        const form = event.currentTarget.form;
-        const field = form?.elements.namedItem('path');
-        if (!form || !(field instanceof form.ownerDocument.defaultView!.HTMLInputElement)) return;
-        // The form reads its field, so the choice goes there before it is sent.
-        field.value = path;
-        setText(path);
-        form.requestSubmit();
-      }}>{path}</button></li>)}
-    </ul>}
-  </>;
-}
 
 export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
   people, actorsAvailable, partialRoster, partialLinks, requestCount, partialRequests, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
-  agentsControl, requests, requestsControl, visitBoat, discriminators, openPullRequests, survey, projectWork, projectTravel, scope: owned, unavailable }: {
+  agentsControl, needsControl, requests, requestsControl, visitBoat, discriminators, openPullRequests, survey, projectWork, projectTravel, scope: owned, unavailable }: {
   /** Counts the threads handed to this world. */
   leg?: number;
   town: RefObject<HTMLDivElement | null>;
@@ -242,6 +220,8 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   unavailable: () => void;
   outing: CoastalOuting | null;
   agentsControl?: ReactNode;
+  /** The control that takes a person to the agent that needs them. */
+  needsControl?: ReactNode;
   requestsControl?: Ref<HTMLButtonElement> | undefined;
   overview: boolean;
   mapTags: readonly Tag[];
@@ -488,6 +468,18 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     }, () => { if (!signal.aborted) missed(); });
     return () => controller.abort();
   }, [reader, value, location, directory, offset, destination, following, overview, region.settled, returnGate]);
+  // A visit that the user asked for leads to the square, on the road to that project. A door they left open there
+  // comes first, and whoever already stands on its land stays.
+  const visited = projectTravel?.visited;
+  const trips = useRef(visited);
+  useLayoutEffect(() => {
+    const currentId = projectTravel?.currentId;
+    if (!visited || trips.current === visited || overview || holding || !region.settled || pendingGate.current || !currentId) return;
+    trips.current = visited;
+    const { manual } = location.bookmark;
+    if (!manual && !region.course && !destination && !following && !(departure?.lane && standsOn(region.table, currentId, departure.lane)))
+      region.go(JSON.stringify(['project', currentId]), 'square');
+  });
   const guided = useThreadTravel({
     leg, journey,
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
@@ -498,7 +490,11 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     travel: projectTravel, names: discriminators, homes: housing.doors, find: region.find,
     enter: relocate,
   });
-  const follow = guided && { ...guided, resume: elsewhere(guided.resume) };
+  const follow = guided && { ...guided, resume: elsewhere(guided.resume), cancel() {
+    guided.cancel();
+    // A trip to a file is over at its door. Only an agent can still be followed after that.
+    if (destination && guided.phase === 'arrived') setRequest(null);
+  } };
   // A walk chosen for the last thread ends with it.
   const ledBy = useRef(leg);
   useLayoutEffect(() => {
@@ -950,7 +946,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
         <small>{tipLabel(tip, landings.shown.observedAt, landings.shown.baseline)}</small>
         <small>Footpaths show walking access only. Git history, imports and execution need separate evidence.</small>
         {observed.map(({ actor }) => <button key={actor.id} type="button" onClick={() => visit(actor.id)}>
-          Visit resident · {actorLabel(actor, discriminators)}
+          Visit agent · {actorLabel(actor, discriminators)}
         </button>)}
         {tip.prunable && projectWork?.findWorktree && <small>Git cannot find this worktree. {repairHint}</small>}
         {tip.current && projectWork?.worktree && <button type="button" onClick={event => crossWorktree(projectWork.worktree!.leave, event.currentTarget)}>
@@ -1014,12 +1010,12 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
       <section className={'td-coast-card' + (gateway ? ' td-gate-card' : '') + (row ? ' td-gate-card-low' : '')} aria-label={gateway ? 'Neighbourhood entrance' : 'Doorstep'}>
         {row && <>
           <strong>{path ?? name}</strong>
-          <small>{[name, checkout?.branch, row.requests ? row.requests + ' pending' : ''].filter(Boolean).join(' · ')}</small>
+          <small>{[name, checkout?.branch, agentWord(row)].filter(Boolean).join(' · ')}</small>
           <RunningWork row={row} />
           <div data-subject={row.actor.id}>
             {path && selectedId === row.actor.id && inspect && <button type="button" onClick={() => inspect(row.actor, path)}>Open source</button>}
             {!!row.requests && requests && <button type="button" onClick={event => requests(event.currentTarget, row.actor.id)}>Show requests</button>}
-            <button type="button" onClick={() => visit(row.actor.id)}>Visit resident</button>
+            <button type="button" onClick={() => visit(row.actor.id)}>Visit agent</button>
           </div>
         </>}
         {gateway && <>
@@ -1167,23 +1163,20 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
       ))}
     </section>
   );
-  const knownFiles = [...new Set(stops.flatMap(stop => stop.entry && !stop.entry.folder ? [stop.entry.path] : []))].slice(0, 400);
-  const search = value && survey?.nearby && !workspace && <details className="td-street-search">
+  const finder = useRef<HTMLDetailsElement>(null);
+  function goToFile(path: string) {
+    region.cancel();
+    if (path === destination) follow?.resume();
+    setRequest({ file: path });
+    finder.current?.removeAttribute('open');
+    town.current?.querySelector<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
+  }
+  const search = value && reader && !workspace && <details className="td-street-search" ref={finder}>
     <summary>Find file</summary>
-    <form onKeyDown={event => event.stopPropagation()} onKeyUp={event => event.stopPropagation()}
-      onSubmit={event => {
-        event.preventDefault();
-        const path = String(new FormData(event.currentTarget).get('path'));
-        region.cancel();
-        if (path === destination) follow?.resume();
-        setRequest({ file: path });
-        event.currentTarget.closest('details')?.removeAttribute('open');
-        event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
-      }}>
-      <PathField known={knownFiles} />
-      <button type="submit">Walk to file</button>
-    </form>
+    <FindFile read={reader.read} go={goToFile} />
   </details>;
+  const nearest = destination && reader && !trip && follow?.failure === 'missing'
+    ? <NearestFiles read={reader.read} path={destination} go={goToFile} /> : undefined;
   const lastStreetOffset = Math.floor(((value?.total ?? 0) - 1) / surveySize) * surveySize;
   const navigation = value && (
     <nav className="td-coast-pages" aria-label="Repository streets">
@@ -1405,14 +1398,17 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
             } }) });
         } : undefined,
       agents: agentsControl,
-      requests: requests && <button type="button" ref={requestsControl} aria-label="Requests" onClick={event => requests(event.currentTarget)}
-        data-attention={!!requestCount}
-        aria-description={requestCount === undefined ? undefined
-          : `${requestCount}${partialRequests ? '+' : ''} pending ${requestCount === 1 && !partialRequests ? 'request' : 'requests'}`}>
-        Requests{!!requestCount && <b aria-hidden="true">{requestCount}{partialRequests && '+'}</b>}
-      </button>,
+      // The agent that needs someone comes first, then every request. Both stay in view on the street.
+      requests: <>{needsControl}
+        {requests && <button type="button" ref={requestsControl} aria-label="Requests" onClick={event => requests(event.currentTarget)}
+          data-attention={!!requestCount}
+          aria-description={requestCount === undefined ? undefined
+            : requestCount === 1 && !partialRequests ? '1 request needs you' : `${requestCount}${partialRequests ? '+' : ''} requests need you`}>
+          Requests{!!requestCount && <b aria-hidden="true">{requestCount}{partialRequests && '+'}</b>}
+        </button>}
+      </>,
       inner: site => site.entry && memberPlace(projectTravel?.places, projectTravel?.currentId, site.entry)?.label,
-      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, directoryRead, search, symbols }}
+      shop: actorsAvailable && !replay && owner ? [owner, ...team].filter(row => !follow?.destination || row !== follow.target) : [], harbor, gate, arrive, guide, navigation, landing, directoryStatus, directoryRead, search, nearest, symbols }}
     residents={residents} visitResident={id => {
       const post = life.posts.find(({ row }) => row.actor.id === id);
       if (post) region.go(post.visit.key);

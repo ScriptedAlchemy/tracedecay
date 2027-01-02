@@ -1,5 +1,6 @@
 import { lazy, Suspense, type Ref, type RefCallback, type ReactNode, useCallback, useEffect, useId, useMemo, useLayoutEffect, useRef, useState } from 'react';
-import { actorLabel, actorStatus, providerName } from '../model.ts';
+import { agentWord, needsYou, stateWords } from '../agentState.ts';
+import { actorLabel, providerName } from '../model.ts';
 import { residentStatus, residentThread } from './walkPeople.ts';
 import { operatorLabels } from './operatorVisit.ts';
 import { StreetGuide } from './StreetGuide.tsx';
@@ -303,7 +304,7 @@ export function Village({
   const [anchor, setAnchor] = useScopedState<string | null>(projectWork?.arriving ? stay + ' arriving' : stay, () => {
     if (projectWork?.currentActorId && actors.has(projectWork.currentActorId)) return projectWork.currentActorId;
     if (streets.length <= 2) return null;
-    return (people.find((r) => r.requests > 0) ?? people.find(working))?.actor.id ?? null;
+    return (needsYou(people)[0] ?? people.find(working))?.actor.id ?? null;
   });
   const [paused, pause] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const [links, toggleLinks] = useState(false);
@@ -377,7 +378,7 @@ export function Village({
     // A mismatched survey must not turn that visit into a foreign street.
     if (!project && !local.length)
       return rows.find(r => r.actor.id === selectedId && r.actor.checkout);
-    return local.find(r => r.actor.id === selectedId) ?? local.find(r => r.requests) ??
+    return local.find(r => r.actor.id === selectedId) ?? needsYou(local)[0] ??
       local.find(r => r.actor.id === projectWork?.currentActorId) ?? local.find(working) ?? local[0];
   }
   function enterStreet(file?: string) {
@@ -419,6 +420,26 @@ export function Village({
     setOverview(false);
     town.current?.querySelector<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
   }
+  // Everyone who needs you, most urgent first. Saved or stale evidence cannot tell who still does.
+  const asking = useMemo(() => live && !stale && actorsAvailable && !replay ? needsYou(livePeople) : [],
+    [live, stale, actorsAvailable, replay, livePeople]);
+  /** Brings an agent into view on the map, with its card, from wherever the user is. Nobody has to walk there. */
+  function showAgent(id: string) {
+    watch.stop();
+    setExploring(false);
+    onDismissDrawer?.();
+    if (onFoot) setOverview(true);
+    restoreCaptionFocus.current = true;
+    if (selectedId === id) graphics.current?.visit(streets.findIndex(rows => rows.some(r => r.actor.id === id)));
+    else follow(id);
+  }
+  const nextAsking = asking[(asking.findIndex(row => row.actor.id === selectedId) + 1) % asking.length];
+  const needsControl = nextAsking && <button type="button" data-attention="true"
+    aria-label={'Needs you: ' + actorLabel(nextAsking.actor, discriminators)}
+    aria-description={[nextAsking.wants, asking.length > 1 && `${asking.length} agents need you`].filter(Boolean).join(' · ') || undefined}
+    onClick={() => showAgent(nextAsking.actor.id)}>
+    {stateWords['needs-you']}{asking.length > 1 && <b aria-hidden="true">{asking.length}</b>}
+  </button>;
   const consumed = useRef<typeof followRequest>(undefined);
   const focus = streets.findIndex((rows) => rows.some((r) => r.actor.id === selectedId));
   const page = streets.findIndex((rows) => rows.some((r) => r.actor.id === anchor));
@@ -530,6 +551,8 @@ export function Village({
   useEffect(() => rewind(null), [selectedId]);
   const travelStreet = useRef<(index: number, fit: boolean) => void>(() => {});
   const navigation = useRef(0);
+  const shown = useRef<{ scene?: Scene; at?: number; id?: string }>({});
+  const firstAsking = asking[0]?.actor.id;
   useLayoutEffect(() => {
     navigation.current++;
   }, [selectedId, scope]);
@@ -627,9 +650,19 @@ export function Village({
     }
     // The resident to return to arrives with the roster.
     if (projectWork?.arriving) return;
+    // Turn to whoever needs you when the map opens, and when a request arrives, until the user looks elsewhere.
+    if (shown.current.scene !== loaded) shown.current = { scene: loaded, at: stance?.overview ? -1 : navigation.current };
+    if (firstAsking && shown.current.id !== firstAsking && !onFoot) {
+      shown.current.id = firstAsking;
+      const street = streets.findIndex(rows => rows.some(r => r.actor.id === firstAsking));
+      if (shown.current.at === navigation.current && !frame && !spot && streets.length > 1) {
+        loaded.visit(street);
+        setAnchor(firstAsking);
+      }
+    }
     if (replayWasOpen.current && recording && !replayMoment && !frame) loaded.reset();
     replayWasOpen.current = !!replayMoment;
-  }, [visible, frame, links, paused, replayMoment, replay?.selectedRecord, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId, people, streets, anchor, index, leg, projectWork?.currentActorId]);
+  }, [visible, frame, links, paused, replayMoment, replay?.selectedRecord, replayPlaying, scrubbing, stale, ready, loaded, places, spot, destinationId, people, streets, anchor, index, leg, projectWork?.currentActorId, firstAsking, onFoot]);
   // Reparent the cleared surface before paint. The actual world teardown
   // runs later so the outgoing street can remove all scoped content first.
   useLayoutEffect(() => {
@@ -731,7 +764,7 @@ export function Village({
   }
   const openingStreet = onFoot && <>
     <div className="td-town-dock">
-      <nav aria-label="Village controls">{controls}{projectTravel?.picker}</nav>
+      <nav aria-label="Village controls">{needsControl}{controls}{projectTravel?.picker}</nav>
     </div>
     <button type="button" className="td-town-loading" onClick={leaveStreet}>Opening streets… Cancel</button>
   </>;
@@ -754,7 +787,7 @@ export function Village({
           }
           if (!onFoot && (e.key === 'm' || e.key === 'M') && !e.altKey && !e.ctrlKey && !e.metaKey &&
               !e.nativeEvent.isComposing && !(e.target as Element).closest('input, textarea, select, [contenteditable]') &&
-              live && !stale && !replay && !drawerOpen) {
+              live && !replay && !drawerOpen) {
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) enterStreet();
@@ -773,6 +806,7 @@ export function Village({
           <div className="td-town-dock" data-replay={Boolean(replay)}>
             {!replay && (
               <nav aria-label="Village controls">
+                {needsControl}
                 {controls}
                 {(controls || projectWork || places.size > 0 || streets.length > 1) && (
                   <button type="button" ref={exploreButton} aria-expanded={exploring && !drawerOpen}
@@ -847,7 +881,7 @@ export function Village({
               survey={survey} projectTravel={projectTravel} scope={scope ?? ''} projectWork={projectWork}
               travellerId={hostActorId ?? projectWork?.currentActorId} exit={leaveStreet}
               selectedId={selectedId} arrive={id => { if (selectedId !== id) follow(id); }}
-              agentsControl={agentsControl}
+              agentsControl={agentsControl} needsControl={needsControl}
               visit={id => {
                 if (stale || replay || !actors.has(id)) return;
                 const active = town.current?.ownerDocument.activeElement;
@@ -901,7 +935,8 @@ export function Village({
             </span>}
           </div>
           <div className="td-town-tools">
-            {!replay && live && !stale && <button type="button" ref={walkButton}
+            {/* The streets do not wait for the roster, so neither does the way down to them. */}
+            {!replay && live && <button type="button" ref={walkButton}
               onClick={() => enterStreet()} aria-label="Walk Bramblewick" title="Walk (M)" aria-keyshortcuts="M">Walk</button>}
             {!replay && (
               <button
@@ -933,7 +968,9 @@ export function Village({
             .flat()
             .filter((r) => pins.has(r.actor.id))
             .map(row => {
-              const { actor, active, requests } = row;
+              const { actor, requests } = row, wants = 'wants' in row ? row.wants : undefined;
+              // The calls behind a request wait with it.
+              const active = requests ? [] : row.active;
               const status = stale || scrubbing ? undefined : residentStatus(row);
               const label = actorLabel(actor, discriminators);
               if (replay) {
@@ -953,14 +990,14 @@ export function Village({
                   data-resident-state={status}
                   data-roster-match={liveRosterMatches?.has(actor.id) || undefined}
                   aria-pressed={actor.id === selectedId}
-                  title={[label, ...active.map((o) => o.label)].join(' · ')}
+                  title={[label, ...active.map((o) => o.label), wants].filter(Boolean).join(' · ')}
                   aria-label={[
                     label,
-                    actorStatus(actor),
+                    agentWord(row),
                     ...(active.length ? [active.length + ' active operations'] : []),
-                    ...(requests ? [requests === 1 ? '1 pending request' : requests + ' pending requests'] : []),
+                    wants,
                     ...(liveRosterMatches?.has(actor.id) ? ['roster match'] : []),
-                  ].join(', ')}
+                  ].filter(Boolean).join(', ')}
                   style={pins.get(actor.id)}
                   onClick={() => {
                     follow(actor.id);
@@ -995,21 +1032,21 @@ export function Village({
                     onClick={() => walk(page.index, far)}
                     aria-label={
                       (far
-                        ? 'Neighborhood of ' + page.area.size + ' residents'
+                        ? 'Neighborhood of ' + page.area.size + ' agents'
                         : 'Visit street ' + (page.index + 1)) +
-                      (summary.requests ? `, ${summary.requests} pending request${summary.requests === 1 ? '' : 's'}` : '') +
+                      (summary.requests ? `, ${summary.requests} request${summary.requests === 1 ? ' needs' : 's need'} you` : '') +
                       (summary.matches ? ', ' + matchLabel(summary.matches) : '')
                     }
                   >
                     {far ? page.area.size : 'St. ' + (page.index + 1)}
-                    {summary.active > 0 ? ' · ' + summary.active + ' active' : ''}
+                    {summary.active > 0 ? ' · ' + summary.active + ' working' : ''}
                     {/* The button beside it carries the mark and the count. */}
                     {summary.requests > 0 && !route ? ' · ! ' + summary.requests : ''}
                     {summary.matches > 0 && <small>{matchLabel(summary.matches)}</small>}
                   </button>
                   {route &&
                     <FoldedRequests rows={summary.rows} names={discriminators} show={route}
-                      place={far ? 'the neighborhood of ' + page.area.size + ' residents' : 'street ' + (page.index + 1)} />}
+                      place={far ? 'the neighborhood of ' + page.area.size + ' agents' : 'street ' + (page.index + 1)} />}
                 </div>
               );
             })}
@@ -1175,12 +1212,12 @@ export function Village({
                 ))}
               </div>
             ) : null}
-            {!scrubbing && chosen.active.length > 0 && (
+            {!scrubbing && !chosen.requests && chosen.active.length > 0 && (
               <span>{chosen.active.map((o) => o.label).join(' · ')}</span>
             )}
             {!scrubbing && chosen.requests > 0 && (
               <span>
-                {chosen.requests} pending {chosen.requests === 1 ? 'request' : 'requests'}
+                {[agentWord(chosen), chosen.wants].filter(Boolean).join(' · ')}
                 {onShowRequests && (
                   <button type="button" ref={requestTriggerRef} onClick={(event) => onShowRequests(event.currentTarget)}>
                     Show requests
@@ -1189,7 +1226,7 @@ export function Village({
               </span>
             )}
             {!scrubbing && !chosen.requests && !chosen.active.length && (
-              <span>{actorStatus(chosen.actor)}</span>
+              <span>{agentWord(chosen)}</span>
             )}
             <Doorstep
               row={chosen}

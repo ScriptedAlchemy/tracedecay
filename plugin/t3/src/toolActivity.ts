@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import { FeatureEvidenceError, type FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
 import type { OrchestrationV2ExecutionNode, ThreadId } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
@@ -5,6 +6,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { commandKind } from '../../../dashboard/src/workspaces/agents/squad/commandKind.ts';
 import type { ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { claudeItem } from './fileEvidence.ts';
 import { recordReader } from './recordReader.ts';
 
 const item = Schema.Struct({
@@ -48,7 +50,6 @@ export function activity({ type, input, toolName }: Pick<typeof item.Type, 'type
 
 const readInput = Schema.decodeUnknownResult(Schema.Struct({ file_path: Schema.NonEmptyString }));
 const readFields = new Set(['file_path', 'offset', 'limit', 'pages']);
-const claudeItem = Schema.is(Schema.Struct({ driver: Schema.Literal('claudeAgent') }));
 const editedFiles = Schema.is(Schema.Array(Schema.Struct({ path: Schema.NonEmptyString })));
 
 /** The Claude adapter retains the native Read input. Generic tool names and shell text do not prove a file target. */
@@ -63,16 +64,15 @@ export function readTarget({ type, toolName, nativeItemRef, input }: {
   return decoded.success.file_path;
 }
 
-/** The one file a running item names. Its caller still checks the path and the checkout. */
-function runningFile(value: typeof item.Type) {
-  // Claude's file name describes a tool result until the provider supplies the change itself.
-  const paths = value.type !== 'file_change' ? [readTarget(value)]
+/** The files a running item names. Its caller still checks each path and the checkout. */
+function runningFiles(value: typeof item.Type) {
+  // Claude names a file only by its absolute path. Anything else stands in until the call names one.
+  const named = (fileName: unknown) => typeof fileName === 'string' && (!claudeItem(value.nativeItemRef) || isAbsolute(fileName));
+  const paths = value.type !== 'file_change' ? [readTarget(value)].filter(path => path !== undefined)
     : editedFiles(value.changes) ? value.changes.map(change => change.path)
-    : typeof value.fileName === 'string' && !claudeItem(value.nativeItemRef) ? [value.fileName] : [];
-  const [path] = paths;
-  if (!path || new Set(paths).size !== 1 || typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt)))
-    return;
-  return { path, at: value.startedAt, item: { id: value.id, runId: value.runId } };
+    : named(value.fileName) ? [value.fileName as string] : [];
+  if (!paths.length || typeof value.startedAt !== 'string' || !Number.isFinite(Date.parse(value.startedAt))) return;
+  return { paths: [...new Set(paths)], at: value.startedAt, item: { id: value.id, runId: value.runId } };
 }
 
 export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
@@ -83,7 +83,7 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
   gaps: Set<string>,
 ) {
   const active = new Map(nodes.filter((n) => n.kind === 'tool_call').map((n) => [String(n.id), n]));
-  type Running = NonNullable<ReturnType<typeof activity>> & { file?: NonNullable<ReturnType<typeof runningFile>> };
+  type Running = NonNullable<ReturnType<typeof activity>> & { files?: NonNullable<ReturnType<typeof runningFiles>> };
   const result = new Map<string, Running | null>();
   if (!active.size) return result;
   const page = yield* source.query({ kind: 'turn-item', turnItemFilter: 'active-tools', revision, limit: 48 });
@@ -108,8 +108,8 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
     if (!node || node.threadId !== threadId || value.threadId !== threadId || value.id !== row.id ||
       value.runId !== node.runId || value.runId !== row.runId) continue;
     // Several active items on the same node do not establish a unique activity.
-    const running = activity(value), file = runningFile(value);
-    result.set(node.id, result.has(node.id) ? null : running && { ...running, ...(file && { file }) });
+    const running = activity(value), files = runningFiles(value);
+    result.set(node.id, result.has(node.id) ? null : running && { ...running, ...(files && { files }) });
   }
   return result;
 });

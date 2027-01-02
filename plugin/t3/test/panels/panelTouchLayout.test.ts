@@ -150,7 +150,7 @@ test.skipIf(!process.env.T3_ROOT)('a finger traces a resident’s edit evidence 
       actions: {},
     });
   }, { builder, traced: lineage('parent', [['mine', ['sym-load']]]), run: history('parent') });
-  await page.getByRole('button', { name: 'Residents', exact: true }).tap();
+  await page.getByRole('button', { name: 'Agents', exact: true }).tap();
   await page.getByRole('region', { name: 'Agent roster' }).getByRole('button', { name: /^Builder/ }).tap();
   const evidence = page.locator('details.td-resident');
   await evidence.locator(':scope > summary').tap();

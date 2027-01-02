@@ -217,6 +217,9 @@ function bounded(thread: ThreadSummary) {
       for (const [index, files] of filesByActor) actors[index] = { ...actors[index]!, files: files.reverse() };
       for (const [index, tools] of toolsByActor) actors[index] = { ...actors[index]!, tools: tools.reverse() };
       for (const [index, actor] of actors.entries()) {
+        // History is newest first here. An agent whose last edit was cut must not stand at an older one.
+        const lastEdit = history.find(({ id, event }) => id === actor.id && 'path' in event && event.kind === 'file_change')?.event;
+        if (lastEdit && !actor.files?.some(file => file === lastEdit)) actors[index] = { ...actor, editsIncomplete: true };
         if (previouslyIncomplete.has(actor.id)) continue;
         const held = [...(actor.files ?? []).filter(file => file.kind === 'file_change'), ...(actor.tools ?? [])];
         const key = (event: FileObservation | ToolObservation) => JSON.stringify([event.id, 'path' in event ? event.path : null]);
@@ -229,7 +232,7 @@ function bounded(thread: ThreadSummary) {
         // A clean retained prefix/suffix still supports adjacent journeys. A
         // skipped event inside that window makes their ordering unknown.
         if (!hole) {
-          const { historyIncomplete: _incomplete, ...complete } = actor;
+          const { historyIncomplete: _incomplete, ...complete } = actors[index]!;
           actors[index] = complete;
         }
       }

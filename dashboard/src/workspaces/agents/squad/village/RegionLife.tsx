@@ -1,31 +1,31 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { navigationNotice, actorLabel, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type ProjectTravel, type RepositoryEntry, type RepositorySurvey,
+import { navigationNotice, actorLabel, sessionDiscriminators, type Actor, type AttentionRequest, type ProjectTravel, type RepositoryEntry, type RepositorySurvey,
   type Squad, type TravelPlace } from '../model.ts';
+import { agentWord, agentWork, requestWords } from '../agentState.ts';
 import { gateAddress, type DistrictSite } from './coastalDistrict.ts';
 import { currentHomes } from './history.ts';
 import { residentPosts, type ResidentPost } from './residentTravel.ts';
-import { isActive, working, type Resident } from './residents.ts';
+import { working, type Resident } from './residents.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
 import type { TownRoster } from './townFacts.ts';
+import { callText } from './workState.ts';
 
 /** One neighbor is read at a time, and each no more often than this. */
 export const lifeInterval = 10_000;
 const waitingInterval = 2_000, refusedInterval = 60_000, rosterLimit = 8;
 
-function squadResidents({ actors, operations, requests }: Squad): Resident[] {
-  const homes = currentHomes(actors);
-  return actors.map(actor => ({
-    actor, home: homes.get(actor.id)!, place: 0,
-    active: operations.filter(row => row.actorId === actor.id && isActive(row.status)),
-    requests: pending(requests, actor.id).length,
-  }));
+function squadResidents(squad: Squad): Resident[] {
+  const homes = currentHomes(squad.actors), { work } = agentWork(squad);
+  return squad.actors.map(actor => {
+    const { active, requests } = work.get(actor.id)!;
+    return { actor, home: homes.get(actor.id)!, place: 0, active, requests: requests.length,
+      ...(requests[0] && { asked: requests[0].at, wants: requestWords(requests[0]).wants }) };
+  });
 }
 
 function distinct(requests: readonly AttentionRequest[]) {
   return [...new Map(requests.map(row => [JSON.stringify([row.owner.threadId, row.owner.requestId]), row])).values()];
 }
-const pending = (requests: readonly AttentionRequest[], actorId: string) =>
-  distinct(requests.filter(row => row.implicated?.actorId === actorId));
 
 /** What a neighbour's gate may count, given how much of its roster was read. */
 export function squadRoster({ squad, people }: Pick<Roster, 'squad' | 'people'>): TownRoster | undefined {
@@ -139,10 +139,10 @@ export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<
   }, [read, shown, neighbors, held]);
 }
 
-/** Each running call on its own line. A call that names no file is never given a place. */
+/** Each running call on its own line. A call that names no file is never given a place. One that waits for a request says what is asked. */
 export function RunningWork({ row }: { row: Resident }) {
-  return row.active.map(({ id, label, target }) =>
-    <small key={id}>{label} · {target ? target.path : 'location not recorded'}</small>);
+  if (row.requests) return row.wants && <small>{row.wants}</small>;
+  return row.active.map(call => <small key={call.id}>{callText(call)}</small>);
 }
 
 const urgency = (row: Resident) => row.requests ? 3 : row.actor.status === 'failed' ? 2 : working(row) ? 1 : 0;
@@ -182,7 +182,8 @@ export function RegionAgents({ life, project, door, entry, walk, open, openSourc
   const names = sessionDiscriminators(squad.actors);
   const rows = people.filter(row => atGate ? !row.actor.retained : visits.get(row.actor.id)?.key === door)
     .sort((a, b) => urgency(b) - urgency(a) || (a.actor.id < b.actor.id ? -1 : 1));
-  const unattributed = atGate ? squad.requests.filter(row => !row.implicated) : [];
+  const { work, unowned } = agentWork(squad);
+  const unattributed = atGate ? unowned : [];
   const file = entry && !entry.folder ? entry.path : undefined;
   // T3 opens a file through a thread that works in the same checkout.
   const reads = ({ actor }: Resident) => !actor.retained && !!actor.threadId && !!actor.checkout?.digest &&
@@ -191,27 +192,30 @@ export function RegionAgents({ life, project, door, entry, walk, open, openSourc
   if (!rows.length && !unattributed.length && !file) return atGate ? <small>No agents in this project yet.</small> : undefined;
   const fileButton = (actor: Actor, path: string) => openSource && <button type="button"
     onClick={() => void over(() => openSource(project.id, actor, path))}>Open {path}</button>;
-  const request = ({ owner, kind, reason }: AttentionRequest) => <div key={JSON.stringify([owner.threadId, owner.requestId])}>
-    <small>Pending {kind} · {reason ?? 'Reason unavailable'}</small>
+  const request = (asked: AttentionRequest) => {
+    const { owner } = asked, { wants, about } = requestWords(asked);
+    return <div key={JSON.stringify([owner.threadId, owner.requestId])}>
+    <small>{[wants, about].filter(Boolean).join(' · ')}</small>
     {openRequest && <button type="button"
       onClick={() => void over(() => openRequest(owner))}>Open request</button>}
   </div>;
+  };
   return <div className="td-region-life" role="group" aria-label={'Agents in ' + project.label}>
     {file && openSource && (reader ? fileButton(reader, file)
       : <small>No thread works in this checkout, so T3 cannot open its files.</small>)}
     {rows.slice(0, rosterLimit).map(row => {
       const { actor } = row, visit = visits.get(actor.id), name = actorLabel(actor, names);
       return <div key={actor.id} role="group" aria-label={name}>
-        <b>{name} · {actorStatus(actor)}</b>
+        <b>{[name, agentWord(row)].filter(Boolean).join(' · ')}</b>
         <small>{[actor.checkout?.branch, visit ? visit.reason + ' · ' + visit.path : 'Work location not shown here'].filter(Boolean).join(' · ')}</small>
-        <RunningWork row={row} />
-        {pending(squad.requests, actor.id).map(request)}
+        {!row.requests && <RunningWork row={row} />}
+        {work.get(actor.id)!.requests.map(request)}
         {visit && visit.key !== door && <button type="button" onClick={() => walk(visit.key)}>Walk to {visit.path}</button>}
         {visit?.path && visit.path !== file && reads(row) && fileButton(actor, visit.path)}
       </div>;
     })}
     {rows.length > rosterLimit && <small>{rows.length - rosterLimit} more in this project’s workspace</small>}
-    {unattributed.length > 0 && <small>{unattributed.length} pending without a known agent</small>}
+    {unattributed.length > 0 && <small>{unattributed.length} {unattributed.length === 1 ? 'request needs' : 'requests need'} you, from no known agent</small>}
     {openRequest && unattributed.slice(0, rosterLimit).map(request)}
     {squad.coverage.actors !== 'complete' && <small>More agents may exist</small>}
     {opening === 'pending' && <small role="status">Opening in T3…</small>}

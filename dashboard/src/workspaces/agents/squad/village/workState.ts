@@ -1,10 +1,11 @@
 import type { Operation } from '../model.ts';
 import type { Resident } from './residents.ts';
+import { stateWords } from '../agentState.ts';
 import { isActive } from './residents.ts';
 
 /** What a thread's own evidence says it is doing. Each one has its own pose and prop in `workScene.ts`. */
 export const workLabels = {
-  asking: 'Waiting for you',
+  asking: stateWords['needs-you'],
   editing: 'Editing',
   reading: 'Reading',
   testing: 'Running tests',
@@ -14,11 +15,11 @@ export const workLabels = {
   messaging: 'Sending a message',
   thinking: 'Thinking',
   delegating: 'Waiting for its agents',
-  working: 'Working',
-  blocked: 'Blocked',
-  failed: 'Failed',
-  interrupted: 'Interrupted',
-  finished: 'Completed',
+  working: stateWords.working,
+  blocked: stateWords.waiting,
+  failed: stateWords.failed,
+  interrupted: stateWords.paused,
+  finished: stateWords.done,
 } as const;
 export type WorkKind = keyof typeof workLabels;
 
@@ -65,9 +66,10 @@ const fileName = (path: string) => path.split('/').at(-1)!;
 /** Every current activity in words. A call that names no file says so instead of borrowing a place. */
 export function workLines(row: Resident, kind: WorkKind | undefined): string[] {
   if (!kind) return [];
-  const { active, requests } = row;
+  const { active, requests, wants } = row;
+  // The calls behind a request wait with it, so only the request is news.
+  if (kind === 'asking') return [workLabels.asking, ...(wants ? [wants] : []), ...(requests > 1 ? [`${requests} requests`] : [])];
   const lines: string[] = [];
-  if (kind === 'asking') lines.push(requests > 1 ? `${workLabels.asking} · ${requests} requests` : workLabels.asking);
   const delegates = active.filter(({ kind }) => kind === 'subagent').length;
   for (const op of active) {
     const work = operationKind(op);
@@ -79,9 +81,16 @@ export function workLines(row: Resident, kind: WorkKind | undefined): string[] {
   return lines.length ? lines : [workLabels[kind]];
 }
 
+/** A running call on a card. An edit that has not finished is not in the file yet, so its line says so. */
+export function callText({ kind, label, target }: Operation) {
+  const file = target && target.path + (target.more ? ` and ${target.more} more` : '');
+  if (kind === 'file_change') return `${file ? 'Editing ' + file : label} · not finished`;
+  return file ? `${label} · ${file}` : label;
+}
+
 /** Whether the shown activity happens at a file that its own evidence names. */
 export const placed = (row: Resident, kind: WorkKind | undefined) =>
-  row.active.some(op => op.target && operationKind(op) === kind);
+  row.active.some(op => op.target && !op.target.more && op.target.checkoutId === row.actor.checkout?.id && operationKind(op) === kind);
 
 /**
  * The files of a thread's latest search, for as long as no later work has been recorded. One match is a place, not a list.

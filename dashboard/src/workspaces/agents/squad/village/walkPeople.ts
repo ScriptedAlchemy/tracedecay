@@ -1,33 +1,17 @@
+import { agentState, agentWord, type AgentState } from '../agentState.ts';
 import { actorLabel, sessionDiscriminators } from '../model.ts';
 import type { FileVisit, ResidentPost } from './residentTravel.ts';
 import type { OperatorAction } from './operator.ts';
 import { working, type Resident } from './residents.ts';
 import { placed, searchMatches, workLines, workOf, type WorkKind } from './workState.ts';
 
-export const residentStatusLabels = {
-  request: 'Request pending',
-  failed: 'Failed',
-  waiting: 'Waiting',
-  active: 'Working',
-  complete: 'Completed',
-  stopped: 'Interrupted',
-  idle: 'Idle',
-  unknown: 'Status unavailable',
-};
-type ResidentStatus = keyof typeof residentStatusLabels;
-
-export function residentStatus(row: Resident): ResidentStatus {
-  if (row.requests) return 'request';
-  if (row.actor.status === 'failed') return 'failed';
-  if (row.actor.status === 'waiting') return 'waiting';
-  if (working(row)) return 'active';
-  const work = workOf(row);
-  if (work === 'failed') return 'failed';
-  if (work === 'finished') return 'complete';
-  if (work === 'interrupted') return 'stopped';
-  if (row.actor.quiet || row.actor.settled || row.actor.status === 'idle') return 'idle';
-  return 'unknown';
-}
+/** What the style sheets and the figures call each state. */
+const figureStates = {
+  'needs-you': 'request', working: 'active', queued: 'waiting', waiting: 'waiting', done: 'complete', paused: 'stopped',
+  failed: 'failed', idle: 'idle', unknown: 'unknown',
+} as const satisfies Record<AgentState, string>;
+type ResidentStatus = (typeof figureStates)[AgentState];
+export const residentStatus = (row: Resident): ResidentStatus => figureStates[agentState(row)];
 
 // A village belongs to one authorized project. Do not conflate thread IDs
 // across different checkouts or branches within that project.
@@ -43,6 +27,8 @@ export interface WalkCharacter {
   threadId: string;
   name: string;
   status: ResidentStatus;
+  /** The same state in T3's word for it. */
+  word: string;
   active: boolean;
   requests: number;
   work?: WorkKind;
@@ -97,7 +83,7 @@ export function walkPeople(
       role, actorId: actor.id, threadId: actor.threadId, name: actorLabel(actor, names),
       ...(visit && { visit }), ...(work && { work, doing: workLines(row, work), placed: placed(row, work) }),
       ...(matches && { matches }),
-      status: residentStatus(row), active: working(row), requests: row.requests,
+      status: residentStatus(row), word: agentWord(row), active: working(row), requests: row.requests,
       ...(role === 'traveller' && operator && { action: operator }),
     };
     people.push(person);

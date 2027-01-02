@@ -21,7 +21,7 @@ vi.mock('./village/CoastalWalk.tsx', () => ({
   </>,
 }));
 vi.mock('./village/world.ts', () => ({
-  mountWorld: vi.fn(() => ({ update: vi.fn(), reset: vi.fn(), presence: vi.fn(), close: vi.fn() })),
+  mountWorld: vi.fn(() => ({ update: vi.fn(), visit: vi.fn(), reset: vi.fn(), presence: vi.fn(), close: vi.fn() })),
 }));
 function actor(id: string, overrides: Partial<Actor> = {}): Actor {
   return {
@@ -83,15 +83,15 @@ function selected() {
 }
 
 function attention() {
-  if (!screen.queryByRole('region', { name: 'Attention' })) {
+  if (!screen.queryByRole('region', { name: 'Needs you' })) {
     fireEvent.click(screen.getByRole('button', { name: 'Requests' }));
   }
-  return within(screen.getByRole('region', { name: 'Attention' }));
+  return within(screen.getByRole('region', { name: 'Needs you' }));
 }
 
 function openRoster() {
   if (!screen.queryByRole('region', { name: 'Agent roster' })) {
-    fireEvent.click(screen.getByRole('button', { name: /^(Agents|Residents)$/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Agents' }));
   }
   return within(screen.getByRole('region', { name: 'Agent roster' }));
 }
@@ -116,7 +116,7 @@ describe('SquadView', () => {
     const model = squad({ actors: [worker] });
     const { rerender } = render(<ControlledSquad initial={worker.id} model={model} />);
     const detail = selected().getByText('Last context compaction').nextElementSibling!;
-    expect(detail.textContent).toContain('interrupted · provider not recorded');
+    expect(detail.textContent).toContain('Stopped · provider not recorded');
     expect(detail.querySelector('time')?.dateTime).toBe(deliveryAt);
     rerender(<ControlledSquad initial={worker.id} model={{ ...model, coverage: { ...model.coverage, stale: true } }} />);
     expect(selected().queryByText('Last context compaction')).toBeNull();
@@ -127,27 +127,27 @@ describe('SquadView', () => {
     const user = userEvent.setup();
     render(<SquadView model={squad({ actors: [actor('agent-50')], requests: [approval] })}
       selectedId={null} onSelect={vi.fn()} />);
-    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Agent roster' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Selected agent' })).toBeNull();
     const requests = screen.getByRole('button', { name: 'Requests' });
     await user.click(requests);
     expect(requests.getAttribute('aria-expanded')).toBe('true');
-    expect(screen.getByRole('region', { name: 'Attention' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Needs you' })).toBeTruthy();
     expect(document.activeElement).toBe(requests);
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
     expect(document.activeElement).toBe(requests);
     await user.click(requests);
     await user.click(screen.getByRole('button', { name: 'Close details' }));
     expect(document.activeElement).toBe(requests);
-    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
-    await user.click(screen.getByRole('button', { name: /^(Agents|Residents)$/ }));
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Agents' }));
     const roster = screen.getByRole('region', { name: 'Agent roster' });
-    within(roster).getByRole('button', { name: 'agent-50, Codex, idle' }).focus();
+    within(roster).getByRole('button', { name: 'agent-50, Codex, Needs you' }).focus();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('region', { name: 'Agent roster' })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^(Agents|Residents)$/ }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agents' }));
   });
   it('opens the surveyed hillside door on the flat map with no residents and forgets it on withdrawal', async () => {
     vi.stubGlobal('IntersectionObserver', undefined);
@@ -204,14 +204,14 @@ describe('SquadView', () => {
           .toContain('3D isn’t available');
         expect(screen.queryByRole('region', { name: 'Bramblewick village' })).toBeNull();
         expect(screen.queryByRole('button', { name: 'Follow in world' })).toBeNull();
-        expect(board().getByRole('button', { name: 'agent-50, idle' })).toBeTruthy();
+        expect(board().getByRole('button', { name: 'agent-50, Needs you, Needs your answer' })).toBeTruthy();
         expect(selected().getByRole('heading', { name: 'agent-50' })).toBeTruthy();
         await user.click(attention().getByRole('button', { name: 'Open request' }));
         expect(open).toHaveBeenCalledExactlyOnceWith(owner);
         await user.click(retry);
         if (failure === 'missing browser support') {
           expect(screen.getByRole('button', { name: 'Retry village' })).toBe(retry);
-          expect(board().getByRole('button', { name: 'agent-50, idle' })).toBeTruthy();
+          expect(board().getByRole('button', { name: 'agent-50, Needs you, Needs your answer' })).toBeTruthy();
           vi.stubGlobal('IntersectionObserver', class {});
           await user.click(retry);
         }
@@ -237,18 +237,18 @@ describe('SquadView', () => {
     render(<ControlledSquad model={squad({ actors: [...twins, ...crowd] })} />);
 
     const roster = openRoster();
-    expect(roster.getByRole('button', { name: 'worker · ingest-01, Codex, idle' })).toBeTruthy();
-    expect(roster.getByRole('button', { name: 'worker · ingest-02, Codex, idle' })).toBeTruthy();
+    expect(roster.getByRole('button', { name: 'worker · ingest-01, Codex' })).toBeTruthy();
+    expect(roster.getByRole('button', { name: 'worker · ingest-02, Codex' })).toBeTruthy();
     expect(roster.getByText('Codex · ingest-01')).toBeTruthy();
     expect(roster.getByText('Codex · ingest-02')).toBeTruthy();
 
-    await user.click(roster.getByRole('button', { name: 'worker · ingest-02, Codex, idle' }));
+    await user.click(roster.getByRole('button', { name: 'worker · ingest-02, Codex' }));
     expect(selected().getByRole('heading', { name: 'worker · ingest-02' })).toBeTruthy();
 
     const filtered = openRoster();
     await user.type(filtered.getByRole('searchbox'), 'ingest-01');
     expect(filtered.getAllByRole('listitem')).toHaveLength(1);
-    expect(filtered.getByRole('button', { name: 'worker · ingest-01, Codex, idle' })).toBeTruthy();
+    expect(filtered.getByRole('button', { name: 'worker · ingest-01, Codex' })).toBeTruthy();
   });
 
   it('reaches a filtered grandchild’s root-owned request and keeps focus through permission changes and resolution', async () => {
@@ -290,7 +290,7 @@ describe('SquadView', () => {
       rerender(<ControlledSquad {...props} />);
       screen.getByRole('button', { name: 'Show requests' }).focus();
       await user.keyboard('{Enter}');
-      const drawer = within(screen.getByRole('region', { name: 'Attention' }));
+      const drawer = within(screen.getByRole('region', { name: 'Needs you' }));
       expect(screen.getByText(/You’re reviewing a request · Lead/)).toBeTruthy();
       rerender(<ControlledSquad {...props} model={{ ...model, coverage: { ...model.coverage, stale: true } }} />);
       expect(screen.queryByText(/You’re reviewing a request · Lead/)).toBeNull();
@@ -298,7 +298,7 @@ describe('SquadView', () => {
       rerender(<ControlledSquad initial={worker.id} projectWork={projectWork} model={model} />);
       expect(drawer.queryByRole('button', { name: 'Open request' })).toBeNull();
       rerender(<ControlledSquad {...props} />);
-      expect(document.activeElement).toBe(drawer.getByRole('heading', { name: 'Attention' }));
+      expect(document.activeElement).toBe(drawer.getByRole('heading', { name: 'Needs you' }));
       expect(screen.getByText(/You’re reviewing a request · Lead/)).toBeTruthy();
       await user.keyboard('{Escape}');
       const restored = screen.getByRole('button', { name: 'Show requests' });
@@ -308,7 +308,7 @@ describe('SquadView', () => {
       await user.keyboard('{Enter}');
       expect(open).toHaveBeenNthCalledWith(2, owner);
       rerender(<ControlledSquad {...props} model={{ ...model, requests: [other] }} />);
-      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Attention' }));
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Needs you' }));
       expect(selected().getByRole('heading', { name: worker.id })).toBeTruthy();
       await user.keyboard('{Escape}');
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Requests' }));
@@ -318,27 +318,27 @@ describe('SquadView', () => {
     }
   });
 
-  it('returns from a pending resident to the filtered roster page and falls back if they left', async () => {
+  it('puts whoever needs you first, and returns from an agent to the filtered roster page', async () => {
     const user = userEvent.setup();
     const actors = [actor('Lead'), ...Array.from({ length: 9 }, (_, i) => actor('agent-' + (42 + i)))];
     const { rerender } = render(<ControlledSquad model={squad({ actors, requests: [approval] })} />);
     const roster = openRoster();
     await user.type(roster.getByRole('searchbox'), 'agent-');
+    expect(roster.getAllByRole('listitem')[0]!.textContent).toContain('Needs you');
     await user.click(roster.getByRole('button', { name: 'Next' }));
-    const worker = roster.getByRole('button', { name: 'agent-50, Codex, idle' });
+    const worker = roster.getByRole('button', { name: 'agent-49, Codex' });
     worker.focus();
     await user.keyboard('{Enter}');
-    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'agent-50' }));
-    expect(screen.getByText(approval.reason!)).toBeTruthy();
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'agent-49' }));
     await user.keyboard('{Escape}');
     const restored = within(screen.getByRole('region', { name: 'Agent roster' }));
     expect(restored.getByRole<HTMLInputElement>('searchbox').value).toBe('agent-');
-    expect(document.activeElement).toBe(restored.getByRole('button', { name: 'agent-50, Codex, idle' }));
+    expect(document.activeElement).toBe(restored.getByRole('button', { name: 'agent-49, Codex' }));
     await user.keyboard('{Enter}');
-    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'agent-50' }));
+    expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'agent-49' }));
     await user.keyboard('{Escape}');
     await user.click(restored.getByRole('button', { name: 'Previous' }));
-    await user.click(restored.getByRole('button', { name: 'agent-42, Codex, idle' }));
+    await user.click(restored.getByRole('button', { name: 'agent-42, Codex' }));
     rerender(<ControlledSquad model={squad({ actors: actors.slice(2) })} />);
     expect(document.activeElement).toBe(selected().getByRole('heading', { name: 'This agent is no longer listed' }));
     await user.click(selected().getByRole('button', { name: 'Clear selection' }));
@@ -370,15 +370,15 @@ describe('SquadView', () => {
       expect(screen.queryByRole('button', { name: 'Retry village' })).toBeNull();
       // A complete roster needs no note about what may be missing, so the first stop is the list of agents.
       await user.tab();
-      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Residents' }));
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agents' }));
       await user.keyboard('{Enter}');
       const roster = within(screen.getByRole('region', { name: 'Agent roster' }));
       expect(document.activeElement).toBe(roster.getByRole('heading', { name: 'Roster' }));
-      expect(roster.getByRole('button', { name: 'Basil, Codex, idle' })).toBeTruthy();
+      expect(roster.getByRole('button', { name: 'Basil, Codex' })).toBeTruthy();
       await user.keyboard('{Escape}{Tab}');
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Requests' }));
       await user.keyboard('{Enter}');
-      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Attention' }));
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Needs you' }));
       await user.keyboard('{Escape}');
       expect(container.querySelector('canvas')).toBe(canvas);
     } finally {
@@ -438,7 +438,7 @@ describe('SquadView', () => {
       fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
       fireEvent.click(screen.getByRole('button', { name: 'Agent details' }));
       expect(follow()).toBeNull();
-      expect(board().getByRole('button', { name: 'Basil, idle' })).toBeTruthy();
+      expect(board().getByRole('button', { name: 'Basil' })).toBeTruthy();
       fireEvent.click(screen.getByRole('button', { name: 'Retry village' }));
       expect(screen.getByText('Map', { selector: '.td-town-title span' })).toBeTruthy();
       expect(follow()).toBeTruthy();
@@ -467,13 +467,13 @@ describe('SquadView', () => {
         act(() => show({ level, detailed: 0, residents: actors.length, tags: keys.map(key => ({ key, x: 0, y: 0 })) }));
       }
       project('district', 'street:0', 'street:2');
-      const orchard = screen.getByRole('button', { name: /Neighborhood of 7 residents, 1 pending request/ });
-      await user.click(screen.getByRole('button', { name: 'Residents' }));
+      const orchard = screen.getByRole('button', { name: /Neighborhood of 7 agents, 1 request needs you/ });
+      await user.click(screen.getByRole('button', { name: 'Agents' }));
       const search = screen.getByRole('searchbox', { name: 'Find an agent' });
       await user.type(search, 'scout');
       expect(screen.getByText(/1–8 of 9 matching/).textContent).toContain('more may exist');
       expect(orchard.getAttribute('aria-label')).toContain('6 matches');
-      expect(screen.getByRole('button', { name: /Neighborhood of 3 residents, 3 matches/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Neighborhood of 3 agents, 3 matches/ })).toBeTruthy();
       await user.click(screen.getByRole('button', { name: 'Next' }));
       expect(screen.getByText(/9 of 9 matching/)).toBeTruthy();
       const next = screen.getByRole('button', { name: 'Next' });
@@ -483,21 +483,21 @@ describe('SquadView', () => {
       expect(screen.getByText(/9 of 9 matching/)).toBeTruthy();
       expect(orchard.getAttribute('aria-label')).toContain('6 matches');
       project('street', 'street:0', 'street:1', 'street:2');
-      expect(screen.getByRole('button', { name: /Visit street 1, 1 pending request, 3 matches/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Visit street 1, 1 request needs you, 3 matches/ })).toBeTruthy();
       expect(screen.getByRole('button', { name: /Visit street 2, 3 matches/ })).toBeTruthy();
       project('home', 'agent-50', 'Scout 1');
-      expect(screen.getByRole('button', { name: /Scout 1, idle, roster match/ })).toBeTruthy();
-      expect(screen.getByRole('button', { name: 'agent-50, idle, 1 pending request' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Scout 1, roster match/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'agent-50, Needs you, Needs your answer' })).toBeTruthy();
       project('district', 'street:0', 'street:2');
-      expect(screen.getByRole('button', { name: /Neighborhood of 7 residents, 1 pending request, 6 matches/ })).toBeTruthy();
+      expect(screen.getByRole('button', { name: /Neighborhood of 7 agents, 1 request needs you, 6 matches/ })).toBeTruthy();
       await user.keyboard('{Escape}');
-      const residents = screen.getByRole('button', { name: 'Residents' });
+      const residents = screen.getByRole('button', { name: 'Agents' });
       expect(document.activeElement).toBe(residents);
       await user.keyboard('{Enter}');
       expect(screen.getByText(/9 of 9 matching/)).toBeTruthy();
       await user.clear(screen.getByRole('searchbox', { name: 'Find an agent' }));
       expect(screen.queryByRole('button', { name: /matches/ })).toBeNull();
-      expect(screen.getByRole('button', { name: 'Neighborhood of 7 residents, 1 pending request' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Neighborhood of 7 agents, 1 request needs you' })).toBeTruthy();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -521,14 +521,14 @@ describe('SquadView', () => {
       expect(requests.getAttribute('aria-expanded')).toBe('false');
       expect(document.activeElement).toBe(requests);
       await user.keyboard('{Enter}');
-      const drawer = within(screen.getByRole('region', { name: 'Attention' }));
-      expect(document.activeElement).toBe(drawer.getByRole('heading', { name: 'Attention' }));
+      const drawer = within(screen.getByRole('region', { name: 'Needs you' }));
+      expect(document.activeElement).toBe(drawer.getByRole('heading', { name: 'Needs you' }));
       expect(selected().getByRole('heading', { name: 'agent-1' })).toBeTruthy();
       for (const control of [
         drawer.getByRole('button', { name: 'agent-50' }),
-        drawer.getByRole('button', { name: 'Open request', description: /other-thread.*approval-7/ }),
+        drawer.getByRole('button', { name: 'Open request', description: /^agent-50 Needs your answer/ }),
         drawer.getByRole('button', { name: 'agent-200' }),
-        drawer.getByRole('button', { name: 'Open request', description: /origin-thread.*approval-7/ }),
+        drawer.getByRole('button', { name: 'Open request', description: /^agent-200 Needs your answer/ }),
       ]) {
         await user.tab();
         expect(document.activeElement).toBe(control);
@@ -544,7 +544,7 @@ describe('SquadView', () => {
       expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agent details' }));
       await user.tab({ shift: true });
       await user.keyboard(' ');
-      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Attention' }));
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Needs you' }));
       expect(selected().getByRole('heading', { name: 'agent-1' })).toBeTruthy();
       expect(open).toHaveBeenCalledTimes(1);
     } finally {
@@ -571,14 +571,14 @@ describe('SquadView', () => {
     const requests = screen.getByRole('button', { name: 'Requests' });
     expect(document.activeElement).toBe(requests);
     first.rerender(<SquadView {...props} returnToRequest={{ ...owner }} model={squad({ requests: [other, approval] })} />);
-    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
     expect(document.activeElement).toBe(requests);
     await user.keyboard('{Enter}');
-    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Attention' }));
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Needs you' }));
     expect(props.onOpenRequest).not.toHaveBeenCalled();
     first.unmount();
     render(<SquadView {...props} model={squad({ requests: [other] })} />);
-    expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Attention' }));
+    expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Needs you' }));
   });
 
   it('returns focus from a saved roster once its request can be opened again, unless the user moved on', () => {
@@ -586,7 +586,7 @@ describe('SquadView', () => {
     const props = { selectedId: null, onSelect: vi.fn(), returnToRequest: owner };
     const current = squad({ requests: [approval] });
     const saved = { ...current, coverage: { ...current.coverage, stale: true } };
-    const heading = () => attention().getByRole('heading', { name: 'Attention' });
+    const heading = () => attention().getByRole('heading', { name: 'Needs you' });
 
     const waited = render(<SquadView {...props} model={{ ...saved, requests: [] }} />);
     expect(document.activeElement).toBe(heading());
@@ -608,7 +608,7 @@ describe('SquadView', () => {
 
     const closed = render(<SquadView {...props} model={saved} />);
     fireEvent.keyDown(heading(), { key: 'Escape' });
-    expect(screen.queryByRole('region', { name: 'Attention' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Requests' }), { detail: 1 });
     closed.rerender(<SquadView {...props} model={current} onOpenRequest={onOpenRequest} />);
     expect(document.activeElement).not.toBe(attention().getByRole('button', { name: 'Open request' }));
@@ -641,13 +641,13 @@ describe('SquadView', () => {
       operations: [operation('call-1', 'Worker', 'Check types'), operation('call-2', 'Worker', 'Read session')],
     })} />);
 
-    expect(board().getByRole('button', { name: 'Lead, idle' })).toBeTruthy();
-    expect(board().getByRole('button', { name: 'Worker, running, 2 active operations' })).toBeTruthy();
+    expect(board().getByRole('button', { name: 'Lead' })).toBeTruthy();
+    expect(board().getByRole('button', { name: 'Worker, Working, 2 active operations' })).toBeTruthy();
     expect(board().getByText('Check types')).toBeTruthy();
     expect(board().getByText('Read session')).toBeTruthy();
 
     const roster = openRoster();
-    const worker = roster.getByRole('button', { name: 'Worker, Codex, running' });
+    const worker = roster.getByRole('button', { name: 'Worker, Codex, Working' });
     worker.focus();
     await user.keyboard('{Enter}');
     expect(selected().getByRole('heading', { name: 'Worker' })).toBeTruthy();
@@ -656,7 +656,7 @@ describe('SquadView', () => {
     expect(selected().getByText('Check types')).toBeTruthy();
     expect(selected().getByText('Read session')).toBeTruthy();
 
-    const marker = board().getByRole('button', { name: 'Worker, running, 2 active operations' });
+    const marker = board().getByRole('button', { name: 'Worker, Working, 2 active operations' });
     expect(marker.getAttribute('aria-pressed')).toBe('true');
     marker.focus();
     await user.keyboard('{Enter}');
@@ -732,7 +732,7 @@ describe('SquadView', () => {
       model={{ ...base, coverage: { ...base.coverage, actors: 'complete', ...(deliveries && { deliveries }) } }} />;
     const { rerender } = render(fixture('partial'));
     expect(messageDeliveries().textContent).toContain('Some messages may be missing.');
-    expect(screen.getByRole('button', { name: /^(Agents|Residents)$/ }).textContent).not.toContain('+');
+    expect(screen.getByRole('button', { name: 'Agents' }).textContent).not.toContain('+');
     for (const coverage of ['complete', undefined] as const) {
       rerender(fixture(coverage));
       expect(messageDeliveries().textContent).not.toContain('Partial');
@@ -849,7 +849,7 @@ describe('SquadView', () => {
       const { container, rerender } = render(<ControlledSquad model={squad({ actors: [lead, worker] })} />);
       const canvas = container.querySelector('canvas');
       const roster = openRoster();
-      const origin = roster.getByRole('button', { name: 'Worker, Codex, idle' });
+      const origin = roster.getByRole('button', { name: 'Worker, Codex' });
       origin.focus();
       await user.keyboard('{Enter}');
       const replay = screen.getByRole<HTMLButtonElement>('button', { name: 'Replay' });
@@ -864,8 +864,8 @@ describe('SquadView', () => {
       await user.keyboard('{Escape}');
       const restored = within(screen.getByRole('region', { name: 'Agent roster' }));
       const expected = presence === 'stays'
-        ? restored.getByRole('button', { name: 'Worker, Codex, idle' })
-        : screen.getByRole('button', { name: 'Residents' });
+        ? restored.getByRole('button', { name: 'Worker, Codex' })
+        : screen.getByRole('button', { name: 'Agents' });
       expect(document.activeElement).toBe(expected);
       expect(container.querySelector('canvas')).toBe(canvas);
     } finally {
@@ -878,7 +878,7 @@ describe('SquadView', () => {
     const root = actor('Lead');
     const original = squad({ actors: [worker, root] });
     const { rerender } = render(<ControlledSquad model={original} />);
-    const marker = () => board().getByRole('button', { name: /Worker,/ }).parentElement;
+    const marker = () => board().getByRole('button', { name: /^Worker/ }).parentElement;
     const initial = marker()?.getAttribute('style');
     expect(initial).toMatch(/left: .+%; top: .+%/);
 
@@ -887,7 +887,7 @@ describe('SquadView', () => {
     expect(marker()?.getAttribute('style')).toBe(initial);
     rerender(<ControlledSquad model={squad({ scope: 'other-project', actors: [worker] })} />);
     rerender(<ControlledSquad model={squad({ actors: [root, arrival] })} />);
-    expect(board().queryByRole('button', { name: /Worker,/ })).toBeNull();
+    expect(board().queryByRole('button', { name: /^Worker/ })).toBeNull();
     rerender(<ControlledSquad model={squad({ actors: [root, arrival, { ...worker, status: 'running' }] })} />);
     expect(marker()?.getAttribute('style')).toBe(initial);
   });
@@ -926,13 +926,14 @@ describe('SquadView', () => {
     expect(selected().getByRole('heading', { name: 'agent-50' })).toBeTruthy();
     expect(selected().getByText('Review change')).toBeTruthy();
     expect(attention().getByText('Review the pending workspace change.')).toBeTruthy();
-    expect(attention().getByText(/Ancestor match/)).toBeTruthy();
-    expect(attention().getByText('Live response')).toBeTruthy();
-    for (const value of Object.values(owner)) expect(attention().getByText(value)).toBeTruthy();
+    // Who asks, what they want and what it is about, with no identifier and no kind code.
+    const card = attention().getByRole('listitem').textContent;
+    expect(card).toBe('agent-50Needs your answerReview the pending workspace change.Open request');
+    for (const value of Object.values(owner)) expect(card).not.toContain(value);
     expect(open).not.toHaveBeenCalled();
 
     await user.click(selected().getByRole('button', { name: 'Locate on map' }));
-    expect(board().getByRole('button', { name: /agent-50, idle, 1 active operations/ })).toBeTruthy();
+    expect(board().getByRole('button', { name: /^agent-50, Needs you, Needs your answer$/ })).toBeTruthy();
     const visible = board().getAllByRole('button').filter(button => button.className === 'td-squad-marker-button').length;
     expect(board().getByText(`${visible} shown · ${size - visible} grouped`)).toBeTruthy();
     expect(board().getAllByRole('button').length).toBeLessThanOrEqual(10);
@@ -946,12 +947,12 @@ describe('SquadView', () => {
     const roster = openRoster();
     const exceptions = roster.getByRole('button', { name: 'Exceptions' });
     await user.click(exceptions);
-    expect(roster.getByRole('button', { name: 'agent-50, Codex, idle' })).toBeTruthy();
+    expect(roster.getByRole('button', { name: 'agent-50, Codex, Needs you' })).toBeTruthy();
     expect(roster.getAllByRole('listitem')).toHaveLength(1);
     await user.click(exceptions);
     await user.type(roster.getByRole('searchbox'), `agent-${size}`);
     expect(roster.getAllByRole('listitem')).toHaveLength(1);
-    expect(roster.getByRole('button', { name: `agent-${size}, Codex, idle` })).toBeTruthy();
+    expect(roster.getByRole('button', { name: size === 50 ? 'agent-50, Codex, Needs you' : 'agent-200, Codex' })).toBeTruthy();
   });
 
   describe('roster counts', () => {
@@ -1042,10 +1043,10 @@ describe('SquadView', () => {
     expect(observed.getAllByText('Unknown')).toHaveLength(2);
     expect(observed.queryByText('0')).toBeNull();
     expect(screen.getByText('The session tree was truncated.')).toBeTruthy();
-    expect(board().getByRole('button', { name: 'Artifact, Retained session' })).toBeTruthy();
+    expect(board().getByRole('button', { name: 'Artifact' })).toBeTruthy();
     expect(selected().getByText('An agent that is no longer listed')).toBeTruthy();
     expect(selected().getByText('Activity can’t be read right now.')).toBeTruthy();
-    expect(attention().getByText('Requests can’t be read right now.')).toBeTruthy();
+    expect(attention().getByText('Requests cannot be read now.')).toBeTruthy();
   });
 
   it('opens an unresolved exact request only on explicit action and reports safe errors', async () => {
@@ -1055,8 +1056,7 @@ describe('SquadView', () => {
       requests: [{ ...approval, implicated: { actorId: 'missing', precision: 'exact' } }],
     })} onOpenRequest={open} />);
 
-    expect(attention().getByText(/Exact actor match.*Actor unavailable/)).toBeTruthy();
-    expect(attention().getByText('Live response')).toBeTruthy();
+    expect(attention().getByText('An agent outside this view')).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
     await user.click(attention().getByRole('button', { name: 'Open request' }));
     expect(open).toHaveBeenCalledExactlyOnceWith(owner);
@@ -1087,7 +1087,7 @@ describe('SquadView', () => {
     await user.click(attention().getByRole('button', { name: 'Opening…' }));
     expect(open).toHaveBeenCalledTimes(1);
     rerender(<ControlledSquad model={{ ...model, coverage: { ...model.coverage, stale: true } }} onOpenRequest={open} />);
-    expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Attention' }));
+    expect(document.activeElement).toBe(attention().getByRole('heading', { name: 'Needs you' }));
     expect(attention().queryByRole('button', { name: 'Open request' })).toBeNull();
     expect(attention().getByText('Opening is paused until the request is refreshed.')).toBeTruthy();
     rerender(<ControlledSquad model={model} onOpenRequest={open} />);
@@ -1107,15 +1107,14 @@ describe('SquadView', () => {
         response: { type: 'not_resumable', reason: 'The owning run ended.' },
       }],
     })} />);
-    expect(attention().getByText('Actor attribution unavailable')).toBeTruthy();
-    expect(attention().getByText('Not resumable')).toBeTruthy();
+    expect(attention().getByText('An agent outside this view')).toBeTruthy();
     expect(attention().getByText('The owning run ended.')).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
     await userEvent.click(attention().getByRole('button', { name: 'Open request' }));
     expect(open).toHaveBeenCalledWith(approval.owner);
   });
 
-  it('leads Attention with the requests of the resident at the door, whoever is selected', async () => {
+  it('leads with the requests of the agent at the door, whoever is selected', async () => {
     vi.stubGlobal('IntersectionObserver', class {});
     vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
     try {
@@ -1140,8 +1139,8 @@ describe('SquadView', () => {
         onSelect.mockClear();
         await user.click(await screen.findByRole('button', { name: 'Show requests at Birch' }));
         const [first, second] = attention().getAllByRole('listitem');
-        expect(first!.textContent).toMatch(/Ancestor match ·\s+Birch/);
-        expect(second!.textContent).toMatch(/Exact actor match ·\s+Alder/);
+        expect(first!.textContent).toMatch(/^Birch/);
+        expect(second!.textContent).toMatch(/^Alder/);
         const request = within(first!).getByRole('button', { name: 'Open request' });
         expect(document.activeElement).toBe(request);
         expect(onSelect).not.toHaveBeenCalled();
@@ -1151,7 +1150,7 @@ describe('SquadView', () => {
         expect(open).toHaveBeenCalledExactlyOnceWith(pending(birch, 'ancestor').owner);
         await user.click(screen.getByRole('button', { name: 'Close details' }));
         await user.click(screen.getByRole('button', { name: 'Requests' }));
-        expect(attention().getAllByRole('listitem')[0]!.textContent).toMatch(/Exact actor match ·\s+Alder/);
+        expect(attention().getAllByRole('listitem')[0]!.textContent).toMatch(/^Alder/);
         view.unmount();
       }
     } finally {

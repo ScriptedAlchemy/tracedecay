@@ -23,7 +23,7 @@ interface Props {
 const positions = new Map<string, number>();
 
 export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
-  const { projection, owners, problems, stops, weave } = useMemo(() => projectThreads(snapshot), [snapshot]);
+  const { projection, owners, words, problems, stops, weave } = useMemo(() => projectThreads(snapshot), [snapshot]);
   const { coverage } = snapshot.squad;
   const stale = !!notice || coverage.stale;
   const [selected, setSelected] = useState<string | null>(null);
@@ -111,7 +111,7 @@ export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
         <option value="">All threads ({owners.size})</option>
         {selected && !owners.has(selected) && <option value={selected}>Thread unavailable</option>}
         {[...owners.values()].map(actor => <option key={actor.id} value={actor.id}>
-          {actor.id === currentId ? 'This thread · ' : ''}{actor.name}{!stale && actor.status && ' · ' + actor.status}{sameName.has(actor.name) && actor.threadId && ' · ' + actor.threadId.slice(0, 8)}
+          {actor.id === currentId ? 'This thread · ' : ''}{actor.name}{!stale && words.get(actor.id) && ' · ' + words.get(actor.id)}{sameName.has(actor.name) && actor.threadId && ' · ' + actor.threadId.slice(0, 8)}
         </option>)}
       </select>
       <span>{projection.stats.lanes} with times{projection.stats.undated > 0 && ` · ${projection.stats.undated} without`}</span>
@@ -150,7 +150,7 @@ export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
           </summary>
           <div>
             <p>{providerName(subject.provider)}</p>
-            {!stale && subject.status && <p>Now · {subject.status}</p>}
+            {!stale && words.get(subject.id) && <p>{words.get(subject.id)}</p>}
             <p>{new Date(active.time * 1000).toLocaleString()} · {active.label}</p>
             {active.detail && <p>{active.detail}</p>}
           </div>
