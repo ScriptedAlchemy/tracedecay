@@ -816,3 +816,51 @@ test.skipIf(Boolean(skip))('cross-project file and request actions preserve refu
   await assert.rejects(travel.openRequest(owner), /no longer available/);
   assert.equal(calls.length, before, 'A withdrawn project is never asked');
 }, 30000);
+
+/** A list that builds a new array on every read, as T3's own does while project navigation is unavailable. */
+function unsteady(read: () => readonly PluginProjectDestination[]) {
+  const listeners = new Set<() => void>();
+  const list: Projects = {
+    getSnapshot: () => read().map(row => ({ ...row })),
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+  };
+  return { list, notify() { for (const listener of listeners) listener(); } };
+}
+
+for (const [name, rows] of [['no project', []], ['two projects', projects]] as const) {
+  test.skipIf(Boolean(skip))(`a list that is new on every read and holds ${name} settles`, async t => {
+    const panel = await mount(t, { scope: origin, projects: unsteady(() => rows).list });
+    assert.ok(panel.container.querySelector('.td-project-world'), 'the world stands');
+    assert.equal(panel.picker().disabled, rows.length === 0);
+    assert.equal(panel.calls.length, 1, 'the world reads its project once');
+  }, 30000);
+}
+
+test.skipIf(Boolean(skip))('project navigation that goes away mid-view leaves the world standing, and comes back', async t => {
+    const host = destinations();
+    const panel = await mount(t, { scope: origin, ...host.travel });
+    const world = panel.container.querySelector('.td-project-world');
+    assert.ok(world);
+    // A stopped server takes the list away. Every render from then on can bind another store.
+    for (let render = 0; render < 3; render++)
+      await panel.render({ scope: origin, projects: unsteady(() => []).list });
+    assert.equal(panel.container.querySelector('.td-project-world'), world);
+    assert.equal(panel.picker().disabled, true);
+    assert.match(panel.container.textContent, /Project navigation is unavailable/);
+    await panel.render({ scope: origin, ...host.travel });
+    assert.equal(panel.container.querySelector('.td-project-world'), world);
+    assert.deepEqual([...panel.picker().options].map(option => option.value), ['alpha', 'beta']);
+  }, 30000);
+
+test.skipIf(Boolean(skip))('an unsteady list still tells the world when T3 withdraws or renames a project', async t => {
+    let rows: readonly PluginProjectDestination[] = projects;
+    const host = unsteady(() => rows);
+    const panel = await mount(t, { scope: origin, projects: host.list });
+    rows = [{ projectId: 'alpha', label: 'Renamed' }];
+    await panel.act(() => host.notify());
+    assert.deepEqual([...panel.picker().options].map(option => option.textContent), ['Renamed (current)']);
+    // A list that differs on every read, with nobody notified, cannot run away either.
+    let reads = 0;
+    await panel.render({ scope: origin, projects: unsteady(() => [{ projectId: 'alpha', label: `Read ${reads++}` }]).list });
+    assert.match(panel.picker().textContent, /^Read \d+ \(current\)$/);
+  }, 30000);
