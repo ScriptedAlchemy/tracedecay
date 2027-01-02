@@ -194,7 +194,7 @@ test('custom workshops follow each declared file through its own streets', async
   assert.equal(workshopFolders({ projects: [{}, {}, {}] }).size, 0);
 });
 
-test('a declared workshop requires a reachable, planted source and a named definition', () => {
+test('tour checker: a declared workshop needs a reachable, planted source and a named definition', () => {
   const [origin] = plantedTour.projects;
   assert.ok(origin?.destination);
   const { path } = origin.destination;
@@ -211,7 +211,7 @@ test('a declared workshop requires a reachable, planted source and a named defin
   assert.throws(() => workshopFolders({ projects: [{}, {}, {}, origin] }), /first and third/);
 });
 
-test('an installed tour must visit both workshops, so a custom world cannot skip a file-gate return', () => {
+test('tour checker: a tour that skips either workshop is refused, so a custom world cannot drop a file-gate return', () => {
   const [origin, second, third] = plantedTour.projects;
   assert.ok(origin && second && third);
   assert.deepEqual([...tourWorkshops(builtInTour).keys()], [origin, third]);
