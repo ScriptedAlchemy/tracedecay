@@ -455,6 +455,77 @@ class FleetTests(TestCase):
             self.assertFalse((self.root / "target").exists())
             worker.delete(newer)
 
+    def outside(self, name):
+        """A folder that is not the fleet's, with a read-only file and folder."""
+        folder = self.root / "outside" / name
+        (folder / "keep").mkdir(parents=True)
+        (folder / "keep" / "file").write_text("keep")
+        (folder / "keep" / "file").chmod(0o444)
+        (folder / "keep").chmod(0o555)
+        self.addCleanup(lambda: (folder / "keep").chmod(0o755))
+        return folder
+
+    def assert_intact(self, *folders):
+        for folder in folders:
+            file = folder / "keep" / "file"
+            self.assertTrue(file.exists(), folder.name)
+            self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (file, file.parent)], ["0o444", "0o555"])
+
+    def test_a_clean_up_removes_links_and_never_what_they_lead_to(self):
+        worker.make_folders()
+        names = ("retired", "tmp", "workspace", "inside", "store", "downloads", "repository", "cache", "evidence")
+        outside = {name: self.outside(name) for name in names}
+        store = worker.package_store()
+        (worker.ROOT / "downloads").rmdir()
+        (store.parent / "9999-98").symlink_to(outside["store"])
+        (worker.ROOT / "downloads").symlink_to(outside["downloads"])
+        (worker.ROOT / "retired" / "link").symlink_to(outside["retired"])
+        (worker.ROOT / "tmp" / "link0000").symlink_to(outside["tmp"])
+        (worker.WORKSPACES / "repo-link0000").symlink_to(outside["workspace"])
+        slot = self.warm("repo")
+        (slot / "read-only").mkdir()
+        (slot / "read-only" / "link").symlink_to(outside["inside"])
+        os.link(outside["inside"] / "keep" / "file", slot / "read-only" / "hard-link")
+        (slot / "read-only").chmod(0o500)
+        cache = self.root / "cache"
+        (cache / "repo" / "ios-evidence").mkdir(parents=True)
+        (cache / "moved").symlink_to(outside["repository"])
+        (cache / "repo" / "npm").symlink_to(outside["cache"])
+        (cache / "repo" / "ios-evidence" / "j1").symlink_to(outside["evidence"])
+        own = cache / "repo" / "bazel-disk"
+        own.mkdir()
+        with patch.object(worker, "SMALL", True), self.disk(1, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
+            worker.clean()
+        self.assertEqual(self.left(slot, own, store), [False, False, False])
+        self.assertEqual(list((worker.ROOT / "tmp").iterdir()), [])
+        self.assert_intact(*outside.values())
+        with worker.workspace("repo", False) as slot:
+            self.assertFalse(slot.is_symlink())
+            (slot / "src").symlink_to(outside["inside"])
+        with worker.workspace("repo", True) as again:
+            self.assertEqual((again, list(again.iterdir())), (slot, [slot / "lock"]))
+        self.assert_intact(*outside.values())
+
+    def test_nothing_outside_the_folders_of_the_fleet_can_be_deleted(self):
+        worker.make_folders()
+        outside = self.outside("login")
+        (worker.ROOT / "link").symlink_to(outside.parent)
+        for path in (outside, worker.ROOT / "link" / "login", worker.ROOT, worker.ROOT / "tmp" / ".." / ".."):
+            with self.assertRaises(PermissionError):
+                worker.delete(path)
+            with patch.object(worker, "package_stores", lambda: [path, path, path]):
+                worker.clean()
+        self.assert_intact(outside)
+
+    def test_a_linked_fleet_folder_is_cleaned_where_it_is(self):
+        disk = self.root / "second-disk"
+        disk.mkdir()
+        worker.ROOT.parent.mkdir(parents=True)
+        worker.ROOT.symlink_to(disk)
+        older, newer = self.warm("repo"), self.warm("repo", used=1)
+        worker.clean()
+        self.assertEqual(self.left(older, newer), [False, True])
+
     def test_a_job_that_lost_its_lock_file_keeps_its_workspace(self):
         with worker.workspace("repo", False) as slot:
             (slot / "lock").unlink()

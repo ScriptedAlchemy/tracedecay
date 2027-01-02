@@ -42,6 +42,7 @@ MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
 TEMPORARY = re.compile(r"[a-z0-9_]{8}(\.[0-9a-f]{8})?")  # What temporary_folder() names its folders.
+STORE = re.compile(r"\d{4}-\d{2}")  # What package_store() names them.
 MACBOOK_IP = "100.92.175.123"
 # On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
 JOB_ACCOUNT = "xyops-ci"
@@ -162,20 +163,45 @@ def lock(path, wait=True, create=True):
     return file
 
 
-def discard(path):
+def real_folder(path):
+    """Whether this is a folder and not a link to one."""
     try:
-        shutil.rmtree(path)
-    except PermissionError:
-        # Bazel can leave read-only directories. Avoid a second tree walk otherwise.
-        subprocess.run(["chmod", "-R", "u+rwX", str(path)], stderr=subprocess.DEVNULL)
-        shutil.rmtree(path)
+        return stat.S_ISDIR(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def pull_request_folder(name):
+    """Return `cache` or `jobs` of a Mac's pull request jobs, which run in the same account. See mac-job.sh."""
+    return ROOT.parent.parent / name
+
+
+def owned(path):
+    """Return the real place of something to delete. Refuse what is not inside a folder of the fleet."""
+    place = path.parent.resolve() / path.name
+    roots = [ROOT.resolve()]
+    if SMALL and real_folder(pull_request_folder("cache")):
+        roots.append(pull_request_folder("cache").resolve())
+    if path.name == ".." or not any(root in place.parents for root in roots):
+        raise PermissionError(f"{path} is not in a folder of the fleet")
+    return place
 
 
 def delete(path):
-    # Bazel leaves read-only directories, which need a second try.
-    if subprocess.run(["rm", "-rf", str(path)], stderr=subprocess.DEVNULL).returncode:
-        subprocess.run(["chmod", "-R", "u+rwX", str(path)], stderr=subprocess.DEVNULL)
-        subprocess.run(["rm", "-rf", str(path)], stderr=subprocess.DEVNULL)
+    """Delete a file, a folder or a link, and never what a link leads to."""
+    place = owned(path)
+    if not real_folder(place):
+        return place.unlink()
+    remove = ["rm", "-rf", str(place)]
+    if subprocess.run(remove, stderr=subprocess.DEVNULL).returncode:
+        # Bazel leaves read-only folders. Other workspaces can link the files, so their modes stay.
+        place.chmod(0o700)
+        for folder, names, _ in os.walk(place):
+            for inner in filter(real_folder, (Path(folder, name) for name in names)):
+                inner.chmod(0o700)
+        subprocess.run(remove, stderr=subprocess.DEVNULL)
+    if place.exists():
+        raise OSError(f"could not delete {place}")
 
 
 def replace_file(path, text):
@@ -202,11 +228,11 @@ def folder_size(path):
 
 
 def package_stores():
-    return sorted((ROOT / "pnpm-stores").iterdir())
+    return sorted(path for path in (ROOT / "pnpm-stores").iterdir() if STORE.fullmatch(path.name) and real_folder(path))
 
 
 def by_age():
-    return sorted(WORKSPACES.iterdir(), key=lambda p: p.stat().st_mtime)
+    return sorted(filter(real_folder, WORKSPACES.iterdir()), key=lambda p: p.stat().st_mtime)
 
 
 # A job holds the `lock` in its workspace until it ends, and takes it only while it holds
@@ -260,6 +286,7 @@ def retire(folder):
             return False
         # WSL1 cannot rename a directory with an open lease file, or one in which a stopped
         # job's process has a file open. Leave that folder for a later run.
+        owned(folder)
         folder.rename(ROOT / "retired" / f"{folder.name}.{uuid.uuid4().hex[:8]}")
     except OSError:
         return False
@@ -267,17 +294,19 @@ def retire(folder):
 
 
 def job_caches():
-    """Return the caches of a Mac's pull request jobs, which run in the same account. See mac-job.sh."""
-    folder = ROOT.parent.parent / "cache"
-    if not SMALL or not folder.is_dir():
+    """Return the caches of a Mac's pull request jobs, each in a folder of its repository."""
+    root = pull_request_folder("cache")
+    if not SMALL or not real_folder(root):
         return []
-    found = [path for path in folder.glob("*/*") if path.is_dir() and path.name != "ios-evidence"]
-    return [*found, *folder.glob("*/ios-evidence/*")]
+    found = [path for repository in filter(real_folder, root.iterdir()) for path in filter(real_folder, repository.iterdir())]
+    evidence = [path for path in found if path.name == "ios-evidence"]
+    return [*(path for path in found if path not in evidence),
+            *(path for folder in evidence for path in filter(real_folder, folder.iterdir()))]
 
 
 def job_caches_idle():
     """Each job makes its folder in `jobs` before it uses a cache, and removes it at the end."""
-    jobs = ROOT.parent.parent / "jobs"
+    jobs = pull_request_folder("jobs")
     return not jobs.is_dir() or not any(jobs.iterdir())
 
 
@@ -313,7 +342,7 @@ def unwanted(sizes):
     caches = job_caches() if job_caches_idle() else []
     yield from (cache for cache in caches if sizes.get(cache, 0) > CACHE_CAP)
     if used > BUDGET or free_space() < MIN_FREE:
-        downloads = [ROOT / "downloads"] if (ROOT / "downloads").is_dir() else []
+        downloads = filter(real_folder, [ROOT / "downloads"])
         yield from sorted([*([] if running else [*stores, *downloads]), *caches], key=lambda p: p.stat().st_mtime)
 
 
@@ -324,7 +353,7 @@ def measure():
     with lock(ROOT / "workspace.lock"):
         stamps = {slot: quarter if busy(slot) else slot.stat().st_mtime_ns for slot in by_age()}
     shared = [*package_stores(), *(ROOT / name for name in ("downloads", "tools", "tmp")), *job_caches()]
-    stamps.update({folder: quarter // 4 for folder in shared if folder.is_dir()})
+    stamps.update({folder: quarter // 4 for folder in shared if real_folder(folder)})
     known, sizes = read_json(ROOT / "sizes.json"), {}
     for folder, stamp in stamps.items():
         name = str(folder)
@@ -347,7 +376,8 @@ def clean():
     with lock(ROOT / "cleanup.lock"):
         while True:
             for folder in (ROOT / "retired").iterdir():
-                delete(folder)
+                with contextlib.suppress(OSError):  # The next clean-up tries again.
+                    delete(folder)
             sizes = measure()
             with lock(ROOT / "workspace.lock"):
                 if not any(map(retire, unwanted(sizes))):
@@ -442,10 +472,8 @@ def workspace(repo, clean_first):
             os.utime(slot)
             if clean_first:
                 for path in slot.iterdir():
-                    if path.is_dir():
-                        discard(path)
-                    elif path.name != "lock":
-                        path.unlink()
+                    if path.name != "lock":
+                        delete(path)
             try:
                 yield slot
             finally:
@@ -486,7 +514,7 @@ def temporary_folder(slot):
         yield path
     finally:
         with contextlib.suppress(OSError):
-            discard(path)
+            delete(path)
 
 
 def download(url, dest, *, maximum=None):
