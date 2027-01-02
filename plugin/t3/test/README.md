@@ -24,6 +24,12 @@ Use `test/<feature>/<name>.test.ts`. Keep reusable host, process and installatio
 
 Use `panels` for feature client and UI behavior, `village` for map and world rules, and `journeys` for walks through an installed build. Browser tests need the Playwright installation in the matching T3 checkout. Installed suites also need the selection and artifacts described in [the distribution guide](../DISTRIBUTION.md).
 
+`journeys/realRun.test.ts` is the one test without a fixture host. It installs the packaged companion in a real `t3 serve`, lets a scripted agent edit a file through T3's provider path, and checks the agent's tools and the world in T3's own web app. A failure blocks a merge. It may use only the T3 command line, the agent's tools and the browser. Run it on Linux:
+
+```sh
+bash .github/tools/remote-canary/real-run.sh
+```
+
 ## Selecting tests
 
 A path after `--root plugin/t3` filters the default suite. For example, `pnpm exec rstest run --root plugin/t3 test/automation/` runs the automation folder. Check each suite's prerequisites before running a whole folder. Host tests use `T3_ROOT`, native cases need the engine addon, and release tests can require package archives.
