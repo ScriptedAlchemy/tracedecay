@@ -633,7 +633,7 @@ test.skipIf(Boolean(skip))('a new scene returns from a request to the walk that 
     await first.unmount();
     await first.act(async () => focus.resolve({ status: 'completed' }));
     const back = await visit();
-    assert.match(back.container.querySelector('[aria-label="Attention"]')?.textContent ?? '', /Open request/);
+    assert.match(back.container.querySelector('[aria-label="Needs you"]')?.textContent ?? '', /Open request/);
     assert.deepEqual(views, ['map', 'walk']);
   }, 30000);
 
@@ -707,7 +707,7 @@ test.skipIf(Boolean(skip))('a new scene restores the lead request once when T3 c
       return found;
     };
     const card = (container: Element) => [...container.querySelectorAll('li.td-squad-request')]
-      .find(row => row.textContent?.includes(owner.requestId));
+      .find(row => row.textContent?.includes('Check the library changes'));
     const button = (container: Element) => {
       const row = card(container);
       assert.ok(row);
@@ -741,7 +741,7 @@ test.skipIf(Boolean(skip))('a new scene restores the lead request once when T3 c
     const early = await visit();
     assert.match(early.container.textContent ?? '', /Showing saved activity while T3 catches up/);
     assert.equal(card(early.container)?.querySelector('button[aria-describedby]'), null);
-    assert.equal(document.activeElement?.textContent, 'Attention');
+    assert.equal(document.activeElement?.textContent, 'Needs you');
     catchingUp = false;
     await early.act(() => document.dispatchEvent(new window.Event('visibilitychange')));
     await early.settle();
@@ -863,4 +863,46 @@ test.skipIf(Boolean(skip))('an unsteady list still tells the world when T3 withd
     let reads = 0;
     await panel.render({ scope: origin, projects: unsteady(() => [{ projectId: 'alpha', label: `Read ${reads++}` }]).list });
     assert.match(panel.picker().textContent, /^Read \d+ \(current\)$/);
+  }, 30000);
+
+test.skipIf(Boolean(skip))('the next thread of a project keeps the roster on show while T3 catches up with it', async t => {
+    const { act, createElement, createRoot, FeatureClientProvider, World } = await load();
+    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: false });
+    t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
+    const row = (threadId: string) => ({ type: 'thread', threadId, revision: 'one', watermark: 1, operations: [], requests: [], gaps: [],
+      actors: [{ id: JSON.stringify(['thread', threadId]), name: threadId, provider: 'codex', parentId: null, link: 'root',
+        status: 'running', startedAt: null, endedAt: null }] });
+    const inputs: ReadInput[] = [];
+    let state = 'ready';
+    /** T3 binds a client for each thread in hand. */
+    const clientOf = () => partial<FeatureClient>({
+      availability: () => ({ available: false }), commandAvailability: () => ({ available: false }),
+      async invoke(_identity: unknown, operation: { localId: string }, input: ReadInput) {
+        if (operation.localId !== 'roster') return forbidden;
+        inputs.push(input);
+        return { ok: true, value: { revision: 1, state, next: null, threads: ['first', 'second'].map(row) } };
+      },
+    });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const view = createRoot(container);
+    t.onTestFinished(async () => { await act(() => view.unmount()); container.remove(); });
+    const host = destinations();
+    const show = async (threadId: string) => {
+      const client = clientOf();
+      await act(() => view.render(createElement(FeatureClientProvider, { client },
+        createElement(World, { scope: { ...project, threadId }, stay: 'one-stay', ...host.travel }))));
+      await act(() => new Promise(done => setTimeout(done, 20)));
+    };
+    await show('first');
+    assert.match(container.textContent, /second/);
+    assert.doesNotMatch(container.textContent, /Showing (stale|saved)/);
+
+    // Starting a turn in the next thread is itself news that the server has to catch up with.
+    state = 'updating';
+    await show('second');
+    assert.ok(inputs.length >= 2);
+    assert.equal(inputs.at(-1)?.knownRevision, 1, 'the reader still knows what it shows');
+    assert.match(container.textContent, /second/);
+    assert.doesNotMatch(container.textContent, /Showing (stale|saved)/, 'the roster was current a moment ago');
   }, 30000);

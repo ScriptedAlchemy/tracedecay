@@ -776,7 +776,7 @@ export function Village({
           }
           if (!onFoot && (e.key === 'm' || e.key === 'M') && !e.altKey && !e.ctrlKey && !e.metaKey &&
               !e.nativeEvent.isComposing && !(e.target as Element).closest('input, textarea, select, [contenteditable]') &&
-              live && !stale && !replay && !drawerOpen) {
+              live && !replay && !drawerOpen) {
             e.preventDefault();
             e.stopPropagation();
             if (!e.repeat) enterStreet();
@@ -923,7 +923,8 @@ export function Village({
             </span>}
           </div>
           <div className="td-town-tools">
-            {!replay && live && !stale && <button type="button" ref={walkButton}
+            {/* The streets do not wait for the roster, so neither does the way down to them. */}
+            {!replay && live && <button type="button" ref={walkButton}
               onClick={() => enterStreet()} aria-label="Walk Bramblewick" title="Walk (M)" aria-keyshortcuts="M">Walk</button>}
             {!replay && (
               <button

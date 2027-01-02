@@ -1004,3 +1004,14 @@ it('finds the agent that needs you from a walk, without walking to it', async ()
   expect(scene.update.mock.lastCall?.[1]).toBe('Basil');
   expect(screen.getByText('Needs you · Wants to edit readPages.ts')).toBeTruthy();
 });
+
+it('keeps the way down to the streets while the roster is read again, and withholds only its agents', async () => {
+  const props = villageFixture();
+  const { container, rerender } = render(<Village {...props} />);
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  rerender(<Village {...props} stale />);
+  const walk = screen.getByRole('button', { name: 'Walk Bramblewick' });
+  expect(screen.getByRole('button', { name: 'Watch' }).hasAttribute('disabled')).toBe(true);
+  fireEvent.click(walk);
+  expect(await screen.findByRole('group', { name: 'Walk Bramblewick' })).toBeTruthy();
+});
