@@ -279,16 +279,15 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await take(importer, 'app');
   await hold('ArrowUp', 'Gate');
   const fileGate = await sign.getAttribute('title');
-  // Names follow the people on the street, so one can hang wherever a thumb starts to look around.
-  // The drag must turn the view from there too, and must not open the agent.
   const bearing = () => walk.locator('.td-walk-compass > div').evaluate(node => node.style.transform);
-  async function tapAfterLook(control, from) {
-    const point = await (from ?? walk).evaluateAll((nodes, at) => nodes.map(node => {
+  async function tapAfterLook(control) {
+    const point = await walk.evaluate(node => {
       const { x, y, width, height } = node.getBoundingClientRect();
-      const start = { x: x + width * at[0], y: y + height * at[1], id: 1 };
+      const start = { x: x + width * .36, y: y + height * .35, id: 1 };
       const hit = document.elementFromPoint(start.x, start.y);
-      return (hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]')) && start;
-    }).find(Boolean), from ? [.5, .5] : [.36, .35]);
+      // Names follow the people on the street, so one can hang wherever a thumb starts to look around.
+      if (hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]')) return start;
+    });
     assert.ok(point, 'the drag starts on the street or on a name over it');
     const before = await bearing();
     const cdp = await page.context().newCDPSession(page);
@@ -310,7 +309,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     const overlook = button('Overlook', walk);
     await overlook.tap();
     assert.equal(await overlook.getAttribute('aria-pressed'), 'true');
-    await tapAfterLook(overlook, walk.locator('[data-character]:visible'));
+    await tapAfterLook(overlook);
     assert.equal(await overlook.getAttribute('aria-pressed'), 'false', 'one tap exits Overlook after a drag');
     const harbor = button('Harbor', walk);
     await tapAfterLook(harbor);

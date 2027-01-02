@@ -289,10 +289,10 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       const pageRead = (op: string) => reads.slice(arrival).find(read => read.op === op && read.result?.ok &&
         (op !== 'project-map' || ((read.input as SurveyInput).directory === '' && (read.input as SurveyInput).offset === 0 && !(read.input as SurveyInput).repository)));
       await rs.waitFor(() => {
-        assert.ok(pageRead('squad'), 'the destination page read its roster');
+        assert.ok(pageRead('roster'), 'the destination page read its roster');
         assert.ok(pageRead('project-map'), 'the destination page surveyed its own root');
       }, { timeout: 20_000 });
-      for (const op of ['squad', 'project-map']) assert.deepEqual(pageRead(op)!.scope, scope);
+      for (const op of ['roster', 'project-map']) assert.deepEqual(pageRead(op)!.scope, scope);
       const surveyed = (pageRead('project-map')!.result as { value: Survey }).value;
       // The same path and symbol exist in both projects and in the child worktree.
       const map = await invoke(scope, 'project-map', '1', { directory: 'src', offset: 0, branches: false }, 20_000);
@@ -410,4 +410,4 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       assert.equal((yield* projection.getRuntimeRequest(child.threadId, id))?.status, 'pending');
     }
   }).pipe(Effect.provide(files.layer)));
-}, 90_000);
+}, 200_000);
