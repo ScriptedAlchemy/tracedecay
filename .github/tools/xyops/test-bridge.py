@@ -40,13 +40,14 @@ def pull(number, sha, user=bridge.OWNER_ID, repository=TRACEDECAY, base="master"
 
 
 AT_ONCE = bridge.AT_ONCE
+REPOSITORIES = bridge.REPOSITORIES
 
 
 class Services:
     """GitHub and xyOps with just enough state to run whole turns."""
 
     def __init__(self):
-        self.pulls, self.master, self.jobs, self.statuses, self.fail = [], "m1", {}, [], False
+        self.pulls, self.masters, self.jobs, self.statuses, self.fail = [], ["m1"], {}, [], False
         self.unavailable_repos = set()
         self.unavailable_events = set()
         self.t3_pulls = []
@@ -63,6 +64,14 @@ class Services:
         self.history = []
         self.releases = {}
         self.merged = {}
+
+    @property
+    def master(self):
+        return self.masters[-1]
+
+    @master.setter
+    def master(self, sha):
+        self.masters.append(sha)
 
     def github(self, repository, path, **fields):
         if repository in self.unavailable_repos:
@@ -97,7 +106,8 @@ class Services:
             return self.files.get(int(path.split("/")[1]), [])
         if path.startswith("commits?"):
             commits = []
-            for before, sha in zip([None, *self.t3_main], self.t3_main):
+            branch = self.t3_main if repository == T3CODE else self.masters
+            for before, sha in zip([None, *branch], branch):
                 merged = self.merged.get(sha)
                 commits += [{"sha": merged, "parents": []}] if merged else []
                 commits.append({"sha": sha, "parents": [{"sha": parent} for parent in (before, merged) if parent]})
@@ -586,7 +596,8 @@ class BridgeTests(unittest.TestCase):
                      "apps/mobile/ios/Brewfile", ".github/workflows/release.yml"):
             self.assertFalse(bridge.matches_paths((path,), T3_MOBILE["pr_paths"]), path)
 
-    def test_merges_wait_for_the_job_on_master_and_only_the_newest_runs(self):
+    def test_an_event_that_skips_commits_waits_for_the_job_on_master_and_runs_only_the_newest(self):
+        self.use_relay()
         self.turn()
         for self.services.master in ("m2", "m3"):
             self.turn()
@@ -761,6 +772,41 @@ class BridgeTests(unittest.TestCase):
         self.services.jobs["j5"].update(final=True, code=0)
         self.turn()
         self.assertIn(("a", "success"), self.services.statuses)
+
+    def test_every_push_to_master_gets_its_own_plugin_suites_and_real_run(self):
+        events = {name: REPOSITORIES[TRACEDECAY]["events"][name] for name in ("t3linux", "tdlinuxci")}
+        with patch.object(bridge, "REPOSITORIES", {TRACEDECAY: {"branch": "master", "events": events}}):
+            self.turn()
+            for sha in ("m2", "m3"):  # Two merges land before the next turn.
+                self.services.master = sha
+            self.turn()
+            self.turn()
+        for event in events:
+            self.assertEqual([job["params"]["ref"] for job in self.services.jobs.values() if job["event"] == event],
+                             ["m1", "m2", "m3"])
+
+    def test_a_red_master_shows_on_every_open_pull_request_until_it_passes(self):
+        event = REPOSITORIES[TRACEDECAY]["events"]["t3linux"]
+        seen = lambda: [(sha, state) for _, sha, context, state in self.services.reported
+                        if context == f"{LINUX_STATUS} on master"]
+        finish = lambda sha, code: next(job for job in self.services.jobs.values()
+                                        if job["params"]["ref"] == sha).update(final=True, code=code)
+        with patch.object(bridge, "REPOSITORIES", {TRACEDECAY: {"branch": "master", "events": {"t3linux": event}}}):
+            self.services.pulls = [pull(1, "a")]
+            self.turn()
+            finish("m1", 1)
+            self.turn()
+            self.turn()
+            self.assertEqual(seen(), [("a", "failure")])
+            self.assertIn(("m1", "failure"), self.services.statuses)
+            self.services.pulls.append(pull(2, "b"))  # Opened while master is red.
+            self.services.master = "m2"
+            self.turn()
+            self.assertEqual(seen(), [("a", "failure"), ("b", "failure")])
+            finish("m2", 0)
+            self.turn()
+            self.turn()
+        self.assertEqual(seen(), [("a", "failure"), ("b", "failure"), ("a", "success"), ("b", "success")])
 
     def test_only_two_heavy_jobs_run_at_once_and_a_release_goes_first(self):
         release = pull(9, "release")

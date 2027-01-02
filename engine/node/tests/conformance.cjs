@@ -15,6 +15,13 @@ const {
   retain, settledWorkers,
 } = require('./support/graph.cjs');
 
+/**
+ * Enough files to keep a job running until `cancel()` is called. A job of one small file can end
+ * on its worker first, and then there is nothing left to cancel.
+ */
+const ballast = (extension, line) => Array.from({ length: 64 }, (_, i) =>
+  ({ path: `ballast/file${i}.${extension}`, source: line.repeat(1024) }));
+
 /** A file as a host supplies it to an account. */
 function supplied(path, text) {
   const bytes = Buffer.from(text);
@@ -210,10 +217,7 @@ test('sealed impact follows a saved worktree edit while HEAD stays fixed', async
   assert.equal(git('status', '--porcelain'), 'M src/lib.rs');
   assert.deepEqual(await engine.impact('src/lib.rs', 'target'), impact);
 
-  const extraRows = Array.from({ length: 64 }, (_, i) => ({
-    path: 'generated/file' + i + '.rs',
-    source: 'pub fn fixture() {}\n'.repeat(1024),
-  }));
+  const extraRows = ballast('rs', 'pub fn fixture() {}\n');
   const cancelling = engine.index([...read(), ...extraRows], head);
   assert.throws(() => engine.impact('src/lib.rs'), /in-flight/);
   assert.equal(engine.cancel(), true);
@@ -805,7 +809,7 @@ test('a scoped sample on the same engine restores its sealed generation even aft
   assert.equal((await engine.impact(path)).symbols[0].name, 'sampled');
   // Replacing a sample keeps navigation and the incumbent alive until publication.
   const replacement = await engine.index([{ path, source: 'pub fn replacement() {}' }]);
-  const cancelled = engine.index([{ path, source: 'pub fn discarded() {}' }]);
+  const cancelled = engine.index([{ path, source: 'pub fn discarded() {}' }, ...ballast('rs', 'pub fn fixture() {}\n')]);
   assert.equal(engine.cancel(), true);
   await assert.rejects(cancelled, { code: 'Cancelled' });
   const current = await engine.impact(path);
@@ -1372,7 +1376,7 @@ test('retained indexing matches a full rebuild and rejects an invalid or cancell
   await assert.rejects(engine.indexRetained(changed, [{ ...keep, digest: digest(edited) }]), /do not match the active generation/);
   assert.deepEqual(await engine.facts(true), incumbent);
   assert.throws(() => engine.indexRetained(changed, [retain({ path: use, source: caller })]), /duplicate path/);
-  const cancelled = engine.indexRetained(changed, [keep]);
+  const cancelled = engine.indexRetained([...changed, ...ballast('ts', 'export function fixture() {}\n')], [keep]);
   assert.throws(() => engine.facts(), /in-flight/);
   assert.equal(engine.cancel(), true);
   await assert.rejects(cancelled, { code: 'Cancelled' });
@@ -1603,7 +1607,8 @@ test('retained edits rebind calls and import evidence to the current roster', as
   // Tokens from removed, edited, or cancelled generations have no authority.
   await assert.rejects(engine.indexRetained([], [retain(definition)]), /do not match the active generation/);
   await assert.rejects(engine.indexRetained([], [retain(retargeted)]), /do not match the active generation/);
-  const cancelled = engine.indexRetained([bodyEdit], [...stable, moved].map(retain), nextHead);
+  const cancelled = engine.indexRetained([bodyEdit, ...ballast('ts', 'export function fixture() {}\n')],
+    [...stable, moved].map(retain), nextHead);
   assert.throws(() => engine.indexRetained([definition], stable.map(retain)), /in-flight/);
   assert.equal(engine.cancel(), true);
   await assert.rejects(cancelled, { code: 'Cancelled' });

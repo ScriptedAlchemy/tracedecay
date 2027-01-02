@@ -13,14 +13,23 @@ shared runner slots. The dashboard is on the tailnet only.
 | `pr-event.sh` | ubuntu-main | Event source for each path-filtered TraceDecay PR check |
 | `td-pr-checks.sh` | ubuntu-main | The test commands for those checks |
 | `ci-event.sh` | ubuntu-main | The protected-branch loader for the event `tdlinuxci` |
-| `linux-ci.sh` | ubuntu-main | Repository gates, Linux tests, Dashboard, and package qualification |
+| `linux-ci.sh` | ubuntu-main | The real TraceDecay run, repository gates, Linux tests, Dashboard, and package qualification |
 
 ## What runs
 
 - Each new commit of the owner's own pull requests, merged into its base branch.
   Drafts run too.
-- The newest commit on each configured main branch. A running main-branch job
-  always finishes.
+- Each push to TraceDecay's master, for **TraceDecay Linux CI** and the full plugin and journey suites
+  (**T3 Linux tests**). An event gets this with `every_default_commit`. Without it only the newest commit
+  of the main branch runs. A running main-branch job always finishes.
+
+**What blocks a merge.** `plugin/t3/test/journeys/realRun.test.ts` installs the plugin in a running T3, has an
+agent edit a file and finds it in the world. `linux-ci.sh` runs it first, on ubuntu-main, and hosted CI runs it
+as **Real TraceDecay run**, which the required **Feature gates** needs. Both use
+`.github/tools/remote-canary/real-run.sh`. The full suites never block a merge. Their result is on the commit
+in master, and a failure is fixed forward. GitHub notifies nobody of a status on a merged commit. So while the
+newest finished run on master is red, an event with `tell_pull_requests` also puts **<status> on master** on every
+open pull request. It is never required, and it turns green when master passes again.
 
 Add a repository and its main branch to `REPOSITORIES` in `bridge.py`. Add
 each event under that repository with its xyOps event ID, GitHub status name

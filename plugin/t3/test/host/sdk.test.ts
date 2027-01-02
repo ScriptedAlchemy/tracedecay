@@ -33,7 +33,11 @@ test('an incompatible SDK never falls back to the development checkout', async t
   }
 });
 
-test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages and installs both remotes after the SDK moves', { timeout: 120000 }, async t => {
+// It copies 20,000 small files, so a machine busy with other suites can take it past its two minutes.
+// One more try for a timeout only: a wrong result still fails at once, and the report says it was retried.
+const busyMachine = { count: 1, condition: /timed out/ };
+
+test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages and installs both remotes after the SDK moves', { timeout: 120000, retry: busyMachine }, async t => {
   const directory = await realpath(await mkdtemp(join(process.env.TD_SDK_TMPDIR ?? tmpdir(), 'td-sdk-')));
   // A timeout stops the running command. Remove its files only after it has stopped writing.
   let writing: Promise<unknown> | undefined;
