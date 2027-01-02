@@ -36,10 +36,10 @@ BUDGET = (50 if SMALL else 200) * GIB  # For everything in ROOT and job_caches()
 CACHE_CAP = 8 * GIB  # For each of job_caches().
 MIN_FREE = (40 if SMALL else 20) * GIB  # No job starts below this.
 TRIM_BELOW = (60 if SMALL else 80) * GIB  # Idle workspaces go below this, so that running jobs have room to grow.
-KEPT_BACKUPS = 2
 MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
+TEMPORARY = re.compile(r"[a-z0-9_]{8}(\.[0-9a-f]{8})?")  # What temporary_folder() names its folders.
 MACBOOK_IP = "100.92.175.123"
 # On a Mac with this account, jobs run as it and cannot read the owner's keys and logins.
 JOB_ACCOUNT = "xyops-ci"
@@ -205,6 +205,33 @@ def busy(folder):
     return lease is None
 
 
+def open_files():
+    """Return each path that a process of this account has open or works in, or None if nobody can tell."""
+    if sys.platform == "darwin":
+        try:
+            done = subprocess.run(["/usr/sbin/lsof", "-nPw", "-u", str(os.getuid()), "-Fn"], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        return {line[1:] for line in done.stdout.decode(errors="replace").splitlines() if line.startswith("n")} or None
+    found = set()
+    for process in Path("/proc").glob("[0-9]*"):  # Those of other accounts stay closed to us, as our folders do to them.
+        with contextlib.suppress(OSError):
+            for link in (process / "cwd", process / "root", process / "exe", *(process / "fd").iterdir()):
+                with contextlib.suppress(OSError):
+                    found.add(os.readlink(link))
+            found.update(line.split(None, 5)[-1] for line in (process / "maps").read_text(errors="replace").splitlines())
+    with contextlib.suppress(OSError):  # A socket has its path here and only a number in `fd`.
+        found.update(line.split()[-1] for line in Path("/proc/net/unix").read_text(errors="replace").splitlines())
+    return found or None
+
+
+def held(folder, files):
+    """Whether one of open_files() is this folder or in it. If nobody can tell, it is."""
+    path = str(folder.parent.resolve() / folder.name)
+    return files is None or any(file == path or file.startswith(path + "/") for file in files)
+
+
 def retire(folder):
     """Move a folder out of every job's reach, unless one uses it. The caller holds workspace.lock."""
     try:
@@ -248,7 +275,10 @@ def unwanted(sizes):
     used = sum(sizes.values())
     slots = by_age()
     running = {slot.name[-8:] for slot in slots if busy(slot)}
-    yield from (left for left in (ROOT / "tmp").iterdir() if left.name not in running)  # By killed jobs.
+    # By killed jobs. A process that outlived its job can still use the folder.
+    left = [path for path in (ROOT / "tmp").iterdir() if TEMPORARY.fullmatch(path.name) and path.name not in running]
+    files = open_files() if left else None
+    yield from (path for path in left if not held(path, files))
     closed = read_json(ROOT / "closed.json")
     warm = Counter(slot.name[:-9] for slot in slots)
     for slot in slots:
@@ -285,29 +315,6 @@ def measure():
     return {Path(name): size for name, (_, size) in sizes.items()}
 
 
-def account_folders():
-    """Return this account's own temporary and cache folders on a Mac. mktemp uses the first and ignores TMPDIR."""
-    if sys.platform != "darwin":
-        return []
-    return [Path(subprocess.check_output(["getconf", name], text=True).strip())
-            for name in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")]
-
-
-def prune_temporary_files():
-    """Delete what this account left in its own temporary folders and has not changed for a day."""
-    def has(path, *test):
-        return bool(subprocess.run(["find", str(path), *test, "-print", "-quit"],
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout)
-
-    for folder in account_folders():
-        for path in folder.iterdir():
-            with contextlib.suppress(OSError):  # macOS guards some entries of its services.
-                # Its services also expect their empty folders to stay.
-                if (path.lstat().st_uid == os.getuid() and not path.name.startswith("com.apple.")
-                        and has(path, "-type", "f") and not has(path, "-mtime", "-1")):
-                    delete(path)
-
-
 def clean():
     """Bring this machine back within its limits and return the size of what is left.
 
@@ -317,7 +324,6 @@ def clean():
     # Wait for a running clean-up. It may already have passed what the caller leaves
     # behind, and no later job comes to a machine whose disk is full.
     with lock(ROOT / "cleanup.lock"):
-        prune_temporary_files()
         while True:
             for folder in (ROOT / "retired").iterdir():
                 delete(folder)
@@ -366,13 +372,6 @@ def clean_on_request(closed):
     report("after", f", {used / GIB:.1f} GiB of fleet data")
     if free_space() < MIN_FREE:
         print(shortage(used), flush=True)
-
-
-def prune_backups(folder):
-    """Keep only the newest T3 rollout backups. They belong to the login account, which the jobs cannot reach."""
-    if folder.is_dir():
-        for old in sorted(folder.iterdir(), key=lambda p: p.lstat().st_mtime)[:-KEPT_BACKUPS]:
-            delete(old)
 
 
 def make_folders():
@@ -458,8 +457,8 @@ def record_branch(slot, branch):
 @contextlib.contextmanager
 def temporary_folder(slot):
     path = ROOT / "tmp" / slot.name[-8:]  # Short, because socket paths have a limit.
-    if path.exists():  # A killed job left it.
-        discard(path)
+    if os.path.lexists(path):  # A killed job left it. The clean-up deletes it once no process uses it.
+        path.rename(path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}"))
     path.mkdir(parents=True)
     try:
         yield path
@@ -795,11 +794,9 @@ if __name__ == "__main__":
         if getpass.getuser() == JOB_ACCOUNT:
             stop_when_input_closes()
         elif os.path.exists(SWITCH_ACCOUNT):
-            if "data_clean" in os.environ:
-                # The job account cleans up its own files. These belong to the account of the xyOps worker.
-                prune_backups(Path.home() / ".t3" / "operational-backups")
-                prune_temporary_files()
             sys.exit(run_as_job_account())
+        elif sys.platform == "darwin":  # Whoever this is, their files are not the fleet's.
+            raise WorkerError(f"this Mac has no {JOB_ACCOUNT} account for fleet jobs")
         if "data_clean" in os.environ:
             sys.exit(clean_on_request(os.environ["data_clean"]))
         sys.exit(execute())

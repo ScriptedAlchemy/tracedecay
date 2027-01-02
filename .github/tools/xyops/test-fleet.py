@@ -74,7 +74,6 @@ class FleetTests(TestCase):
             "ROOT": self.root / ".cache" / "fleet", "WORKSPACES": self.root / ".cache" / "fleet" / "workspaces",
             "WARM_WORKSPACES": 1, "BUDGET": float("inf"), "MIN_FREE": 0, "TRIM_BELOW": 0, "ADMIT": str(self.admit),
             "toolchain": lambda *_: None,
-            "account_folders": lambda: [],  # Never the real ones of whoever runs the tests.
             "JS_SETUPS": {"pnpm-lock.yaml": f"echo run >> {self.installs}; test ! -e fail && "
                                             "mkdir -p node_modules && cp pnpm-lock.yaml node_modules/lock"},
         }.items():
@@ -398,33 +397,68 @@ class FleetTests(TestCase):
         names = sorted(path.name[:-9] for path in worker.WORKSPACES.iterdir())
         self.assertEqual(names, ["old0", "old1", "repo0", "repo1"])
 
-    def test_only_files_that_an_account_left_for_a_day_go(self):
-        folder = self.root / "T"
-        for name in ("tmp.old", "tmp.active", "com.apple.trustd", "service"):
-            (folder / name / "deep").mkdir(parents=True)
-            if name != "service":
-                (folder / name / "deep" / "file").touch()
-        (folder / "loose").touch()
-        yesterday = time.time() - 2 * 86400
-        for path in folder.rglob("*"):
-            if path != folder / "tmp.active" / "deep" / "file":
-                os.utime(path, (yesterday, yesterday))
-        with patch.object(worker, "account_folders", lambda: [folder]):
-            worker.clean()
-            self.assertEqual({path.name for path in folder.iterdir()}, {"tmp.active", "com.apple.trustd", "service"})
-            with patch.object(worker.os, "getuid", return_value=os.getuid() + 1):  # Another account's files.
-                os.utime(folder / "tmp.active" / "deep" / "file", (yesterday, yesterday))
-                worker.clean()
-            self.assertTrue((folder / "tmp.active").exists())
+    @contextmanager
+    def process_in(self, folder, code="pass"):
+        """Run a process of this account that works in a folder, and then in `/` if `code` says so."""
+        with subprocess.Popen([sys.executable, "-c", f"import os, socket\n{code}\nprint(flush=True)\ninput()"], cwd=folder,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            process.stdout.readline()
+            try:
+                yield
+            finally:
+                process.communicate(b"\n")
 
-    def test_only_the_newest_rollout_backups_stay(self):
-        folder = self.root / "operational-backups"
-        worker.prune_backups(folder)
-        for at, name in enumerate(("z-oldest", "b", "a-newest"), start=1):
-            (folder / name).mkdir(parents=True)
-            os.utime(folder / name, (at, at))
-        worker.prune_backups(folder)
-        self.assertEqual({path.name for path in folder.iterdir()}, {"b", "a-newest"})
+    def test_what_a_killed_job_left_goes_once_no_process_uses_it(self):
+        worker.make_folders()
+        left = worker.ROOT / "tmp" / "left0000"
+        for use in ("pass", "file = open('file', 'w'); os.chdir('/')",
+                    "server = socket.socket(socket.AF_UNIX); server.bind(os.getcwd() + '/socket'); server.listen(); os.chdir('/')"):
+            left.mkdir()
+            os.utime(left, (1, 1))
+            with self.subTest(use), self.process_in(left, use):
+                worker.clean()
+                self.assertEqual(self.left(left), [True])
+            worker.clean()
+            self.assertEqual(self.left(left), [False])
+
+    def test_what_nobody_can_tell_the_use_or_the_maker_of_stays(self):
+        worker.make_folders()
+        left, other = (worker.ROOT / "tmp" / name for name in ("left0000", "Somebody else's"))
+        for folder in (left, other):
+            folder.mkdir()
+        with patch.object(worker, "open_files", lambda: None):
+            worker.clean()
+        self.assertEqual(self.left(left, other), [True, True])
+        worker.clean()
+        self.assertEqual(self.left(left, other), [False, True])
+
+    def test_a_job_gets_an_empty_folder_while_a_process_still_uses_the_last_one(self):
+        with worker.workspace("repo", False) as slot:
+            left = worker.ROOT / "tmp" / slot.name[-8:]
+            left.mkdir()
+            with self.process_in(left, "file = open('file', 'w')"):
+                with worker.temporary_folder(slot) as folder:
+                    self.assertEqual(list(folder.iterdir()), [])
+                    worker.clean()
+                    moved, = (path for path in left.parent.iterdir() if path != folder)
+                    self.assertTrue((moved / "file").exists())
+        worker.clean()
+        self.assertEqual(list(left.parent.iterdir()), [])
+
+    def test_a_clean_up_leaves_the_folders_of_the_account_alone(self):
+        folder = self.root / "T"
+        old = folder / "server"
+        old.mkdir(parents=True)
+        (old / "data").touch()
+        for path in (old / "data", old):
+            os.utime(path, (1, 1))
+        tools = self.root / "bin"
+        tools.mkdir()
+        (tools / "getconf").write_text(f"#!/bin/sh\necho {folder}\n")  # macOS names the temporary folder of an account with it.
+        (tools / "getconf").chmod(0o755)
+        with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"), self.disk(1, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
+            worker.clean()
+        self.assertTrue((old / "data").exists())
 
     def test_a_job_does_not_leave_processes_behind(self):
         with worker.workspace("repo", False) as slot:
@@ -652,6 +686,19 @@ class FleetTests(TestCase):
                 fleet.temporary_folder(Path("repo-bbbbbbbb"))
             self.assertFalse(running.exists())
 
+    def test_a_job_keeps_an_old_folder_that_a_process_uses(self):
+        with patch.object(fleet, "TEMPORARY", self.root):
+            held = Path(fleet.temporary_folder(Path("repo-aaaaaaaa")))
+            with self.process_in(held), patch.object(fleet.time, "time", return_value=fleet.time.time() + 2 * 86400):
+                for name in ("repo-aaaaaaaa", "repo-bbbbbbbb"):
+                    fleet.temporary_folder(Path(name))
+                self.assertTrue(held.exists())
+            with patch.object(fleet, "open_files", lambda: None):
+                fleet.temporary_folder(Path("repo-aaaaaaaa"))
+            self.assertTrue(held.exists())
+            fleet.temporary_folder(Path("repo-aaaaaaaa"))
+            self.assertFalse(held.exists())
+
     def test_a_checkout_cannot_replace_the_modules_that_prepare_it(self):
         (self.src / "gzip.py").write_text("raise SystemExit(9)\n")
         code, log = self.run_prepared()
@@ -697,7 +744,6 @@ exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
         sudo.chmod(0o755)
         script = self.root / "job.py"
         source = Path(worker.__file__).read_text().replace('"/usr/local/libexec/xyops-mac-fleet"', repr(str(sudo)))
-        source = source.replace('if sys.platform != "darwin":', "if True:")  # Spare the files of whoever runs this.
         script.write_text(source.replace("def execute():", f"""def execute():
     if os.environ["data_fleet"] == "quick":
         return 7
@@ -709,17 +755,16 @@ exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
 
 
 def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.environ"))
-        # Without a HOME of its own, this would prune the backups of whoever runs the test.
         env = {**os.environ, "HOME": str(self.root), "PATH": f"{sudo.parent}:{os.environ['PATH']}", "data_fleet": "payload", "JOB_BASE_URL": "x"}
         quick = subprocess.run([sys.executable, str(script)], env={**env, "data_fleet": "quick"},
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.assertEqual((quick.returncode, quick.stderr), (7, b""))
-        backups = self.root / ".t3" / "operational-backups"
+        backups = self.root / ".t3" / "operational-backups"  # Of the login account.
         for at in range(1, 4):
             (backups / str(at)).mkdir(parents=True)
             os.utime(backups / str(at), (at, at))
         cleaned = subprocess.run([sys.executable, str(script)], env={**env, "data_clean": ""}, stdout=subprocess.PIPE)
-        self.assertEqual((cleaned.returncode, sorted(path.name for path in backups.iterdir())), (0, ["2", "3"]))
+        self.assertEqual((cleaned.returncode, sorted(path.name for path in backups.iterdir())), (0, ["1", "2", "3"]))
         self.assertIn(b"after: 0 workspaces, 0 retired", cleaned.stdout)
         self.assertTrue((self.root / ".cache" / "xyops-fleet" / "workspaces").is_dir())
         launcher = subprocess.Popen([sys.executable, str(script)], env=env, stdout=subprocess.PIPE)
