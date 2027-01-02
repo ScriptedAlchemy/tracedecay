@@ -18,42 +18,18 @@ JOB_TEMP=$PWD
 C=$HOME/cache TOOLS=$HOME/tools
 G=$C/git/tracedecay.git
 mkdir -p "$HOME/pr-checks" "$TOOLS/bin"
-# Delete a path if it is really inside a folder. A link goes, and what it leads to stays.
-delete_tree() {
-  local root parent
-  root=$(cd -P -- "$1" && pwd) && parent=$(cd -P -- "$(dirname -- "$2")" && pwd) || return 1
-  [[ $parent/ == "${root%/}"/* && ${2##*/} != .. ]] || { echo "Refusing to delete $2, which is not in $1" >&2; return 1; }
-  if [[ -d $2 && ! -L $2 ]]; then
-    # Bazel leaves read-only folders. Other folders can link the same files, so the modes of files stay.
-    find -P "$2" -type d \( ! -perm -u+rx -exec chmod u+rwx {} \; -o ! -perm -u+w -exec chmod u+rwx {} + \)
-  fi
-  rm -rf -- "$2"
-}
-# Whether a process works in a folder or has something in it open. If nobody can tell, it does.
-in_use() {
-  [[ -n $(readlink "/proc/$$/cwd") ]] || return 0
-  [[ -n $(find /proc/[0-9]*/{cwd,root,exe,fd} \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null) ]] ||
-    grep -qsF -- "$1/" /proc/[0-9]*/maps /proc/net/unix
-}
-# A killed job cannot clean up. Remove its folders, which mktemp named for this script. A running job keeps
-# its folders open, however long it runs.
-remove_leftovers() {
-  local root folder
-  root=$(cd -P -- "$1" && pwd) || return 0
-  while IFS= read -r -d '' folder; do
-    in_use "$folder" || delete_tree "$root" "$folder" || true
-  done < <(find -P "$root" -mindepth 1 -maxdepth 1 -type d -user "$(id -un)" -mmin +720 \
-    -regextype posix-extended -regex ".*/$2" -print0)
-}
-remove_leftovers "$HOME/pr-checks" '(j[a-z0-9]+|manual)\.[A-Za-z0-9]{6}'
+# The event refreshes this mirror and resolves both scripts from one master commit.
+source "$2"
+clean_up_fleet
 W=$(mktemp -d "$HOME/pr-checks/$JOB_ID.XXXXXX")
 exec 7<"$W"
+mark_folder "$W"
 # The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
 # the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
-remove_leftovers /dev/shm 'td-package\.[A-Za-z0-9]{6}'
 package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
 exec 6<"$package_tmp"
-cleanup() { cd /; delete_tree "$HOME/pr-checks" "$W"; delete_tree /dev/shm "$package_tmp"; }
+mark_folder "$package_tmp"
+cleanup() { cd /; remove_own "$W" "$package_tmp"; }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -61,8 +37,6 @@ export RUNNER_TEMP=$W/temp TMPDIR=$W/temp/tmp RUNNER_OS=Linux RUNNER_ARCH=X64
 export npm_config_cache=$C/npm BAZELISK_HOME=$C/bazelisk
 export PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright
 mkdir -p "$TMPDIR"
-# The event refreshes this mirror and resolves both scripts from one master commit.
-source "$2"
 if [[ $ref == master ]]; then
   ref=$(git -C "$G" rev-parse 'refs/heads/master^{commit}')
 else
@@ -87,35 +61,6 @@ node_tools() {
   pnpm_version=$(node -p 'require("./package.json").packageManager.split("@")[1].split("+")[0]')
   (fetch_pnpm "$pnpm_version")
   export PATH="$TOOLS/pnpm-$pnpm_version/node_modules/.bin:$PATH"
-}
-
-# Lease a warm Bazel output base, so a job does not clone and extract every external
-# repository again. Each base serves one job at a time and starts over weekly or when
-# the disk runs low. A job that finds none free uses an empty one. Fd 8 is the lease;
-# Bazel's server must not inherit it, or a killed job would keep its base.
-warm_bazel_base() {
-  local pool=$1 size=$2 fallback=$3 bases=$HOME/cache/bazel-bases n base free
-  mkdir -p "$bases"
-  for ((n = 1; n <= size; n++)); do
-    base=$bases/$pool-$n
-    exec 8>"$base.lock"
-    if flock -n 8; then
-      free=$(df --output=avail -BG "$bases" | tail -1 | tr -dc 0-9)
-      if [[ -L $base || -n $(find "$base.created" -mtime +6 2>/dev/null) ]] || ((free < 100)); then
-        delete_tree "$HOME/cache" "$base"
-        rm -f -- "$base.created"
-      fi
-      [[ -e $base.created ]] || touch "$base.created"
-      # Bazel keeps crate paths of the last checkout here, and that checkout is gone.
-      rm -f -- "$base/MODULE.bazel.lock"
-      echo "Bazel output base: $pool-$n"
-      BAZEL_BASE=$base
-      return
-    fi
-    exec 8>&-
-  done
-  echo "Bazel output base: new, every $pool base is in use"
-  BAZEL_BASE=$fallback
 }
 
 prepare_bazel() {

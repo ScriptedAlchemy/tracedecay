@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Test what the xyOps bridge starts and stops, with fake GitHub and xyOps answers."""
 
+import importlib.machinery
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,10 +23,11 @@ spec.loader.exec_module(bridge)
 spec = importlib.util.spec_from_file_location("ci_admit", Path(__file__).with_name("ci-admit.py"))
 ci_admit = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci_admit)
-spec = importlib.util.spec_from_file_location("mac_workspaces", Path(__file__).with_name("mac-workspaces.py"))
-mac_workspaces = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mac_workspaces)
 
+
+loader = importlib.machinery.SourceFileLoader("fleet_worker", str(Path(__file__).with_name("fleet-worker.py")))
+worker = importlib.util.module_from_spec(importlib.util.spec_from_loader("fleet_worker", loader))
+loader.exec_module(worker)
 
 TRACEDECAY = "ScriptedAlchemy/tracedecay"
 T3CODE = "ScriptedAlchemy/t3code"
@@ -479,14 +482,6 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.running(), ["a"])
         self.assertEqual(list(retry.iterdir()), [])
 
-    def test_a_linked_retry_folder_is_left_alone(self):
-        other = self.state.parent / "other"
-        other.mkdir()
-        (other / "file").touch()
-        (self.state.parent / "retry").symlink_to(other)
-        self.turn()
-        self.assertTrue((other / "file").exists())
-
     def test_retargeting_a_pr_cannot_reuse_an_unscoped_result(self):
         self.services.pulls = [pull(1, "a", base="integration")]
         self.state.write_text(json.dumps({"old": {"event": "t3linux", "target": "#1", "sha": "a", "done": True}}))
@@ -901,56 +896,6 @@ class BridgeTests(unittest.TestCase):
         self.assertIn(("a", "error"), self.services.statuses)
 
 
-class MacWorkspaceTests(unittest.TestCase):
-    def test_reclaim_only_confirmed_finished_mac_jobs_after_the_exit_trap(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder).resolve()
-            services = Services()
-            finished = dict(event="tdmac", state="complete", final=True, code="abort", completed=100)
-            for key, changes in {
-                "j1": {}, "j2": {"state": "active", "final": False}, "j3": {"completed": 295},
-                "j4": {"event": "t3linux"}, "j5": {"event": "t3ios"}, "j6": {"id": "j1"},
-                "j7": {"event": "t3mobile", "code": 1},
-            }.items():
-                services.jobs[key] = {**finished, "id": key, **changes}
-            # j8 is missing from xyOps. A missing job is not proof of termination.
-            for key in [*services.jobs, "j8"]:
-                (root / f"{key}.aB123456").mkdir()
-            with patch.object(bridge, "xyops", services.xyops), patch.object(bridge.time, "time", return_value=300), \
-                    patch.object(bridge, "mac_workspaces", lambda names: mac_workspaces.workspaces(root, names)):
-                bridge.reclaim_mac_workspaces()
-            self.assertEqual({p.stem for p in root.iterdir()}, {"j2", "j3", "j4", "j6", "j8"})
-
-    def test_follows_neither_links_nor_a_replacement_and_rechecks_live_processes(self):
-        with tempfile.TemporaryDirectory() as folder:
-            base = Path(folder).resolve()
-            root = base / "jobs"
-            root.mkdir()
-            cache = base / "cache"
-            cache.write_text("shared")
-            work = root / "j123.abcdefgh"
-            work.mkdir()
-            (work / "link").symlink_to(cache)
-            (work / "compiled").write_text("artifact")
-            work.chmod(0o555)
-            (root / "j999.abcdefgh").symlink_to(base, target_is_directory=True)
-            (root / "unrelated").mkdir()
-            names = mac_workspaces.workspaces(root, [])
-            self.assertEqual(names, [work.name])
-            replacement = root / "j123.ijklmnop"
-            replacement.mkdir()
-            with subprocess.Popen([sys.executable, "-c", "input()", str(work)], stdin=subprocess.PIPE) as child:
-                try:
-                    self.assertEqual(mac_workspaces.workspaces(root, names), [])
-                finally:
-                    child.communicate(b"done\n", timeout=5)
-            self.assertEqual(mac_workspaces.workspaces(root, names), names)
-            self.assertFalse(work.exists())
-            self.assertTrue(replacement.is_dir())
-            self.assertEqual(cache.read_text(), "shared")
-            self.assertEqual(mac_workspaces.workspaces(root, names), [])
-
-
 class FleetWorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.closed, self.open, self.jobs, self.sent = {}, {}, {}, []
@@ -1036,7 +981,7 @@ class AdministratorScriptTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
         self.event = {"id": "fleetrun", "revision": 31, "params": {"script": "old", "annotate": False}, "expression": "old", "title": "t"}
-        self.posts, self.edits, self.denied = [], [], ()
+        self.posts, self.edits, self.denied, self.trouble = [], [], (), ""
         self.knows_revisions = True
         test = self
 
@@ -1044,14 +989,16 @@ class AdministratorScriptTests(unittest.TestCase):
             def log_message(self, *_):
                 pass
 
-            def answer(self, body):
+            def answer(self, body, status=200):
                 data = json.dumps(body).encode()
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
 
             def do_GET(self):
+                if test.posts and test.trouble == "gone":
+                    return self.answer({}, 503)
                 self.answer({"code": 0, "event": test.event})
                 if test.edits and test.edits.pop(0):  # Someone else saves the event.
                     test.event.update(revision=test.event["revision"] + 1, title="their title", expression="theirs")
@@ -1066,7 +1013,15 @@ class AdministratorScriptTests(unittest.TestCase):
                 if name == "update_event":
                     if test.knows_revisions and revision and revision != test.event["revision"]:
                         return self.answer({"code": "event", "description": "revision mismatch"})
+                    if test.trouble == "refused":
+                        return self.answer({"code": "storage", "description": "cannot write"}, 500)
                     test.event.update(body, revision=test.event["revision"] + 1)
+                    if test.trouble == "other content":
+                        test.event["expression"] = "something else"
+                    if test.trouble == "lost answer":
+                        return self.connection.close()
+                    if test.trouble in ("error", "gone"):
+                        return self.answer({"code": "storage", "description": "no activity log"}, 500)
                 self.answer({"code": 0})
 
         server = HTTPServer(("127.0.0.1", 0), Conductor)
@@ -1091,6 +1046,14 @@ class AdministratorScriptTests(unittest.TestCase):
         self.assertEqual(self.event, {"id": "fleetrun", "revision": 32, "params": {"script": "new script\n", "annotate": False},
                                       "expression": "new expression", "title": "t"})
 
+    def test_what_was_installed_can_be_saved_and_put_back(self):
+        original, folder = json.loads(json.dumps(self.event)), self.folder / "saved"
+        self.assertEqual(self.run_script("set-fleetrun-event.py", "--save", folder).stdout, "31\n")
+        self.assertEqual(self.set_event().returncode, 0)
+        self.assertNotEqual(self.run_script("set-fleetrun-event.py", "--save", folder).returncode, 0)
+        self.assertEqual(self.run_script("set-fleetrun-event.py", 32, folder / "script", folder / "expression").returncode, 0)
+        self.assertEqual(self.event, {**original, "revision": 33})
+
     def test_an_edit_by_someone_else_is_never_lost(self):
         original = dict(self.event)
         for edits in ((True,), (False, True)):  # After the first look at the event, and right before the update.
@@ -1108,6 +1071,17 @@ class AdministratorScriptTests(unittest.TestCase):
         result = self.set_event()
         self.assertEqual(result.returncode, 1)
         self.assertIn("someone else saved it", result.stderr)
+
+    def test_an_error_says_whether_the_new_worker_is_live(self):
+        original = dict(self.event)
+        for trouble, code, said in (("error", 0, "the new worker is live"), ("lost answer", 0, "the new worker is live"),
+                                    ("refused", 1, "still has revision 31. Nothing was changed"),
+                                    ("other content", 1, "not the requested content"), ("gone", 1, "Nobody can tell")):
+            self.event, self.trouble, self.posts = dict(original), trouble, []
+            with self.subTest(trouble):
+                result = self.set_event()
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(said, result.stdout + result.stderr)
 
     def test_the_alert_script_says_what_failed(self):
         for arguments, denied, tried in (((), "create_monitor", 6), (["--remove"], "delete_alert", 6)):
@@ -1155,112 +1129,153 @@ class JobScriptTests(unittest.TestCase):
     def assert_intact(self, folder):
         self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (folder, folder / "file")], ["0o555", "0o444"])
 
-    def start(self, script, body):
+    # Each script, the line that makes its first folder, and the variables with its folders.
+    openings = {"linux-ci.sh": ("scratch=$(mktemp", "scratch package_tmp"), "td-pr-checks.sh": ("W=$(mktemp", "W package_tmp"),
+                "t3-linux.sh": ("W=$(mktemp", "W sdk_tmp"), "mac-job.sh": ("work=$(mktemp", "work")}
+
+    def start(self, script, body="read -r _", path=""):
         """Start a job script up to the point where it has made its folders, and then run `body`."""
+        first, variables = self.openings[script]
         source = (self.scripts / script).read_text()
-        opening = re.search(r"^# Delete a path if .*?^trap cleanup EXIT\n", source, re.M | re.S).group()
-        self.assertEqual(opening.count("/dev/shm"), 3)
-        opening = opening.replace("/dev/shm", str(self.folder / "shm"))
-        for name in ("shm", "tmp", "pr-checks"):
+        opening = source[source.index(first):]
+        opening = opening[:opening.index("trap cleanup EXIT\n") + 18]
+        helpers = (self.scripts / "t3-linux.sh").read_text()
+        helpers = helpers[helpers.index("mark_folder()"):helpers.index("# Other TraceDecay jobs source")]
+        for name in ("shm", "tmp", "pr-checks", "jobs"):
             (self.folder / name).mkdir(exist_ok=True)
-        job = subprocess.Popen(["bash", "-c", f'set -euo pipefail\n{opening}echo "${{scratch:-${{W:-}}}}"; echo "$package_tmp"\n{body}'],
-                               env={**os.environ, "TMPDIR": str(self.folder / "tmp"), "HOME": str(self.folder), "JOB_ID": "jabc123"},
+        text = f'set -euo pipefail\n{helpers if script != "mac-job.sh" else ""}{opening}for name in {variables}; do echo "${{!name}}"; done\n{body}'
+        job = subprocess.Popen(["bash", "-c", text.replace("/dev/shm", str(self.folder / "shm"))],
+                               env={**os.environ, "PATH": f"{path}:{os.environ['PATH']}", "TMPDIR": str(self.folder / "tmp"),
+                                    "HOME": str(self.folder), "JOB_ID": "jabc123", "job_id": "jabc123"},
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(job.communicate)
-        return job, [Path(job.stdout.readline().strip()) for _ in range(2)]
+        return job, [Path(job.stdout.readline().strip()).resolve() for _ in variables.split()]
 
-    def finish(self, script):
-        job, folders = self.start(script, "")
-        _, errors = job.communicate()
-        self.assertEqual((job.returncode, errors), (0, ""))
-        self.assertEqual([folder.exists() for folder in folders], [False, False])
+    def used(self, folder, job):
+        """Whether fleet-worker.py sees that a job script uses a folder."""
+        with patch.object(worker, "PROC") as processes:
+            processes.glob = lambda _: [Path("/proc", str(job.pid))]
+            return worker.in_use(folder, worker.processes())
 
-    @unittest.skipUnless(sys.platform == "linux", "these scripts run on Linux")
-    def test_a_job_removes_what_killed_jobs_left_and_nothing_else(self):
-        def old(*paths):
-            for path in paths:
-                os.utime(path, (time.time() - 13 * 3600,) * 2, follow_symlinks=False)
-
+    def test_job_scripts_mark_their_folders_hold_them_open_and_remove_them(self):
         outside = self.outside()
-        for script, place, name in (("linux-ci.sh", "tmp", "tdlinuxci.abcdefg"), ("td-pr-checks.sh", "pr-checks", "jabc123.abcde")):
+        for script in self.openings:
             with self.subTest(script):
-                job, folders = self.start(script, 'read -r _')
-                (folders[0] / "read-only" / "deep").mkdir(parents=True)
-                (folders[0] / "read-only" / "link").symlink_to(outside)
-                (folders[0] / "read-only").chmod(0o500)
-                place = self.folder / place
-                file, link = place / f"{name}1", place / f"{name}2"
-                file.write_text("a file with such a name")
-                link.symlink_to(outside)
-                others = [place / "notes.md", place / "tdlinux-notes", place / "my.folder"]
-                for other in others:
-                    other.mkdir()
-                old(*folders, file, link, *others)
-                self.finish(script)
-                self.assertEqual([folder.exists() for folder in folders], [True, True], "A job that still runs keeps its folders")
-
-                job.kill()
-                job.wait()
-                with subprocess.Popen([sys.executable, "-c", "input()"], cwd=folders[0], stdin=subprocess.PIPE) as orphan:
-                    while os.readlink(f"/proc/{orphan.pid}/cwd") != str(folders[0].resolve()):
-                        time.sleep(0.01)
-                    self.finish(script)
-                    self.assertEqual([folder.exists() for folder in folders], [True, False], "A process still works there")
-                    orphan.communicate(b"\n")
-                old(folders[0])
-                self.finish(script)
-                self.assertFalse(folders[0].exists())
-                self.assertTrue(all(path.exists() for path in (file, link, *others)))
+                job, folders = self.start(script)
+                self.assertEqual([worker.marked(folder) for folder in folders], [True] * len(folders))
+                self.assertEqual([self.used(folder, job) for folder in folders], [True] * len(folders))
+                inner = folders[0] / "read-only"
+                inner.mkdir()
+                (inner / "link").symlink_to(outside)
+                os.link(outside / "file", inner / "hard-link")
+                (folders[0] / "unreadable").mkdir(mode=0)
+                inner.chmod(0o500)
+                job.communicate("\n")
+                self.assertEqual(job.returncode, 0)
+                self.assertEqual([folder.exists() for folder in folders], [False] * len(folders))
                 self.assert_intact(outside)
 
-    def test_the_scripts_delete_only_inside_their_folders(self):
-        outside = self.outside()
-        root = self.folder / "root"
-        for script in ("linux-ci.sh", "td-pr-checks.sh"):
-            source = (self.scripts / script).read_text()
-            function = re.search(r"^delete_tree\(\) \{\n.*?^\}\n", source, re.M | re.S).group()
+    def test_no_error_in_the_clean_up_of_a_script_changes_its_result(self):
+        """A process that the job left can still delete and create files there, so each of these can fail."""
+        tools = self.folder / "bin"
+        tools.mkdir()
+        for name in ("find", "rm", "chmod", "sleep"):
+            (tools / name).write_text(f"#!/bin/sh\n{'exit 0' if name == 'sleep' else 'echo broken >&2; exit 1'}\n")
+            (tools / name).chmod(0o755)
+        for script in self.openings:
+            for code in (0, 3):
+                with self.subTest(script):
+                    job, folders = self.start(script, f"exit {code}", tools)
+                    output, errors = job.communicate()
+                    self.assertEqual(job.returncode, code, errors)
+                    self.assertIn(str(folders[0]), (output + errors).replace(str(self.folder), str(self.folder.resolve())))
+                    self.assertTrue(worker.marked(folders[0]))  # So the next clean-up removes it.
 
-            def delete(path):
-                return subprocess.run(["bash", "-c", f'set -euo pipefail\n{function}delete_tree "$1" "$2"', "bash", root, path],
-                                      capture_output=True, text=True).returncode
-
-            (root / "base" / "read-only").mkdir(parents=True)
-            os.link(outside / "file", root / "base" / "read-only" / "file")
-            (root / "base" / "read-only").chmod(0o500)
-            (root / "link").symlink_to(outside)
-            self.assertEqual([delete(path) for path in (root / "base", root / "link", root / "missing")], [0, 0, 0])
-            self.assertEqual(list(root.iterdir()), [])
-            (root / "link").symlink_to(outside)
-            for path in (outside, root / "link" / "file", root, root / "..", self.folder / "missing" / "file"):
-                self.assertNotEqual(delete(path), 0, path)
-            self.assert_intact(outside)
-            (root / "link").unlink()
+    def base(self, before="", size=1, **options):
+        """Lease a Bazel base as the Linux scripts do. Return its path, and what the script said."""
+        helpers = (self.scripts / "t3-linux.sh").read_text()
+        helpers = helpers[helpers.index("mark_folder()"):helpers.index("# Other TraceDecay jobs source")]
+        script = f'set -euo pipefail\n{helpers}clean_up_fleet() {{ echo "clean-up"; }}\n{before}\nwarm_bazel_base pool {size} none; echo "$BAZEL_BASE"'
+        result = subprocess.run(["bash", "-c", script], env={**os.environ, "HOME": str(self.folder)}, capture_output=True, text=True, **options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()[-1], result.stdout
 
     @unittest.skipUnless(sys.platform == "linux", "these scripts run on Linux")
-    def test_a_linked_bazel_base_is_replaced_and_its_target_stays(self):
-        outside = self.outside()
+    def test_a_job_uses_only_a_ready_bazel_base_and_gives_it_up_after_a_week_or_on_a_full_disk(self):
         bases = self.folder / "cache" / "bazel-bases"
-        bases.mkdir(parents=True)
-        for script in ("linux-ci.sh", "td-pr-checks.sh"):
-            source = (self.scripts / script).read_text()
-            functions = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", source, re.M | re.S).group()
-                                for name in ("delete_tree", "warm_bazel_base"))
-            (bases / "pool-1").symlink_to(outside)
-            (bases / "pool-1.created").touch()
-            result = subprocess.run(["bash", "-c", f'set -euo pipefail\n{functions}warm_bazel_base pool 1 none; echo "$BAZEL_BASE"'],
-                                    env={**os.environ, "HOME": str(self.folder)}, capture_output=True, text=True)
-            self.assertEqual(result.stdout.splitlines()[-1], str(bases / "pool-1"), result.stderr)
-            self.assertFalse((bases / "pool-1").is_symlink())
-            self.assert_intact(outside)
+        (bases / "pool-1").mkdir(parents=True)  # By an older version of the script.
+        (bases / "pool-1.abcdef").mkdir()
+        roomy, full = ('df() { echo "Avail"; echo "%sG"; }' % free for free in (500, 99))
+        first, said = self.base(roomy)
+        self.assertNotIn(first, (str(bases / "pool-1"), str(bases / "pool-1.abcdef")))
+        self.assertTrue(worker.marked(Path(first)) and worker.is_ready(Path(first)))
+        self.assertIn("clean-up", said)
+        self.assertEqual(self.base(roomy), (first, f"Bazel output base: {Path(first).name}\n{first}\n"))
+        os.utime(Path(first, worker.READY), (time.time() - 7.5 * 86400,) * 2)
+        second, said = self.base(roomy)
+        self.assertNotEqual(first, second)
+        self.assertIn("clean-up", said)  # It deletes the first one, which is not ready any more.
+        self.assertFalse(worker.is_ready(Path(first)))
+        third, _ = self.base(full)
+        self.assertNotEqual(second, third)
+        self.assertFalse(worker.is_ready(Path(second)))
+        with worker.lock(bases / "pool-1.lock"):  # By another job.
+            self.assertEqual(self.base(roomy)[0], "none")
+            self.assertIn("/pool-2.", self.base(roomy, size=2)[0])
 
-    def restart_fseventsd(self, processes):
+    @unittest.skipUnless(sys.platform == "linux", "these scripts run on Linux")
+    def test_the_clean_up_that_a_job_starts_holds_nothing_of_the_job(self):
+        tools = self.folder / "bin"
+        tools.mkdir()
+        for name, body in {"git": "echo script", "python3": f'cat >{self.folder}/script; echo "$data_clean|$1" >{self.folder}/started; sleep 5'}.items():
+            (tools / name).write_text(f"#!/bin/sh\n{body}\n")
+            (tools / name).chmod(0o755)
+        helpers = (self.scripts / "t3-linux.sh").read_text()
+        function = re.search(r"^clean_up_fleet\(\) \{\n.*?^\}\n", helpers, re.M | re.S).group()
+        script = f'exec 6<"$HOME" 7<"$HOME" 8>"$HOME/lock"; flock -n 8; {function}clean_up_fleet'
+        began = time.time()
+        subprocess.run(["bash", "-c", script], env={"PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(self.folder)}, check=True, stdout=subprocess.PIPE)
+        self.assertLess(time.time() - began, 4)  # Neither the job nor whoever reads its output waits.
+        worker.lock(self.folder / "lock", wait=False).close()
+        while not (self.folder / "started").exists():
+            time.sleep(0.01)
+        self.assertEqual([(self.folder / name).read_text() for name in ("script", "started")], ["script\n", "|-\n"])
+
+    def test_a_mac_job_uses_only_caches_that_are_ready(self):
+        source = (self.scripts / "mac-job.sh").read_text()
+        caches = source[source.index('caches="npm pnpm"'):source.index("\ndone\n") + 6]
+        mark = re.search(r"^mark_folder\(\) .*$", source, re.M).group()
+        root, work = self.folder / "cache", self.folder / "work"
+        root.mkdir()
+
+        def start(repository):
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir()
+            script = f'set -euo pipefail\n{mark}\nrepo={repository} XYOPS_CACHE={root} work={work}\n{caches}\necho "$XYOPS_CACHE"'
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            return Path(result.stdout.splitlines()[-1])
+
+        (root / "npm").mkdir()  # A stop right after making it leaves this.
+        self.assertEqual(start("t3code"), root)
+        self.assertEqual(sorted(path.name for path in root.iterdir()), ["npm", "pnpm"])
+        os.utime(root / "npm", (1, 1))
+        self.assertEqual(start("tracedecay"), root)
+        self.assertGreater((root / "npm").stat().st_mtime, 1)
+        self.assertEqual(len(list(root.iterdir())), 7)
+        self.assertTrue(all(worker.marked(path) and worker.is_ready(path) for path in root.iterdir()))
+        (root / "bazel-disk" / "ac").mkdir()
+        (root / "bazel-disk" / worker.READY).unlink()  # A clean-up has begun to delete it.
+        self.assertEqual(start("tracedecay"), work / "cache")
+        self.assertEqual(start("t3code"), root)
+
+    def restart_fseventsd(self, processes, used="20000.50M", size="86G", user=0, arguments=()):
         """Run xyops-restart-fseventsd on a Mac with a leak. `processes` maps each ID to its parent and its command."""
         source = (self.scripts / "xyops-restart-fseventsd").read_text()
         self.assertEqual(source.count("export PATH="), 1)
         (self.folder / "bin").mkdir(exist_ok=True)
         (self.folder / "processes").write_text("".join(f"{pid} {parent} {command}\n" for pid, (parent, command) in processes.items()))
         for name, body in {
-            "id": "echo 0", "sysctl": "echo 'total = 61440.00M  used = 20000.50M  free = 1.00M'", "top": "printf 'MEM\\n86G\\n'",
+            "id": f"echo {user}", "sysctl": f"echo 'total = 61440.00M  used = {used}  free = 1.00M'", "top": f"printf 'MEM\\n{size}\\n'",
             "killall": "echo restarted",
             "pgrep": f'[ "$1" != -x ] || {{ echo 77; exit; }}; grep -E -- "$2" {self.folder}/processes | cut -d" " -f1',
             "ps": f'for pid; do :; done; grep "^$pid " {self.folder}/processes | cut -d" " -f2-',
@@ -1268,8 +1283,8 @@ class JobScriptTests(unittest.TestCase):
             (self.folder / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
             (self.folder / "bin" / name).chmod(0o755)
         script = source.replace("export PATH=", f"export PATH={self.folder}/bin:")
-        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
-        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        result = subprocess.run(["bash", "-c", script, "bash", *arguments], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stderr), (2 if user or arguments else 0, ""))
         return "restarted" in result.stdout
 
     def test_fseventsd_restarts_beside_the_scheduled_clean_up_but_not_beside_a_job(self):
@@ -1281,6 +1296,13 @@ class JobScriptTests(unittest.TestCase):
         self.assertFalse(self.restart_fseventsd(job))
         self.assertFalse(self.restart_fseventsd({**clean_up, **job}))
         self.assertFalse(self.restart_fseventsd({**clean_up, 300: (1, "/Users/a/runner/bin/Runner.Worker spawnclient")}))
+
+    def test_fseventsd_restarts_only_above_both_limits_and_only_for_root(self):
+        idle = {50: (1, "Finder")}
+        for options, restarts in (({"used": "16385.00M", "size": "8193M"}, True), ({"used": "16384.00M"}, False), ({"size": "8192M"}, False),
+                                  ({"size": "900K"}, False), ({"user": 501}, False), ({"arguments": ["now"]}, False)):
+            with self.subTest(options):
+                self.assertEqual(self.restart_fseventsd(idle, **options), restarts)
 
     def test_a_step_named_after_a_branch_with_a_slash_runs(self):
         result = self.step("touch", str(self.folder / "ran"))

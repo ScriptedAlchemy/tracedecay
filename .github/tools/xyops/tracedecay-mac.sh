@@ -65,10 +65,6 @@ export PATH="$RUNNER_TEMP/node/bin:$PATH"
 export npm_config_cache="$XYOPS_CACHE/npm" npm_config_store_dir="$XYOPS_CACHE/pnpm"
 export BAZELISK_HOME="$XYOPS_CACHE/bazelisk"
 export electron_config_cache="$XYOPS_CACHE/electron" # Electron checks the checksum on each use.
-# fleet-worker.py limits these caches and removes the least recently used first. Bazel cannot limit
-# its own, because it does so only while its server is idle, and --batch leaves no server.
-mkdir -p "$XYOPS_CACHE"/{npm,pnpm,electron,bazelisk,bazel-disk,bazel-repo,playwright}
-touch "$XYOPS_CACHE"/{npm,pnpm,electron,bazelisk,bazel-disk,bazel-repo,playwright}
 td_pnpm=$(node -p 'require("./package.json").packageManager.replace(/^pnpm@/, "").split("+")[0]')
 t3_pnpm=$(node -p 'require("./t3code/package.json").packageManager.replace(/^pnpm@/, "").split("+")[0]')
 pnpm_tools() {
@@ -91,7 +87,7 @@ engine() {
   local cpus
   cpus=$(/usr/sbin/sysctl -n hw.logicalcpu)
   local options=(--config=ci --jobs="$cpus" --local_resources=cpu="$cpus" --local_resources=memory=10240
-    --disk_cache="$XYOPS_CACHE/bazel-disk"
+    --disk_cache="$XYOPS_CACHE/bazel-disk" --experimental_disk_cache_gc_max_size=24G
     --repository_cache="$XYOPS_CACHE/bazel-repo")
   "${bazel[@]}" build "${options[@]}" --symlink_prefix=/ //engine/node:addon
   "${bazel[@]}" test "${options[@]}" --symlink_prefix=/ --test_output=errors \

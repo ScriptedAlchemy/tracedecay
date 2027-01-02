@@ -26,6 +26,9 @@ head_ref=${5:-}
 umask 077
 mkdir -p "$HOME/jobs"
 work=$(mktemp -d "$HOME/jobs/$job_id.XXXXXXXX")
+exec 7<"$work" # The fleet's clean-up leaves a folder that a process has open. See mark_folder in t3-linux.sh.
+mark_folder() { echo 'xyOps fleet folder, see .github/tools/xyops/README.md' >"$1/.xyops-fleet"; }
+mark_folder "$work"
 # Cancelling stops only this shell, so stop the job's processes too. One that
 # still outlives the job must not change the job's result.
 cleanup() {
@@ -36,7 +39,8 @@ cleanup() {
     pkill -KILL -f "$work" || true
   fi
   for try in 1 2 3; do
-    chmod -R u+rwX "$work" 2>/dev/null || true
+    # Bazel leaves read-only folders. Other folders can link the same files, so the modes of files stay.
+    find -P "$work" -type d \( ! -perm -u+rx -exec chmod u+rwx {} \; -o ! -perm -u+w -exec chmod u+rwx {} + \) 2>/dev/null || true
     rm -rf -- "$work" && exit "$code"
     sleep 5
   done
@@ -47,6 +51,23 @@ trap cleanup EXIT
 mkdir -p "$work"/{home,tmp,xdg}
 export XYOPS_CACHE="$HOME/cache/$repo"
 mkdir -p "$XYOPS_CACHE"
+# The fleet's clean-up limits these caches. It deletes none while there is a folder in `jobs`, so this comes after that.
+caches="npm pnpm"
+[[ $repo != tracedecay ]] || caches="$caches electron bazelisk bazel-disk bazel-repo playwright"
+for cache in $caches; do
+  rmdir "$XYOPS_CACHE/$cache" 2>/dev/null || true # Someone was stopped right after making it, or right before removing it.
+  if mkdir "$XYOPS_CACHE/$cache" 2>/dev/null; then
+    touch "$XYOPS_CACHE/$cache/.xyops-ready" # An empty cache is complete.
+    mark_folder "$XYOPS_CACHE/$cache"
+  fi
+  if [[ ! -f $XYOPS_CACHE/$cache/.xyops-ready ]]; then
+    echo "$XYOPS_CACHE/$cache is not marked as ready, so this job starts without caches"
+    XYOPS_CACHE=$work/cache
+    mkdir "$XYOPS_CACHE"
+    break
+  fi
+  touch "$XYOPS_CACHE/$cache" # The least recently used goes first.
+done
 export HOME="$work/home" TMPDIR="$work/tmp" XDG_RUNTIME_DIR="$work/xdg"
 export RUNNER_TEMP="$TMPDIR" RUNNER_OS=macOS RUNNER_ARCH=ARM64
 export GITHUB_WORKSPACE="$work/src" GITHUB_RUN_ID="$job_id"

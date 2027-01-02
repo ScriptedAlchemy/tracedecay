@@ -22,7 +22,61 @@ fetch_bazelisk() {
   chmod 755 "$W/temp/bazelisk"; mv "$W/temp/bazelisk" "$TOOLS/bin/bazel"
 }
 
-# Other TraceDecay jobs source these cache helpers from the trusted master revision.
+# A folder that holds this mark belongs to the fleet. fleet-worker.py deletes it once no process uses it, unless it is
+# also marked as ready. So open a new folder before you mark it. A running job keeps it open.
+mark_folder() { echo 'xyOps fleet folder, see .github/tools/xyops/README.md' >"$1/.xyops-fleet"; }
+# Remove folders that this job made. A process that it left can still use them, and that must not fail the job.
+remove_own() {
+  local folder
+  for folder; do
+    # Bazel leaves read-only folders. Other folders can link the same files, so the modes of files stay.
+    find -P "$folder" -type d \( ! -perm -u+rx -exec chmod u+rwx {} \; -o ! -perm -u+w -exec chmod u+rwx {} + \) 2>/dev/null || true
+    rm -rf -- "$folder" || echo "The next clean-up of the fleet removes the rest of $folder"
+  done
+}
+# Delete what killed jobs left and what no job wants any more. This job does not wait for it.
+clean_up_fleet() {
+  { git -C "$HOME/cache/git/tracedecay.git" show refs/heads/master:.github/tools/xyops/fleet-worker.py |
+    data_clean='' nice python3 -; } </dev/null >/dev/null 2>&1 6<&- 7<&- 8>&- & # It must hold nothing of this job.
+}
+# Lease a warm Bazel output base, so a job does not clone and extract every external
+# repository again. Each base serves one job at a time and starts over weekly or when
+# the disk runs low. A job that finds none free uses an empty one. Fd 8 is the lease;
+# Bazel's server must not inherit it, or a killed job would keep its base.
+warm_bazel_base() {
+  local pool=$1 size=$2 fallback=$3 bases=$HOME/cache/bazel-bases n base ready
+  mkdir -p "$bases"
+  for ((n = 1; n <= size; n++)); do
+    exec 8>"$bases/$pool-$n.lock"
+    if flock -n 8; then
+      base=
+      for ready in "$bases/$pool-$n".*/.xyops-ready; do
+        [[ -f $ready ]] || continue
+        if [[ -n $(find "$ready" -mtime +6) ]] || (($(df --output=avail -BG "$bases" | tail -1 | tr -dc 0-9) < 100)); then
+          rm -f -- "$ready" # No job uses this base again, and the clean-up deletes it.
+        else
+          base=${ready%/*}
+        fi
+      done
+      if [[ -z $base ]]; then
+        clean_up_fleet
+        base=$(mktemp -d "$bases/$pool-$n.XXXXXX")
+        touch "$base/.xyops-ready" # An empty base is complete.
+        mark_folder "$base"
+      fi
+      # Bazel keeps crate paths of the last checkout here, and that checkout is gone.
+      rm -f -- "$base/MODULE.bazel.lock"
+      echo "Bazel output base: ${base##*/}"
+      BAZEL_BASE=$base
+      return
+    fi
+    exec 8>&-
+  done
+  echo "Bazel output base: new, every $pool base is in use"
+  BAZEL_BASE=$fallback
+}
+
+# Other TraceDecay jobs source these helpers from the trusted master revision.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 
 if [[ -z ${T3_CLEAN:-} ]]; then
@@ -36,14 +90,12 @@ fi
 [[ $ref =~ ^[A-Za-z0-9._/-]+$ && $ref != -* && $ref != *..* && $jobs =~ ^[1-9][0-9]?$ && $merge =~ ^[A-Za-z0-9._/-]*$ ]] || { echo "Bad ref or jobs"; exit 2; }
 C=$HOME/cache; TOOLS=$HOME/tools
 mkdir -p "$C/engines" "$TOOLS/bin" "$HOME/jobs"
-# A job that was killed cannot clean up after itself. None runs longer than an hour.
-find "$HOME/jobs" -mindepth 1 -maxdepth 1 -mmin +180 -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
-W=$(mktemp -d "$HOME/jobs/$JOB_ID.XXXX"); mkdir "$W/temp"
+clean_up_fleet
+W=$(mktemp -d "$HOME/jobs/$JOB_ID.XXXX"); exec 7<"$W"; mark_folder "$W"; mkdir "$W/temp"
 # The SDK test has 120 seconds and copies 20,000 small files. On the shared disk each one can
 # wait for the ext4 journal, which other jobs keep busy, so that test writes to memory.
-find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-sdk-job.*' -mmin +180 -exec rm -rf -- {} + 2>/dev/null || true
-sdk_tmp=$(mktemp -d /dev/shm/td-sdk-job.XXXXXX)
-cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W" "$sdk_tmp"; }
+sdk_tmp=$(mktemp -d /dev/shm/td-sdk-job.XXXXXX); exec 6<"$sdk_tmp"; mark_folder "$sdk_tmp"
+cleanup() { cd /; remove_own "$W" "$sdk_tmp"; }
 trap cleanup EXIT
 began=$SECONDS
 # Each step has its own shell, so its folder stays its own and its first error stops it.
