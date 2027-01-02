@@ -405,8 +405,9 @@ others until the disk runs low.
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
-`--clean`. The worker creates extra workspaces when all are busy. As each job
-ends, the worker stops the processes it left behind.
+`--clean`. The worker creates extra workspaces when all are busy. Such a workspace links the Git packs of
+the newest one, and counts as warm only after Git has found every file of every commit in them. If Git fails in a
+workspace, the next job there starts from nothing. As each job ends, the worker stops the processes it left behind.
 
 All workspaces on a machine share one pnpm store, `pnpm-stores/YEAR-WEEK`. Without
 it each new workspace wrote every package again, up to 13 GB. The worker starts a
@@ -420,6 +421,7 @@ that finds too little free space cleans up first and then starts, or ends with t
 | Warm workspaces for each repository | 1 | 4 |
 | All fleet data, on the MacBook with the caches in `~/cache` | 50 GiB | 200 GiB |
 | Each cache of a pull request job in `~/cache` | 8 GiB | |
+| Its `bazel-disk` | 16 GiB | |
 | Free space below which idle workspaces go | 60 GiB | 80 GiB |
 | Free space below which no job starts | 40 GiB | 20 GiB |
 
@@ -439,11 +441,41 @@ clean-up works at a time and the others wait for it. They must not skip their tu
 several jobs ended while one clean-up ran. Each left its work to that one, which had already listed
 what to delete. 29 GB stayed on the MacBook, and no job could start there to remove it.
 
-On the MacBook each account deletes its own files and needs no administrator: `xyops-ci` the fleet's, and
-the account of the xyOps worker its T3 rollout backups except the newest two. Both also delete what they
-left in their own folders under `/var/folders` and did not change for a day, because `mktemp` on macOS
-writes there and ignores `TMPDIR`. The files of other accounts are never touched. The T3 runner in
-`~/t3-mac-runner` deletes its own job folder after each job.
+**What it may delete.** Only this, in the home folder of the account that runs the jobs: `xyops-ci` on the
+MacBook, `xyops-worker` on ubuntu-main and `builder` on mini-linux.
+
+| Path | When |
+| --- | --- |
+| `~/.cache/xyops-fleet/retired/*` | At once. A clean-up moved it there |
+| `~/.cache/xyops-fleet/tmp/NAME`, where `NAME` is eight of `a-z0-9_`, and for an older folder also `.` and eight hexadecimal digits | No running job has it, and no process has a file in it open or works there |
+| `~/.cache/xyops-fleet/workspaces/*` | No job uses it, and a rule below says so |
+| `~/.cache/xyops-fleet/pnpm-stores/YEAR-WEEK` | Older than the last two, or short of space while no workspace is in use |
+| `~/.cache/xyops-fleet/downloads` | Short of space while no workspace is in use |
+| `~/.cache/xyops-fleet/sizes.json`, `closed.json` and their `.new` files | Written again by each clean-up |
+| On the MacBook: `~/cache/REPOSITORY/CACHE` and `~/cache/REPOSITORY/ios-evidence/JOB` | Over its limit or short of space, while `~/jobs` is empty |
+
+Nothing else, whatever its age or size. The worker resolves each path before it deletes and refuses a place
+outside `~/.cache/xyops-fleet` and, on the MacBook, `~/cache`. It deletes a link and never what the link
+leads to. On a Mac without the `xyops-ci` account it refuses to run. The login account is not fleet
+data. Nothing deletes its temporary files or the T3 rollout backups in `~/.t3/operational-backups`: look at
+those by hand if the disk fills. `mktemp` on macOS ignores `TMPDIR` and writes to `/var/folders`, also for
+`xyops-ci`. macOS itself removes what nobody used there for three days.
+
+A job deletes its own workspace's files with `--clean`, if Git failed in it, or if an earlier job there
+ended before its checkout was complete. It also deletes folders of stopped jobs called `/tmp/fleet-SLOT-RANDOM`
+that no process uses, if they belong to its own workspace or are a day old.
+
+The job scripts delete what killed jobs left after 12 hours: folders that `mktemp` named `tdlinuxci.XXXXXXXX`
+in `/tmp`, `JOB_ID.XXXXXX` in `~/pr-checks` and `td-package.XXXXXX` in `/dev/shm`. A running job keeps its
+folders open, and a folder that a process uses stays however old it is.
+
+**What counts.** Each file counts once, however many workspaces link it from the package store. On APFS
+pnpm clones packages instead. `du` counts every clone in full, so the worker asks APFS for the clone ID and
+counts clones with the same ID once. A clone that has changed counts in full, because APFS does not say how
+much it still shares. For clones the worker can therefore count too much, and never too little.
+
+**A full disk.** The clean-up writes no file before it is done. On a disk without a free byte APFS cannot even
+rename a folder, so an unused workspace then loses its files one by one until it can be moved.
 
 `bridge.py` checks every five minutes which pull requests have closed and sends new ones to all
 workers as a `fleetrun` job with the data field `clean`. A worker keeps the list, so that a
@@ -470,6 +502,7 @@ Install the program last, because fleet switches accounts as soon as it exists.
 
 Only an administrator can restart `fseventsd`. [xyops-restart-fseventsd](xyops-restart-fseventsd) does so
 if more than 16 GiB of swap is in use, `fseventsd` is larger than 8 GiB, and no xyOps or GitHub job runs.
+The scheduled clean-up is not such a job.
 Install it with its LaunchDaemon, which tries every five minutes. The sudoers entry lets the account of the xyOps
 worker, `Apple` here, run the same check by hand:
 
@@ -505,8 +538,8 @@ The client needs Python 3.9 or later and the bridge's run-and-stop key. Install 
 
 The worker is the script of the xyOps event `fleetrun`, a manual Shell Script event with log
 timestamps off. To update it, paste [fleet-worker.py](fleet-worker.py) there as an
-administrator, or run [set-fleetrun-event.py](set-fleetrun-event.py) with an API key that may edit events. The
-bridge's key cannot. The [runbook](fleet-clean-up-runbook.md) says how to roll out the clean-up and how to go back.
+administrator, or run [set-fleetrun-event.py](set-fleetrun-event.py) with an API key that may edit events. It
+changes nothing if someone else has saved the event meanwhile. The bridge's key cannot edit events. The [runbook](fleet-clean-up-runbook.md) says how to roll out the clean-up and how to go back.
 
 A change to the environment above needs only a new client, because every job brings its client's
 source. Update both together if you change the manifest, the `fleet-ready` and `fleet-output`
@@ -523,6 +556,9 @@ install -m 644 com.scriptedalchemy.xyops-fleet-clean.plist ~/Library/LaunchAgent
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.scriptedalchemy.xyops-fleet-clean.plist  # Once.
 cat ~/Library/Logs/xyops-fleet-clean.log  # The last run.
 ```
+
+This LaunchAgent runs only while that account is logged in, and so does the xyOps worker. After a restart
+neither works until someone logs in.
 
 On ubuntu-main, as an administrator:
 
