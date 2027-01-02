@@ -5,7 +5,7 @@ import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
 import * as Schedule from 'effect/Schedule';
 import * as Schema from 'effect/Schema';
-import { fillsGap } from './captureSettled.ts';
+import { ownerHolds, replaceable, settles } from './captureSettled.ts';
 import { jsonDigest } from './core/digest.ts';
 import { captureGapRequest, conversationFrameBytes, decodeHistoryBody, type EvidenceGapBody } from './historyArchive.ts';
 import { advanceCapture, captureRequest, checkCapture, ensureCaptureSchema, handleCaptureRequest, ledgerPresent, requireCaptureLedger } from './historyCapture.ts';
@@ -294,7 +294,7 @@ const historyTransaction = Effect.fn('TraceDecay.historyTransaction')(function* 
   // SQLITE_BUSY at COMMIT leaves the transaction open. Recheck its ownership
   // after each wait without admitting the observation again.
   yield* waitForLock(Effect.gen(function* () {
-    if ((yield* checkout) !== project || (yield* verifyIdentity) !== identity ||
+    if (!ownerHolds({ project, identity }, { project: yield* checkout, identity: yield* verifyIdentity }) ||
         (yield* database(dataVersion)) !== initial) return yield* stale();
     // The history can be replaced while COMMIT waits for a reader.
     if (write) yield* database(() => db.exec('COMMIT')).pipe(Effect.tapError(() => verifyIdentity));
@@ -353,6 +353,10 @@ export const conversationHistory = Effect.fn('TraceDecay.conversationHistory')(f
   }
   return result;
 });
+
+const savedCapture = (scope: string, row: Record<string, unknown>) => row.record === null
+  ? Effect.succeed('redacted' as const)
+  : Effect.map(loadRun(scope, row), run => isGap(run) ? 'gap' as const : 'text' as const);
 
 /**
  * Runs while the writer lock is held. `delivery` marks an event without a native ID.
@@ -457,9 +461,8 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
       }
     }
     const saved = nativeRunId === undefined ? undefined : yield* findRun(db, scope, nativeRunId);
-    const run = saved && saved.record !== null ? yield* loadRun(scope, saved) : undefined;
     const input = yield* decodeRequest(admit({ cursor, consentRevision: state.revision,
-      gap: run && isGap(run) ? run.revision : null,
+      gap: saved && replaceable(yield* savedCapture(scope, saved)) ? saved.revision as string : null,
       ...(marker && !nativeRunId && { delivery: marker.event }) }))
       .pipe(Effect.mapError(invalidInput));
     admitted = true;
@@ -486,9 +489,7 @@ export const captureHistory = Effect.fn('TraceDecay.captureHistory')(function* <
           () => Effect.succeed(false)));
       if (!enabled) return 'withdrawn' as const;
       const row = yield* findRun(db, scope, runId);
-      if (!row) return undefined;
-      const saved = row.record === null ? 'redacted' : isGap(yield* loadRun(scope, row)) ? 'gap' : 'text';
-      if (fillsGap(saved, hasText)) return undefined;
+      if (!row || !settles(yield* savedCapture(scope, row), hasText)) return undefined;
       yield* database(() => db.exec('COMMIT'));
       return row.revision as string;
     });

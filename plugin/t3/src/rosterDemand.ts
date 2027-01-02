@@ -1,7 +1,7 @@
 import * as Clock from 'effect/Clock';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
-import { answers, isUnattended } from './core/scanRules.ts';
+import { answered, isUnattended } from './core/scanRules.ts';
 
 /** How long one request keeps the worker of its project reading. The panel asks again every five seconds. */
 export const readerLeaseMs = 30_000;
@@ -58,8 +58,7 @@ export const awaitRoster = Effect.fn('TraceDecay.awaitRoster')(function* (
 
 /** Answer the requests up to `at` whose thread, or whole roster for `null`, is saved as of then. */
 export function settleWants(demand: Demand, at: number, current: (threadId: string | null) => boolean) {
-  for (const want of demand.wants) {
-    if (!answers(want, at, current)) continue;
+  for (const want of answered(demand.wants, at, current)) {
     demand.wants.delete(want);
     Deferred.doneUnsafe(want.current, Effect.void);
   }

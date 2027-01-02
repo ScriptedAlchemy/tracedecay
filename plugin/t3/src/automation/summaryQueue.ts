@@ -27,7 +27,7 @@ export interface SummaryQueueShape {
   /** Claims due work, including saved publications. Unknown dispatches are never claimed automatically. */
   readonly claimDue: (nowMs: number, limit: number) => Effect.Effect<readonly SummaryClaim[], AutomationError>;
   /** Marks the claim as possibly reaching a paid provider. Only a dispatched claim can become `uncertain` on recovery. */
-  readonly dispatch: (claim: SummaryClaim, nowMs: number, binding?: string) => Effect.Effect<SummaryClaim, AutomationError>;
+  readonly dispatch: (claim: SummaryClaim, nowMs: number, binding: string) => Effect.Effect<SummaryClaim, AutomationError>;
   readonly saveAnswer: (claim: SummaryClaim, answer: SummaryAnswer) => Effect.Effect<void, AutomationError>;
   readonly reportUsage: (claim: SummaryClaim, usage: SummaryUsage) => Effect.Effect<void, AutomationError>;
   readonly readAnswer: (claim: SummaryClaim) => Effect.Effect<{ readonly binding: string; readonly answer: SummaryAnswer } | null, AutomationError>;
@@ -397,7 +397,7 @@ export const makeSummaryQueue = Effect.fn('TraceDecay.summaryQueue')(function* (
       yield* sql(() => db.prepare(`INSERT INTO summary_receipts
         (claimId, provider, sessionId, sourceRevision, newestSourceId, dispatchedAtMs, binding, disposition, billing)
         VALUES (?, ?, ?, ?, ?, ?, ?, 'reserved', 'uncertain')`)
-        .run(claim.claimId, claim.provider, claim.sessionId, claim.revision, claim.newestSourceId, nowMs, binding ?? null));
+        .run(claim.claimId, claim.provider, claim.sessionId, claim.revision, claim.newestSourceId, nowMs, binding));
       return { ...claim, generation: claim.generation + 1 };
     })),
     saveAnswer: (claim, answer) => transaction(Effect.gen(function* () {

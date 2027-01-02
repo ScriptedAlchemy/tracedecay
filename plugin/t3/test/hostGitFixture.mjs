@@ -48,7 +48,11 @@ function* byteFrames({ files, maxBytes, validateOnly }, root) {
   yield { checkoutBytes: { state: 'ready', results } };
 }
 
-/** T3 searches what Git stored. It names candidates, and the tracked files that differ on disk. */
+/**
+ * T3 searches what Git stored. It names candidates, and the tracked files that differ on disk.
+ * `code/hostedSearch.test.ts` compares this with the pinned T3. T3 also names files without searching them when they
+ * hold UTF-16, pass through a Git filter or are assumed unchanged. No fixture has one.
+ */
 function* searchFrames({ terms }, root, env) {
   const git = (...args) => execFileSync('git', args, { cwd: root, env, encoding: 'utf8', maxBuffer: 2 ** 29 });
   const lines = terms.map(term => term.map(text => (/^\w/.test(text) ? '(?<!\\w)' : '') + text.split(/[\t ]+/).map(RegExp.escape).join('[\\t ]*') +
@@ -56,7 +60,7 @@ function* searchFrames({ terms }, root, env) {
   let matches = '';
   // Git ends with 1 when nothing matches.
   try { matches = git('grep', '--cached', '--text', '-zP', '-e', lines.join('|')); } catch (error) { if (error.status !== 1) throw error; }
-  const differs = new Set(git('diff-files', '--name-only', '-z').split('\0').filter(Boolean)), found = new Map(), tests = lines.map(line => new RegExp(line));
+  const differs = new Set(git('--no-optional-locks', 'diff', '--name-only', '-z').split('\0').filter(Boolean)), found = new Map(), tests = lines.map(line => new RegExp(line));
   for (const [, path, line] of matches.matchAll(/([^\0]+)\0(.*)\n/g)) {
     if (differs.has(path)) continue;
     if (!found.has(path)) found.set(path, new Set());

@@ -3,8 +3,9 @@
 // Workspace, checkout binding and decision can change independently, once
 // each. The host fences the request. This checks the authorization returned
 // to the host, not a subsequent send or revocation after authorization.
-// The checks are those of contextFence.ts, on the shapes T3 hands them.
-import { deliveredElsewhere, sameCheckout, sameItem, sameWorkspace } from '../src/contextFence.ts';
+// The checks are those of contextFence.ts and recall/scout.ts, on the shapes T3 hands them.
+import { afterPage, sameCheckout, sameItem, sameWorkspace } from '../src/contextFence.ts';
+import { recentScoutEdit } from '../src/recall/scout.ts';
 
 type Phase = 'lookup' | 'check' | 'journal' | 'reread' | 'allowed' | 'refused';
 type Receipt = 'other' | 'current' | 'accepted' | 'uncertain' | 'unsent';
@@ -46,7 +47,8 @@ export function expireEdit() { if (active()) expired = true; }
 export function lookup() {
   if (phase !== 'lookup' && phase !== 'reread') return;
   readTooLate = expired;
-  if (expired) {
+  // The edit and the message are half an hour old once it expires.
+  if (!recentScoutEdit(0, 0, expired ? 1_800_000 : 0)) {
     phase = 'refused';
     return;
   }
@@ -76,16 +78,13 @@ export function history(receipt: Receipt, cursor: 'end' | 'more' | 'expired') {
   if (phase !== 'journal') return;
   mustRefuse = !['other', 'current', 'unsent'].includes(receipt) ||
     cursor === 'expired' || (secondPage && cursor !== 'end');
-  const page = { coverage: cursor === 'expired' ? 'expired' : 'complete', items: [{ receipt: receiptOf(receipt) }] };
-  if (deliveredElsewhere(page, request, 'recall')) {
-    phase = 'refused';
-  } else if (cursor === 'end') {
-    phase = 'reread';
-  } else if (secondPage) {
-    phase = 'refused';
-  } else {
-    secondPage = true;
-  }
+  // The second page gives the cursor that led to it.
+  const page = { coverage: cursor === 'expired' ? 'expired' : 'complete', nextCursor: cursor === 'more' ? 'page 2' : null,
+    items: [{ receipt: receiptOf(receipt) }] };
+  const next = afterPage(page, request, 'recall', new Set(secondPage ? ['page 2'] : []));
+  if (next === 'refuse') phase = 'refused';
+  else if (next === 'end') phase = 'reread';
+  else secondPage = true;
 }
 
 export const checkoutFence = () => !mismatch || phase === 'refused';

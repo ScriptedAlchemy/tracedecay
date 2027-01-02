@@ -711,8 +711,7 @@ test('a scheduler that starts before the first capture grant follows the history
 test('a killed holder blocks other writers until its lease lapses, and its lost run is recovered, never repeated', { timeout: 30_000 }, async t => {
   const s = scratch(t);
   s.configure();
-  const leaseTtlMs = 900;
-  const child = spawn(process.execPath, [join(import.meta.dirname, '../automationStandaloneChild.mjs'), s.paths.store, s.paths.config, s.paths.output, String(leaseTtlMs)], {
+  const child = spawn(process.execPath, [join(import.meta.dirname, '../automationStandaloneChild.mjs'), s.paths.store, s.paths.config, s.paths.output], {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.onTestFinished(() => { child.kill('SIGKILL'); });
@@ -725,10 +724,13 @@ test('a killed holder blocks other writers until its lease lapses, and its lost 
     calls++;
     return { text: 'recovered', billing: 'charged' };
   } } };
+  // The child took its lease at 10 s for 900 ms. Neither process reads the real clock, so a slow machine cannot let it lapse.
+  const at = (nowMs: number, request: AutomationRequest) => Effect.runPromise(TestClock.setTime(nowMs).pipe(
+    Effect.andThen(standaloneAutomationProgram({ ...s.paths, generators }, request)), Effect.provide(TestClock.layer())));
 
   // While the child lives, every command is refused and reads still answer.
-  assert.equal((await s.refusal({ operation: 'tick' }, { generators })).reason, 'busy');
-  assert.equal((await s.refusal({ operation: 'run-job', jobId: 'nightly', expectedRunId: null }, { generators })).reason, 'busy');
+  await assert.rejects(at(10_899, { operation: 'tick' }), { reason: 'busy' });
+  await assert.rejects(at(10_899, { operation: 'run-job', jobId: 'nightly', expectedRunId: null }), { reason: 'busy' });
   const [inFlight] = (await s.call({ operation: 'job', jobId: 'nightly' })).records;
   assert.ok(inFlight);
   assert.deepEqual([inFlight.status, inFlight.trigger], ['reserved', 'explicit']);
@@ -737,10 +739,10 @@ test('a killed holder blocks other writers until its lease lapses, and its lost 
   child.kill('SIGKILL');
   await exited;
   // Death does not release the lease; it lapses.
-  assert.equal((await s.refusal({ operation: 'tick' }, { generators })).reason, 'busy');
-  await sleep(leaseTtlMs + 200);
+  await assert.rejects(at(10_899, { operation: 'tick' }), { reason: 'busy' });
 
-  const tick = await s.call({ operation: 'tick' }, { generators });
+  const tick = await at(10_900, { operation: 'tick' });
+  assert.ok(answers(tick, 'tick'));
   assert.deepEqual(tick.skipped, { 'indeterminate-unacknowledged': 1 });
   const [lost] = (await s.call({ operation: 'job', jobId: 'nightly' })).records;
   assert.ok(lost);

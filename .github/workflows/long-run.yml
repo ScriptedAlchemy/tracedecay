@@ -1,0 +1,112 @@
+name: TraceDecay long runs
+
+# The checks that take too long for a pull request. The soak is the only one that
+# finds a slow leak of memory, threads or descriptors. The scale run draws 1 to 200
+# residents and fails on a lost request or on drawing while paused or offscreen.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - ".github/workflows/long-run.yml"
+      - "plugin/t3/test/benchmarks/ingestionSoak.bench.ts"
+      - "plugin/t3/test/benchmarks/bramblewickScale.bench.ts"
+  schedule:
+    - cron: "40 3 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: long-run-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  T3_ROOT: ${{ github.workspace }}/t3code
+  QUALIFY_TARGET: linux-x64-glibc
+  RELEASE_CANDIDATE: "false"
+
+jobs:
+  dashboard:
+    name: Build the dashboard package
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-bazel
+        with:
+          release-download-token: ${{ github.token }}
+          cache-key: long-run-dashboard
+          remote-download-outputs: toplevel
+
+      - name: Build the dashboard tarball
+        run: |
+          bazel build --config=ci --remote_download_outputs=toplevel //dashboard:npm_package
+          cp "$(bazel info --config=ci bazel-bin)/dashboard/tracedecay-dashboard.tgz" "$RUNNER_TEMP/"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tracedecay-dashboard-${{ github.sha }}
+          path: ${{ runner.temp }}/tracedecay-dashboard.tgz
+          if-no-files-found: error
+          retention-days: 3
+
+  long-run:
+    name: Soak and scale on Linux
+    needs: dashboard
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Check out the TraceDecay revision under review
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read the pinned T3 revision from the remotes workflow
+        run: |
+          sha=$(sed -n 's/^  T3_PIN_SHA: //p' .github/workflows/td-remote-t3-bazel.yml)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "T3_PIN_SHA=$sha" >> "$GITHUB_ENV"
+
+      # Leaves the built remotes in plugin/t3/dist and the companion in $RUNNER_TEMP/verified.
+      - uses: ./.github/actions/package-t3-companion
+        with:
+          bazel-config: ci
+          bazel-jobs: auto
+          seed-cache: ci-linux-test-v2
+          redirect-temp: "false"
+
+      - name: Install the Chromium build pinned by T3
+        run: '"$T3_ROOT/apps/web/node_modules/.bin/playwright" install --with-deps --only-shell chromium'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: tracedecay-dashboard-${{ github.sha }}
+          path: ${{ runner.temp }}
+
+      - name: Keep both installations busy and compare the start with the end
+        env:
+          TD_DASHBOARD_TARBALL: ${{ runner.temp }}/tracedecay-dashboard.tgz
+          # A pull request only checks that the run works. Growth needs the eight rounds of a full one.
+          TD_INGESTION_SOAK_MS: ${{ github.event_name == 'pull_request' && '60000' || '1800000' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh soak
+
+      - name: Draw the village with up to 200 residents
+        if: ${{ !cancelled() }}
+        env:
+          BRAMBLEWICK_SCALE: ${{ github.event_name == 'pull_request' && 'smoke' || 'full' }}
+        run: bash .github/tools/remote-canary/linux-suite.sh scale
+
+      - name: Retain the soak report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: tracedecay-long-run-${{ github.sha }}
+          path: ${{ runner.temp }}/long-run/soak.jsonl
+          if-no-files-found: warn
+          retention-days: 30

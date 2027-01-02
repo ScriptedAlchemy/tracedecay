@@ -135,6 +135,7 @@ Its `checkOnly` summary is a functional check. Use the controlled guest matrix f
 
 [ingestionSoak.bench.ts](test/benchmarks/ingestionSoak.bench.ts) keeps both installations open and repeats one round until time runs out.
 It needs both installations. A short run takes about three minutes with the defaults.
+The [long-run workflow](../../.github/workflows/long-run.yml) runs it for half an hour every week and keeps its report.
 
 ```sh
 TD_PARITY_BENCH=1 TD_INGESTION_SOAK_MS=3600000 TD_INGESTION_ROUND_MS=15000 \

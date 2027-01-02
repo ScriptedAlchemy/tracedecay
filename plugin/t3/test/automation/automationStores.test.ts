@@ -36,14 +36,16 @@ const reason = async (promise: Promise<unknown>) => {
   return error.reason;
 };
 
-test('delivery receipts use the native framing for run, task and disposition identity', () => {
+test('a delivery receipt digests the length-framed run, task and outcome', () => {
   const base = { runId: 'run-7', taskKey: 'user_job:nightly', targetDigest: 'a'.repeat(64), contentDigest: 'b'.repeat(64) };
-  const delivered = deliveryReceipt({ ...base, disposition: 'file-delivered' });
-  const indeterminate = deliveryReceipt({ ...base, disposition: 'delivery-indeterminate' });
-  assert.match(delivered.manifestDigest, /^sha256:[0-9a-f]{64}$/);
-  assert.notEqual(delivered.manifestDigest, indeterminate.manifestDigest);
-  assert.notEqual(delivered.manifestDigest, deliveryReceipt({ ...base, runId: 'run-8', disposition: 'file-delivered' }).manifestDigest);
-  assert.deepEqual(deliveryReceipt({ ...base, disposition: 'file-delivered' }), delivered);
+  // SHA-256 of 5:run-7, 16:user_job:nightly and 134:file:<target>:<content>, or 148:indeterminate:file:<target>:<content>.
+  for (const [disposition, digest] of [
+    ['file-delivered', 'dfd9d5f6d22faff6455e60b3213e0bd7883936dfea95660c375b2cda7e0e8cc2'],
+    ['delivery-indeterminate', '1586ecf068b7144bdd0de8cc6eceebf617baa2564ce375c41adf61d71c28c6be'],
+  ] as const) {
+    const { targetDigest, contentDigest } = base;
+    assert.deepEqual(deliveryReceipt({ ...base, disposition }), { disposition, targetDigest, contentDigest, manifestDigest: 'sha256:' + digest });
+  }
 });
 
 test('file job usage survives interruption and cannot be rewritten after settlement', async t => {
@@ -146,7 +148,7 @@ test('the summary queue claims due work, honors coverage and never reclaims unce
     const [second] = yield* queue.claimDue(0, 8);
     assert.ok(second);
     assert.equal((yield* Effect.flip(queue.settle(second, { state: 'uncertain', code: 'timeout' }))).reason, 'invalid-input');
-    const dispatched = yield* queue.dispatch(second, 1);
+    const dispatched = yield* queue.dispatch(second, 1, 'approved');
     const uncertain = yield* queue.settle(dispatched, { state: 'uncertain', code: 'timeout' });
     assert.equal(uncertain.state, 'uncertain');
     assert.equal(uncertain.billing, 'uncertain');
@@ -169,7 +171,7 @@ test('the summary queue claims due work, honors coverage and never reclaims unce
     assert.deepEqual([(yield* reopened.read(key))?.state, (yield* reopened.read(key))?.acknowledgedAtMs], ['pending', 50]);
     const [claim] = yield* reopened.claimDue(0, 8);
     assert.ok(claim);
-    const settled = yield* reopened.settle(yield* reopened.dispatch(claim, 60), { state: 'current', billing: 'charged' });
+    const settled = yield* reopened.settle(yield* reopened.dispatch(claim, 60, 'approved'), { state: 'current', billing: 'charged' });
     // The acceptance stays on record after the session converges; a new uncertain outcome clears it.
     assert.deepEqual([settled.state, settled.acknowledgedAtMs, settled.billing], ['current', 50, 'charged']);
   }));
@@ -184,7 +186,7 @@ test('abandoned claims return to pending unless they were dispatched', async t =
     const claims = yield* queue.claimDue(0, 8);
     const paid = claims.find(claim => claim.sessionId === 'paid');
     assert.ok(paid);
-    yield* queue.dispatch(paid, 5);
+    yield* queue.dispatch(paid, 5, 'approved');
     const abandoned = yield* queue.abandonedClaims();
     assert.equal(abandoned.length, 2);
     const released = yield* Effect.forEach(abandoned, entry => {
@@ -237,7 +239,7 @@ test('short passes rotate providers and sessions across restart even when a clai
       assert.ok(claim);
       turns.push(claim.sessionId);
       if (pass === 1) yield* queue.releaseAbandoned(claim, claim.claimId);
-      else yield* queue.settle(yield* queue.dispatch(claim, pass), { state: 'current', billing: 'none' });
+      else yield* queue.settle(yield* queue.dispatch(claim, pass, 'approved'), { state: 'current', billing: 'none' });
     }));
   }
   assert.deepEqual(turns, ['a', 'c', 'b', 'c']);
@@ -251,7 +253,7 @@ test('a due retry gets its turn beside fresh work and retains separate usage on 
     yield* queue.observe(retry, 3);
     const [first] = yield* queue.claimDue(1, 1);
     assert.ok(first);
-    yield* queue.dispatch(first, 1);
+    yield* queue.dispatch(first, 1, 'approved');
     yield* queue.reportUsage(first, { status: 'partial', inputTokens: 3 });
     yield* queue.settle(first, { state: 'retryable', source: 'read', code: 'busy', billing: 'charged', nextAttemptAtMs: 20 });
     for (const sessionId of ['a', 'b', 'c']) yield* queue.observe({ provider: 'codex', sessionId }, 1);
@@ -261,7 +263,7 @@ test('a due retry gets its turn beside fresh work and retains separate usage on 
     assert.deepEqual(due.map(claim => claim.sessionId), ['retry', 'b']);
     const [second] = due;
     assert.ok(second);
-    yield* queue.dispatch(second, 20);
+    yield* queue.dispatch(second, 20, 'approved');
     yield* queue.reportUsage(second, { status: 'complete', inputTokens: 4, outputTokens: 2 });
     yield* queue.settle(second, { state: 'current', billing: 'charged' });
     const receipts = yield* queue.receipts(retry, 0);

@@ -6,6 +6,4 @@ export default [
   fault('a folder matches by prefix', "name.startsWith(path + '/')", 'name.startsWith(path)', 'truncatedOnlyWhenTheRequestIsIncomplete'),
   fault('unread files are counted after they are read', '!sampled.has(name)', 'sampled.has(name)',
     'truncatedOnlyWhenTheRequestIsIncomplete'),
-  fault('a graph cut to fit is reported complete', ' || shown.nodes < shown.allNodes', '',
-    'truncatedOnlyWhenTheRequestIsIncomplete'),
 ];

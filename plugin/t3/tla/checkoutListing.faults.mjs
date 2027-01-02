@@ -1,38 +1,13 @@
-const evidence = '../src/core/listingEvidence.ts';
+const fault = (name, find, replace, breaks) => ({ name, file: '../src/core/listingEvidence.ts', find, replace, breaks });
 export default [
-  {
-    name: 'an ignored folder counts as the listed file',
-    file: evidence,
-    find: 'entry.isFile() || entry.isSymbolicLink()',
-    replace: 'entry.isFile() || entry.isSymbolicLink() || entry.isDirectory()',
-    breaks: 'aListedPathStillNamesAFileOrLink',
-  },
-  {
-    name: 'stamps match by count alone',
-    file: evidence,
-    find: ' && kept.every((stamp, at) => stamp === seen[at])',
-    replace: '',
-    breaks: 'noTransientRuleInCache',
-  },
-  {
-    name: 'info/exclude exists only while Git reads the checkout',
-    file: 'checkoutListing.tla.ts',
-    find: ' && sameStamps(before.rules, rules())',
-    replace: '',
-    breaks: 'noTransientRuleInCache',
-  },
-  {
-    name: 'the outside stamp is ignored on a cache hit',
-    file: 'checkoutListing.tla.ts',
-    find: ' && sameStamps(kept.stamp.rules, rules())',
-    replace: '',
-    breaks: 'theOutsideRuleMatchesTheAnswer',
-  },
-  {
-    name: 'a stable listing is discarded',
-    file: 'checkoutListing.tla.ts',
-    find: 'kept = { names: pending, stamp: stamp() };',
-    replace: 'kept = null;',
-    breaks: 'stableReadsAreReusable',
-  },
+  fault('an ignored folder counts as the listed file', 'entry.isFile() || entry.isSymbolicLink()',
+    'entry.isFile() || entry.isSymbolicLink() || entry.isDirectory()', 'aListedPathStillNamesAFileOrLink'),
+  fault('stamps match by count alone', ' && kept.every((stamp, at) => stamp === seen[at])', '', 'noTransientRuleInCache'),
+  fault('info/exclude exists only while Git reads the checkout', ' && sameStamps(before, seen.slice(0, before.length))', '',
+    'noTransientRuleInCache'),
+  fault('the outside stamp is ignored on a cache hit', "!sameStamps(kept.rules, seen.rules) ? 'list-again' as const : ", '',
+    'theOutsideRuleMatchesTheAnswer'),
+  fault('a changed folder counts as unchanged', "sameStamps(kept.stamps, seen.folders) ? 'holds' as const : 'mend' as const", "'holds' as const",
+    'aListedPathStillNamesAFileOrLink'),
+  fault('a stable listing is discarded', '!foldersChanged && ', 'foldersChanged && ', 'stableReadsAreReusable'),
 ];

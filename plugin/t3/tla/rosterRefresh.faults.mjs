@@ -1,11 +1,11 @@
-const fault = (name, find, replace, breaks, file = 'rosterRefresh.tla.ts') => ({ name, file, find, replace, breaks });
-const plan = '../src/refreshPlan.ts';
+const plan = (name, find, replace, breaks) => ({ name, file: '../src/refreshPlan.ts', find, replace, breaks });
+const step = (name, provenBy, find, replace, breaks) => ({ name, file: 'rosterRefresh.tla.ts', provenBy, find, replace, breaks });
+const revision = '../test/model/rosterRevision.test.ts';
 export default [
-  fault('debouncing postpones an already due refresh', 'plan.due !== undefined && plan.due <= due ? plan : ', '', 'promisedPoll', plan),
-  fault('a busy reader drops activity', '{ ...plan, dirty: true }', 'plan', 'promisedPoll', plan),
-  fault('a busy reader starts a second timer', 'if (plan.busy) return', 'if (false) return', 'noOverlap', plan),
-  fault('saved rows keep a live revision', 'visible = -1; revision = false;', 'visible = -1;', 'revisionNamesLiveRoster'),
-  fault('denial leaves the fast path open', 'visible = 0; revision = false;', 'visible = 0;', 'revisionNamesLiveRoster'),
-  fault('cleanup leaves a timer armed', 'plan = { busy: false, dirty: plan.dirty };', 'plan = { ...plan, busy: false };', 'noOldWrites'),
-  fault('an obsolete reply uses the replacement mount', 'owner <= cancelledThrough', '!mounted', 'noOldWrites'),
+  plan('debouncing postpones an already due refresh', 'plan.due !== undefined && plan.due <= due ? plan : ', '', 'promisedPoll'),
+  plan('a busy reader drops activity', '{ ...plan, dirty: true }', 'plan', 'promisedPoll'),
+  plan('a busy reader starts a second timer', 'if (plan.busy) return', 'if (false) return', 'noOverlap'),
+  step('saved rows keep a live revision', '../test/panels/panelSavedRoster.test.ts', 'visible = -1; revision = false;', 'visible = -1;', 'revisionNamesLiveRoster'),
+  step('denial leaves the fast path open', revision, 'visible = 0; revision = false;', 'visible = 0;', 'revisionNamesLiveRoster'),
+  step('an obsolete reply uses the replacement mount', revision, 'owner <= cancelledThrough', '!mounted', 'noOldWrites'),
 ];

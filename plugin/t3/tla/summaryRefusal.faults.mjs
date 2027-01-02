@@ -22,7 +22,8 @@ export default [
     breaks: 'oneChangeStillPublishes',
   },
   {
-    file: model, name: 'T3 sends without its last check of the thread',
+    file: model, outside: 'T3 checks the thread again after the mark',
+    name: 'T3 sends without its last check of the thread',
     find: "  if (revision !== seen) return unanswered({ state: 'uncertain', code: 'stale', notSent: true });\n", replace: '',
     breaks: 'neverSendsForAChangedThread',
   },

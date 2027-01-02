@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { mkdir, mkdtemp, open, realpath, rename, rm, symlink, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, test } from '@rstest/core';
+import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import * as Cause from 'effect/Cause';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
-import * as Fiber from 'effect/Fiber';
 import { makeReadPolicy, maxReadBytes, type ReadPolicyError } from '../../src/core/readPolicy.ts';
 
 const run = promisify(execFile);
@@ -161,10 +162,34 @@ test('refuses a file swapped for a symlink or replaced between inspection and re
   }
 });
 
-test('interruption during classification propagates', async () => {
-  const p = await policy();
-  const fiber = Effect.runFork(p.readAllowed('src/tracked.ts'));
-  const exit = await Effect.runPromise(Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber))));
-  assert.ok(Exit.isFailure(exit), 'expected an interruption');
-  assert.ok(exit.cause.reasons.every(reason => reason._tag === 'Interrupt'), String(exit.cause));
+test.skipIf(process.platform === 'win32')('interrupting a read stops the Git that classifies its file', async t => {
+  const held = join(base, 'held');
+  await mkdir(held);
+  await git(held, 'init', '-q');
+  await writeFile(join(held, 'file.ts'), 'export {};\n');
+  const { readAllowed } = await Effect.runPromise(makeReadPolicy(held));
+  // Git reads HEAD before it lists files. Without a writer it blocks there.
+  const head = join(held, '.git', 'HEAD');
+  await rm(head);
+  await run('mkfifo', [head]);
+  // A nonblocking writer opens only once Git has HEAD open. It sends nothing, so Git keeps waiting.
+  const writer = () => open(head, constants.O_WRONLY | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENXIO') return null;
+    throw error;
+  });
+
+  const controller = new AbortController();
+  const read = Effect.runPromiseExit(readAllowed('file.ts'), { signal: controller.signal });
+  const started = Date.now();
+  let handle: Awaited<ReturnType<typeof writer>>;
+  while (!(handle = await writer())) {
+    assert.ok(Date.now() - started < 4000, 'Git did not start reading HEAD');
+    await wait(10);
+  }
+  t.onTestFinished(() => handle?.close());
+  controller.abort();
+  const exit = await read;
+  assert.ok(Exit.isFailure(exit) && exit.cause.reasons.every(Cause.isInterruptReason), String(exit));
+  assert.ok(Date.now() - started < 4500, 'the read waited for the Git deadline');
+  await assert.rejects(handle.write('ref: refs/heads/main\n'), { code: 'EPIPE' }, 'Git still holds HEAD open');
 });

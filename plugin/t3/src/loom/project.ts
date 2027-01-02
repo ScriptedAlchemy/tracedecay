@@ -161,7 +161,7 @@ export function projectThreads({ squad, threads }: ProjectSnapshot) {
     });
   }
   const projection: JourneyProjection = {
-    lanes, events, relations, gaps: [], intervals: [], extent: lanes.length ? { start, end } : null,
+    lanes, events, relations, extent: lanes.length ? { start, end } : null,
     stats: {
       lanes: lanes.length, roots: lanes.length - relations.length,
       subagents: lanes.filter(lane => lane.isSubagent).length, messages,

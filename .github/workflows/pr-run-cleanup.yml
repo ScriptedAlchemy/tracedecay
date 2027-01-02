@@ -19,6 +19,7 @@ jobs:
           - blood-addon-${{ github.event.pull_request.number }}
           - ci-${{ github.event.pull_request.number }}-default
           - hermetic-evals-${{ github.event.pull_request.number }}
+          - long-run-${{ github.event.pull_request.number }}
           - Plugin Validation-${{ github.event.pull_request.number }}
           - Release PR integrity-${{ github.event.pull_request.number }}
           - Runner policy-${{ github.event.pull_request.number }}

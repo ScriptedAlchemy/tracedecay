@@ -4,7 +4,7 @@ import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
 import {
-  AutomationConfig, AutomationError, AutomationSettings, ContentGenerator, FileJob, jobTaskKey, SummaryGenerator,
+  AutomationConfig, AutomationError, AutomationSettings, ContentGenerator, FileJob, SummaryGenerator,
   type SummaryGeneration, type SummaryKey,
 } from './contracts.ts';
 import { runFileJob } from './fileJob.ts';
@@ -13,7 +13,7 @@ import { acquireAutomationLease, type AutomationLeaseOptions } from './lease.ts'
 import { decideQueued } from './queuedGate.ts';
 import { retryFileJob, retrySummary } from './retry.ts';
 import { authorizeRetry } from './retryPolicy.ts';
-import { RunLedger, runLedgerLayer } from './runLedger.ts';
+import { runLedgerLayer } from './runLedger.ts';
 import { recoverAutomation } from './recovery.ts';
 import { runScheduler, schedulerTick } from './scheduler.ts';
 import { parkWithdrawnSummaries } from './summaryOptOut.ts';
@@ -132,10 +132,8 @@ export type AutomationHostAdapter = {
   readonly jobs: Effect.Effect<readonly unknown[], AutomationError>;
   readonly summaryConsent: (key: SummaryKey) => Effect.Effect<boolean, AutomationError>;
   readonly generateContent: ContentGenerator['Service']['generate'];
-} & (
-  | { readonly summary: SummaryGeneration }
-  | { readonly generateSummary: Extract<SummaryGeneration, { generate: unknown }>['generate'] }
-);
+  readonly summary: SummaryGeneration;
+};
 
 const decodeSettings = Schema.decodeUnknownEffect(AutomationSettings);
 const decodeJobs = Schema.decodeUnknownEffect(Schema.Array(FileJob));
@@ -155,14 +153,5 @@ export const automationHostLayer = (adapter: AutomationHostAdapter) => Layer.mer
     summaryConsent: adapter.summaryConsent,
   }),
   Layer.succeed(ContentGenerator, { generate: adapter.generateContent }),
-  Layer.succeed(SummaryGenerator, 'summary' in adapter ? adapter.summary : { generate: adapter.generateSummary }),
+  Layer.succeed(SummaryGenerator, adapter.summary),
 );
-
-/** Ledger state an operator needs before an explicit run or acknowledgement. */
-export const readJobState = (jobId: string) => Effect.gen(function* () {
-  const config = yield* AutomationConfig;
-  const ledger = yield* RunLedger;
-  return { job: yield* config.job(jobId), records: yield* ledger.records(jobTaskKey(jobId)) };
-});
-
-export const readSummaryState = (key: SummaryKey) => SummaryQueue.use(queue => queue.read(key));

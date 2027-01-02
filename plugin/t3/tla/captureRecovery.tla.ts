@@ -4,9 +4,9 @@
 // `admit` is the body of `attempt` in captureHistory() (standaloneHistory.ts), which holds the writer lock. `commit` is
 // the end of historyTransaction(). `giveUp` is savedElsewhere(). `row` is what a reopened history holds. A draft is lost
 // with its process. `move` stands for a changed Git topology or history file. Git cannot be locked, so a change in the
-// instant between the last check and COMMIT is outside this model. Both admit() and giveUp() judge a saved row by
-// fillsGap(), which savedElsewhere() applies to what another delivery saved.
-import { fillsGap } from '../src/captureSettled.ts';
+// instant between the last check and COMMIT is outside this model. admit() and giveUp() judge a saved row by settles(),
+// which savedElsewhere() applies to what another delivery saved. admit() may write only over a replaceable() row.
+import { ownerHolds, replaceable, settles } from '../src/captureSettled.ts';
 
 type Input = 'text' | 'damaged';
 type Who = 0 | 1;
@@ -36,8 +36,8 @@ export const deliver = (who: Who, sent: Input) => {
 
 export const admit = (who: Who) => {
   if (phase[who] !== 'checked' || locked()) return;
-  const fills = row !== 'none' && fillsGap(row, input[who] === 'text');
-  if (row === 'none' || fills) {
+  // The writer is given the revision of a replaceable row and no other, so any other row refuses it.
+  if (row === 'none' || (input[who] === 'text' && replaceable(row))) {
     phase[who] = 'written';
   } else {
     phase[who] = 'idle';
@@ -47,7 +47,8 @@ export const admit = (who: Who) => {
 
 export const commit = (who: Who) => {
   if (phase[who] !== 'written') return;
-  if (moved[who]) {
+  const owner = { project: 'checked', identity: 'file' };
+  if (!ownerHolds(owner, { ...owner, project: moved[who] ? 'another' : 'checked' })) {
     phase[who] = 'idle';
     // Rolled back. The hook prints `stale` here too, and STANDALONE.md tells the sender to check capture-status.
     answer[who] = 'refused';
@@ -69,7 +70,7 @@ export const acknowledge = (who: Who) => {
 /** The wait for the lock ended. A reader can still see what is saved. */
 export const giveUp = (who: Who) => {
   if (phase[who] !== 'checked' || !locked()) return;
-  const settled = row !== 'none' && !fillsGap(row, input[who] === 'text');
+  const settled = settles(row === 'none' ? undefined : row, input[who] === 'text');
   phase[who] = 'idle';
   answer[who] = settled ? 'stale' : 'conflict';
 };
