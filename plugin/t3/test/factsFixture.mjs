@@ -22,20 +22,27 @@ export const panel = (host, scope) => (command, input, commandId) => Effect.gen(
   }, host.principal);
 });
 
-/** An agent's route: T3's own MCP server, with the credential T3 gives the thread's provider session. */
-export const agents = host => Effect.gen(function* () {
+/** T3's own MCP server with the tools it registers for the plugin. */
+export const mcpServer = host => Effect.gen(function* () {
   const { load } = serverImports();
-  const [Mcp, { McpInvocationContext }, { ThreadManagementService }] = yield* Effect.promise(() => Promise.all([
-    load('mcp/McpHttpServer'), load('mcp/McpInvocationContext'), load('orchestration-v2/ThreadManagementService')]));
+  const [Mcp, { ThreadManagementService }] = yield* Effect.promise(() => Promise.all([
+    load('mcp/McpHttpServer'), load('orchestration-v2/ThreadManagementService')]));
   const runtime = yield* host.Runtime.FeatureRuntime;
   const projections = yield* host.Projection.ProjectionStoreV2;
-  const server = Context.get(yield* Layer.build(Mcp.layerFeatureToolkit.pipe(
+  return Context.get(yield* Layer.build(Mcp.layerFeatureToolkit.pipe(
     Layer.provide(Layer.succeed(host.Runtime.FeatureRuntime, runtime)),
     Layer.provideMerge(Mcp.layerInProcessMcpServer),
     Layer.provide(Layer.mock(ThreadManagementService)({
       getThreadShell: id => projections.getThreadShell(id).pipe(Effect.orDie),
     })),
   )), McpServer.McpServer);
+});
+
+/** An agent's route: T3's MCP server, with the credential T3 gives the thread's provider session. */
+export const agents = host => Effect.gen(function* () {
+  const { McpInvocationContext } = yield* Effect.promise(() => serverImports().load('mcp/McpInvocationContext'));
+  const runtime = yield* host.Runtime.FeatureRuntime;
+  const server = yield* mcpServer(host);
   const client = McpSchema.McpServerClient.of({
     clientId: 1, protocolVersion, clientCapabilities: {}, clientInfo,
     initializePayload: { protocolVersion, capabilities: {}, clientInfo }, getClient: Effect.die('Unexpected client callback'),
