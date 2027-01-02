@@ -6,7 +6,6 @@ shared runner slots. The dashboard is on the tailnet only.
 | File | Runs on | Purpose |
 | --- | --- | --- |
 | `bridge.py` | Mac Studio | Starts and stops jobs, and posts results on GitHub |
-| `mac-workspaces.py` | MacBook Pro | Reclaims job folders left behind after cancellation |
 | `fleet-worker.py` | Every fleet worker | Runs one `fleet` command, and cleans up the machine |
 | `event.sh` | ubuntu-main | The script of the xyOps event `t3linux` |
 | `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` and shared cache helpers |
@@ -55,10 +54,10 @@ job script and its helpers from master before it checks out the PR.
 ## Operate it
 
 The LaunchAgent `com.scriptedalchemy.xyops-bridge` runs the bridge from
-`~/.config/xyops`. Install both files there and restart the agent after a change.
+`~/.config/xyops`. Install it there and restart the agent after a change.
 
 ```sh
-cp .github/tools/xyops/{bridge,mac-workspaces}.py ~/.config/xyops/
+cp .github/tools/xyops/bridge.py ~/.config/xyops/
 launchctl kickstart -k gui/$(id -u)/com.scriptedalchemy.xyops-bridge
 tail ~/.config/xyops/bridge.log
 ```
@@ -71,13 +70,8 @@ the plist, run `launchctl bootout` and `launchctl bootstrap`. `kickstart` keeps 
 
 ## macOS CI
 
-If a cancellation interrupts the exit trap, the workspace can fill the disk
-and prevent the next job from starting. Every five minutes the bridge uses the
-MacBook's isolated fleet launcher over SSH to check `/Users/xyops-ci/jobs`.
-It gives the exit trap two minutes after xyOps confirms a Mac job has finished.
-It skips unknown jobs, links and directories still named by a worker process.
-Only the exact scratch directory seen during the check is eligible. The
-shared caches and iOS evidence live outside this directory.
+If a cancellation interrupts the exit trap of a job, the [clean-up](#clean-up) of the fleet removes its folder in
+`/Users/xyops-ci/jobs` once no process uses it.
 
 `t3mobile` runs T3 Code's mobile static analysis. Fork CI consumes its status
 for the owner's affected PRs and main. Configure the event with the MacBook
@@ -401,33 +395,42 @@ completes what an install leaves out:
   headless Chromium or the Electron program. It does so once after each install. `--no-setup`
   skips it. A failed download prints a line and the command still runs. The next job tries again.
 - Checked-out files get modes 644 and 755, and the umask is 022.
-- `TMPDIR` is a new folder in `/tmp` for each job, such as `/tmp/fleet-k3x9a_2b-q7d0mz1c`. The
-  worker's own is inside `.cache`, and packagers skip folders whose names start with a dot. The
-  folder goes when the command ends. If the job is stopped first, the next job in that workspace
-  removes it, or any job a day later.
+- `TMPDIR` is a new folder in `/tmp` for each job, such as `/tmp/xyops-k3x9a_2b-q7d0mz1c`. It is not inside `.cache`, because
+  packagers skip folders whose names start with a dot. The clean-up removes it once no process uses it.
 
-The workspaces of a machine share `~/.cache/xyops-fleet/downloads`, so `--clean` does not fetch
+The workspaces of a machine share one `~/.cache/xyops-fleet/shared/downloads-*`, so `--clean` does not fetch
 these again: Playwright browsers, Electron, electron-builder's tools, Cargo's registry and the npm
 downloads of commands. Playwright removes browsers that no workspace needs. Nothing removes the
-others until the disk runs low.
+others until the disk runs low or nobody has used the folder for seven days.
 
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
-`--clean`. The worker creates extra workspaces when all are busy. Such a workspace links the Git packs of
-the newest one, and counts as warm only after Git has found every file of every commit in them. If Git fails in a
-workspace, the next job there starts from nothing. As each job ends, the worker stops the processes it left behind.
+`--clean`. It gives up the warm workspace and starts a new one. The worker also creates one when all are in use. A new workspace
+links the Git packs of the newest ready one, once Git has found every file of every commit in them. With 7,500 commits that
+takes about ten seconds on a busy MacBook, and only new workspaces pay it. If Git fails in a workspace, no later job uses it. As
+each job ends, the worker stops the processes it left behind.
 
-All workspaces on a machine share one pnpm store, `pnpm-stores/YEAR-WEEK`. Without
-it each new workspace wrote every package again, up to 13 GB. The worker starts a
-new store each week and keeps the previous one.
+All workspaces on a machine share one pnpm store, `shared/store-YEAR-WEEK-*`. Without
+it each new workspace wrote every package again, up to 13 GB. The worker starts a new store each week.
 
-**Clean-up.** The worker cleans up in the background after each job, and on a schedule. A job
-that finds too little free space cleans up first and then starts, or ends with the numbers.
+### Clean-up
+
+The worker cleans up in the background after each job, and on a schedule. A job
+that finds too little free space cleans up first and then starts, or ends with the numbers. Four rules decide what goes:
+
+- **Only what carries the fleet's mark.** Whatever makes a folder for the fleet writes the file `.xyops-fleet` into it. Nothing is ever
+  deleted because of its name, place or age alone.
+- **Only ready folders are used.** The file `.xyops-ready` comes last, once a folder is complete. For a workspace that is
+  after Git has compared it with your checkout. It goes first when a folder is deleted. So a folder without it is garbage, however the last
+  clean-up ended, and the next one goes on. A clean-up that is killed right after it has removed the mark leaves an empty folder.
+- **Nothing in use goes.** A folder is in use if a process of this account works in it or has a file, a mapped file or a socket
+  in it. Jobs hold their folders open until they end. If the system cannot answer for one process, everything stays until the next run.
+- **No clean-up fails a job.** An error after a job's command is a line in its output, or in the next summary of the schedule.
 
 | Limit | MacBook | Linux |
 | --- | ---: | ---: |
-| Warm workspaces for each repository | 1 | 4 |
+| Idle warm workspaces for each repository | 1 | 4 |
 | All fleet data, on the MacBook with the caches in `~/cache` | 50 GiB | 200 GiB |
 | Each cache of a pull request job in `~/cache` | 8 GiB | |
 | Its `bazel-disk` | 16 GiB | |
@@ -436,55 +439,40 @@ that finds too little free space cleans up first and then starts, or ends with t
 
 These go in this order. The clean-up checks the limits again after each one:
 
-1. Files of killed jobs, and workspaces that a stopped clean-up had begun to delete
-2. Workspaces that only one branch has used, once its pull request has merged or closed
-3. Workspaces idle for seven days, and those beyond the warm limit, oldest first
+1. Marked folders that are not ready, such as those of finished and killed jobs
+2. Workspaces that only one branch has used, once its pull request has merged or closed, and those beyond the warm limit, oldest first
+3. Workspaces, stores and downloads that nobody has used for seven days
 4. Over the budget or short of free space: idle workspaces, least recently used first
-5. Package stores before last week's, and caches over their own limit
-6. Over the budget or below the space a job needs: newer stores, the downloads, and on the MacBook the
-   caches and iOS evidence of pull request jobs, least recently used first
+5. Caches over their own limit
+6. Over the budget or below the space a job needs: stores, the downloads and caches, least recently used first
 
-A running job holds a lock in its workspace, so that stays. Package stores and the downloads stay while
-any workspace is in use, and the caches in `~/cache` while any pull request job has a folder in `~/jobs`. Only one
-clean-up works at a time and the others wait for it. They must not skip their turn: on 2027-01-01
+Only one clean-up works at a time and the others wait for it. They must not skip their turn: on 2027-01-01
 several jobs ended while one clean-up ran. Each left its work to that one, which had already listed
 what to delete. 29 GB stayed on the MacBook, and no job could start there to remove it.
 
-**What it may delete.** Only this, in the home folder of the account that runs the jobs: `xyops-ci` on the
-MacBook, `xyops-worker` on ubuntu-main and `builder` on mini-linux.
+**What it may delete.** Folders that carry the fleet's mark, directly in one of these places. `~` is the home folder of the account that runs the
+jobs: `xyops-ci` on the MacBook, `xyops-worker` on ubuntu-main and `builder` on mini-linux.
 
-| Path | When |
-| --- | --- |
-| `~/.cache/xyops-fleet/retired/*` | At once. A clean-up moved it there |
-| `~/.cache/xyops-fleet/tmp/NAME`, where `NAME` is eight of `a-z0-9_`, and for an older folder also `.` and eight hexadecimal digits | No running job has it, and no process has a file in it open or works there |
-| `~/.cache/xyops-fleet/workspaces/*` | No job uses it, and a rule below says so |
-| `~/.cache/xyops-fleet/pnpm-stores/YEAR-WEEK` | Older than the last two, or short of space while no workspace is in use |
-| `~/.cache/xyops-fleet/downloads` | Short of space while no workspace is in use |
-| `~/.cache/xyops-fleet/sizes.json`, `closed.json` and their `.new` files | Written again by each clean-up |
-| On the MacBook: `~/cache/REPOSITORY/CACHE` and `~/cache/REPOSITORY/ios-evidence/JOB` | Over its limit or short of space, while `~/jobs` is empty |
+| Place | Folders | Made by |
+| --- | --- | --- |
+| `~/.cache/xyops-fleet/workspaces`, `~/.cache/xyops-fleet/shared` | Workspaces, package stores, downloads | `fleet-worker.py` |
+| `/tmp`, `/dev/shm` | Temporary folders of jobs | `fleet-worker.py` and the job scripts |
+| `~/jobs`, `~/pr-checks` | Folders of jobs | `mac-job.sh`, `t3-linux.sh`, `td-pr-checks.sh` |
+| `~/cache/bazel-bases` | Bazel bases that a job script has given up | `t3-linux.sh` |
+| `~/cache/tracedecay`, `~/cache/t3code` on the MacBook | The caches that `mac-job.sh` names, while `~/jobs` is empty | `mac-job.sh` |
+| `~/.cache/xyops-fleet` | What older versions left, if someone marked it by hand | |
 
-Nothing else, whatever its age or size. The worker resolves each path before it deletes and refuses a place
-outside `~/.cache/xyops-fleet` and, on the MacBook, `~/cache`. It deletes a link and never what the link
-leads to. On a Mac without the `xyops-ci` account it refuses to run. The login account is not fleet
-data. Nothing deletes its temporary files or the T3 rollout backups in `~/.t3/operational-backups`: look at
-those by hand if the disk fills. `mktemp` on macOS ignores `TMPDIR` and writes to `/var/folders`, also for
-`xyops-ci`. macOS itself removes what nobody used there for three days.
-
-A job deletes its own workspace's files with `--clean`, if Git failed in it, or if an earlier job there
-ended before its checkout was complete. It also deletes folders of stopped jobs called `/tmp/fleet-SLOT-RANDOM`
-that no process uses, if they belong to its own workspace or are a day old.
-
-The job scripts delete what killed jobs left after 12 hours: folders that `mktemp` named `tdlinuxci.XXXXXXXX`
-in `/tmp`, `JOB_ID.XXXXXX` in `~/pr-checks` and `td-package.XXXXXX` in `/dev/shm`. A running job keeps its
-folders open, and a folder that a process uses stays however old it is.
+`places()` in the worker is this list. The worker finds its home folder once, and stops if `HOME` is unset or the fleet's folder leads to the home folder
+or above it. `delete()` is the only function that deletes folders. It opens each folder on the way from `/` and follows no link, and it enters no other volume.
+The login account of a Mac is refused. A job script removes only the folders that it made itself. T3 Code's iOS evidence and client builds in
+`~/cache/t3code` have no mark, and T3 Code's own script limits them.
 
 **What counts.** Each file counts once, however many workspaces link it from the package store. On APFS
 pnpm clones packages instead. `du` counts every clone in full, so the worker asks APFS for the clone ID and
 counts clones with the same ID once. A clone that has changed counts in full, because APFS does not say how
 much it still shares. For clones the worker can therefore count too much, and never too little.
 
-**A full disk.** The clean-up writes no file before it is done. On a disk without a free byte APFS cannot even
-rename a folder, so an unused workspace then loses its files one by one until it can be moved.
+The clean-up writes no file before it is done, so it also works on a disk without a free byte.
 
 `bridge.py` checks every five minutes which pull requests have closed and sends new ones to all
 workers as a `fleetrun` job with the data field `clean`. A worker keeps the list, so that a
@@ -551,7 +539,7 @@ administrator, or run [set-fleetrun-event.py](set-fleetrun-event.py) with an API
 changes nothing if someone else has saved the event meanwhile. The bridge's key cannot edit events. The [runbook](fleet-clean-up-runbook.md) says how to roll out the clean-up and how to go back.
 
 A change to the environment above needs only a new client, because every job brings its client's
-source. Update both together if you change the manifest, the `fleet-ready` and `fleet-output`
+source. Update both together if you change `FLEET_DOWNLOADS`, the manifest, the `fleet-ready` and `fleet-output`
 lines, or what `prepare` in the client expects of a workspace: its `src`, `home` and `setup`
 entries and the index `.git/fleet-index`.
 
