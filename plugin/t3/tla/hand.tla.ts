@@ -2,7 +2,8 @@
 //
 // One mounted world with a thread in hand. The host moves the world between the thread's project and another one,
 // swaps the thread for a second one of the same project, or takes it away. Each move to a project begins a stay, and
-// each stay reads its roster again. The hand after every render is nextHand(). A reply carries the stay that asked
+// each stay reads its roster again. On the way home T3 says `returning` while the world still stands in the other
+// project, and the trip can fail. The hand after every render is nextHand(). A reply carries the stay that asked
 // for it, as the setters of useScopedState() do in client.tsx, so one from an ended stay is dropped.
 import { nextHand } from '../src/hand.ts';
 
@@ -13,6 +14,8 @@ type Thread = 'none' | 'first' | 'second';
 
 let place: Project = 'home';
 let thread: Thread = 'first';
+/** T3 is taking the world back to the thread's project. */
+let homeward = false;
 let stay = 0;
 let roster: Roster = 'unread';
 let hand: At = 'here';
@@ -24,17 +27,27 @@ let admitted: number | 'none' = 'none';
 let owesRoster = false;
 let changes = 0;
 
-const standing = () => thread === 'none' ? 'project' : place === 'home' ? 'home' : 'visit';
+const held = () => thread === 'none' ? 'none' : place === 'home' ? 'here' : homeward ? 'returning' : 'elsewhere';
 const render = () => {
-  hand = nextHand(hand, standing(), roster);
+  hand = nextHand(hand, held(), roster);
 };
 
 export const move = (to: Project) => {
   if (to === place || stay === 3) return;
   place = to;
+  homeward = false;
   stay += 1;
   roster = 'unread';
   owesRoster = thread !== 'none';
+  render();
+};
+export const setOut = () => {
+  if (thread === 'none' || place === 'home') return;
+  homeward = true;
+  render();
+};
+export const tripFails = () => {
+  homeward = false;
   render();
 };
 export const take = (next: Thread) => {
@@ -44,6 +57,7 @@ export const take = (next: Thread) => {
   // A thread taken up during a visit has not been home either.
   else if (place === 'away') owesRoster = true;
   thread = next;
+  homeward = false;
   render();
 };
 export const ask = () => {

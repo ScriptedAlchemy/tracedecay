@@ -3,9 +3,16 @@ export default [
   {
     name: 'a visit keeps the tools',
     file: rule,
-    find: "if (standing === 'visit') return 'elsewhere';",
-    replace: "if (standing === 'visit') return before === 'here' ? 'here' : 'elsewhere';",
+    find: "if (held !== 'here') return 'elsewhere';",
+    replace: "if (held !== 'here') return before === 'here' ? 'here' : 'elsewhere';",
     breaks: 'toolsOnlyInTheThreadsProject',
+  },
+  {
+    name: 'a trip home counts as the arrival',
+    file: rule,
+    find: "if (held !== 'here') return 'elsewhere';",
+    replace: "if (held === 'elsewhere') return 'elsewhere';",
+    breaks: 'aVisitAlwaysShowsAsOne',
   },
   {
     name: 'the tools are back before the roster',
@@ -38,8 +45,8 @@ export default [
   {
     name: 'a project without a thread keeps the last hand',
     file: rule,
-    find: "if (standing === 'project') return 'none';",
-    replace: "if (standing === 'project') return before;",
+    find: "if (held === 'none') return 'none';",
+    replace: "if (held === 'none') return before;",
     breaks: 'noThreadNoHand',
   },
   {
