@@ -484,8 +484,8 @@ it.each(['touch', 'mouse'])('turns the view when a %s drag starts on a name, and
 it('says where work without a file was last seen, and who matched the file at this door', () => {
   const { rerender, props } = mount();
   const { key, entry } = sites[0]!;
-  const post = (target: boolean) => ({
-    row: { place: 0, requests: 0, actor: { id: 'scout', threadId: 'scout', name: 'Scout', provider: 'test', link: 'root' as const, parentId: null,
+  const post = (target: boolean, requests = 0) => ({
+    row: { place: 0, requests, actor: { id: 'scout', threadId: 'scout', name: 'Scout', provider: 'test', link: 'root' as const, parentId: null,
       checkout: { id: 'fixture', name: 'fixture', branch: 'main' }, status: 'running', startedAt: null, endedAt: null },
       active: [{ id: 'call', actorId: 'scout', kind: target ? 'file_change' : 'test', label: 'Work', status: 'running',
         ...(target && { target: { path: entry!.path, checkoutId: 'fixture', at: '2026-12-22T00:00:00Z' } }) }] },
@@ -499,6 +499,11 @@ it('says where work without a file was last seen, and who matched the file at th
   expect(label()).toContain('Last edit was here');
   show(true);
   expect(label()).not.toContain('was here');
+  // An edit that waits for an approval is still at its file.
+  rerender(<GuidedWalk {...props} village={{ ...village, posts: [post(true, 1)] }} />);
+  expect(label()).toContain('Needs you');
+  expect(label()).not.toContain('was here');
+  show(true);
   expect(screen.queryByText(/^Matched by/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Go to gate' }));
   expect(screen.getByText('Matched by the last search of Scout')).toBeTruthy();

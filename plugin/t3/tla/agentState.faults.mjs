@@ -1,4 +1,5 @@
 const state = '../../../dashboard/src/workspaces/agents/squad/agentState.ts';
+const step = '../src/omittedStep.ts';
 const place = '../../../dashboard/src/workspaces/agents/squad/village/workPlace.ts';
 export default [
   {
@@ -35,6 +36,13 @@ export default [
     find: 'actor.editsIncomplete ? [] : ',
     replace: '',
     breaks: 'aLostEditPlacesNobody',
+  },
+  {
+    name: 'an edit whose step T3 keeps no node for belongs to nobody',
+    file: step,
+    find: 'if (item.nodeId === null || ',
+    replace: 'if (item.nodeId !== null || ',
+    breaks: 'anUnfinishedEditSaysSo',
   },
   {
     name: 'an unfinished edit proves a bench',

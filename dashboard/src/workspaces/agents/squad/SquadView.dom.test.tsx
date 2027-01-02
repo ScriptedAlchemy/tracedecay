@@ -8,7 +8,7 @@ import { bandLanes, sharedRegions } from './village/worldPlan.ts';
 import { districtPlaces, surveySize } from './village/coastalDistrict.ts';
 import { mountWorld } from './village/world.ts';
 import type CoastalWalk from './village/CoastalWalk.tsx';
-import { NavigationRefusal, type Actor, type AttentionRequest, type Operation, type RepositorySurvey, type Squad, type SquadViewProps } from './model.ts';
+import { NavigationRefusal, type Actor, type AttentionRequest, type FileObservation, type Operation, type RepositorySurvey, type Squad, type SquadViewProps } from './model.ts';
 
 vi.mock('./village/CoastalWalk.tsx', () => ({
   default: ({ overview, people, visit, exit, requests }: ComponentProps<typeof CoastalWalk>) => overview ? null : <>
@@ -1047,6 +1047,40 @@ describe('SquadView', () => {
     expect(selected().getByText('An agent that is no longer listed')).toBeTruthy();
     expect(selected().getByText('Activity can’t be read right now.')).toBeTruthy();
     expect(attention().getByText('Requests cannot be read now.')).toBeTruthy();
+  });
+
+  it('says on the card what the agent did last, from the evidence that places it in the world', () => {
+    const at = '2027-01-02T12:22:19.670Z', checkout = { id: 'work', name: 'work', branch: 'main' };
+    const edit = (path: string, details: Partial<FileObservation> = {}): FileObservation => ({ id: path, kind: 'file_change', path, status: 'completed', at, checkoutId: 'work', ...details });
+    const card = (details: Partial<Actor>, operations: Operation[] = []) => {
+      const { unmount } = render(<ControlledSquad model={squad({ actors: [actor('Worker', { checkout, ...details })], operations })} initial="Worker" />);
+      const activity = selected().getByRole('heading', { name: 'Activity' }).nextElementSibling!;
+      const text = [...activity.querySelectorAll('strong, small')].map(part => part.textContent);
+      const words = text.length ? text : [activity.textContent];
+      unmount();
+      return words;
+    };
+    expect(card({ files: [edit('src/a.ts')] })).toEqual(['Last edit', 'src/a.ts']);
+    // A file is known, but not where the agent is now. That is not the same as no activity.
+    expect(card({ files: [edit('src/a.ts')], editsIncomplete: true })).toEqual(['Work location unknown.']);
+    expect(card({ files: [edit('src/a.ts', { kind: 'checkpoint', checkoutId: null })] })).toEqual(['Work location unknown.']);
+    expect(card({})).toEqual(['No activity yet.']);
+    expect(card({ files: [edit('src/a.ts')] }, [{ id: 'call', actorId: 'Worker', kind: 'file_change', label: 'Editing files', status: 'running',
+      target: { path: 'src/b.ts', checkoutId: 'work', at } }])).toEqual(['Editing src/b.ts · not finished']);
+  });
+
+  it('counts as working now whoever the roster calls Working', () => {
+    render(<ControlledSquad model={squad({
+      // Between two calls an agent works without a running one. One that waits for a person does not.
+      actors: [actor('Thinking', { status: 'running' }), actor('Calling', { status: 'running' }), actor('agent-50', { status: 'running' }), actor('Idle')],
+      operations: [operation('call-1', 'Calling', 'Check types')], requests: [approval],
+      coverage: { ...squad().coverage, operations: 'partial' },
+    })} />);
+    fireEvent.click(screen.getByText('Some activity may be missing', { selector: 'summary' }));
+    const count = within(screen.getByLabelText('What is shown')).getByText('Working now').nextElementSibling!.textContent;
+    const roster = openRoster();
+    expect(roster.getAllByRole('button', { name: /, Working$/ })).toHaveLength(2);
+    expect(count).toMatch(/^2/);
   });
 
   it('opens an unresolved exact request only on explicit action and reports safe errors', async () => {
