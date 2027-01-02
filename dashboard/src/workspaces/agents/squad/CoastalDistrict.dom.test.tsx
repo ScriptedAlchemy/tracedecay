@@ -23,6 +23,7 @@ import './village/CoastalWalk.tsx';
 
 const position = vi.hoisted(() => vi.fn());
 const explore = vi.hoisted(() => vi.fn());
+const build = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn());
 const mounted = vi.hoisted(() => ({ sites: [] as readonly DistrictSite[] }));
 const plan = vi.hoisted(() => vi.fn());
@@ -47,7 +48,7 @@ const house = vi.hoisted(() => ({
 }));
 vi.mock('./village/coastalScene.ts', () => ({
   *raiseCoast() {},
-  coastalScene: (...args: unknown[]) => ({
+  coastalScene: (...args: unknown[]) => (build(), {
     updateDistrict(sites: DistrictSite[]) {
       plan(sites);
       mounted.sites = sites;
@@ -88,6 +89,7 @@ afterEach(() => {
   frames.clear();
   position.mockClear();
   explore.mockReset();
+  build.mockClear();
   close.mockClear();
   plan.mockClear();
   depart.mockClear();
@@ -1378,7 +1380,10 @@ it('keeps one scene, both streets and a held key when the host moves the page to
       projectTravel={listed.length ? { title: id, currentId: id, settling, visit: vi.fn(), picker: null, readRegion: async (other, query) => page(other, query),
         places: listed.map(place => ({ ...place, generation: place.id + generation })) } : undefined} />;
   };
+  /** Every build of a scene so far, also one that a later commit or a timer brought. */
+  const oneScene = () => expect([build.mock.calls.length, vi.mocked(mountWorld).mock.calls.length]).toEqual([1, 1]);
   const move = (id: string, visit: number, options = {}) => {
+    oneScene();
     ui.rerender(<Host id={id} visit={visit} arriving {...options} />);
   };
   const ui = render(<Host id="home" visit={1} />);
@@ -1458,7 +1463,8 @@ it('keeps one scene, both streets and a held key when the host moves the page to
 
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   expect(ui.container.querySelector('canvas')).toBe(canvas);
-  expect(mountWorld).toHaveBeenCalledOnce();
+  await act(() => vi.dynamicImportSettled());
+  oneScene();
   expect(close).not.toHaveBeenCalled();
 });
 
