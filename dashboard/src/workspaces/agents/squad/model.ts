@@ -418,7 +418,10 @@ export interface ProjectWork {
   /** Whether the walker was on foot when the user left for a request. Set only while returning from it. */
   readonly returnOnFoot?: boolean | undefined;
   rememberView?: (onFoot: boolean) => void;
+  /** The first file to walk to. A mounted world sets out for a new one at once. */
   readonly startFile?: string;
+  /** Called once the first picture of the coast is on show. */
+  drawn?: () => void;
   /** The host keeps this page mounted when its project changes, so the scene and the walker stay. */
   readonly continuous?: boolean;
   /** The host is replacing its project list. What it leaves out is not yet withdrawn. */

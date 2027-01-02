@@ -182,7 +182,7 @@ async function build() {
     await verify(target, container, expose);
   }
   // Rslib empties dist/web, so this follows the web build. The snapshot below records it.
-  await writeFile(path.join(dist, "web", "squad.visual.js"), visual);
+  await writeFile(path.join(dist, "web", "bramblewick.visual.js"), visual);
   await writeFile(path.join(dist, "resources.json"), JSON.stringify(resources));
   await writeFile(path.join(dist, "release.json"), release);
   if (engineTarget) await writeFile(path.join(dist, "native-build.json"), await buildSnapshot(dist, release, engineTarget));

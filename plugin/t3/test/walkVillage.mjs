@@ -59,7 +59,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     assert.equal(await footpath.inputValue(), value);
   }
 
-  async function hold(key, until, midway) {
+  async function hold(key, until) {
     const waitForStreet = async destination => {
       await destination.or(fallback).waitFor({ timeout: 35000 });
       assert.ok(!await fallback.isVisible(), `Holding ${key} for ${destination}: 3D was replaced by the deployment map`);
@@ -80,10 +80,6 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
       release = () => page.keyboard.up(key);
     }
     try {
-      if (midway) {
-        await waitForStreet(zone('Approach'));
-        await midway();
-      }
       await waitForStreet(typeof until === 'string' ? zone(until) : until);
     } finally {
       await release();
@@ -106,7 +102,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
       await page.screenshot({ path: join(process.env.TD_MAP_SHOTS, touch ? 'touch' : 'keyboard', name + '.png') });
   };
   await capture('00-square');
-  await hold('ArrowUp', 'Gate', advance);
+  await hold('ArrowUp', 'Gate');
   assert.equal(await address(), folder);
   await capture('00-folder-gate');
   // Nothing opens a folder. Step on under its gate to the files inside.
@@ -122,6 +118,16 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     }, from, { timeout: 35000 });
   }
   await button('Inspect file', walk).waitFor({ timeout: 35000 });
+  // The thread in hand starts to edit another file, and the walker follows it there. The next step is the user's own.
+  await advance();
+  await page.waitForFunction(path => {
+    const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
+    return stopped && JSON.parse(stopped.dataset.road)[2] === path;
+  }, target.path, { timeout: 35000 });
+  await hold('ArrowDown', square);
+  await take(importer, folder);
+  await hold('ArrowUp', 'Gate');
+  assert.equal(await address(), importer);
 
   // Follow the same dependency from both ends. The arrow points at the
   // library even when we read the link from the library's doorstep.
@@ -304,7 +310,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     const overlook = button('Overlook', walk);
     await overlook.tap();
     assert.equal(await overlook.getAttribute('aria-pressed'), 'true');
-    await tapAfterLook(overlook, walk.locator('[data-character="traveller"]'));
+    await tapAfterLook(overlook, walk.locator('[data-character]').first());
     assert.equal(await overlook.getAttribute('aria-pressed'), 'false', 'one tap exits Overlook after a drag');
     const harbor = button('Harbor', walk);
     await tapAfterLook(harbor);

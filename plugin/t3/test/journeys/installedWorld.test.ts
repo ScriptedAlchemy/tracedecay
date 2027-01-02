@@ -252,18 +252,18 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         await page.setViewportSize(viewport);
         for (const capable of [false, true]) {
           await page.evaluate(value => window.projectNavigationCapability(value), capable);
-          await page.waitForFunction(capable => !!document.querySelector('.td-project-navigation-controls') === capable, capable);
+          await page.waitForFunction(capable => document.querySelector<HTMLSelectElement>('.td-project-navigation-controls select')?.disabled === !capable, capable);
           const bounds = await page.locator('.td-project-world').boundingBox();
           assert.ok(bounds && bounds.height > 200 && bounds.width > 200);
           assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width + 1);
           assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= viewport.height + 1);
-          if (capable) {
+          {
             const controls = await page.locator('.td-project-navigation-controls').boundingBox();
             assert.ok(controls && controls.y + controls.height <= bounds.y + 1);
             assert.equal(await travel.evaluate(element => element.scrollWidth <= element.clientWidth), true);
           }
           if (process.env.TD_MAP_SHOTS) await page.screenshot({
-            path: join(process.env.TD_MAP_SHOTS, `project-navigation-${viewport.width}-${capable ? 'enabled' : 'absent'}.png`),
+            path: join(process.env.TD_MAP_SHOTS, `project-navigation-${viewport.width}-${capable ? 'enabled' : 'empty'}.png`),
           });
         }
       }
@@ -323,7 +323,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       assert.deepEqual(opened as readonly unknown[], []);
       // Current-project tools must still work when the host withdraws project travel.
       await page.evaluate(() => window.projectNavigationCapability(false));
-      await travel.waitFor({ state: 'detached' });
+      await page.getByText('Project navigation is unavailable.').waitFor();
       const attention = page.getByRole('region', { name: 'Attention' });
       const selected = page.getByRole('region', { name: 'Selected agent' });
       const showAttention = async () => {
@@ -366,7 +366,6 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       const exact = target.getByRole('button', { name: 'Open request' });
       await exact.focus();
       await page.keyboard.press('Enter');
-      await exact.waitFor();
       await rs.waitFor(() => assert.deepEqual(approvals, [{ ...child, kind: 'runtime-request', requestId: 'precise-approval' }]));
       await page.evaluate(() => window.unmount());
       await attention.waitFor({ state: 'detached' });

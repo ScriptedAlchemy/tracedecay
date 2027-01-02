@@ -144,7 +144,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
           return outcome;
         };
         window.showWorkspace = () => window.mount(client, { scope, actions: { openSource } });
-        window.showDecision = resultKey => window.mount(client, { scope, resultKey, actions: { openSource } }, 'navigation.page');
+        window.showDecision = resultKey => window.mount(client, { scope, resultKey, actions: { openSource } });
         await window.showWorkspace();
       }, scope);
 

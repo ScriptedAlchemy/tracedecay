@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { actorLabel, type Checkout, type FileGate, type ProjectWork, type RepositoryEntry, type RepositorySurvey, type SquadViewProps, type TravelPlace } from '../model.ts';
 import { nameParts } from './fileName.ts';
 import { useScopedRef, useScopedState } from '../scopedState.ts';
@@ -744,6 +744,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   // Software rendering can take seconds to show the first frame of a finished coast.
   const [painted, setPainted] = useState<typeof built>();
   const blank = opening || painted !== built;
+  useEffect(() => { if (!blank) projectWork?.drawn?.(); }, [blank]);
   useLayoutEffect(() => {
     if (!world) return;
     let cancelled = false;

@@ -29,7 +29,7 @@ type Client = {
     options: { scope: typeof scope; signal: AbortSignal }) => Promise<unknown>;
 };
 declare const window: Window & {
-  mount: (client: Client, props: { scope: typeof scope; data: FileData }, kind: 'view.contribution') => Promise<void>;
+  mountContribution: (client: Client, props: { scope: typeof scope; data: FileData }, kind: 'view.contribution') => Promise<void>;
   calls: { client: string; operation: Operation; scope: typeof scope }[];
   held: Partial<Record<string, Operation[]>>;
   signals: Partial<Record<string, AbortSignal | null>>;
@@ -86,7 +86,7 @@ async function mountRelationships(t: TestContext, pageOptions?: NonNullable<Para
     window.clients = Object.fromEntries(Object.entries(tables).map(([name, table]) => [name, window.makeClient(name, table)]));
     window.file = { path, text, initialLine: null, workspaceRevision: null };
     window.show = (name, data = window.file, owner = scope) =>
-      window.mount(window.clients[name]!, { scope: owner, data }, 'view.contribution');
+      window.mountContribution(window.clients[name]!, { scope: owner, data }, 'view.contribution');
   }, { scope, path, text, tables: { first: views(7, 'runOld'), second: views(8, 'runNew') } });
   return { page, errors };
 }

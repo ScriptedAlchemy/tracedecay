@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from '@rstest/core';
 import { openPanel } from '../openPanel.mjs';
 
-type Scope = { environmentId: string; projectId: string; threadId: string };
+type Scope = { environmentId: string; projectId: string; threadId?: string };
 type Operation = { localId: string; version: string };
 
 type Client = {
@@ -11,12 +11,13 @@ type Client = {
   invoke: (identity: unknown, operation: Operation, input: { path: string }, options: { scope: Scope }) => Promise<unknown>;
 };
 declare const window: Window & {
-  mount: (client: Client, props: {
+  mount: (client: Client, state: {
     scope: Scope;
     activity: { subscribe: (refresh: () => void) => () => void };
-    actions: { openResource?: () => { status: 'completed' }; openSource?: () => Promise<{ status: 'completed' }> };
-  }, kind?: 'navigation.page') => Promise<void>;
-  mountThemePanel: () => Promise<void>;
+    actions: { openRuntimeRequest?: () => Promise<{ status: 'completed' }>; openSource?: () => Promise<{ status: 'completed' }> };
+    projects?: object;
+  }) => Promise<void>;
+  showThread: () => Promise<void>;
   state: 'retrying' | 'ready';
   inspected: string[];
   refresh: () => void;
@@ -121,7 +122,7 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
     }
   ` });
   await page.evaluate(async () => {
-    const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+    const scope = { environmentId: 'env', projectId: 'project' };
     const client: Client = {
       commandAvailability: () => ({ available: false }),
       async invoke(_identity, operation) {
@@ -131,18 +132,14 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
       },
     };
     const projects = [{ projectId: scope.projectId, label: 'Library' }];
-    const props = {
+    const state = {
       scope,
       activity: { subscribe: () => () => {} },
       actions: {},
-      projectNavigation: {
-        getSnapshot: () => projects,
-        subscribe: () => () => {},
-        openProject: async () => ({ status: 'completed' }),
-      },
+      projects: { getSnapshot: () => projects, subscribe: () => () => {} },
     };
-    await window.mount(client, props, 'navigation.page');
-    window.mountThemePanel = () => window.mount(client, props);
+    window.showThread = () => window.mount(client, { ...state, scope: { ...scope, threadId: 'thread' } });
+    await window.mount(client, state);
   });
   const project = page.locator('.td-project-navigation-controls').getByRole('combobox');
   const visit = page.getByRole('button', { name: 'Visit project' });
@@ -165,7 +162,7 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
   }), [true, '2px', 'rgb(167, 188, 255)']);
   assert.deepEqual(await project.locator('option').evaluate(colors), ['rgb(28, 33, 46)', 'rgb(212, 219, 254)', 'dark']);
 
-  await page.evaluate(() => window.mountThemePanel());
+  await page.evaluate(() => window.showThread());
   const tools = page.locator('.td-world-tools');
   const drawer = tools.locator('.td-world-tools-content');
   const summary = tools.locator(':scope > summary');

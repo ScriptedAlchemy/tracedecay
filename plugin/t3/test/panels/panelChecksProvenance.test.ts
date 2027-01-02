@@ -90,7 +90,7 @@ test.skipIf(!process.env.T3_ROOT)('impact panel and Orchard show only the checks
       }, {
         scope,
         activity: { subscribe() { return () => {}; } },
-        actions: { openResource() { return { status: 'completed' }; } },
+        actions: { async openRuntimeRequest() { return { status: 'completed' }; } },
       });
     }, { head, earlier, base });
     // T3 can give the plugin a side panel narrower than the browser viewport.

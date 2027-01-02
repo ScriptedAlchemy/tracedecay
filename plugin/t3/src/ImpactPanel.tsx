@@ -80,7 +80,8 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile | unde
   </>;
 }
 
-export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<WorkspacePanelProps, 'scope' | 'actions'> & {
+export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<WorkspacePanelProps, 'scope'> & {
+  actions: Pick<WorkspacePanelProps['actions'], 'openSource'>;
   inspectFile: Ref<(path: string, symbol?: string) => void>;
   work: readonly LinkedWork[];
 }) {

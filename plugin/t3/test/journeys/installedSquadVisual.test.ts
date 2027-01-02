@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { AuthOrchestrationReadScope } from '@t3tools/contracts';
 import type { PluginScreenView } from '@t3tools/contracts/pluginScreens';
 import type { FeaturePluginRelease } from '@t3tools/plugin-api/feature-release';
-import type { PortableSquad } from '../../src/squadScreen.ts';
+import type { PortableSquad } from '../../src/bramblewickScreen.ts';
 import { withVillageHost } from '../installedVillageHost.mjs';
 import { recordedRun } from '../recordedWork.mjs';
 
@@ -68,9 +68,9 @@ test.skipIf(!process.env.T3_ROOT)('the installed phone scene walks a resident to
     const entry = host.release.artifacts.web?.entry;
     assert.ok(entry, 'the installed companion has a web artifact');
     const web = dirname(entry);
-    const script = await readFile(join(host.destination, 'public', web, 'squad.visual.js'));
+    const script = await readFile(join(host.destination, 'public', web, 'bramblewick.visual.js'));
     const server = createServer((request, response) => {
-      if (request.url === web + '/squad.visual.js') response.end(script);
+      if (request.url === web + '/bramblewick.visual.js') response.end(script);
       else response.writeHead(404).end();
     });
     server.listen(0, '127.0.0.1');
@@ -81,7 +81,7 @@ test.skipIf(!process.env.T3_ROOT)('the installed phone scene walks a resident to
     const inventory = web.split('/').at(-2);
     assert.ok(inventory);
     const html = await loadPluginVisual(`http://127.0.0.1:${address.port}`,
-      { localId: 'squad', source: { webInventory: inventory } }, initial, t.signal);
+      { localId: 'bramblewick', source: { webInventory: inventory } }, initial, t.signal);
     const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'] });
     t.onTestFinished(() => browser.close());
     const page: Page = await browser.newPage({ viewport: { width: 390, height: 820 }, hasTouch: true });

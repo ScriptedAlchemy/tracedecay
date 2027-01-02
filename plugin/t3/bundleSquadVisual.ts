@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { rsbuild as Rsbuild } from "@rslib/core";
 
-const name = "squad.visual.js";
+const name = "bramblewick.visual.js";
 const maxBytes = 12 * 1024 * 1024;
 
 // Native clients inline this script into an isolated page, so it can load nothing else.
@@ -22,7 +22,7 @@ export async function bundleSquadVisual() {
         mode: "production",
         logLevel: "warn",
         source: {
-          entry: { squad: { import: "./src/squadVisual.tsx", html: false } },
+          entry: { bramblewick: { import: "./src/squadVisual.tsx", html: false } },
           // A worker needs its own file. Without one, the scene paints on the page.
           define: { "typeof Worker": JSON.stringify("undefined") },
         },

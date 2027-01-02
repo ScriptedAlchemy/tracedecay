@@ -118,7 +118,7 @@ test.skipIf(Boolean(skip))('a host render with a new activity object keeps the r
         listeners.add(listener);
         return () => listeners.delete(listener);
       } },
-      actions: { openResource: () => ({ status: 'unavailable' }) },
+      actions: { openRuntimeRequest: async () => ({ status: 'refused', reason: 'unavailable' }) },
     }], 'reconnect', false);
     return window.renderRoster();
   }, presenceScope);

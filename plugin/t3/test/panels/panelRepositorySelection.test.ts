@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { rs, test, type TestContext } from '@rstest/core';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import type { ComponentType, ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import type { FeatureClient } from '@t3tools/plugin-api/feature-client';
 import { identity } from '../../src/schema.ts';
 import type { ProjectWork, SquadViewProps } from '../../../../dashboard/src/workspaces/agents/squad/model.ts';
@@ -19,7 +19,7 @@ type Reply = { ok: true; value: unknown } | { ok: false; code: string; retryable
 type Handler = (input: Input, signal?: AbortSignal) => Reply | Promise<Reply> | undefined;
 type Request = Parameters<NonNullable<SquadViewProps['onOpenRequest']>>[0];
 type Host = {
-  actions?: { openRuntimeRequest: (request: Request) => { status: 'completed' } };
+  actions?: { openRuntimeRequest: (request: Request) => Promise<{ status: 'completed' }> };
   navigation?: { subscribe: () => () => void; getSnapshot: () => { projectId: string; label: string }[] };
 } & Partial<Record<'squad' | 'code-repositories' | 'checkout-map' | 'project-repositories' |
   'project-map' | 'project-graph' | 'project-places' | 'open-issues' | 'open-pull-requests' | 'project-worktrees', Handler>>;
@@ -85,17 +85,17 @@ async function loadFixture() {
     globalThis.__TRACEDECAY_IDENTITY__ = identity;
     const reactDomClient = 'react-dom/client';
     const rootModule: Promise<{ createRoot(container: HTMLElement): { render(node: ReactNode): void; unmount(): void } }> = import(reactDomClient);
-    const [{ act, createElement, StrictMode }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { onSurface }] = await Promise.all([
+    const [{ act, createElement, StrictMode }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { worldOf }] = await Promise.all([
       import('react'), rootModule, import('@t3tools/plugin-api/feature-client'), import('../../src/ui.tsx'), import('../hostSurface.mjs'),
       // The views load on demand. Warm them here so a mount does not wait for transpiling.
       import('../../src/client.tsx'),
     ]);
-    return { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, onSurface, dom };
+    return { act, createElement, createRoot, FeatureClientProvider, StrictMode, World: worldOf(uiPlugin), dom };
 
 }
 
-async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page', scope: Scope, host: Host, popout = false) {
-  const { act, createElement, createRoot, FeatureClientProvider, StrictMode, uiPlugin, onSurface, dom } = await (loaded ??= loadFixture());
+async function mount(t: TestContext, scope: Scope, host: Host, popout = false) {
+  const { act, createElement, createRoot, FeatureClientProvider, StrictMode, World, dom } = await (loaded ??= loadFixture());
   const calls: { operation: string; input: Input; scope: Scope }[] = [];
   const client = {
     availability: () => ({ available: false }),
@@ -112,7 +112,7 @@ async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page'
   };
   const activity = { subscribe: () => () => {}, getSnapshot: () => ({ items: [] }) };
   const actions = {
-    openResource() { throw new Error('Choosing a repository must not open a request'); },
+    openRuntimeRequest() { throw new Error('Choosing a repository must not open a request'); },
     openSource() { throw new Error('Choosing a repository must not open a source file'); },
   };
   const container = document.createElement('div');
@@ -125,15 +125,11 @@ async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page'
   const unmount = () => act(() => view.unmount());
   t.onTestFinished(async () => { await unmount(); frame?.remove(); container.remove(); delete globalThis.tdWorld; });
   const settle = () => act(() => new Promise(done => setTimeout(done, 0)));
-  const contribution = uiPlugin.contributions.find(contribution => contribution.kind === kind);
-  assert.ok(contribution && 'Component' in contribution);
-  const Component = contribution.Component as unknown as ComponentType<Record<string, unknown>>;
   async function render(next: Scope) {
     const panel = createElement(StrictMode, null,
       createElement(FeatureClientProvider, { client: client as unknown as FeatureClient },
-        createElement(onSurface(Component), { scope: next, ...(kind === 'workspace.panel' ? { activity, actions } : {
-          projectNavigation: host.navigation, actions: host.actions,
-        }) })));
+        createElement(World, { scope: next, activity, actions: host.actions ?? actions,
+          ...(host.navigation && { projects: host.navigation }) })));
     await act(() => view.render(frame ? createPortal(panel, target) : panel));
     await settle();
   }
@@ -176,7 +172,7 @@ async function mount(t: TestContext, kind: 'workspace.panel' | 'navigation.page'
 
 for (const popout of [false, true]) {
   test.skipIf(Boolean(skip))(`Tools returns keyboard focus in the ${popout ? 'pop-out' : 'main window'}`, async t => {
-    const panel = await mount(t, 'workspace.panel', thread, {}, popout);
+    const panel = await mount(t, thread, {}, popout);
     const doc = panel.container.ownerDocument;
     const view = doc.defaultView!;
     const drawer = panel.container.querySelector<HTMLDetailsElement>('.td-world-tools')!;
@@ -201,7 +197,7 @@ test.skipIf(Boolean(skip))('only the pop-out document controls its roster refres
   const opener = dom.window.document;
   Object.defineProperty(opener, 'hidden', { configurable: true, value: true });
   t.onTestFinished(() => { Reflect.deleteProperty(opener, 'hidden'); });
-  const panel = await mount(t, 'workspace.panel', thread, {}, true);
+  const panel = await mount(t, thread, {}, true);
   const doc = panel.container.ownerDocument;
   assert.notEqual(doc, opener);
   const reads = () => panel.reads('squad').length;
@@ -222,13 +218,13 @@ test.skipIf(Boolean(skip))('only the pop-out document controls its roster refres
   assert.equal(reads(), 2);
 });
 
-test.skipIf(Boolean(skip))('the thread panel offers registered repositories for a plain folder and reads only the chosen one', async t => {
+test.skipIf(Boolean(skip))('a thread is offered registered repositories for a plain folder and reads only the chosen one', async t => {
     rs.useFakeTimers({ toFake: ['Date'], now: 0 });
     t.onTestFinished(() => { rs.useRealTimers(); });
     let listing = [api, web];
     let refuse = false;
     const maps: Promise<Reply>[] = [];
-    const panel = await mount(t, 'workspace.panel', thread, {
+    const panel = await mount(t, thread, {
       'code-repositories': () => ({ ok: true, value: { repositories: listing, partial: false } }),
       'checkout-map': input => {
         if (maps.length) return maps.shift();
@@ -312,9 +308,9 @@ test.skipIf(Boolean(skip))('the thread panel offers registered repositories for 
     assert.equal(panel.reads('code-repositories').length, 3);
   }, 30000);
 
-test.skipIf(Boolean(skip))('the project page keeps its folder survey and never asks for a thread repository', async t => {
+test.skipIf(Boolean(skip))('a project without a thread keeps its folder survey and never asks for a thread repository', async t => {
   const project = { environmentId: thread.environmentId, projectId: thread.projectId };
-  const panel = await mount(t, 'navigation.page', project, {
+  const panel = await mount(t, project, {
     'project-map': () => ({ ok: true, value: survey('0'.repeat(64), 'workspace') }),
   });
   assert.equal((await panel.read(world => world.readMap!(page, panel.signal))).value!.source, 'workspace');
@@ -335,14 +331,14 @@ test.skipIf(Boolean(skip))('an opened project with no threads owns its repositor
     const choices = { ok: true, value: { repositories: [{ id: a, name: 'app' }, { id: b, name: 'app' }] } } as const;
     const opened: Request[] = [];
     const host: Host = {
-      actions: { openRuntimeRequest: request => { opened.push(request); return { status: 'completed' }; } },
+      actions: { openRuntimeRequest: async request => { opened.push(request); return { status: 'completed' }; } },
       navigation: { subscribe: () => () => {}, getSnapshot: () => destinations },
       'project-repositories': () => choices,
       'project-map': input => input.repository ? { ok: true, value: survey(address.checkoutId) } : folder,
       'project-graph': () => ({ ok: true, value: { ...address, state: 'partial' } }),
       'project-places': () => ({ ok: true, value: { ...address, state: 'search' } }),
     };
-    const panel = await mount(t, 'navigation.page', project, host);
+    const panel = await mount(t, project, host);
     const { signal } = panel;
     assert.equal(panel.control(), undefined);
     assert.equal(panel.reads('project-repositories').length, 0);
@@ -463,12 +459,12 @@ test.skipIf(Boolean(skip))('an opened project with no threads owns its repositor
   }, 30000);
 
 
-test.skipIf(Boolean(skip))('a project page reads its open pull requests, and enters and leaves a linked worktree', async t => {
+test.skipIf(Boolean(skip))('a project without a thread reads its open pull requests, and enters and leaves a linked worktree', async t => {
   const project = { environmentId: thread.environmentId, projectId: thread.projectId };
   const id = ['a', 'b', 'c'].map(letter => letter.repeat(64)).join('.');
   const open = { state: 'listed', incomplete: true, pullRequests: [] };
   let refused: string | undefined;
-  const panel = await mount(t, 'navigation.page', project, {
+  const panel = await mount(t, project, {
     'open-pull-requests': () => ({ ok: true, value: open }),
     'project-worktrees': input => refused ? { ok: false, code: refused, retryable: false } : { ok: true, value: { state: 'listed', incomplete: false,
       worktrees: [{ id, name: 'topic', branch: 'topic', ...(input.repository && { checkoutId: 'linked' }) }] } },

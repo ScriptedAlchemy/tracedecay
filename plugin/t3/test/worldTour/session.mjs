@@ -142,14 +142,13 @@ export async function openWorld({ projects, viewport = { width: 1200, height: 80
             const invoke = (_plugin, operation, input, options) =>
               window.tourInvoke(operation.localId, operation.version, input, options.scope, options.deadlineMs);
             const readProject = window.tourProjectReads({ environmentId: scope.environmentId, rows, isCurrent: () => true, invoke,
-              entry: { id: identity.pluginId + '/squad', pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'tour' } });
+              entry: { id: identity.pluginId + '/bramblewick', pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'tour' } });
             const listed = Object.freeze(rows.map(row => ({ projectId: row.id, label: row.title })));
             const opened = window.tourOpened = [];
             window.tourLog.mountAt = performance.now();
             return window.mount({ availability: () => ({ available: true }), commandAvailability: () => ({ available: false }), invoke },
               { scope, actions: { async openRuntimeRequest(resource) { opened.push({ ...resource, at: performance.now() }); return { status: 'completed' }; } },
-                openPluginView: async () => false, projectNavigation: Object.freeze({ readProject, getSnapshot: () => listed,
-                  subscribe: () => () => {}, openProject: async () => ({ status: 'refused', reason: 'unavailable' }) }) }, 'navigation.page');
+                projects: { readProject, getSnapshot: () => listed, subscribe: () => () => {} } });
           }, { identity, rows, scope: { environmentId, projectId: projects[0].id } });
           return { page, reads, errors, cdp: await page.context().newCDPSession(page) };
         }

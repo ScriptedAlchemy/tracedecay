@@ -39,7 +39,7 @@ declare const window: Window & {
   mount: (client: Client, props: {
     scope: Scope;
     activity: { subscribe: (refresh: () => void) => () => void };
-    actions: { openResource?: () => { status: 'completed' }; openSource?: () => Promise<{ status: 'completed' }> };
+    actions: { openRuntimeRequest?: () => Promise<{ status: 'completed' }>; openSource?: () => Promise<{ status: 'completed' }> };
   }) => Promise<void>;
   memory: Memory;
 };
@@ -119,7 +119,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted panel adds, finds, edits and forgets 
       }, {
         scope,
         activity: { subscribe() { return () => {}; } },
-        actions: { openResource() { return { status: 'completed' }; } },
+        actions: { async openRuntimeRequest() { return { status: 'completed' }; } },
       });
     });
     await openTools(page);

@@ -30,7 +30,7 @@ declare const window: Window & {
   mount: <Input>(client: Client<Input>, props: {
     scope: Scope;
     activity: { subscribe: (refresh: () => void) => () => void };
-    actions: { openResource?: () => { status: 'completed' }; openSource?: () => Promise<{ status: 'completed' }> };
+    actions: { openRuntimeRequest?: () => Promise<{ status: 'completed' }>; openSource?: () => Promise<{ status: 'completed' }> };
   }) => Promise<void>;
   s: ReviewState;
   summaryState: { enabled: boolean; reads: number; commands: Command<SummaryInput>[] };

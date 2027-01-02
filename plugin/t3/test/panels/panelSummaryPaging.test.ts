@@ -30,7 +30,7 @@ test.skipIf(!process.env.T3_ROOT)('summary pagination restarts the submitted sea
     }, {
       scope: { environmentId: 'env', projectId: 'project', threadId: 'thread' },
       activity: { subscribe() { return () => {}; } },
-      actions: { openResource() { return { status: 'completed' }; } },
+      actions: { async openRuntimeRequest() { return { status: 'completed' }; } },
     });
   });
   await openTools(page);

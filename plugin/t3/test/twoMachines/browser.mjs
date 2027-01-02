@@ -54,7 +54,7 @@ try {
 
   // The project page is the world.
   const scope = new URLSearchParams({ environmentId, projectId });
-  await page.goto(`${url}/extensions/tracedecay/workspace/squad?${scope}`);
+  await page.goto(`${url}/extensions/tracedecay/workspace/bramblewick?${scope}`);
   const walk = page.locator('.td-walk');
   await page.locator('.td-town[data-ready=true]').waitFor({ timeout: 60_000 });
   await walk.or(button('Walk Bramblewick')).first().waitFor();
@@ -108,8 +108,8 @@ try {
     const palette = page.getByRole('dialog').getByRole('combobox').or(page.getByRole('dialog').getByRole('textbox')).first();
     await palette.fill(text);
   };
-  await find('TraceDecay Agents');
-  await page.getByRole('option', { name: /TraceDecay Agents/ }).first().click();
+  await find('Bramblewick');
+  await page.getByRole('option', { name: /Bramblewick/ }).first().click();
   const tools = page.locator('.td-world-tools');
   await page.locator('.td-town[data-ready=true]').waitFor({ timeout: 60_000 });
   const impact = page.locator('.td-impact').filter({ has: page.getByText('Code impact and decisions', { exact: true }) });

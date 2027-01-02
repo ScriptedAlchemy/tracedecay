@@ -4,7 +4,7 @@ import * as Schema from 'effect/Schema';
 import { FeatureProjectStorageRecord } from '@t3tools/plugin-api/feature-project-storage';
 import type { PluginSearchQuery } from '@t3tools/plugin-api/ui';
 import {
-  boundedDecisionTitle, decisionResultKey, decisionThreadKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
+  boundedDecisionTitle, decisionResultKey, readDecisionResultKey, searchDecisions, stableDecisionKey,
 } from '../../src/decisionSearchSource.ts';
 import { readDecisions } from '../../src/decisionSearch.ts';
 import { decisionKey } from '../../src/impactHost.ts';
@@ -51,7 +51,7 @@ test('search source maps ready decisions to validated palette destinations', asy
   assert.deepEqual(page.results, [{
     id: resultKey,
     title: 'src/foo.ts · revision 7',
-    destination: { pageId: 'tracedecay/workspace/squad', resultKey: decisionResultKey('src/foo.ts', 7) },
+    destination: { pageId: 'tracedecay/workspace/bramblewick', resultKey: decisionResultKey('src/foo.ts', 7) },
   }]);
 });
 
@@ -131,19 +131,16 @@ test('empty queries and unavailable reads make no search invocation', async () =
   }), { results: [] });
 });
 
-test('without a thread, a search for decisions explains itself and other searches stay out of the way', async () => {
+test('without a thread, a search says what it needs and reads nothing', async () => {
   const { threadId: _, ...project } = scope;
   const stub = invokeStub({ ok: true, value: ready });
-  const search = (query: string, cursor?: string) => searchDecisions({
-    scope: project, query, limit: 10, signal: new AbortController().signal, ...stub, ...(cursor && { cursor }),
+  const { results, emptyMessage } = await searchDecisions({
+    scope: project, query: 'saved decisions', limit: 10, signal: new AbortController().signal, ...stub,
   });
-  assert.deepEqual(await search('saved decisions'), { results: [{
-    id: decisionThreadKey, title: 'Open a thread to search saved decisions',
-    destination: { pageId: 'tracedecay/workspace/squad', resultKey: decisionThreadKey },
-  }] });
-  assert.equal(readDecisionResultKey(decisionThreadKey), undefined);
-  for (const query of ['settings', 'lanternrule']) assert.deepEqual(await search(query), { results: [] });
-  assert.deepEqual(await search('decision', '{}'), { results: [] });
+  // A result could take Enter from a command. T3 shows the message only when nothing else matches, and cuts none of it.
+  assert.deepEqual(results, []);
+  assert.match(emptyMessage ?? '', /Open a thread in this project/);
+  assert.ok(emptyMessage!.length <= 200);
   assert.equal(stub.calls.length, 0);
 });
 

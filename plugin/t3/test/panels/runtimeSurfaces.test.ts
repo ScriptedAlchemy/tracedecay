@@ -12,20 +12,23 @@ import { openPanel } from '../openPanel.mjs';
 type Scope = { environmentId: string; projectId: string; threadId?: string };
 type Read = { scope: Scope; operation: string; generation: string; ok?: boolean; code?: string };
 type Results = { sourceId: string; done: boolean; results: { pageId: string }[]; query: string };
-type Kind = 'workspace.panel' | 'navigation.page' | 'search.source';
+type Kind = 'screen.view' | 'search.source';
 declare const window: Window & {
   mountRuntime: (input: { kind: Kind; release: unknown; scope: Scope; feature: unknown; contributionId?: string }) => Promise<string>;
   query: (text: string) => void;
   serverReads: Read[];
   hostStates: { status: string; reason?: string }[];
+  drawn: number;
+  /** T3 moves the mounted view. False when it refuses the state. */
+  moveView: (thread: string | undefined) => boolean;
   searchResults: Results[];
   serverInvoke: (params: unknown, generation: string) => Promise<unknown>;
 };
 
 const root = process.env.T3_ROOT;
-// Only a T3 with the mobile plugin runtime hosts these kinds on phones. The normal pin does not, so CI
-// runs this file in its runtime-candidate job, pinned to T3_RUNTIME_SHA.
-const runtimeHost = !!root && existsSync(join(root, 'packages/client-runtime/src/pluginRuntime/workspacePanel.ts'));
+// Only a T3 whose mobile plugin runtime mounts screen views hosts all of them on phones. CI runs this file in its
+// runtime-candidate job, pinned to T3_RUNTIME_SHA.
+const runtimeHost = !!root && existsSync(join(root, 'packages/client-runtime/src/pluginRuntime/screenViewHost.ts'));
 const release = () => readFile(resolve(import.meta.dirname, '../../dist/release.json'), 'utf8').then(JSON.parse);
 
 test.skipIf(!runtimeHost)('every surface the built release declares has a host on every T3 client', async () => {
@@ -34,7 +37,7 @@ test.skipIf(!runtimeHost)('every surface the built release declares has a host o
   assert.deepEqual(parity.pluginParityGaps(built), []);
   parity.assertPluginSurfaceParity(built);
   const kinds = new Set(parity.pluginSurfaceParity(built).map(({ kind }: { kind: string }) => kind));
-  for (const kind of ['workspace.panel', 'navigation.page', 'view.contribution:file.preview.actions', 'search.source', 'screen'])
+  for (const kind of ['screen', 'screen.view', 'view.contribution:file.preview.actions', 'search.source'])
     assert.ok(kinds.has(kind), `the release declares ${kind}`);
 });
 
@@ -63,8 +66,7 @@ async function phone(t: TestContext) {
         import { answerFeatureInvoke } from ${runtime('featureBridge')};
         import { ServerFeaturePlugin } from '@t3tools/contracts/plugins';
         import * as Schema from 'effect/Schema';
-        import { workspacePanelMount } from ${runtime('workspacePanel')};
-        import { navigationPageHandlers, navigationPageMount } from ${runtime('navigationPage')};
+        import { screenViewMount } from ${runtime('screenViewHost')};
         import { pluginSearchMount } from ${runtime('search')};
         import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
         import { initializeFederatedFeaturePlugins } from ${JSON.stringify(join(web, 'src/federation/featurePlugins.ts'))};
@@ -75,6 +77,7 @@ async function phone(t: TestContext) {
           window.serverReads = [];
           window.hostStates = [];
           window.searchResults = [];
+          window.drawn = 0;
           // The catalog as the server's config sends it, encoded with the candidate's own schema.
           feature = { ...feature, config: { ...feature.config,
             featurePlugins: feature.config.featurePlugins.map(Schema.encodeUnknownSync(ServerFeaturePlugin)) } };
@@ -82,17 +85,22 @@ async function phone(t: TestContext) {
             () => loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' }));
           const registry = getUiComposition();
           const owner = { pluginId: release.pluginId, releaseId: release.releaseId };
-          const mount = kind === 'workspace.panel'
-            ? workspacePanelMount({ contributionId, release: owner, canReadFiles: true, attach: null, feature,
-              activity: { scope, status: 'live', sequence: 1, actors: [], entries: [], truncated: false } })
-            : kind === 'navigation.page' ? navigationPageMount({ contributionId, scope, feature })
+          const { environmentId, projectId } = scope;
+          // The whole state that a phone sends, once to mount and again for each change.
+          const standing = threadId => ({
+            scene: 1, environmentId, place: { projectId, stay: 1 }, movingTo: null, canReadFiles: true,
+            projects: [{ projectId, label: 'Fixture' }], feature: { ...feature, owner: { environmentId, projectId, threadId: threadId ?? null } },
+            hand: threadId === undefined ? { at: 'none' } : { at: 'here', thread: { threadId, projectId }, attach: null,
+              activity: { scope: { environmentId, projectId, threadId }, status: 'live', sequence: 1, actors: [], entries: [], truncated: false } },
+          });
+          const mount = kind === 'screen.view'
+            ? screenViewMount({ contributionId, release: owner, state: standing(scope.threadId) })
             : pluginSearchMount(scope, [owner], feature);
           if (!mount) return 'refused';
           let page;
           const host = createPluginRuntimeHost({
             mount, theme: 'light', locale: 'en',
             handlers: () => ({
-              ...(kind === 'navigation.page' && navigationPageHandlers({ mount, open: () => false })),
               'feature.invoke': (params, signal) => answerFeatureInvoke(feature, params, signal, (params, generation) => {
                 const read = { scope: params.scope, operation: params.operation.localId, generation };
                 window.serverReads.push(read);
@@ -105,7 +113,9 @@ async function phone(t: TestContext) {
             onSearchResults: (results, query) => window.searchResults.push({ ...results, query }),
             send: message => page.receive(JSON.stringify(message)),
             onState: state => window.hostStates.push(state),
+            onScreenViewReady: () => window.drawn++,
           });
+          window.moveView = threadId => host.updateScreenView(standing(threadId));
           window.query = text => host.query(text);
           page = createPluginRuntimeClient(message => host.receive(JSON.stringify(message)));
           // As the runtime page's entry renders a mount: inside its translations and tooltips.
@@ -164,22 +174,33 @@ async function phone(t: TestContext) {
         const states = await page.evaluate(() => window.hostStates);
         assert.ok(states.some(({ status }) => status === 'mounted'), `the runtime page rendered ${kind}: ${JSON.stringify({ states, errors, logged }).slice(0, 4000)}`);
         await check();
-        // The panel and page keep reading while they show. Judge every read the server has answered.
+        // The world keeps reading while it shows. Judge every read the server has answered.
         const reads = (await page.evaluate(() => window.serverReads)).filter(read => read.ok !== undefined);
         assert.ok(reads.length > 0, 'the server answered the mount’s reads');
         for (const read of reads) assert.deepEqual([read.generation, read.ok], [runtime.catalog[0]!.generation, true], JSON.stringify(read));
       });
     }));
-  return { page, scope, errors, mounted, project: { environmentId: scope.environmentId, projectId: scope.projectId } };
+  return { page, scope, errors, mounted };
 }
 
-test.skipIf(!runtimeHost)('the agents panel opens on a phone and reads its squad through the bridge', async t => {
+test.skipIf(!runtimeHost)('the world opens on a phone, says when it is drawn, and stays mounted when T3 takes its thread away', async t => {
   const { page, scope, errors, mounted } = await phone(t);
-  await mounted('workspace.panel', scope, `${identity.pluginId}/agents`, async () => {
-    await page.locator('.td-squad').waitFor();
+  await mounted('screen.view', scope, `${identity.pluginId}/bramblewick`, async () => {
+    await page.locator('.td-squad').waitFor().catch(async error => {
+      throw new Error(JSON.stringify(await page.evaluate(() => {
+        const chain: string[] = [];
+        for (let node = document.querySelector('.td-squad'); node; node = node.parentElement) {
+          const box = node.getBoundingClientRect(), style = getComputedStyle(node);
+          chain.push(`${node.tagName}.${node.className} ${box.width}x${box.height} ${style.display} ${style.visibility} ${style.flex}`);
+        }
+        const rules = [...document.styleSheets].flatMap(sheet => { try { return [...sheet.cssRules].flatMap(function all(rule: any): string[] { return rule.cssRules?.length ? [...rule.cssRules].flatMap(all) : [rule.cssText]; }); } catch { return []; } });
+        chain.push('RULES ' + rules.length + ' ' + rules.filter(rule => /dvh/.test(rule)).join(' | ').slice(0, 800));
+        return chain;
+      })), { cause: error });
+    });
     await page.waitForFunction(() => window.serverReads.some(read => read.operation === 'squad' && read.ok));
     const world = await page.locator('.td-project-world').boundingBox();
-    assert.ok(world && world.width >= 380, `the panel fills the phone's width: ${JSON.stringify(world)}`);
+    assert.ok(world && world.width >= 380, `the world fills the phone's width: ${JSON.stringify(world)}`);
     const tools = page.locator('details.td-world-tools');
     await tools.locator(':scope > summary').tap();
     await tools.getByText('Code impact and decisions', { exact: true }).waitFor({ timeout: 10000 }).catch(async error => {
@@ -194,20 +215,21 @@ test.skipIf(!runtimeHost)('the agents panel opens on a phone and reads its squad
       });
       throw new Error(`The Tools drawer did not show its tools: ${JSON.stringify(seen)}`, { cause: error });
     });
+    // T3 shows its native list until the page says that the world has a picture.
+    await page.waitForFunction(() => window.drawn > 0, null, { timeout: 60000 });
+    await page.evaluate(() => { document.querySelector('.td-project-world canvas')!.setAttribute('data-kept', 'yes'); });
+    const reads = await page.evaluate(() => window.serverReads.length);
+    assert.equal(await page.evaluate(() => window.moveView(undefined)), true);
+    await tools.waitFor({ state: 'detached' });
+    await page.waitForFunction(count => window.serverReads.slice(count).some(read => read.operation === 'squad' && read.ok), reads);
+    assert.equal(await page.locator('.td-project-world canvas[data-kept]').count(), 1, 'the same canvas');
+    assert.equal(await page.locator('canvas').count(), 1);
+    assert.equal(await page.evaluate(() => window.drawn), 1, 'the page says so once');
   });
   assert.deepEqual(errors, []);
 }, 120000);
 
-test.skipIf(!runtimeHost)('the squad page opens on a phone and reads its squad through the bridge', async t => {
-  const { page, errors, mounted, project } = await phone(t);
-  await mounted('navigation.page', project, `${identity.pluginId}/squad`, async () => {
-    await page.locator('.td-squad').waitFor();
-    await page.waitForFunction(() => window.serverReads.some(read => read.operation === 'squad' && read.ok));
-  });
-  assert.deepEqual(errors, []);
-}, 120000);
-
-test.skipIf(!runtimeHost)('decision search answers a phone’s query and opens only its own squad page', async t => {
+test.skipIf(!runtimeHost)('decision search answers a phone’s query and opens only the world', async t => {
   const { page, scope, errors, mounted } = await phone(t);
   await mounted('search.source', scope, undefined, async () => {
     await page.evaluate(() => window.query('greet'));
@@ -216,7 +238,7 @@ test.skipIf(!runtimeHost)('decision search answers a phone’s query and opens o
     assert.ok(answers.every(({ sourceId, query }) => sourceId === `tracedecay/workspace/decision-search` && query === 'greet'),
       JSON.stringify(answers));
     for (const { results } of answers)
-      for (const { pageId } of results) assert.equal(pageId, `${identity.pluginId}/squad`);
+      for (const { pageId } of results) assert.equal(pageId, `${identity.pluginId}/bramblewick`);
   });
   assert.deepEqual(errors, []);
 }, 120000);

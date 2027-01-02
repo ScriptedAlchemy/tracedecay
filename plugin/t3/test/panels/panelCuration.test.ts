@@ -18,7 +18,7 @@ declare const window: Window & {
   mount: (client: Client, props: {
     scope: Scope;
     activity: { subscribe: (refresh: () => void) => () => void };
-    actions: { openResource?: () => { status: 'completed' }; openSource?: () => Promise<{ status: 'completed' }> };
+    actions: { openRuntimeRequest?: () => Promise<{ status: 'completed' }>; openSource?: () => Promise<{ status: 'completed' }> };
   }) => Promise<void>;
   curationReads: Read[];
   feedbackCommands: (Read<VoteInput> & { domain: string; command: string; commandId: string })[];

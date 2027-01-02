@@ -153,10 +153,9 @@ async function confirmRequest(page: Page, before: number) {
 // Keeps every presence state that reaches the page, including one replaced before the next frame.
 function recordPresence(page: Page) {
   return page.evaluate(() => {
-    const selector = '.td-town-operator, [data-character="traveller"]';
+    const selector = '.td-town-operator';
     const stateOf = (text: string | null | undefined): Presence => text?.includes('You’re composing') ? 'composing' : text?.includes('You’re here') ? 'here' : null;
-    const read = (node: Element) =>
-      stateOf(node.matches('[data-character]') ? (node as HTMLElement).title : node.textContent);
+    const read = (node: Element) => stateOf(node.textContent);
     const history: Presence[] = [];
     const note = (state: Presence) => { if (history.at(-1) !== state) history.push(state); };
     const current = () => {
@@ -164,9 +163,9 @@ function recordPresence(page: Page) {
       note(states.includes('composing') ? 'composing' : states.includes('here') ? 'here' : null);
     };
     const observe = (records: MutationRecord[]) => {
-      for (const { type, target, oldValue, addedNodes, removedNodes } of records) {
+      for (const { target, oldValue, addedNodes, removedNodes } of records) {
         const element = target instanceof Element ? target : target.parentElement;
-        if (type === 'attributes' ? element!.matches(selector) : element?.closest(selector)) {
+        if (element?.closest(selector)) {
           for (const text of [oldValue, ...[...removedNodes, ...addedNodes].map(node => node.textContent)])
             if (stateOf(text)) note(stateOf(text));
         }
@@ -179,8 +178,7 @@ function recordPresence(page: Page) {
       if (records.length) current();
     };
     const observer = new MutationObserver(observe);
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true, characterDataOldValue: true,
-      attributes: true, attributeOldValue: true, attributeFilter: ['title'] });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, characterDataOldValue: true });
     current();
     window.presenceHistory = () => history.slice();
     window.finishPresence = () => {
@@ -327,7 +325,7 @@ villageTest('adjacent installed panels follow their own thread as the project ro
         window.addPresenceColumn(scope);
         document.querySelector('[data-chat-column] input')!.setAttribute('aria-label', scope.threadId);
       }
-      const actions = { openResource: () => ({ status: 'unavailable' }) };
+      const actions = { openRuntimeRequest: async () => ({ status: 'refused', reason: 'unavailable' }) };
       const access = { read: true, operate: true, connected: true };
       let connection = 0;
       window.setAccess = change => {
@@ -506,9 +504,6 @@ villageTest('installed village enters a file and method, verifies source and res
       assert.equal(await dialog.getAttribute('data-operator-owner-project-id'), scope.projectId);
       sourceOwner = await dialog.getAttribute('data-operator-owner-thread-key');
       assert.ok(sourceOwner);
-      const reading = page.locator('.td-walk [data-character="traveller"][title^="You’re reading a file · "]');
-      await reading.waitFor({ state: 'attached' });
-      assert.ok((await reading.getAttribute('title'))!.endsWith(' · ' + scope.threadId));
       const close = async () => {
         if (touch) await dialog.getByRole('button', { name: 'Close', exact: true }).tap();
         else {
@@ -518,51 +513,7 @@ villageTest('installed village enters a file and method, verifies source and res
         await dialog.waitFor({ state: 'detached' });
       };
       await close();
-      await reading.waitFor({ state: 'detached' });
       console.log('Revealed', expected);
-
-      // Exercise the host presence hook with trusted input on a scoped fixture editor.
-      await page.evaluate(({ owner, project }) => {
-        const column = document.createElement('div');
-        Object.assign(column.dataset, { chatColumn: '', chatThreadKey: owner, chatProjectId: project, chatComposerForm: '' });
-        const editor = document.createElement('textarea');
-        editor.dataset.testid = 'composer-editor';
-        column.append(editor);
-        document.body.append(column);
-      }, { owner: sourceOwner, project: scope.projectId });
-      const editor = page.getByTestId('composer-editor');
-      const traveller = page.locator('.td-walk [data-character="traveller"]');
-      const here = traveller.and(page.locator('[title^="You’re here · "]'));
-      const typing = traveller.and(page.locator('[title^="✎ You’re composing · "]'));
-      await editor.focus();
-      await here.waitFor({ state: 'attached' });
-      await page.keyboard.type('x');
-      await typeUntilShown(page, typing, 'attached');
-      await here.waitFor({ state: 'attached' });
-      // Withdraw only the operate permission here. Losing the roster or the connection ends the walk,
-      // so the adjacent panel test covers those.
-      await page.keyboard.type('abc');
-      await typeUntilShown(page, typing, 'attached');
-      await recordPresence(page);
-      await page.evaluate(scopes => window.setPermissions(scopes),
-        permissions.filter(scope => scope !== AuthOrchestrationOperateScope));
-      await typing.waitFor({ state: 'detached' });
-      await page.keyboard.type('d');
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      assert.equal(await here.count() + await typing.count(), 0);
-      assert.equal(await editor.evaluate(node => node === document.activeElement), true);
-      await page.evaluate(scopes => window.setPermissions(scopes), permissions);
-      await here.waitFor({ state: 'attached' });
-      await typeAfterFocusedReturn(page, 'operate');
-      await typeUntilShown(page, typing, 'attached');
-      await here.waitFor({ state: 'attached' });
-      await editor.evaluate(node => { node.parentElement!.dataset.chatProjectId = 'other'; });
-      await here.waitFor({ state: 'detached' });
-      await page.keyboard.type('y');
-      assert.equal(await typing.count(), 0);
-      assert.equal(await here.count(), 0);
-      await editor.evaluate(node => node.parentElement!.remove());
-      console.log('Verified file activity, trusted composing, idle focus and withdrawal in a different project');
 
       const choose = (locator: Locator) => touch ? locator.tap() : locator.click();
       await page.evaluate(scope => window.setPermissions([scope]), AuthOrchestrationReadScope);
@@ -943,15 +894,11 @@ villageTest('the installed project page returns from a lead-owned request to its
     await button('Requests').waitFor();
     assert.equal(await selected.count(), 0);
     assert.equal(await card.count(), 0);
-    await original();
-    await open.and(page.locator(':focus')).waitFor();
-    await selected.waitFor();
-    await other();
-    await button('Requests').waitFor();
+    // The user has moved on inside the same world, so the request takes no focus on the way back.
     await original();
     await selected.waitFor();
     assert.equal(await open.and(page.locator(':focus')).count(), 0);
-    console.log('A second project inherited no request. Only the first return to the original project took focus.');
+    console.log('A second project inherited no request. The original project kept its selection and took no focus.');
 
     for (const state of ['disconnected', 'revoked']) {
       await visit();

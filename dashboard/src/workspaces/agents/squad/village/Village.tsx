@@ -394,6 +394,13 @@ export function Village({
     }
     setOverview(false);
   }
+  const sought = useRef(projectWork?.startFile);
+  useLayoutEffect(() => {
+    const file = projectWork?.startFile;
+    if (sought.current === file) return;
+    sought.current = file;
+    if (file !== undefined && live) enterStreet(file);
+  }, [projectWork?.startFile]);
   // A roster pick is an inspection. Only an explicit follow request may move
   // the walker. Keep the current checkout owner when following a colleague.
   function followResident(id: string) {

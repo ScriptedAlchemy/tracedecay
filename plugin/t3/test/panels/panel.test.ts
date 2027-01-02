@@ -44,7 +44,7 @@ type FixtureProps = {
   activity?: { subscribe: (refresh: () => void) => () => void };
   actions: {
     openSource?: (resource: { line?: number }) => Promise<{ status: string; reason?: string }>;
-    openResource?: () => never;
+    openRuntimeRequest?: () => never;
   };
 };
 
@@ -405,7 +405,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
         const bounds = await walk.evaluate(node => ({ content: node.scrollWidth, viewport: node.clientWidth }));
         assert.ok(bounds.content <= bounds.viewport, `Walk content ${bounds.content}px exceeds ${bounds.viewport}px`);
         // Scout is centered at this gate. Exercise the same button at the edges of the camera.
-        const insets = await walk.locator('[data-character="traveller"]').evaluate(label => {
+        const insets = await walk.getByRole('button', { name: /^Visit Scout · / }).first().evaluate(label => {
           const world = label.closest('.td-walk');
           if (!world) throw new Error('The resident is outside the walk');
           const street = world.getBoundingClientRect();
@@ -647,7 +647,7 @@ describe.skipIf(!process.env.T3_ROOT)('Bramblewick replays recorded work from ca
           return input.knownRevision === undefined ? roster
             : { ok: true, value: { revision: input.knownRevision, state: 'unchanged', next: null, threads: [] } };
         },
-      }, { scope, actions: { openResource() { throw new Error('Unexpected resource open'); } } });
+      }, { scope, actions: { openRuntimeRequest() { throw new Error('Unexpected resource open'); } } });
     }, { scope, roster: first });
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const playback = page.locator('.td-town-playback');

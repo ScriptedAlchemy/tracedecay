@@ -15,7 +15,7 @@ type Client = {
   invoke: (identity: unknown, operation: Operation, input: unknown, options: { scope: Scope }) => Promise<unknown>;
 };
 declare const window: Window & {
-  mount: (client: Client, props: unknown, kind?: 'navigation.page') => Promise<void>;
+  mount: (client: Client, state: unknown) => Promise<void>;
   opened: unknown[];
 };
 
@@ -33,9 +33,9 @@ const controls = [
   '.td-world-tools-content :is(summary, button, input, select)',
 ].join(', ');
 
-async function mount(page: Page, kind?: 'navigation.page') {
-  await page.evaluate(async kind => {
-    const scope = { environmentId: 'env', projectId: 'project', threadId: 'thread' };
+async function mount(page: Page, threadId?: string) {
+  await page.evaluate(async threadId => {
+    const scope = { environmentId: 'env', projectId: 'project', ...(threadId && { threadId }) };
     const actor = JSON.stringify(['thread', 'thread']);
     const projects = [{ projectId: 'project', label: 'Library' }, { projectId: 'other', label: 'Harbor' }];
     await window.mount({
@@ -57,13 +57,9 @@ async function mount(page: Page, kind?: 'navigation.page') {
       scope,
       activity: { subscribe: () => () => {} },
       actions: { async openSource() { return { status: 'completed' }; } },
-      projectNavigation: {
-        getSnapshot: () => projects,
-        subscribe: () => () => {},
-        openProject: async () => ({ status: 'completed' }),
-      },
-    }, kind);
-  }, kind);
+      projects: { getSnapshot: () => projects, subscribe: () => () => {} },
+    });
+  }, threadId);
 }
 
 /** Every control a finger can reach, with its box, and how far the page scrolls sideways. */
@@ -93,17 +89,17 @@ async function fits(page: Page, selector: string, least: number) {
 
 const touch = { viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' } as const;
 
-test.skipIf(!process.env.T3_ROOT)('every panel and page control fits a phone and takes a finger, folded or not', async t => {
+test.skipIf(!process.env.T3_ROOT)('every control of the world fits a phone, with a thread and without one, and takes a finger, folded or not', async t => {
   const page = await openPanel(t, { pageOptions: touch });
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), true, 'the page reports a finger');
 
-  await mount(page, 'navigation.page');
+  await mount(page);
   await page.locator('.td-squad').waitFor();
   await fits(page, controls, 3);
   await page.setViewportSize(sizes[0]!);
-  await mount(page);
+  await mount(page, 'thread');
   const tools = page.locator('details.td-world-tools');
   await page.locator('.td-squad').waitFor();
   await tools.locator(':scope > summary').tap();
@@ -123,7 +119,7 @@ test.skipIf(!process.env.T3_ROOT)('every panel and page control fits a phone and
 test.skipIf(!process.env.T3_ROOT)('a mouse keeps the compact desktop controls', async t => {
   const page = await openPanel(t, { pageOptions: { viewport: { width: 1200, height: 800 }, reducedMotion: 'reduce' } });
   assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), false);
-  await mount(page);
+  await mount(page, 'thread');
   await page.locator('.td-squad').waitFor();
   const { boxes } = await measure(page);
   assert.ok(boxes.some(box => box.height < 44), `a fine pointer keeps the denser toolbar: ${JSON.stringify(boxes)}`);
@@ -170,24 +166,31 @@ test.skipIf(!process.env.T3_ROOT)('a finger traces a resident’s edit evidence 
   assert.deepEqual(errors, []);
 }, 60000);
 
-test.skipIf(!process.env.T3_ROOT)('a decision found by search opens on the project page at every width', async t => {
+test.skipIf(!process.env.T3_ROOT)('a decision found by search opens as a card in the world at every width', async t => {
   const citation = { path: 'packages/billing/src/invoices/reconciliation/accountTotals.ts', revision: 9, threadId: 'author',
     digest: 'a'.repeat(64), worktree: 'b'.repeat(64), note: 'Check invoice totals before closing the month.' };
   const show = (page: Page) => page.evaluate(async ({ citation, resultKey }) => {
     window.opened = [];
     await window.mount({
-      async invoke() { return { ok: true, value: { state: 'ready', decisions: [citation] } }; },
+      availability: () => ({ available: false }),
+      commandAvailability: () => ({ available: false }),
+      projectCollectionAvailability: () => ({ available: false }),
+      async invoke(_identity, { localId }) {
+        if (localId === 'squad') return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
+        return localId === 'decision-search' ? { ok: true, value: { state: 'ready', decisions: [citation] } }
+          : { ok: false, code: 'unavailable', retryable: true };
+      },
     }, {
       scope: { environmentId: 'env', projectId: 'project', threadId: 'reader' }, resultKey,
       actions: { async openSource(location: unknown) { window.opened.push(location); return { status: 'completed' }; } },
-    }, 'navigation.page');
+    });
   }, { citation, resultKey: decisionResultKey(citation.path, citation.revision) });
 
   const phone = await openPanel(t, { pageOptions: touch });
   await show(phone);
   const open = phone.getByRole('button', { name: 'Open cited file' });
   await open.waitFor();
-  await fits(phone, '.td-decision-result button', 1);
+  await fits(phone, '.td-decision-card button', 2);
   await phone.setViewportSize(sizes[0]!);
   await open.tap();
   await phone.waitForFunction(() => window.opened.length === 1);
@@ -195,7 +198,7 @@ test.skipIf(!process.env.T3_ROOT)('a decision found by search opens on the proje
   const desktop = await openPanel(t, { pageOptions: { viewport: { width: 1200, height: 800 } } });
   await show(desktop);
   await desktop.getByText(citation.note).waitFor();
-  const { overflow } = await measure(desktop, '.td-decision-result button');
+  const { overflow } = await measure(desktop, '.td-decision-card button');
   assert.equal(overflow, 0);
   await desktop.getByRole('button', { name: 'Open cited file' }).click();
   await desktop.waitForFunction(() => window.opened.length === 1);

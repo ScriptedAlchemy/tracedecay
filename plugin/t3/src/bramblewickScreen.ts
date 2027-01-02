@@ -12,15 +12,16 @@ import type { workerSurveyInput } from './core/survey.ts';
 import { runOutcomes, squadForProject, threadKey } from './projection.ts';
 import type { readSquad } from './schema.ts';
 
-export const squadScreen = {
-  localId: 'squad', title: 'Squad', operationId: 'squad-screen', placements: ['sidebar'],
-  description: 'See agents, pending requests and operations in this project.',
+/** The one way into Bramblewick. T3 draws it as a list, and where it can it shows the live view: the world itself. */
+export const bramblewickScreen = {
+  localId: 'bramblewick', title: 'Bramblewick', operationId: 'bramblewick-screen', placements: ['sidebar'],
+  description: 'Walk this project with its agents, or list them with their pending requests.', view: true,
 } as const;
-export const readSquadScreen = defineFeatureScreenOperation({
-  localId: squadScreen.operationId, version: '1', scope: 'project',
+export const readBramblewickScreen = defineFeatureScreenOperation({
+  localId: bramblewickScreen.operationId, version: '1', scope: 'project',
 });
 
-export const refreshSquad = { kind: 'submit', label: 'Refresh squad' } as const;
+export const refresh = { kind: 'submit', label: 'Refresh' } as const;
 
 type Page = typeof readSquad.output.Type;
 type Presentation = NonNullable<Extract<PluginScreenItem, { kind: 'text' }>['presentation']>;
@@ -90,7 +91,7 @@ function sectionsWithin(bytes: number, place: PluginScreenParameters, only: { li
     const shown = items.length;
     const end = from + shown;
     if (end < values.length) items.push({ kind: 'link', label: `Show more ${listNames[list]}`, detail: `${values.length - end} left`,
-      screenId: squadScreen.localId, parameters: { ...place, list, offset: String(end) } });
+      screenId: bramblewickScreen.localId, parameters: { ...place, list, offset: String(end) } });
     return [{ title, items, ...(shown < values.length && {
       footer: `Showing ${shown ? `${from + 1}–${end}` : 0} of ${values.length} on this page.` }) }];
   };
@@ -277,7 +278,7 @@ function notices(page: Page, squad: Squad, whole: boolean): PluginScreenItem[] {
 export const squadPageModel = (scope: string, page: Page, after?: string) =>
   squadForProject(scope, page.threads, after !== undefined || !!page.next, undefined, page.lastReplayGap, page.state !== 'ready');
 
-export function squadView(squad: Squad, page: Page, { after, agent, only, now, canShowVisual, residentSurvey }: {
+export function screenView(squad: Squad, page: Page, { after, agent, only, now, canShowVisual, residentSurvey }: {
   canShowVisual?: true | undefined;
   after?: string | undefined; agent?: string | undefined; only?: { list: List; offset: number } | undefined; now: number;
   residentSurvey?: RepositorySurvey | undefined;
@@ -309,7 +310,7 @@ export function squadView(squad: Squad, page: Page, { after, agent, only, now, c
   const open = (id: string, label: string, detail: string, presentation: Presentation): PluginScreenItem => {
     const shown = clip(detail) || 'Open for details';
     return id.length > 4096 ? text(clip(join(label, shown)), presentation) : {
-      kind: 'link', label, detail: shown, screenId: squadScreen.localId,
+      kind: 'link', label, detail: shown, screenId: bramblewickScreen.localId,
       parameters: { agent: id, ...(after !== undefined && { after }) }, presentation,
     };
   };
@@ -327,6 +328,14 @@ export function squadView(squad: Squad, page: Page, { after, agent, only, now, c
   };
   const requestText = ({ kind, reason, response }: AttentionRequest) =>
     join(words(kind), response.type === 'not_resumable' && 'Cannot resume', reason);
+  /** T3 opens the request itself. A client that cannot follows the link, so that screen says what waits and where. */
+  const requestRow = ({ owner: { threadId, requestId, projectId }, response }: AttentionRequest, label: string, detail: string,
+    parameters: PluginScreenParameters) => ({
+    kind: 'link' as const, label: clip(label, 512) || 'Pending request', detail: clip(detail, 512) || 'Open this request',
+    screenId: bramblewickScreen.localId, parameters,
+    presentation: { icon: 'warning' as const, status: response.type === 'not_resumable' ? 'negative' as const : 'warning' as const },
+    request: { threadId, requestId, projectId },
+  });
   const operationRow = ({ label, status }: Operation) =>
     text(clip(join(label, words(status))), { icon: 'activity', status: toneOf(status) });
   const notes = notices(page, squad, whole);
@@ -336,7 +345,7 @@ export function squadView(squad: Squad, page: Page, { after, agent, only, now, c
     const actor = actors.find(({ id }) => id === agent);
     if (!actor) return { sections: [...noteSections, { items: [
       text('This agent is no longer on this page of the roster.', { icon: 'warning', status: 'warning' }),
-      { ...refreshSquad, label: 'Show all agents', parameters: {} },
+      { ...refresh, label: 'Show all agents', parameters: {} },
     ] }] };
     const parent = actors.find(({ id }) => id === actor.parentId);
     const delegates = children.get(actor.id) ?? [];
@@ -355,11 +364,9 @@ export function squadView(squad: Squad, page: Page, { after, agent, only, now, c
             { label: 'Files', value: String(new Set(files.map(({ path }) => path)).size) }, { label: 'Tool calls', value: String(tools.length) },
           ],
         })] }]),
-        ...rows('requests', 'Pending requests', waiting, request => text(clip(requestText(request), 700), {
-          icon: 'warning', status: request.response.type === 'not_resumable' ? 'negative' : 'warning',
-          detail: request.response.type === 'not_resumable' ? clip(request.response.reason) || 'This request cannot resume.'
-            : `Answer it in the thread “${labels.get(threadKey(request.owner.threadId)) ?? 'that owns it'}”.`,
-        }), 12_000),
+        ...rows('requests', 'Pending requests', waiting, request => requestRow(request, requestText(request),
+          request.response.type === 'not_resumable' ? request.response.reason || 'This request cannot resume.'
+            : `It waits in the thread “${labels.get(threadKey(request.owner.threadId)) ?? 'that owns it'}”.`, here), 12_000),
         ...rows('operations', 'Working on', operations.filter(({ actorId }) => actorId === actor.id), operationRow, 8_000),
         ...(parent && !only ? [{ title: 'Delegated by', items: [agentRow(parent)] }] : []),
         ...rows('work', 'Branch and linked work', [
@@ -368,7 +375,7 @@ export function squadView(squad: Squad, page: Page, { after, agent, only, now, c
         ], item => item, 8_000),
         ...rows('activity', 'Recent activity', recentActivity(files, tools, now), item => item, 10_000),
         ...rows('delegates', 'Delegates', delegates, agentRow),
-        { items: [...fromStart, { ...refreshSquad, label: 'Refresh agent', parameters: here }] },
+        { items: [...fromStart, { ...refresh, label: 'Refresh agent', parameters: here }] },
       ],
     };
   }
@@ -379,7 +386,7 @@ export function squadView(squad: Squad, page: Page, { after, agent, only, now, c
     controls.push(cursor.length <= 4096 ? { kind: 'submit', label: 'Next page', parameters: { cursor } }
       : { kind: 'text', tone: 'danger', text: 'The next page could not be opened.' });
   }
-  controls.push(only ? { ...refreshSquad, parameters: here } : refreshSquad);
+  controls.push(only ? { ...refresh, parameters: here } : refresh);
   const working = ordered.filter(isWorking);
   return { sections: [
     ...(actors.length && !only ? [{ ...(!whole && { title: 'On this page' }), items: [
@@ -392,9 +399,8 @@ export function squadView(squad: Squad, page: Page, { after, agent, only, now, c
     ...rows('requests', 'Pending requests', requests, request => {
       const id = threadKey(request.owner.threadId);
       const label = labels.get(id);
-      const presentation = { icon: 'warning', status: request.response.type === 'not_resumable' ? 'negative' : 'warning' } as const;
-      return label === undefined ? text(clip(join('Unknown owner', requestText(request))), presentation)
-        : open(id, label, requestText(request), presentation);
+      return requestRow(request, label ?? 'Unknown owner', requestText(request), label === undefined || id.length > 4096
+        ? { ...place, list: 'requests', offset: '0' } : { agent: id, ...(after !== undefined && { after }) });
     }, 12_000),
     ...rows('working', 'Working', working, agentRow),
     ...rows('others', working.length ? 'Other agents' : 'Agents', ordered.filter(actor => !isWorking(actor)), agentRow),

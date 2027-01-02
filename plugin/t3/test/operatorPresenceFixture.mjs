@@ -35,7 +35,8 @@ export function presenceRoster() {
       actors: [{
         id: JSON.stringify(['thread', threadId]), name: `Orchard resident ${number}`, provider: 'codex',
         parentId: null, link: 'root', status: number === 0 ? 'running' : 'idle', startedAt: null, endedAt: null,
-        checkout: { id: `checkout-${number}`, name: `Checkout ${number}`, branch: 'main' },
+        // The map homes the residents of the checkout of the thread in hand, which is the last one's.
+        checkout: { id: `checkout-${number || 31}`, name: `Checkout ${number || 31}`, branch: 'main' },
         files: [{
           id: `file-${number}`, kind: 'file_change', path: `src/${number}.ts`, status: 'completed',
           checkoutId: null, at: `2026-12-13T06:00:${String(number).padStart(2, '0')}.000Z`,
@@ -61,7 +62,7 @@ export function installPresencePage(page) {
         return () => subscribers.delete(refresh);
       },
     };
-    const actions = { openResource() { return { status: 'unavailable' }; } };
+    const actions = { openRuntimeRequest: async () => ({ status: 'refused', reason: 'unavailable' }) };
     window.presenceState = 'complete';
     window.presenceRevision = 1;
     const client = {
@@ -90,7 +91,7 @@ export function installPresencePage(page) {
     window.presenceShow = (scopes = [first], generation = 'reconnect', hidden = false) =>
       window.mountPresence(client, scopes.map(scope => ({ scope, activity, actions })), generation, hidden);
     window.presenceShowAbsent = (scope = first) =>
-      window.mount(client, { scope, activity, actions }, 'workspace.panel');
+      window.mount(client, { scope, activity, actions });
     window.presenceEvidence = (state, sameRevision = false) => {
       window.presenceState = state;
       if (!sameRevision) window.presenceRevision += 1;

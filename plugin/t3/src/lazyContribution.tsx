@@ -4,24 +4,23 @@ import { useLayoutEffect, useState, type ComponentType } from 'react';
 const quietMs = 300;
 
 /**
- * Code that is fetched when the first of its contributions mounts, and shared by all of them.
+ * A component whose code is fetched when it first mounts.
  * State mounts it instead of Suspense, which can hold its fallback for 300 ms after the code arrives.
  * T3 replaces a contribution that throws until the page is reloaded, so a failed fetch is shown here.
  */
-export function lazyContributions<Module>(load: () => Promise<Module>) {
-  let loaded: Module | undefined;
-  return <Props extends object>(pick: (module: Module) => ComponentType<Props>) => function LazyContribution(props: Props) {
-    // Once loaded, a contribution mounts in its first render. A scene handed between surfaces depends on that.
-    const [module, setModule] = useState(() => loaded);
+export function lazyContribution<Props extends object>(load: () => Promise<ComponentType<Props>>) {
+  let loaded: ComponentType<Props> | undefined;
+  return function LazyContribution(props: Props) {
+    const [Component, setComponent] = useState(() => loaded);
     const [phase, setPhase] = useState<'quiet' | 'loading' | 'failed'>('quiet');
-    const waiting = !module && phase !== 'failed';
+    const waiting = !Component && phase !== 'failed';
     useLayoutEffect(() => {
       if (!waiting) return;
       let active = true;
       const timer = setTimeout(() => setPhase('loading'), quietMs);
-      void load().then(result => {
-        loaded = result;
-        if (active) setModule(result);
+      void load().then(component => {
+        loaded = component;
+        if (active) setComponent(() => component);
       }, (error: unknown) => {
         console.warn('Could not load a TraceDecay view.', error);
         if (active) setPhase('failed');
@@ -31,10 +30,7 @@ export function lazyContributions<Module>(load: () => Promise<Module>) {
         clearTimeout(timer);
       };
     }, [waiting]);
-    if (module) {
-      const Component = pick(module);
-      return <Component {...props} />;
-    }
+    if (Component) return <Component {...props} />;
     if (phase === 'quiet') return null;
     // The plugin's styles arrive with its code.
     return <p role="status" style={{ padding: 8 }}>{phase === 'loading' ? 'Loading TraceDecay…' : <>

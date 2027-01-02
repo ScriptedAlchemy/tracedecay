@@ -38,7 +38,6 @@ type Client = {
 };
 type OpenDestination = (destination: Resource) => Promise<Outcome>;
 type Actions = {
-  openResource?: (resource: Resource) => Outcome | { status: 'pending'; result: Promise<Outcome> };
   openRuntimeRequest?: OpenDestination;
   openSource?: OpenDestination;
 };
@@ -46,12 +45,8 @@ type Props = {
   scope: ReadScope;
   activity?: { subscribe: (refresh: () => void) => () => void };
   actions?: Actions;
-  openPluginView?: () => Promise<boolean>;
-  projectNavigation?: {
-    getSnapshot: () => { projectId: string; label: string }[];
-    subscribe: () => () => void;
-    openProject: (id: string, target: string) => Promise<Outcome>;
-  };
+  projects?: { getSnapshot: () => { projectId: string; label: string }[]; subscribe: () => () => void };
+  go?: (id: string) => Promise<Outcome>;
   operatorPresence?: string;
   operatorActivity?: { kind: string };
 };
@@ -69,8 +64,8 @@ declare const window: Window & typeof globalThis & {
   props: (scope: ReadScope) => Props & { actions: Actions };
   show: (next?: ReadScope) => Promise<void>;
   showProject: (next?: ReadScope) => Promise<void>;
-  showTravel: (kind: string, authorized: boolean) => Promise<void>;
-  mount: (client: Client, props: Props, kind?: string) => Promise<void>;
+  showTravel: (threadId: string | undefined, authorized: boolean) => Promise<void>;
+  mount: (client: Client, state: Props) => Promise<void>;
   unmount: () => Promise<void>;
   refresh: () => void;
   finish?: Record<string, Settle>;
@@ -83,7 +78,7 @@ declare const window: Window & typeof globalThis & {
   refuseRequest: boolean;
   projectRequestResult: Outcome;
   navigate: OpenDestination;
-  visits: [string, string][];
+  visits: string[];
   previousScopeRead: AbortSignal | undefined;
   requestRead: AbortSignal | undefined;
   evidenceReads: { operation: string; scope: ReadScope; input: object }[];
@@ -145,25 +140,18 @@ async function mountSquad(t: TestContext) {
     window.props = scope => ({
       scope,
       activity: { subscribe(refresh) { window.refresh = refresh; return () => {}; } },
-      actions: { openResource(resource) {
-        window.opened.push(resource);
-        if (window.finish) return { status: 'pending', result: new Promise(resolve => {
-          if (!window.finish) throw new Error('Deferred navigation was turned off');
-          window.finish[resource.requestId] = resolve;
-        }) };
-        return { status: 'completed' };
-      } },
-    });
-    window.show = (next = scope) => window.mount(window.client, window.props(next));
-    window.showProject = (next = { environmentId: scope.environmentId, projectId: scope.projectId }) => window.mount(window.client, {
-      scope: next,
       actions: { async openRuntimeRequest(resource) {
         if (window.refuseRequest) return { status: 'refused', reason: 'unavailable' };
         window.opened.push(resource);
+        if (window.finish) return new Promise<Outcome>(resolve => {
+          if (!window.finish) throw new Error('Deferred navigation was turned off');
+          window.finish[resource.requestId] = resolve;
+        });
         return window.projectRequestResult ?? { status: 'completed' };
       } },
-      openPluginView: async () => false,
-    }, 'navigation.page');
+    });
+    window.show = (next = scope) => window.mount(window.client, window.props(next));
+    window.showProject = (next = { environmentId: scope.environmentId, projectId: scope.projectId }) => window.show(next);
   }, scope);
   await install();
   return { page, errors, install };
@@ -172,7 +160,7 @@ async function mountSquad(t: TestContext) {
 const selectedHeading = (page: Page) => page.getByRole('region', { name: 'Selected agent' }).locator('h3');
 const attention = (page: Page) => page.getByRole('region', { name: 'Attention' });
 
-test.skipIf(!process.env.T3_ROOT)('the workspace panel and project page send the selected host project ID to the canonical Squad page', async t => {
+test.skipIf(!process.env.T3_ROOT)('the world sends only the selected project ID to T3, with a thread in hand and without one', async t => {
     const { page } = await mountSquad(t);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.evaluate(scope => {
@@ -181,26 +169,22 @@ test.skipIf(!process.env.T3_ROOT)('the workspace panel and project page send the
         { projectId: scope.projectId, label: 'Orchard' },
         { projectId: 'another-orchard', label: 'Orchard' },
       ];
-      window.showTravel = (kind, authorized) => window.mount(window.client, {
-        ...window.props(kind === 'workspace.panel' ? scope : { ...scope, threadId: undefined }),
-        ...(authorized && {
-          projectNavigation: {
-            getSnapshot: () => projects,
-            subscribe: () => () => {},
-            async openProject(id, target) {
-              window.visits.push([id, target]);
-              return { status: 'refused', reason: 'unavailable' };
-            },
-          },
-        }),
-      }, kind);
+      const list = { getSnapshot: () => projects, subscribe: () => () => {} };
+      window.showTravel = (threadId, authorized) => window.mount(window.client, {
+        ...window.props({ ...scope, threadId }),
+        async go(id) {
+          window.visits.push(id);
+          return { status: 'refused', reason: 'unavailable' };
+        },
+        ...(authorized && { projects: list }),
+      });
     }, scope);
     const picker = page.getByRole('combobox', { name: 'Project', exact: true });
     const visit = page.getByRole('button', { name: 'Visit project', exact: true });
     const overview = page.getByRole('button', { name: 'Map overview' });
     const walk = page.getByRole('button', { name: 'Walk Bramblewick' });
-    for (const [index, kind] of ['workspace.panel', 'navigation.page'].entries()) {
-      await page.evaluate(kind => window.showTravel(kind, true), kind);
+    for (const [index, threadId] of [scope.threadId, undefined].entries()) {
+      await page.evaluate(threadId => window.showTravel(threadId, true), threadId);
       await picker.waitFor();
       assert.equal(await picker.inputValue(), scope.projectId);
       assert.deepEqual(await picker.locator('option').allTextContents(), [
@@ -215,22 +199,20 @@ test.skipIf(!process.env.T3_ROOT)('the workspace panel and project page send the
       assert.equal(await page.evaluate(() => window.visits.length), index);
       await visit.click();
       await page.getByText('This project is no longer available.').waitFor();
-      assert.deepEqual((await page.evaluate(() => window.visits)).at(index), [
-        'another-orchard', 'tracedecay/workspace/squad',
-      ]);
-      await page.evaluate(kind => window.showTravel(kind, false), kind);
-      await picker.waitFor({ state: 'detached' });
+      assert.equal((await page.evaluate(() => window.visits)).at(index), 'another-orchard');
+      await page.evaluate(threadId => window.showTravel(threadId, false), threadId);
+      await page.getByText('Project navigation is unavailable.').waitFor();
+      assert.equal(await picker.isDisabled(), true);
     }
     await page.evaluate(() => {
       window.mode = 'denied';
-      window.showTravel('workspace.panel', true);
+      window.showTravel('lead', true);
       window.refresh();
     });
     await page.getByText('Project evidence is unavailable for this project.').waitFor();
     await picker.selectOption('another-orchard');
     await visit.click();
-    assert.deepEqual((await page.evaluate(() => window.visits)).at(2),
-      ['another-orchard', 'tracedecay/workspace/squad']);
+    assert.equal((await page.evaluate(() => window.visits)).at(2), 'another-orchard');
   }, 90000);
 
 async function openAttention(page: Page) {
@@ -243,16 +225,34 @@ const focusedRequest = (page: Page) => page.evaluate(() => {
   const active = document.activeElement;
   return active?.textContent === 'Open request' ? active.closest('li')?.textContent ?? '' : (active?.tagName ?? '');
 });
+/** T3 takes the world off the screen when a request covers it on a narrow window, and ends its scene after a while. */
+const takeAway = (page: Page, away = true) => page.evaluate(away => { document.getElementById('root')!.hidden = away; }, away);
 async function remount(page: Page, next?: Scope) {
   await page.evaluate(() => window.unmount());
   await page.getByRole('region', { name: 'Attention' }).waitFor({ state: 'detached' });
+  await takeAway(page, false);
   await page.evaluate(next => window.show(next), next ?? scope);
   await openAttention(page);
+}
+/** Opens the request under the pointer while T3 covers the world with it. */
+async function leaveFor(page: Page, open: () => Promise<void>) {
+  await page.evaluate(() => { window.finish = {}; });
+  await open();
+  await page.waitForFunction(() => Object.keys(window.finish ?? {}).length === 1);
+  await takeAway(page);
+  await page.evaluate(async () => {
+    const [finish] = Object.values(window.finish ?? {});
+    delete window.finish;
+    finish!({ status: 'completed' });
+    await new Promise(done => setTimeout(done));
+  });
 }
 
 async function changeScope(page: Page, next: Scope) {
   await page.evaluate(async next => {
     window.previousScopeRead = window.readSignals.at(-1);
+    // T3 binds another client to each thread.
+    window.client = { ...window.client };
     await window.show(next);
   }, next);
   // root.render schedules a commit. The old read's cancellation and a new
@@ -262,7 +262,7 @@ async function changeScope(page: Page, next: Scope) {
   await openAttention(page);
 }
 
-test.skipIf(!process.env.T3_ROOT)('the project page opens the exact owning request and restores only its own project selection', async t => {
+test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact owning request and restores only its own project selection', async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => {
       window.request().owner.threadId = 'grandchild';
@@ -271,7 +271,7 @@ test.skipIf(!process.env.T3_ROOT)('the project page opens the exact owning reque
     });
     await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
-    await attention(page).getByRole('button', { name: 'Open request' }).click();
+    await leaveFor(page, () => attention(page).getByRole('button', { name: 'Open request' }).click());
     assert.deepEqual(await page.evaluate(() => window.opened), [
       { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'grandchild', requestId: 'deep-request' },
     ]);
@@ -280,6 +280,7 @@ test.skipIf(!process.env.T3_ROOT)('the project page opens the exact owning reque
 
     await page.evaluate(() => window.unmount());
     await attention(page).waitFor({ state: 'detached' });
+    await takeAway(page, false);
     await page.evaluate(() => window.showProject({ environmentId: 'env', projectId: 'other-project' }));
     await openAttention(page);
     assert.equal(await selectedHeading(page).count(), 0);
@@ -313,7 +314,7 @@ test.skipIf(!process.env.T3_ROOT)('the project page opens the exact owning reque
     assert.deepEqual(errors, []);
   }, 90000);
 
-test.skipIf(!process.env.T3_ROOT)('the emitted panel keeps its scoped selection across ordinary remounts and returns focus to a request once', async t => {
+test.skipIf(!process.env.T3_ROOT)('the emitted world keeps its scoped selection across scenes and returns focus once to a request that covered it', async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => window.show());
     await openAttention(page);
@@ -321,17 +322,21 @@ test.skipIf(!process.env.T3_ROOT)('the emitted panel keeps its scoped selection 
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.deepEqual(await page.evaluate(() => window.opened), []);
 
+    // The request opens beside the world or over it. Nothing was left, so a later scene claims no focus.
     const open = attention(page).getByRole('button', { name: 'Open request' });
-    await open.focus();
-    await page.keyboard.press('Enter');
-    assert.deepEqual(await page.evaluate(() => window.opened),
-      [{ kind: 'runtime-request', environmentId: 'env', threadId: 'lead', requestId: 'root-approval' }]);
+    await open.click();
+    await remount(page);
+    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+
+    await leaveFor(page, () => open.press('Enter'));
+    const asked = { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' };
+    assert.deepEqual(await page.evaluate(() => window.opened), [asked, asked]);
 
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.match(await focusedRequest(page), /root-approval/);
-    await page.keyboard.press('Enter');
-    assert.equal((await page.evaluate(() => window.opened)).length, 2);
+    await leaveFor(page, () => page.keyboard.press('Enter'));
+    assert.equal((await page.evaluate(() => window.opened)).length, 3);
 
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
@@ -343,7 +348,7 @@ test.skipIf(!process.env.T3_ROOT)('the emitted panel keeps its scoped selection 
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.doesNotMatch(await focusedRequest(page), /root-approval/);
-    assert.equal((await page.evaluate(() => window.opened)).length, 2);
+    assert.equal((await page.evaluate(() => window.opened)).length, 3);
 
     await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
@@ -353,7 +358,7 @@ test.skipIf(!process.env.T3_ROOT)('the emitted panel keeps its scoped selection 
     assert.deepEqual(errors, []);
   }, 90000);
 
-test.skipIf(!process.env.T3_ROOT)('only the newest workspace request can restore focus once after an asynchronous departure', async t => {
+test.skipIf(!process.env.T3_ROOT)('only the newest request that took the world away can restore focus, and once', async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => {
       const request = window.request();
@@ -370,18 +375,25 @@ test.skipIf(!process.env.T3_ROOT)('only the newest workspace request can restore
       assert.doesNotMatch(await focusedRequest(page), /older|newer/);
     };
 
+    /** T3 answers after it has taken the world off the screen. */
+    const settleAway = async (id: string, outcome: Outcome) => {
+      await takeAway(page);
+      await page.evaluate(async ({ id, outcome }) => {
+        window.settle(id, outcome);
+        await new Promise(done => setTimeout(done));
+      }, { id, outcome });
+    };
     await openAttention(page);
     await open('older').click();
     await card('newer').getByRole('button', { name: 'Grandchild' }).click();
-    await page.evaluate(() => window.settle('older', { status: 'completed' }));
+    await settleAway('older', { status: 'completed' });
     await returnToAgent();
 
     await open('older').click();
     await open('newer').click();
-    await returnToAgent();
-    await page.evaluate(() => window.settle('newer', { status: 'completed' }));
-    await open('newer').and(page.locator(':focus')).waitFor();
-    await page.evaluate(() => window.settle('older', { status: 'completed' }));
+    await settleAway('newer', { status: 'completed' });
+    await settleAway('older', { status: 'completed' });
+    await remount(page);
     assert.match(await focusedRequest(page), /newer/);
     await returnToAgent();
 
@@ -393,7 +405,8 @@ test.skipIf(!process.env.T3_ROOT)('only the newest workspace request can restore
 
     await page.evaluate(() => { window.requestRead = window.readSignals.at(-1); });
     await open('newer').click();
-    await page.evaluate(() => window.settle('newer', { status: 'completed', returnFocus: false }));
+    await settleAway('newer', { status: 'completed', returnFocus: false });
+    await takeAway(page, false);
     await open('newer').waitFor();
     assert.equal(await page.evaluate(() => window.requestRead?.aborted), false);
     assert.equal(await card('newer').getByRole('alert').count(), 0);
@@ -500,13 +513,13 @@ test.skipIf(!process.env.T3_ROOT)('a remembered selection is released when proje
     assert.deepEqual(errors, []);
   }, 90000);
 
-test.skipIf(!process.env.T3_ROOT)('the project page opens the exact owner and restores the selected agent and request on return', async t => {
+test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact owner and restores the selected agent and request on return', async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => {
       window.show = () => window.mount(window.client, {
         scope: { environmentId: 'env', projectId: 'project' },
         ...(window.navigate && { actions: { openRuntimeRequest: window.navigate } }),
-      }, 'navigation.page');
+      });
       return window.show();
     });
     await openAttention(page);
@@ -515,7 +528,8 @@ test.skipIf(!process.env.T3_ROOT)('the project page opens the exact owner and re
     await page.evaluate(() => {
       window.navigate = async owner => {
         window.opened.push(owner);
-        return window.refuse ? { status: 'refused', reason: 'unavailable' } : { status: 'completed' };
+        if (window.refuse) return { status: 'refused', reason: 'unavailable' };
+        return new Promise(resolve => { window.finish = { [owner.requestId]: resolve }; });
       };
       window.refuse = true;
       return window.show();
@@ -528,8 +542,7 @@ test.skipIf(!process.env.T3_ROOT)('the project page opens the exact owner and re
     assert.doesNotMatch(await focusedRequest(page), /root-approval/);
 
     await page.evaluate(() => { window.refuse = false; });
-    await open.focus();
-    await page.keyboard.press('Enter');
+    await leaveFor(page, () => open.press('Enter'));
     const owner = { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' };
     assert.deepEqual(await page.evaluate(() => window.opened), [owner, owner]);
     await remount(page);
@@ -574,9 +587,9 @@ test.skipIf(!process.env.T3_ROOT)('the town keeps a blocked grandchild reachable
     await page.getByRole('searchbox', { name: 'Find an agent' }).fill('Grandchild');
     await page.getByRole('region', { name: 'Agent roster' }).getByRole('button', { name: /^Grandchild,/ }).click();
     await openAttention(page);
-    await button('Open request').click();
+    await leaveFor(page, () => button('Open request').click());
     assert.deepEqual(await page.evaluate(() => window.opened),
-      [{ kind: 'runtime-request', environmentId: 'env', threadId: 'lead', requestId: 'root-approval' }]);
+      [{ kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' }]);
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.match(await focusedRequest(page), /root-approval/);
@@ -642,16 +655,16 @@ test.skipIf(!process.env.T3_ROOT)('a grandchild’s recorded edit leads to its v
     assert.deepEqual(errors, []);
   }, 90000);
 
-test.skipIf(!process.env.T3_ROOT)('a delayed workspace request only restores focus after the host confirms navigation', async t => {
+test.skipIf(!process.env.T3_ROOT)('a delayed request only restores focus after T3 confirms that it opened', async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => {
       const props = window.props;
       window.props = scope => ({
         ...props(scope),
-        actions: { openResource() {
+        actions: { async openRuntimeRequest() {
           const { promise, resolve } = Promise.withResolvers<Outcome>();
           window.finishOpen = resolve;
-          return { status: 'pending', result: promise };
+          return promise;
         } },
       });
       return window.show();
@@ -665,13 +678,17 @@ test.skipIf(!process.env.T3_ROOT)('a delayed workspace request only restores foc
     await remount(page);
     assert.doesNotMatch(await focusedRequest(page), /root-approval/);
     await open.click();
-    await page.evaluate(() => window.finishOpen({ status: 'completed' }));
+    await takeAway(page);
+    await page.evaluate(async () => {
+      window.finishOpen({ status: 'completed' });
+      await new Promise(done => setTimeout(done));
+    });
     await remount(page);
     assert.match(await focusedRequest(page), /root-approval/);
     assert.deepEqual(errors, []);
   }, 90000);
 
-test.skipIf(!process.env.T3_ROOT)('a threadless project page opens the selected resident’s current file in its owning checkout', async t => {
+test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the selected resident’s current file over itself, in its owning checkout', async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => {
       const child = window.resident(2);
@@ -699,7 +716,7 @@ test.skipIf(!process.env.T3_ROOT)('a threadless project page opens the selected 
             return window.allow ? { status: 'completed' } : { status: 'refused', reason: 'scope-mismatch' };
           },
         },
-      }, 'navigation.page');
+      });
       return window.show();
     });
     await page.locator('.td-town[data-ready=true]').waitFor();
@@ -711,61 +728,27 @@ test.skipIf(!process.env.T3_ROOT)('a threadless project page opens the selected 
       checkoutDigest: 'a'.repeat(64), path: 'src/lib.rs',
     }]);
     const inspect = page.getByRole('button', { name: 'Inspect current file' });
-    async function back(beforeReturn?: () => Promise<void>) {
-      await page.evaluate(() => window.unmount());
-      await inspect.waitFor({ state: 'detached' });
-      await beforeReturn?.();
-      await page.evaluate(() => window.show());
-      await inspect.waitFor();
-      await page.locator('.td-town[data-ready=true]').waitFor();
-    }
-    await back();
-    assert.equal(await inspect.evaluate(button => button === document.activeElement), false);
-    await page.evaluate(() => { window.allow = true; });
-    const label = page.locator('.td-town-label[aria-pressed=true]');
-    await label.waitFor();
-    const center = () => label.evaluate(node => node.getBoundingClientRect().y);
-    const initial = await center();
+    // T3 shows the file over the world, which stays as it is under it.
+    await page.evaluate(() => { document.querySelector('.td-town canvas')!.setAttribute('data-kept', 'yes'); });
+    const map = page.locator('.td-town canvas[data-span]');
+    const span = () => map.getAttribute('data-span');
+    const initial = await span();
     await page.getByRole('button', { name: 'Zoom in' }).click();
-    await page.waitForFunction(y => {
-      const label = document.querySelector('.td-town-label[aria-pressed=true]');
-      return label && Math.abs(label.getBoundingClientRect().y - y) > 5;
-    }, initial);
-    await page.evaluate(() => { window.delaySource = true; });
+    const zoomed = await map.and(page.locator(`canvas:not([data-span="${initial}"])`)).getAttribute('data-span');
+    await page.evaluate(() => { window.allow = true; });
     await inspect.press('Enter');
+    await page.waitForFunction(() => window.opened.length === 2);
+    await page.getByText('This item belongs to a different workspace.', { exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await inspect.evaluate(button => button === document.activeElement), true);
+    assert.equal(await span(), zoomed, 'kept the custom zoom');
+    assert.equal(await page.locator('.td-town canvas[data-kept]').count(), 1);
+
+    // A file that fails to open says so, however long T3 took.
+    await page.evaluate(() => { window.delaySource = true; });
+    await inspect.click();
     await page.waitForFunction(() => !!window.finishSource);
-    await back(() => page.evaluate(() => {
-      window.delaySource = false;
-      window.finishSource({ status: 'refused', reason: 'unavailable' });
-    }));
-    assert.equal(await inspect.evaluate(button => button === document.activeElement), true,
-      'a failed reveal returns focus to the original file');
-    assert.ok(Math.abs(await center() - initial) > 5, 'kept the zoom after a failed reveal');
+    await page.evaluate(() => window.finishSource({ status: 'refused', reason: 'unavailable' }));
     await page.getByText('This item is no longer available.', { exact: true }).waitFor();
-    await inspect.click();
-    await back();
-    await page.waitForFunction(() => document.activeElement?.textContent === 'Inspect current file');
-    await label.waitFor();
-    assert.ok(Math.abs(await center() - initial) > 5, 'kept the custom zoom on return');
-    assert.match(await label.innerText(), /Grandchild/);
-    await back();
-    assert.equal(await inspect.evaluate(button => button === document.activeElement), false);
-    await inspect.click();
-    await page.evaluate(() => {
-      const [edit] = window.resident(2).files ?? [];
-      if (!edit) throw new Error('The resident has no recorded edit');
-      edit.path = 'renamed/lib.rs';
-    });
-    await back();
-    assert.equal(await inspect.evaluate(button => button === document.activeElement), false);
-    await inspect.click();
-    await page.evaluate(() => {
-      const { checkout } = window.resident(2);
-      if (!checkout) throw new Error('The resident has no checkout');
-      checkout.digest = 'b'.repeat(64);
-    });
-    await back();
-    assert.equal(await inspect.evaluate(button => button === document.activeElement), false);
     assert.deepEqual(errors, []);
   }, 90000);
 
@@ -819,7 +802,7 @@ test.skipIf(!process.env.T3_ROOT)('the village walk reaches a real doorstep with
       return window.mount(window.client, {
         scope: { environmentId: 'env', projectId: 'project' },
         actions: { openSource: open, openRuntimeRequest: open },
-      }, 'navigation.page');
+      });
     });
     const start = page.getByRole('button', { name: 'Walk Bramblewick' });
     await start.click();

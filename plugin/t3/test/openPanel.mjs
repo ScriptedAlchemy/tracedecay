@@ -72,23 +72,22 @@ export async function openPanel(t, {
       column.innerHTML = '<form data-chat-composer-form><input data-testid="composer-editor" aria-label="' + scope.projectId + '"></form>';
       document.body.prepend(column);
     };
-    function InstrumentedPanel({ Panel, props, generation }) {
+    function Instrumented({ World, props, generation }) {
       const { environmentId, threadId, projectId } = props.scope;
       const signals = useOperatorPresenceSnapshot(window, scopeThreadRef(environmentId, threadId), projectId, generation);
-      return createElement(Panel, {
+      return createElement(World, {
         ...props,
         operatorPresence: signals.value,
         ${presenceOnly ? '' : 'operatorActivity: signals.activity,'}
       });
     }
     window.mountPresence = async (client, panels, generation, hidden) => {
-      const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
-      const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
+      const World = await loadWorld();
       return renderPanel(createElement(FeatureClientProvider, { client },
         createElement(HiddenThreadContext.Provider, { value: hidden },
-          // T3 keys a panel by its scope and connection, so a new connection remounts it.
-          ...panels.map(({ connection = 0, ...props }) => createElement(InstrumentedPanel, {
-            key: JSON.stringify([props.scope, connection]), Panel: onSurface(Component), props, generation,
+          // T3 ends a scene when the connection changes, and starts another.
+          ...panels.map(({ connection = 0, ...props }) => createElement(Instrumented, {
+            key: JSON.stringify([props.scope, connection]), World, props, generation,
           })))));
     };
   ` : '';
@@ -99,7 +98,7 @@ export async function openPanel(t, {
     import { loadHostRemote } from ${JSON.stringify(join(web, 'src/federation/host.ts'))};
     import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
     import { createElement } from 'react';
-    import { createPanelRenderer, onSurface } from './hostSurface.mjs';
+    import { createPanelRenderer, worldOf } from './hostSurface.mjs';
     ${presenceImports}
     const bounds = document.createElement('style');
     bounds.textContent = 'html, body { height: 100%; margin: 0; } body { display: flex; flex-direction: column; } #root { display: flex; flex: 1; min-width: 0; min-height: 0; } #root[hidden] { display: none; }';
@@ -107,10 +106,16 @@ export async function openPanel(t, {
     createTestFederationHost();
     const { render: renderPanel } = createPanelRenderer(document.getElementById('root'));
     ${presenceMounts}
-    window.mount = async (client, props, kind = 'workspace.panel') => {
+    let loaded;
+    const loadWorld = async () => loaded ??= worldOf((await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' })).uiPlugin);
+    /** Shows the world in this state. The next call changes the state of the same mount. */
+    window.mount = async (client, state) =>
+      renderPanel(createElement(FeatureClientProvider, { client }, createElement(await loadWorld(), state)));
+    /** Mounts the one contribution of this kind that the remote exports. */
+    window.mountContribution = async (client, props, kind) => {
       const { uiPlugin } = await loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' });
       const { Component } = uiPlugin.contributions.find(item => item.kind === kind);
-      return renderPanel(createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), props)));
+      return renderPanel(createElement(FeatureClientProvider, { client }, createElement(Component, props)));
     };
     window.unmount = () => renderPanel(null);
   `);

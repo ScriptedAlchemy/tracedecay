@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { SquadView } from '../../../dashboard/src/workspaces/agents/squad/SquadView.tsx';
-import type { PortableSquad } from './squadScreen.ts';
+import type { PortableSquad } from './bramblewickScreen.ts';
 import './squadVisual.css';
 
 declare global {

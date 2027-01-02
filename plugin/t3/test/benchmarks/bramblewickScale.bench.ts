@@ -119,7 +119,7 @@ function install({ scope, threads, request }: Fixture) {
   const props = {
     scope,
     activity: { subscribe(refresh: () => void) { window.refresh = refresh; return () => { delete window.refresh; }; } },
-    actions: { openResource(resource: unknown) {
+    actions: { async openRuntimeRequest(resource: unknown) {
       log.opened.push(resource);
       log.openAt = performance.now();
       return { status: 'completed' };
