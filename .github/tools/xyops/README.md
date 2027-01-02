@@ -86,6 +86,8 @@ through sudo as the standard, login-disabled `xyops-ci` account. Give that
 account a private home and its own primary group. Keep credentials in the
 operator account. Install SwiftLint, ktlint, and detekt in Homebrew for the
 mobile job. The launcher uses an empty environment and an isolated job home.
+Install [fleet-worker.py](fleet-worker.py) beside it as `/usr/local/libexec/xyops-fleet-worker`. The launcher removes its folder with that, and
+both must write and read the same mark, so update them together.
 The job script comes from T3 Code's main branch, independently of the
 commit selected for testing.
 
@@ -419,14 +421,16 @@ it each new workspace wrote every package again, up to 13 GB. The worker starts 
 The worker cleans up in the background after each job, and on a schedule. A job
 that finds too little free space cleans up first and then starts, or ends with the numbers. Four rules decide what goes:
 
-- **Only what carries the fleet's mark.** Whatever makes a folder for the fleet writes the file `.xyops-fleet` into it. Nothing is ever
-  deleted because of its name, place or age alone.
+- **Only what carries the fleet's mark.** Whatever makes a folder for the fleet writes the file `.xyops-fleet` into it, with the folder's own
+  path. A copy or a folder that someone moved has another path, so it is not the fleet's. Nothing is deleted because of its name, place or
+  age alone, with one exception below.
 - **Only ready folders are used.** The file `.xyops-ready` comes last, once a folder is complete. For a workspace that is
   after Git has compared it with your checkout. It goes first when a folder is deleted. So a folder without it is garbage, however the last
-  clean-up ended, and the next one goes on. A kill right after a folder was made, or right before it goes, leaves an empty one
-  without a mark. Nobody uses it, and it takes no space.
+  clean-up ended, and the next one goes on. An empty mark means that a kill
+  or a full disk came while it was written. Nobody uses such a folder, and it goes if nothing but these two files is in it. A mark that cannot be
+  read proves nothing. A kill right after a folder was made, or right before it goes, leaves an empty one without a mark. The summary counts it.
 - **Nothing in use goes.** A folder is in use if a process of this account works in it or has a file, a mapped file or a socket
-  in it. Jobs hold their folders open until they end. If the system cannot answer for one process, everything stays until the next run.
+  in it. Jobs hold their folders open until they end. What a killed one left in `~/jobs` is no running job. If the system cannot answer for one process, everything stays until the next run.
 - **No clean-up fails a job.** An error after a job's command is a line in its output, or in the next summary of the schedule.
 
 | Limit | MacBook | Linux |
@@ -459,13 +463,15 @@ jobs: `xyops-ci` on the MacBook, `xyops-worker` on ubuntu-main and `builder` on 
 | `~/.cache/xyops-fleet/checkouts`, `~/.cache/xyops-fleet/shared` | Workspaces, package stores, downloads | `fleet-worker.py` |
 | `/tmp`, `/dev/shm` | Temporary folders of jobs | `fleet-worker.py` and the job scripts |
 | `~/jobs`, `~/pr-checks` | Folders of jobs | `mac-job.sh`, `t3-linux.sh`, `td-pr-checks.sh` |
+| `~/jobs/t3code-JOB.XXXXXX` | **The exception, without a mark:** folders of T3 Code's jobs on ubuntu-main that are over three hours old and that no process uses | T3 Code's `linux.sh`, which writes none |
 | `~/cache/bazel-bases` | Bazel bases that a job script has given up | `t3-linux.sh` |
-| `~/cache/tracedecay`, `~/cache/t3code` on the MacBook | The caches that `mac-job.sh` names, while `~/jobs` is empty | `mac-job.sh` |
+| `~/cache/tracedecay`, `~/cache/t3code` on the MacBook | The caches that `mac-job.sh` names, while no pull request job runs | `mac-job.sh` |
 | `~/.cache/xyops-fleet` | What older versions left, if someone marked it by hand | |
 
 `places()` in the worker is this list. The worker finds its home folder once, and stops if `HOME` is unset or the fleet's folder leads to the home folder
 or above it. `delete()` is the only function that deletes folders. It opens each folder on the way from `/` and follows no link, and it enters no other volume.
-The login account of a Mac is refused. A job script removes only the folders that it made itself. T3 Code's iOS evidence and client builds in
+The login account of a Mac is refused. A job script removes only the folders that it made itself, with the same
+`delete()`, which takes the mark last. So the next clean-up finishes what a cancelled job began. The summary counts the unmarked folders that nobody uses in each of these places. T3 Code's iOS evidence and client builds in
 `~/cache/t3code` have no mark, and T3 Code's own script limits them.
 
 **What counts.** Each file counts once, however many workspaces link it from the package store. On APFS
