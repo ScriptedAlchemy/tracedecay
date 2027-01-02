@@ -1,1 +1,0 @@
-Using `superpowers:using-superpowers` before the repo scan. Also using `tracedecay:exploring-code` for cheap code context.

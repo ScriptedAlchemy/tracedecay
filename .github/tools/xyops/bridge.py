@@ -72,6 +72,7 @@ REPOSITORIES = {
                     ".github/actions/setup-pnpm/**",
                     "engine/**",
                     "dashboard/src/viz/**",
+                    "tests/fixtures/**",
                     "dashboard/src/workspaces/agents/**",
                     "dashboard/src/workspaces/loom/**",
                     "dashboard/scripts/bramblewick-*/**",
@@ -86,7 +87,8 @@ REPOSITORIES = {
             "tdhermeticevals": {
                 "status": "xyOps / Hermetic evaluation regressions", "required": False,
                 "pr_paths": (
-                    "evals/agent_adoption/**", "scripts/lib/portable_process.py", ".github/workflows/hermetic-evals.yml",
+                    "evals/agent_adoption/**", "scripts/lib/portable_process.py", "scripts/test-portable-process.py",
+                    ".github/workflows/hermetic-evals.yml",
                 ),
             },
             "tdbramblewickterrain": {
@@ -126,6 +128,7 @@ REPOSITORIES = {
                     "MODULE.bazel",
                     "MODULE.bazel.lock",
                     "engine/**",
+                    "tests/fixtures/packaged_host_events/**",
                     "dashboard/**",
                     "plugin/t3/**",
                     "sdks/typescript/**",
@@ -152,6 +155,7 @@ REPOSITORIES = {
                 "status": "xyOps / Plugin validation", "required": False,
                 "pr_paths": (
                     "plugin/**", "tests/fixtures/cursor-schemas/**", "scripts/check-agent-guidance.mjs",
+                    "scripts/published-tools.mjs",
                     "tests/agent_guidance_check_test.mjs", "package.json", "pnpm-lock.yaml",
                     ".github/workflows/plugin-validation.yml",
                 ),

@@ -1357,8 +1357,15 @@ def test_discovery_replay():
     survey = "tracedecay_survey"
     catalog = [
         {"name": graph, "inputSchema": {
-            "type": "object",
-            "anyOf": [{"required": ["operation", "symbol"]}, {"required": ["operation", "text"]}],
+            "type": "object", "required": ["operation"], "properties": {"operation": {
+                "enum": ["status", "search", "symbols", "callers", "callees", "impact", "tests", "references",
+                         "dependencies", "affected"],
+                "description": "Optional ones are in brackets. status; search: text [limit]; "
+                               "symbols: name [filePath, limit] or filePath [name, limit]; callers: symbol [depth, limit]; "
+                               "callees: symbol [depth, limit]; impact: symbol [depth, limit]; tests: symbol [depth, limit]; "
+                               "references: symbol [limit]; dependencies: filePath, direction [limit]; "
+                               "affected: filePath [lineRanges, limit].",
+            }},
         }},
         {"name": survey, "inputSchema": {"type": "object"}},
     ]
@@ -1368,7 +1375,8 @@ def test_discovery_replay():
           rows["analysis_dead_code_hunt"]["reject_unlisted"] == [graph])
     check("discovery: deferred schemas retain per-operation required field alternatives",
           rows["trace_callers_compute_total"]["required_field_options_without_schema"] ==
-          {graph: [["operation", "symbol"], ["operation", "text"]]}
+          {graph: [["operation"], ["operation", "text"], ["name", "operation"], ["filePath", "operation"],
+                   *[["operation", "symbol"]] * 5, ["direction", "filePath", "operation"], ["filePath", "operation"]]}
           and rows["trace_callers_compute_total"]["reject_unlisted"] == [graph]
           and rows["trace_callers_compute_total"]["full_schema_visible"] == [])
     check("discovery: a permissive client can address supported hidden tools only",
@@ -1387,10 +1395,10 @@ def test_discovery_replay():
 
     active = discovery_replay.active_cases(cases)
     full = catalog + [{"name": "tracedecay_decisions", "inputSchema": {
-        "type": "object", "anyOf": [
-            {"properties": {"operation": {"enum": ["context"]}}, "required": ["operation", "path"]},
-            {"properties": {"operation": {"enum": ["recall"]}}, "required": ["operation", "query"]},
-        ],
+        "type": "object", "required": ["operation"], "properties": {"operation": {
+            "enum": ["context", "recall"],
+            "description": "Optional ones are in brackets. context: path; recall: query [path, limit].",
+        }},
     }}]
     variants = discovery_replay.present_catalogs(catalog, full, full, [graph])
     rows = {name: discovery_replay.current_replay(active, supported, visible, {})
@@ -1407,6 +1415,30 @@ def test_discovery_replay():
     check("discovery: explicit filters and zero-call prompts do not send hidden requests",
           rows["client_filtered"][decision]["listed_only_dispatch"] == "reject-before-send"
           and rows["client_filtered"]["routing_local_edit"] == {"state": "zero-call", "calls": 0})
+
+
+def test_required_options():
+    def schema(enum, listed, required=("operation",)):
+        return {"required": list(required), "properties": {"operation": {
+            "enum": enum, "description": f"Optional ones are in brackets. {listed}."}}}
+
+    options = discovery_replay.required_options
+    check("discovery: a tool without operations has one set of required fields",
+          options({"required": ["symbol"]}) == [["symbol"]])
+    catalog = schema(["status", "symbols", "export"],
+                     "status; symbols: name [filePath, limit] or filePath [name]; export: [after]", ("operation", "provider"))
+    check("discovery: each operation keeps its alternatives, shared fields and lack of required fields",
+          options(catalog, "symbols") == [["name", "operation", "provider"], ["filePath", "operation", "provider"]]
+          and options(catalog, "status") == options(catalog, "export") == [["operation", "provider"]]
+          and len(options(catalog)) == 4)
+    for label, broken in [("an operation without a description", schema(["status", "path"], "status")),
+                          ("prose", {"properties": {"operation": {"enum": ["status"], "description": "Choose one."}}})]:
+        try:
+            options(broken)
+            refused = False
+        except ValueError:
+            refused = True
+        check(f"discovery: reject a catalog with {label}", refused)
 
 
 def test_first_call_evidence():
@@ -1507,6 +1539,7 @@ def test_first_call_evidence():
 def main() -> int:
     test_pr_review_journey()
     test_discovery_replay()
+    test_required_options()
     test_first_call_evidence()
     test_outcome_vs_adoption()
     test_carry_claude_profile()

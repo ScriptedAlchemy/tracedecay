@@ -1,19 +1,24 @@
 name: Blood addon runtime
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
+  # Two pull requests can each keep a proof that their merge breaks.
+  push:
+    branches: [master]
+    paths: &addon-inputs
       - "engine/**"
+      - "tests/fixtures/**"
       - "MODULE.bazel"
       - ".github/workflows/blood-addon.yml"
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: *addon-inputs
 
 permissions:
   contents: read
 
 concurrency:
-  group: blood-addon-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: blood-addon-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   proofs:
@@ -36,6 +41,7 @@ jobs:
     # Drafts skip the Windows companion, so its addon is tested here.
     # td-remote-t3-bazel.yml tests the Linux addons, on drafts too.
     name: Windows addon
+    if: github.event_name == 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

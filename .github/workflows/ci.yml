@@ -110,6 +110,12 @@ jobs:
         timeout-minutes: 3
         run: node plugin/t3/tla/checkModels.mjs
 
+      - name: Check that hosts accept every published tool schema
+        run: node scripts/check-tool-schemas.mjs
+
+      - name: Test the tool schema check
+        run: node --test tests/tool_schema_check_test.mjs
+
       - name: Reject tracked ignored files
         run: scripts/check-release-pr-integrity.sh HEAD HEAD
 
@@ -178,10 +184,13 @@ jobs:
           bash tests/release_pr_integrity_test.sh
           bash tests/dashboard_bundle_check_test.sh
 
-      - name: Test and check dev skill host copies
+      - name: Test and check dev skills
         run: |
           python3 scripts/test-check-dev-skill-mirrors.py
           python3 scripts/check-dev-skill-mirrors.py check
+          python3 scripts/test-render-codex-hook-inputs.py
+          bash .codex/skills/introspecting-tracedecay-usage/scripts/project-analytics.test.sh
+          bash .codex/skills/self-improving-from-usage-logs/scripts/friction-scan.test.sh
 
       - &save-dependencies
         name: Save newly fetched Bazel dependencies
@@ -218,9 +227,6 @@ jobs:
       'tracedecay-m1-pro' || 'macos-26' }}
     timeout-minutes: 330
     steps:
-      # Full history: the search-quality workload fixture pins a
-      # `source_repository_commit`, and `validate_source_bindings` resolves that
-      # object out of this checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -371,9 +377,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 330
     steps:
-      # Full history: the search-quality workload fixture pins a
-      # `source_repository_commit`, and `validate_source_bindings` resolves that
-      # object out of this checkout.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -553,7 +556,7 @@ jobs:
         with:
           name: debug-tracedecay-cli
           path: ${{ runner.temp }}
-      - name: Connect both stock MCP clients to the installed CLI
+      - name: Call TraceDecay from stock Claude Code and OpenCode
         run: bash scripts/test-stock-hosts.sh "$RUNNER_TEMP/tracedecay-standalone.tgz"
       # This Rust release installed its own Pi extension, which called a hook
       # command the standalone CLI does not have.
@@ -572,7 +575,7 @@ jobs:
         env:
           TD_STANDALONE_TARBALL: ${{ runner.temp }}/tracedecay-standalone.tgz
           TD_RUST_CLI: ${{ runner.temp }}/rust-cli/tracedecay
-        run: node --test plugin/pi/index.test.ts scripts/test-stock-pi.test.mjs
+        run: node --test plugin/pi/index.test.ts plugin/opencode/tracedecay.test.ts scripts/test-stock-pi.test.mjs
 
   # Build, install and package the release application on the same changes that
   # previously exercised the shipped binary.

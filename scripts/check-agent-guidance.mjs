@@ -7,51 +7,15 @@
 // `effect` package. It does not need the native addon.
 
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { listMcpTools, listPiTools, standalone } from "./published-tools.mjs";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const standalone = path.join(repository, "plugin/t3/standalone.ts");
 const PI = "plugin/pi/";
-
-function listMcpTools(directory) {
-  const checkout = path.join(directory, "checkout");
-  execFileSync("git", ["init", "-q", checkout]);
-  const messages = [
-    { id: 1, method: "initialize", params: {
-      protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "agent-guidance", version: "1" },
-    } },
-    { method: "notifications/initialized" },
-    { id: 2, method: "tools/list" },
-  ];
-  // The server exposes its history tools only with --history.
-  const output = execFileSync(process.execPath,
-    [standalone, checkout, "--mcp", "--history", path.join(directory, "history.sqlite")], {
-      encoding: "utf8", timeout: 60_000,
-      input: messages.map((message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`).join(""),
-    });
-  const reply = output.trim().split("\n").map((line) => JSON.parse(line)).find(({ id }) => id === 2);
-  return reply.result.tools;
-}
-
-async function listPiTools(directory) {
-  const command = path.join(directory, "tracedecay");
-  writeFileSync(command, `#!/bin/sh\nexec '${process.execPath}' '${standalone}' "$@"\n`);
-  chmodSync(command, 0o755);
-  const names = [];
-  const { default: extension } = await import(pathToFileURL(path.join(repository, PI, "index.ts")));
-  const previous = process.env.PATH;
-  process.env.PATH = `${directory}${path.delimiter}${previous}`;
-  try {
-    extension({ on() {}, registerCommand() {}, registerTool: ({ name }) => names.push(name) });
-  } finally {
-    process.env.PATH = previous;
-  }
-  return names;
-}
 
 function schemaWords(value, words = new Set()) {
   if (typeof value === "string") words.add(value);
@@ -81,7 +45,7 @@ export async function applicationSurface() {
     const piTools = await listPiTools(directory);
     const surface = {
       tools: new Set(tools.map(({ name }) => name)),
-      piTools: new Set(piTools),
+      piTools: new Set(piTools.map(({ name }) => name)),
       flags: new Set([...cli.operations, ...cli.options].map(({ flag }) => flag).filter(Boolean)),
       operations: requestOperations([cli, tools]),
       words: schemaWords([cli.operations.map(({ inputSchema }) => inputSchema), tools]),
