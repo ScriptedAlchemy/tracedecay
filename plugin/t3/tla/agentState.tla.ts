@@ -1,7 +1,8 @@
 // Check with `node plugin/t3/tla/checkModels.mjs`.
 //
 // Two agents of one project, and what the world says about each. Agent `one` runs turns, edits two files, searches,
-// and can lose the record of an edit. T3 keeps a node for some of its edits and leaves the others to their items. Either can be stopped on a request. T3 names the agent of a request, or only
+// and can lose the record of an edit. T3 keeps a node for its edits of `a.ts` and leaves those of `b.ts` to their items,
+// so every order of the two kinds is walked without a state for each. Either can be stopped on a request. T3 names the agent of a request, or only
 // the thread that holds it. Each rule compares what the production code answers with what really happened, which the
 // actions keep apart in `truth`.
 import { agentState, agentWork, needsYou } from '../../../dashboard/src/workspaces/agents/squad/agentState.ts';
@@ -11,7 +12,7 @@ import type { Actor, AttentionRequest, FileObservation, Operation } from '../../
 
 type File = 'a.ts' | 'b.ts';
 type Name = 'one' | 'two';
-type Edit = { file: File; at: number; status: 'running' | 'completed' | 'failed'; kept: boolean };
+type Edit = { file: File; at: number; status: 'running' | 'completed' | 'failed' };
 
 let clock = 0;
 let running = false;
@@ -31,7 +32,7 @@ const row = (name: Name, rest: Partial<Actor>): Actor => ({ id: id(name), thread
 const turn = { id: 'root', threadId: 'one', runId: 'run', parentNodeId: null, rootNodeId: 'root', kind: 'root_turn', status: 'running', nativeItemRef: null } as unknown as WorkNode;
 const run = { id: 'run', threadId: 'one', rootNodeId: 'root', status: 'running' } as unknown as Parameters<typeof omittedStep>[1];
 /** Whether the plugin can tell whose edit this is: T3 keeps its node, or the edit and its run say enough to put it back. */
-const owned = ({ at, status, kept }: Edit) => kept ||
+const owned = ({ file, at, status }: Edit) => file === 'a.ts' ||
   omittedStep({ nodeId: `call-${at}`, threadId: 'one', runId: 'run', status } as unknown as StepItem, run, turn)?.parentNodeId === turn.id;
 const observed = (): Actor[] => [row('one', {
   status: running ? 'running' : 'completed', ...(hole && { historyIncomplete: true as const }),
@@ -55,11 +56,11 @@ const world = () => {
 };
 const current = () => edits.find(({ status }) => status === 'running');
 
-export const begin = (file: File, kept: boolean) => {
+export const begin = (file: File) => {
   if (current() || clock === 4) return;
   clock += 1;
   running = true;
-  edits = [...edits, { file, at: clock, status: 'running', kept }];
+  edits = [...edits, { file, at: clock, status: 'running' }];
 };
 export const finish = (status: 'completed' | 'failed') => {
   const edit = current();
