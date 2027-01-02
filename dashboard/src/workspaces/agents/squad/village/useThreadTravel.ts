@@ -92,8 +92,7 @@ export function useThreadTravel({ leg = 0, journey, destination, following, thre
   travel, names, homes, enter, find }: Input) {
   const explicit = following !== undefined;
   const reader = survey?.nearby?.reader;
-  const portable = !!value && !survey && value === work?.residentSurvey;
-  const withoutMap = explicit && !work?.readMap && !survey && !portable;
+  const withoutMap = explicit && !work?.readMap && !survey;
   const stay = String(leg);
   const signal = work?.operator;
   const lastWork = owner && observedDestination(owner, value?.head);
@@ -209,7 +208,6 @@ export function useThreadTravel({ leg = 0, journey, destination, following, thre
     }
     if (!destination && (explicit || path) && (value.source || mismatch)) return blocked(mismatch ? 'changed' : 'unsupported');
     if (!path) return home ? go(home) : blocked('resident');
-    if (portable) return present ? go(fileAddress(value.checkoutId, path)) : blocked('missing');
     if (!reader || value.source === 'workspace') return blocked('unsupported');
     const controller = new AbortController();
     const { signal } = controller;
@@ -225,7 +223,7 @@ export function useThreadTravel({ leg = 0, journey, destination, following, thre
       go(fileAddress(value.checkoutId, path));
     }, () => { if (!signal.aborted) blocked('lookup'); });
     return () => controller.abort();
-  }, [id, pending, unknown, error, deniedLocation, reader, destination, hasSurvey, path, home, actor?.id, via, portable, present,
+  }, [id, pending, unknown, error, deniedLocation, reader, destination, hasSurvey, path, home, actor?.id, via, present,
     inner?.place.id, inner?.place.closed, inner?.path]);
 
   if (!enabled || !automatic) return;

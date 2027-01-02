@@ -216,14 +216,8 @@ export const workerSurveyInput = surveyFields
     environmentId: Schema.String,
     worktreeId: Schema.optionalKey(Schema.String),
     standalone: Schema.optionalKey(Schema.Struct({ continuation: Schema.NullOr(checkoutId), limit: Schema.optionalKey(pageLimit) })),
-    residentTargets: Schema.optionalKey(Schema.Array(Schema.Struct({
-      checkoutId, branch: nullable, path: codePath,
-    })).check(Schema.isMinLength(1), Schema.isMaxLength(12))),
   }))
-  .check(locateMode, Schema.makeFilter(input => input.residentTargets === undefined ||
-    (!input.directory && !input.offset && !input.branches && !input.search && !input.filesOnly &&
-      input.locate === undefined && input.worktreeId === undefined && input.standalone === undefined) ||
-    'Resident locations use the project checkout’s saved map.'));
+  .check(locateMode);
 /** What the host tells a reader about the saved maps of a project. */
 export const workerMapSelection = Schema.Struct({
   revision: nonnegative,

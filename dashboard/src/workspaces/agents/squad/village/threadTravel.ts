@@ -144,18 +144,6 @@ export function observedDestination(resident: LocationResident, head?: string | 
   return destination((evidence.running.length ? evidence.running : evidence.finished).sort((a, b) => b.at - a.at), head);
 }
 
-/** The current door and one distinct departure door to verify together, even across directories. */
-export function recentDestinationPaths(resident: LocationResident) {
-  const evidence = locationEvidence(resident);
-  if (!evidence) return [];
-  const finished = evidence.finished.sort((a, b) => b.at - a.at);
-  const current = destination(evidence.running.length ? evidence.running.sort((a, b) => b.at - a.at) : finished);
-  if (!current?.path) return [];
-  const priorAt = finished.find(event => event.at <= current.at && event.path !== current.path)?.at;
-  const prior = priorAt === undefined ? undefined : destination(finished.filter(event => event.at === priorAt));
-  return prior?.path ? [current.path, prior.path] : [current.path];
-}
-
 // A path must identify one gate regardless of survey or road order.
 function uniquePathIndex(rows: readonly { path: string }[], path: string) {
   let index = -1;

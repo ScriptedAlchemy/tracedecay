@@ -540,7 +540,7 @@ function workingMoves(changes: GitEvidence['snapshot']['changes']) {
 
 const survey = Effect.fn('TraceDecay.survey')(function* (
   { root, commonDirectory, physicalCheckoutId, checkoutPath, registeredRoot, workspaceRoot, projectFolder, land, selection, withheld }: SurveyCheckout,
-  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone, worktreeId, residentTargets }: typeof workerSurveyInput.Type,
+  { directory, offset, branches, environmentId, search = '', filesOnly = false, locate, standalone, worktreeId }: typeof workerSurveyInput.Type,
 ) {
   search = search.trim().toLowerCase();
   /** The name that development builds saved this checkout's own map under. */
@@ -827,29 +827,11 @@ const survey = Effect.fn('TraceDecay.survey')(function* (
         planned = { key, home, root, chart, ...placeOn(map, current, { salt, owner, held, name, history: arrivals(current, untracked, recent) }) };
       }
     }
-    if (residentTargets) {
-      // Use only doors claimed by the same map as an ordinary directory survey.
-      if (!planned || planned.chart.unsure) return unavailable;
-      const targets = new Set(residentTargets.filter(target => target.checkoutId === checkoutId && target.branch === branch)
-        .map(({ path }) => path));
-      for (const path of targets) {
-        const parcel = planned.survey.parcels.get(path);
-        if (parcel === undefined || !paths.has(path) || members.has(path)) continue;
-        entries.push({ path, parcel, folder: false, files: 1, changed: Number(changed.has(path)), extension: extname(path).toLowerCase().slice(0, 16) });
-      }
-      count = paths.size - members.size;
-      total = entries.length;
-      hills = planned.survey.hills;
-      tips = [];
-      changes.splice(0, changes.length, ...recent.changes.filter(({ from, to }) => targets.has(from) || (to !== null && targets.has(to))));
-      partial = true;
-    } else {
-      const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey, members, standalone?.limit);
-      if (!page) return invalidInput;
-      partial ||= page.partial;
-      ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
-      ordering = revision ?? page.orderedFiles;
-    }
+    const page = directoryEntries(paths, directory, changed, search, offset, filesOnly, locate, planned?.survey, members, standalone?.limit);
+    if (!page) return invalidInput;
+    partial ||= page.partial;
+    ({ count, total, largest, entries, offset: pageOffset, directoryRevision: revision, entrance, neighbourhood: quarter, hills } = page);
+    ordering = revision ?? page.orderedFiles;
     // Keep a physical scale for non-code doors (stylesheets, assets, docs).
     // Inspect only the visible page of this Git checkout, without opening
     // files or following links to another location.
@@ -1276,7 +1258,7 @@ function boundReader({ workspaceRoot, projectId, projectFolder = workspaceRoot }
     }
     if (!registered) {
       const request = input?.survey;
-      if (!folder || !request || request.residentTargets ||
+      if (!folder || !request ||
           (worktreePath != null && worktreePath !== workspaceRoot)) return missingFile;
       return yield* localExclusions(projectFolder).pipe(
         Effect.flatMap(withheld => workspacePage({ root: workspaceRoot, identity: folder, land, withheld }, request)),

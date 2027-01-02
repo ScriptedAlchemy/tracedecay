@@ -1,15 +1,10 @@
 import { ProjectId, RuntimeRequestId, ThreadId } from '@t3tools/contracts';
 import { defineFeatureScreenOperation, type PluginScreenItem, type PluginScreenParameters, type PluginScreenView } from '@t3tools/plugin-api/feature';
-import * as Schema from 'effect/Schema';
 import * as Struct from 'effect/Struct';
 import {
   actorLabel, actorStatus, sessionDiscriminators,
-  type Actor, type AttentionRequest, type FileObservation, type LinkedWork, type Operation, type RepositorySurvey, type Squad, type ToolObservation,
+  type Actor, type AttentionRequest, type FileObservation, type LinkedWork, type Operation, type Squad, type ToolObservation,
 } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { isActive } from '../../../dashboard/src/workspaces/agents/squad/village/residents.ts';
-import { recentDestinationPaths } from '../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts';
-import { codePath } from './core/path.ts';
-import type { workerSurveyInput } from './core/survey.ts';
 import { runOutcomes, squadForProject, threadKey } from './projection.ts';
 import type { readSquad } from './schema.ts';
 
@@ -98,145 +93,6 @@ function sectionsWithin(bytes: number, place: PluginScreenParameters, only: { li
   };
 }
 
-/** The build sets this when the release has the world's script. */
-declare const __TRACEDECAY_SQUAD_VISUAL_SHA256__: string | undefined;
-export const visualSha256 = () => typeof __TRACEDECAY_SQUAD_VISUAL_SHA256__ === 'string' ? __TRACEDECAY_SQUAD_VISUAL_SHA256__ : '';
-const visualCharacters = 32_768;
-/** The visual's most of `answerBytes`, as JSON inside JSON. The list gets the rest and links to what it cannot show. */
-const visualBytes = 30_000;
-const bytesOf = (value: string) => Buffer.byteLength(JSON.stringify(value));
-
-/** The largest count that fits, where nothing always does. */
-function largest(max: number, fits: (count: number) => boolean) {
-  if (fits(max)) return max;
-  let low = 0, high = max;
-  while (high - low > 1) {
-    const middle = Math.floor((low + high) / 2);
-    if (fits(middle)) low = middle; else high = middle;
-  }
-  return low;
-}
-
-/**
- * The squad as JSON for the 3D world. What does not fit is left out and named in its coverage.
- * `ranked` has the agents to keep first.
- */
-export type PortableSquad = Squad & { readonly residentSurvey?: RepositorySurvey };
-type ResidentTarget = NonNullable<typeof workerSurveyInput.Type.residentTargets>[number];
-const canLocate = Schema.is(codePath);
-
-export function residentTargets(squad: Squad) {
-  const active = Map.groupBy(squad.operations.filter(({ status }) => isActive(status)), ({ actorId }) => actorId);
-  const actors = squad.actors.filter(({ threadId, retained, checkout }) => threadId && !retained && checkout)
-    .sort((a, b) => Number(active.has(b.id) || isActive(b.status)) - Number(active.has(a.id) || isActive(a.status)));
-  const candidates = actors.flatMap(actor => {
-    if (!actor.checkout) return [];
-    const paths = recentDestinationPaths({ actor, active: active.get(actor.id) ?? [] }).filter(canLocate);
-    return paths.length ? [{ checkout: actor.checkout, paths }] : [];
-  }).slice(0, 6);
-  const targets = new Map<string, ResidentTarget>();
-  for (const index of [0, 1]) {
-    // Include the two ends of a walk before spending the whole budget on other residents.
-    for (const { checkout, paths } of candidates) {
-      const path = paths[index];
-      if (path) targets.set(JSON.stringify([checkout.id, checkout.branch, path]), { checkoutId: checkout.id, branch: checkout.branch, path });
-    }
-  }
-  return [...targets.values()];
-}
-
-function visualData(squad: Squad, ranked: readonly Actor[], residentSurvey: RepositorySurvey | undefined) {
-  const known = new Set(ranked.map(({ id }) => id));
-  const firsts = new Set<AttentionRequest | Operation>();
-  const claim = (row: AttentionRequest | Operation, actorId: string | null | undefined, seen: Set<string>) => {
-    if (typeof actorId !== 'string' || !known.has(actorId) || seen.has(actorId)) return;
-    seen.add(actorId);
-    firsts.add(row);
-  };
-  const [asking, busy] = [new Set<string>(), new Set<string>()];
-  const priority = (row: Operation) => isActive(row.status) ? (row.target ? 2 : 1) : 0;
-  const operations = [...squad.operations].sort((a, b) => priority(b) - priority(a));
-  for (const request of squad.requests) claim(request, request.implicated?.actorId, asking);
-  for (const operation of operations) claim(operation, operation.actorId, busy);
-  const others = [...squad.requests, ...operations].filter(row => !firsts.has(row));
-  const sent = Map.groupBy(squad.deliveries ?? [], ({ senderThreadId }) => threadKey(senderThreadId));
-
-  const build = (keep: { agents: number; others: number; links: number; events: number }): PortableSquad => {
-    const kept = new Set(ranked.slice(0, keep.agents).map(({ id }) => id));
-    const linked = new Set(ranked.slice(0, Math.min(keep.agents, keep.links)).map(({ id }) => id));
-    const rows = new Set([...firsts, ...others.slice(0, keep.others)]);
-    const holds = (id: string | null | undefined) => typeof id !== 'string' || !known.has(id) || kept.has(id);
-    // Every kind of an agent's activity ends at one time. A gap or a split tie would show a journey that nobody made.
-    const since = new Map<string, string>();
-    for (const { id, files = [], refusals = [], tools = [] } of ranked) {
-      const times = [...files, ...refusals, ...tools, ...(sent.get(id) ?? [])].map(({ at }) => at);
-      if (times.length > keep.events) since.set(id, times.sort((a, b) => b.localeCompare(a))[keep.events]!);
-    }
-    const recent = <Row extends { readonly at: string }>(id: string, observed: readonly Row[]) => {
-      const after = since.get(id);
-      return after === undefined ? observed : observed.filter(({ at }) => at.localeCompare(after) > 0);
-    };
-    const actors = squad.actors.filter(({ id }) => kept.has(id)).map((actor): Actor => {
-      const { files, refusals, tools, work, ...profile } = actor;
-      return {
-        ...profile, name: clipName(actor.name, 120),
-        ...(actor.parentId !== null && known.has(actor.parentId) && !kept.has(actor.parentId) && { link: 'missing_parent' }),
-        ...(files && { files: recent(actor.id, files) }), ...(refusals && { refusals: recent(actor.id, refusals) }),
-        ...(tools && { tools: recent(actor.id, tools) }),
-        ...(work && linked.has(actor.id) && { work: work.map(item => ({ ...item, title: item.title && clip(item.title, 200) })) }),
-      };
-    });
-    const requests = squad.requests.filter(row => rows.has(row) && holds(row.implicated?.actorId)).map(({ reason, response, ...request }) => ({
-      ...request, reason: reason && clip(reason),
-      response: response.type === 'not_resumable' ? { ...response, reason: clip(response.reason) } : response,
-    }));
-    const calls = squad.operations.filter(row => rows.has(row) && holds(row.actorId)).map(row => ({ ...row, label: clip(row.label) }));
-    const deliveries = (squad.deliveries ?? []).filter(row => kept.has(threadKey(row.senderThreadId)) &&
-      kept.has(threadKey(row.recipientThreadId)) && recent(threadKey(row.senderThreadId), [row]).length);
-    const shownLinks = new Set(actors.flatMap(({ work = [] }) => work.map(({ id }) => id)));
-    const lost = {
-      agents: squad.actors.length - actors.length, requests: squad.requests.length - requests.length,
-      operations: squad.operations.length - calls.length,
-      links: new Set(squad.actors.flatMap(({ work = [] }) => work.map(({ id }) => id)).filter(id => !shownLinks.has(id))).size,
-      deliveries: (squad.deliveries?.length ?? 0) - deliveries.length,
-    };
-    const omitted = [
-      lost.agents && count(lost.agents, 'agent'), lost.requests && count(lost.requests, 'request'),
-      lost.operations && count(lost.operations, 'operation'), lost.links && count(lost.links, 'linked item'),
-      (since.size || lost.deliveries) && 'older activity',
-    ].filter(Boolean);
-    const { coverage } = squad;
-    return {
-      scope: squad.scope, actors, operations: calls, requests, ...(deliveries.length && { deliveries }),
-      ...(residentSurvey && { residentSurvey }),
-      coverage: {
-        ...coverage,
-        ...(lost.agents && { actors: 'partial',
-          // Without a count, agents were already missing and the total is unknown.
-          ...((coverage.actors === 'complete' || coverage.omittedActors !== undefined) &&
-            { omittedActors: (coverage.omittedActors ?? 0) + lost.agents }) }),
-        ...(lost.requests && { requests: 'partial' }), ...(lost.operations && { operations: 'partial' }),
-        ...(lost.links && { links: 'partial', omittedLinks: (coverage.omittedLinks ?? 0) + lost.links }),
-        ...(lost.deliveries && { deliveries: 'partial' }),
-        reasons: [...coverage.reasons, ...(omitted.length ? [`Left out to fit this view: ${omitted.join(', ')}.`] : [])],
-      },
-    };
-  };
-  const encode = (keep: Parameters<typeof build>[0], share = 1) => {
-    const data = JSON.stringify(build(keep));
-    return data.length <= visualCharacters * share && bytesOf(data) <= visualBytes * share ? data : undefined;
-  };
-
-  const whole = encode({ agents: ranked.length, others: others.length, links: ranked.length, events: Infinity });
-  if (whole !== undefined) return whole;
-  const keep = { agents: 0, others: 0, links: 0, events: 0 };
-  // A crowd leaves room for what its first agents are doing.
-  for (const [part, max, share] of [
-    ['agents', ranked.length, 0.6], ['others', others.length, 0.7], ['links', ranked.length, 0.85], ['events', 256, 1],
-  ] as const) keep[part] = largest(max, value => encode({ ...keep, [part]: value }, share) !== undefined);
-  return keep.agents ? encode(keep) : undefined;
-}
-
 /** Parents before their delegates, and the latest first among siblings. */
 function familyOrder(actors: readonly Actor[]) {
   const ids = new Set(actors.map(actor => actor.id));
@@ -279,10 +135,8 @@ function notices(page: Page, squad: Squad, whole: boolean): PluginScreenItem[] {
 export const squadPageModel = (scope: string, page: Page, after?: string) =>
   squadForProject(scope, page.threads, after !== undefined || !!page.next, undefined, page.lastReplayGap, page.state !== 'ready');
 
-export function screenView(squad: Squad, page: Page, { after, agent, only, now, canShowVisual, residentSurvey }: {
-  canShowVisual?: true | undefined;
+export function screenView(squad: Squad, page: Page, { after, agent, only, now }: {
   after?: string | undefined; agent?: string | undefined; only?: { list: List; offset: number } | undefined; now: number;
-  residentSurvey?: RepositorySurvey | undefined;
 }): PluginScreenView {
   const whole = after === undefined && !page.next;
   const { actors, requests, operations } = squad;
@@ -298,15 +152,7 @@ export function screenView(squad: Squad, page: Page, { after, agent, only, now, 
   const here = { ...place, ...(only && { list: only.list, offset: String(only.offset) }) };
   const fromStart: PluginScreenItem[] = only?.offset
     ? [{ kind: 'submit', label: 'Show from the start', parameters: { ...here, offset: '0' } }] : [];
-  const sha256 = canShowVisual && agent === undefined && !only && actors.length ? visualSha256() : '';
-  const waitingIds = new Set(requests.flatMap(({ owner, implicated }) => [threadKey(owner.threadId), implicated?.actorId]));
-  const rank = (actor: Actor) => waitingIds.has(actor.id) ? 0 : isWorking(actor) ? 1 : 2;
-  const ranked = sha256 ? [...ordered].sort((a, b) => rank(a) - rank(b)) : [];
-  const data = sha256 ? visualData(squad, ranked, residentSurvey) ?? (residentSurvey
-    ? visualData({ ...squad, coverage: { ...squad.coverage,
-      reasons: [...squad.coverage.reasons, 'File locations did not fit in this view.'] } }, ranked, undefined)
-    : undefined) : undefined;
-  const rows = sectionsWithin(answerBytes - (data === undefined ? 0 : bytesOf(data)), place, only);
+  const rows = sectionsWithin(answerBytes, place, only);
 
   const open = (id: string, label: string, detail: string, presentation: Presentation): PluginScreenItem => {
     const shown = clip(detail) || 'Open for details';
@@ -407,7 +253,7 @@ export function screenView(squad: Squad, page: Page, { after, agent, only, now, 
     ...rows('others', working.length ? 'Other agents' : 'Agents', ordered.filter(actor => !isWorking(actor)), agentRow),
     ...rows('operations', 'Other operations', operations.filter(({ actorId }) => actorId === null || !labels.has(actorId)), operationRow),
     { items: controls },
-  ], ...(data !== undefined && { visual: { sha256, data } }) };
+  ] };
 }
 
 function workRow(item: LinkedWork): PluginScreenItem {

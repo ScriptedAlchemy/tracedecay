@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { bundleSquadVisual } from "./bundleSquadVisual.ts";
 import { bundleWorker } from "./bundleWorker.ts";
 import { replacePackageLink } from "./prepare-contracts.ts";
 import { featureSdk } from "./sdk.ts";
@@ -147,15 +146,12 @@ verifyEngineAddon(createRequire(import.meta.url)(process.argv[1]), { hosted: tru
 }
 
 async function build() {
-  // Release assembly runs --prepare with just the host SDK. Only the visual build needs React DOM.
-  await link("@types/react-dom", await realpath(path.resolve(packageRoot, "../../dashboard/node_modules/@types/react-dom")));
   const { readSkillMarkdown } = await import("./src/skillMarkdown.ts");
   const { resources, target: engineTarget } = await stageEngine();
   // The descriptor this bundle implements; packaging refuses a release that differs from it.
-  const { releaseSnapshot, buildSnapshot, sha256 } = await import("./distribution.ts");
+  const { releaseSnapshot, buildSnapshot } = await import("./distribution.ts");
   const { identity } = await import("./src/schema.ts");
   const release = releaseSnapshot(resources);
-  const visual = await bundleSquadVisual();
   const { createRslib, loadConfig } = await import("@rslib/core");
   const targets = [
     ["rslib.node.config.ts", "node", "tracedecay_node", "./feature"],
@@ -172,7 +168,6 @@ async function build() {
     if (target === "node") source.define = {
       __TRACEDECAY_RESOURCES__: JSON.stringify(resources),
       __TRACEDECAY_SKILLS__: JSON.stringify(readSkillMarkdown()),
-      __TRACEDECAY_SQUAD_VISUAL_SHA256__: JSON.stringify(sha256(visual)),
     };
     else source.define = {
       __TRACEDECAY_HAS_ENGINE__: JSON.stringify(native), __TRACEDECAY_IDENTITY__: JSON.stringify(identity),
@@ -181,8 +176,6 @@ async function build() {
     await rslib.build();
     await verify(target, container, expose);
   }
-  // Rslib empties dist/web, so this follows the web build. The snapshot below records it.
-  await writeFile(path.join(dist, "web", "bramblewick.visual.js"), visual);
   await writeFile(path.join(dist, "resources.json"), JSON.stringify(resources));
   await writeFile(path.join(dist, "release.json"), release);
   if (engineTarget) await writeFile(path.join(dist, "native-build.json"), await buildSnapshot(dist, release, engineTarget));

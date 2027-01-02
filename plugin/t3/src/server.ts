@@ -56,7 +56,7 @@ import { addressWorktrees, worktreeBudgetMs } from './projectWorktrees.ts';
 import { FileCheckpointInput, MappedPage, MemberIdentity, type workerSurveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, FileAccessRefusal, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
-import { agentListIds, bramblewickScreen, readBramblewickScreen, refresh, residentTargets, rosterListIds, screenView, squadPageModel, visualSha256 } from './bramblewickScreen.ts';
+import { agentListIds, bramblewickScreen, readBramblewickScreen, refresh, rosterListIds, screenView, squadPageModel } from './bramblewickScreen.ts';
 import { projectSymbolSearchScreen } from './symbolSearchScreen.ts';
 import { askRoster, awaitRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
@@ -869,7 +869,7 @@ const decodeSquadParameters = Schema.decodeUnknownEffect(Schema.Union([
 // A first scan saves the threads it has read every five seconds. A saved roster usually catches up at once.
 const emptyRosterWaitMs = saveScanMs + 1000;
 const savedRosterWaitMs = 1000;
-const projectBramblewickScreen = implementFeatureOperation(readBramblewickScreen, Effect.fn('TraceDecay.bramblewickScreen')(function* ({ screenId, parameters, canShowVisual }) {
+const projectBramblewickScreen = implementFeatureOperation(readBramblewickScreen, Effect.fn('TraceDecay.bramblewickScreen')(function* ({ screenId, parameters }) {
   const invocation = yield* FeatureServiceInvocation;
   const { scope } = invocation;
   if (screenId !== bramblewickScreen.localId || scope.type !== 'project')
@@ -904,23 +904,7 @@ const projectBramblewickScreen = implementFeatureOperation(readBramblewickScreen
   }
   if (Result.isSuccess(result)) {
     const page = result.success;
-    let squad = squadPageModel(projectKey(scope), page, after);
-    let residentSurvey: typeof Survey.Type | undefined;
-    if (page.state === 'ready' && canShowVisual && visualSha256() && agent === undefined && !only) {
-      const targets = residentTargets(squad);
-      if (targets.length) {
-        const mapped = invocation.queryProjectRoot
-          ? yield* placedProject(invocation, {}, { directory: '', offset: 0, branches: false, residentTargets: targets })
-            .pipe(Effect.flatMap(readSurvey), Effect.result)
-          : undefined;
-        if (mapped && Result.isSuccess(mapped) && !mapped.success.source && !mapped.success.unkept && mapped.success.entries.length)
-          residentSurvey = mapped.success;
-        else squad = { ...squad, coverage: { ...squad.coverage,
-          reasons: [...squad.coverage.reasons, 'No verified file locations for recent work in this project checkout.'],
-        } };
-      }
-    }
-    return screenView(squad, page, { after, agent, only, canShowVisual, residentSurvey, now: yield* Clock.currentTimeMillis });
+    return screenView(squadPageModel(projectKey(scope), page, after), page, { after, agent, only, now: yield* Clock.currentTimeMillis });
   }
   if (result.failure.reason === 'conflict') return { sections: [{ items: [
     { kind: 'text' as const, text: 'The roster changed. Refresh to start at the first page.',

@@ -6,7 +6,7 @@ To see another project, choose it in the **Project** selector and select **Visit
 
 The [standalone dashboard](../../docs/dashboard.md) serves checkout review. Use the T3 remote for live agents and host activity.
 
-On mobile, choose a project and open **Bramblewick** from project actions. While **View** is open, T3 refreshes the scene in the foreground. Residents move when a refresh finds newer work at a verified door in the project checkout. Work without a verified location can still appear in the roster. Tap a resident to inspect their activity, or choose **List** for pending requests, agents and recent work. The list also works when the world cannot load. To answer a request, open its thread. From the composer's **More actions**, **Find symbol** searches the project checkout using the installed engine. A thread's worktree can contain different files.
+On mobile, choose a project and open **Bramblewick** from project actions. It is the same world as on the web. T3 shows the list of agents, requests and recent work until the first picture is drawn, and whenever the world cannot run. From the composer's **More actions**, **Find symbol** searches the project checkout using the installed engine. A thread's worktree can contain different files.
 
 ## Native T3 reads
 
@@ -161,7 +161,7 @@ Open **Bramblewick** from the project's sidebar menu to see agents, pending requ
 
 Open [**Conversation summaries**](#conversation-summaries) in **Settings → Plugins → TraceDecay**. Choose a project under **Applies to**. Changes apply to the whole project.
 
-On a phone, **Bramblewick** opens the scene when the installed release includes it and the device supports 3D. Choose **List** to read the same roster or see more activity. The list also works if the scene cannot load. Web and desktop also offer file actions and search results. To summarize earlier turns, use **Tools** in Bramblewick there. You can use enabled TraceDecay tools in a conversation on mobile because they run on the execution host. A `tracedecay recall <path>` message sent from a phone is accepted like one sent from the web.
+Web and desktop also offer file actions and search results. To summarize earlier turns, use **Tools** in Bramblewick there. You can use enabled TraceDecay tools in a conversation on mobile because they run on the execution host. A `tracedecay recall <path>` message sent from a phone is accepted like one sent from the web.
 
 ### Provider lifecycle and compaction
 

@@ -187,8 +187,7 @@ jobs:
           TD_MAP_SHOTS: ${{ runner.temp }}/village
         run: |
           bash .github/tools/remote-canary/node-test.sh \
-            TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts \
-            plugin/t3/test/journeys/installedSquadVisual.test.ts
+            TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts
 
       - name: Retain installed keyboard and touch views
         if: ${{ !cancelled() && steps.village.outcome != 'skipped' }}

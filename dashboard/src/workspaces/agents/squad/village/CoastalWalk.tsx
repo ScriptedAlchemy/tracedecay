@@ -303,9 +303,6 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     (!previousCheckout || matchesCheckout(surveyed, previousCheckout));
   const value = query?.directory === directory && query?.offset === offset && !query.branches &&
     !query.search && !query.filesOnly && matching ? surveyed : undefined;
-  // The phone receives verified door locations with each roster. It cannot use this sample to browse the checkout.
-  const residentSurvey = !survey && actorsAvailable && !replay ? projectWork?.residentSurvey : undefined;
-  const streetPlan = value ?? residentSurvey;
   const entries = value?.entries ?? noEntries;
   const workspace = value?.source === 'workspace';
   const [withdrawn, withdraw] = useScopedState<typeof value>(scope, () => undefined);
@@ -325,9 +322,9 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   const landingLots = JSON.stringify(landings.gates.map(({ slot }) => slot).sort((a, b) => a - b));
   useLayoutEffect(() => hold(landingLots), [hold, landingLots]);
   // The first census settles the estate. Homes on its shores may extend it later.
-  const homeRows = useMemo(() => streetPlan ? Math.max(landNeeded({ directory, offset }, streetPlan, offset),
+  const homeRows = useMemo(() => value ? Math.max(landNeeded({ directory, offset }, value, offset),
     ...[...housing.homes, ...landings.gates].map(({ slot }) => (homeParcel(slot).chunk + 1) * bandLanes)) : 0,
-    [streetPlan, directory, offset, housing, landings.gates]);
+    [value, directory, offset, housing, landings.gates]);
   const reader = survey?.nearby?.reader;
   // A failed or foreign survey withdraws every street of this checkout, not just the focused one.
   const admitted = reader && !survey?.error && !(surveyed && !matching) ? reader : undefined;
@@ -366,7 +363,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     for (const route of routes) {
       for (const path of [route.from, route.to]) linked.set(path, (linked.get(path) ?? 0) + 1);
     }
-    const focused = districtPlaces(projects ?? [], streetPlan, offset, [...housing.homes, ...landings.gates], region.table,
+    const focused = districtPlaces(projects ?? [], value, offset, [...housing.homes, ...landings.gates], region.table,
       projectTravel?.currentId).map(site => {
       if (!site.entry) return site;
       const path = site.entry.path;
@@ -374,7 +371,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
       return { ...site, ...(profile && { profile }), warning: review.plots.has(path), linkedPlots: linked.get(path) ?? 0 };
     });
     return withoutGlimpses(focused.concat(region.sites));
-  }, [projects, projectTravel?.currentId, streetPlan, offset, housing, landings.gates, review.plots, routes, map.profiles, region.sites, region.table]);
+  }, [projects, projectTravel?.currentId, value, offset, housing, landings.gates, review.plots, routes, map.profiles, region.sites, region.table]);
   // File searches and following a thread are mutually exclusive. Leaving the
   // street for a camera overview keeps the current instruction and position.
   type Request = NonNullable<typeof outing> & {
@@ -470,7 +467,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     leg, journey,
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
     // No footpath reaches a door until its project has a place on the map.
-    suspended: overview || !region.settled, standing: () => location.bookmark.pose?.path, work: projectWork, neighbors, survey, value: streetPlan,
+    suspended: overview || !region.settled, standing: () => location.bookmark.pose?.path, work: projectWork, neighbors, survey, value,
     // Retained rows can still be inspected, but cannot supply a new destination.
     people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
     travel: projectTravel, names: discriminators, homes: housing.doors, find: region.find,
@@ -721,7 +718,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   const roads = useMemo(() => [...civicRoads, ...district.map(districtRoute)], [district]);
   const activeId = projectTravel?.currentId ?? '';
   // Pages arrive often and hills never change, so compare what they say.
-  const relief = JSON.stringify([...region.hills, ...(streetPlan?.hills ? [[activeId, streetPlan.hills]] : [])]);
+  const relief = JSON.stringify([...region.hills, ...(value?.hills ? [[activeId, value.hills]] : [])]);
   const ground = useMemo(() => ({ ...landShape(region.table, new Map(JSON.parse(relief))), awaited: region.awaited }),
     [region.table, relief, region.awaited]);
   const start = useCallback(() => {
@@ -787,7 +784,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   useLayoutEffect(() => {
     if (pullRequestVisit) chooseBerth(pullRequestVisit.id);
   }, [pullRequestVisit]);
-  const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? streetPlan : undefined;
+  const evidence = actorsAvailable && !replay && !rechecking && !survey?.error ? value : undefined;
   const localSites = useMemo(() => sites.filter(site => !site.region), [sites]);
   const posts = useResidentPosts(people, localSites, evidence, place, housing.doors);
   const everyone = useMemo(() => [...posts, ...life.posts], [posts, life.posts]);
