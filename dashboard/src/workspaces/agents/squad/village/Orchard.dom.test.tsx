@@ -242,14 +242,14 @@ it('reports missing links apart from missing agents', async () => {
   await user.click(screen.getByText('Explore'));
   expect(screen.getByText('1 linked PR in loaded threads')).toBeTruthy();
   await user.click(screen.getByText('Explore open issues'));
-  expect(screen.getByText(/No link in this squad/)).toBeTruthy();
+  expect(screen.getByText(/No link in this project/)).toBeTruthy();
   rerender(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: false } }));
-  expect(screen.getByText(/No link observed in loaded residents/)).toBeTruthy();
+  expect(screen.getByText(/No link observed in loaded agents/)).toBeTruthy();
   await user.click(screen.getByText('Explore'));
   expect(screen.getByText('1 linked PR in loaded threads')).toBeTruthy();
   await user.click(screen.getByText('Close Explore'));
   rerender(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: true, omittedLinks: 3 } }));
-  expect(screen.getByText(/No link observed in loaded residents/)).toBeTruthy();
+  expect(screen.getByText(/No link observed in loaded agents/)).toBeTruthy();
   await user.click(screen.getByText('Explore'));
   expect(screen.getByText('1 linked PR in loaded threads · Some links may be missing · 3 links omitted from these threads')).toBeTruthy();
   expect(readIssues).toHaveBeenCalledOnce();

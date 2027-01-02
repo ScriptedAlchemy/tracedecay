@@ -33,6 +33,13 @@ export const isToolItemType = (type: string | undefined) =>
 export const decodeToolItem = Schema.decodeUnknownResult(Schema.fromJsonString(terminalToolItem));
 export type ToolItem = typeof terminalToolItem.Type;
 
+/** The files a finished tool names, or nothing when T3 recorded none. */
+export function toolPaths(item: ToolItem): readonly string[] | undefined {
+  if (item.type === 'file_search') return item.results?.map(result => result.fileName);
+  const target = item.type === 'dynamic_tool' ? readTarget(item) : undefined;
+  return target === undefined ? undefined : [target];
+}
+
 function fileAccess(
   item: ToolItem,
   workspace: FeatureEvidenceWorkspace,
@@ -40,14 +47,8 @@ function fileAccess(
   gaps: Set<string>,
 ): ToolObservation['fileAccess'] {
   if (item.status !== 'completed') return undefined;
-  let targets: readonly string[] | undefined;
-  let kind: 'read' | 'search' = 'search';
-  if (item.type === 'file_search') targets = item.results?.map(result => result.fileName);
-  else if (item.type === 'dynamic_tool' && item.toolName === 'Read' && item.nativeItemRef?.driver === 'claudeAgent') {
-    kind = 'read';
-    const target = readTarget(item);
-    if (target) targets = [target];
-  }
+  const targets = toolPaths(item);
+  const kind = item.type === 'file_search' ? 'search' : 'read';
   if (checkoutId === null || item.threadId !== workspace.scope.threadId || targets === undefined) {
     gaps.add('Some completed code tools had no auditable file targets in this checkout.');
     return undefined;

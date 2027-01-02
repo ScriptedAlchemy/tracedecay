@@ -494,6 +494,8 @@ export interface Actor {
   readonly quiet?: boolean;
   /** Known missing ordering evidence inside the retained observation window. */
   readonly historyIncomplete?: true;
+  /** An edit can be missing here that is newer than every one listed. */
+  readonly editsIncomplete?: true;
   /** Latest recorded compaction in the owning thread. It does not establish that a run is live. */
   readonly compaction?: { readonly status: string; readonly updatedAt: string; readonly provider?: string };
   /** How the thread's last run ended. Absent during a run and where no last run is proven. */
@@ -521,8 +523,11 @@ export interface Operation {
   readonly kind: string;
   readonly label: string;
   readonly status: string;
-  /** The one file a running call names, in a checkout its owner verified. Most calls name none. */
-  readonly target?: { readonly path: string; readonly checkoutId: string; readonly at: string };
+  /**
+   * The file a running call names, and how many more it names with it. Most calls name none. Without a verified
+   * checkout the file is known, but not where it is.
+   */
+  readonly target?: { readonly path: string; readonly checkoutId: string | null; readonly at: string; readonly more?: number };
 }
 
 const navigationNotices = {
@@ -563,6 +568,11 @@ export interface AttentionRequest {
   readonly implicated: { readonly actorId: string; readonly precision: 'exact' | 'ancestor' } | null;
   readonly kind: string;
   readonly reason: string | null;
+  /** When it was made. */
+  readonly at?: string;
+  /** What the call that waits for it would do. Absent when T3's records do not say. */
+  readonly target?: { readonly kind: 'file'; readonly path: string; readonly more?: number; readonly outside?: true } |
+    { readonly kind: 'command'; readonly text: string };
   readonly response:
     | { readonly type: 'live' | 'message' }
     | { readonly type: 'not_resumable'; readonly reason: string };
@@ -642,6 +652,8 @@ export interface ProjectTravel {
   /** The host is naming its projects afresh. These places are still the last ones, and their streets go on under the new names. */
   readonly settling?: boolean;
   readonly visit?: (id: string) => void;
+  /** The trip that the user made to the current project, a new one each time. Absent when the host moved the world by itself. */
+  readonly visited?: object;
 }
 
 export interface SquadViewProps {
@@ -654,13 +666,6 @@ export interface SquadViewProps {
   readonly onInspectFile?: (actor: Actor, path: string) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
   readonly projectTravel?: ProjectTravel | undefined;
-}
-
-export function actorStatus(actor: Actor): string {
-  if (actor.settled && !['running', 'waiting', 'pending', 'starting', 'in_progress', 'active'].includes(actor.status ?? ''))
-    return 'Settled';
-  if (!actor.status && actor.quiet) return 'No active run';
-  return actor.status?.replaceAll('_', ' ') || (actor.retained ? 'Retained session' : 'Status unavailable');
 }
 
 export function sessionDiscriminators(actors: readonly Actor[]): ReadonlyMap<string, string> {

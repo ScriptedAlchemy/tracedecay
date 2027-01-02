@@ -200,12 +200,13 @@ it('shows a working child beside its idle parent, each call apart and the pendin
   const walk = vi.fn(), open = vi.fn();
   const view = render(<RegionAgents life={life} project={quarry} door={gateAddress('quarry')} walk={walk} open={open} />);
   const parent = within(screen.getByRole('group', { name: 'lead' }));
-  parent.getByText('lead · completed');
+  parent.getByText('lead · Done');
   expect(parent.queryByText(/Running/)).toBeNull();
   const worker = within(screen.getByRole('group', { name: 'child' }));
-  worker.getByText('Running tests · location not recorded');
-  worker.getByText('Searching files · location not recorded');
-  worker.getByText('Pending approval · Run the build');
+  // Its calls wait for the answer, so the card leads with the request alone.
+  worker.getByText('child · Needs you');
+  expect(worker.queryByText(/Running tests|Searching files/)).toBeNull();
+  worker.getByText('Needs your answer · Run the build');
   worker.getByRole('button', { name: 'Walk to ' + path }).click();
   expect(walk).toHaveBeenCalledWith(life.posts[0]!.visit.key);
   view.rerender(<RegionAgents life={life} project={quarry} door={life.posts[0]!.visit.key} walk={walk} open={open} />);

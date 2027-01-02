@@ -74,6 +74,9 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     assert.deepEqual(await decisions(), []);
     reached('the agent read both callers');
 
+    // T3 names a thread while its first turn runs, as it does for every real one. That says nothing about where it works.
+    await tools.host('t3_thread_update', { action: 'rename', title: 'Audit caller' });
+
     // T3's own web app, in a browser that draws in software.
     const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
     t.onTestFinished(() => browser.close());
@@ -143,7 +146,7 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     assert.deepEqual(await recalled(), [saved]);
     await page.keyboard.press('ControlOrMeta+k');
     await dialog.getByRole('combobox').or(dialog.getByRole('textbox')).first().fill(note);
-    await page.getByRole('option', { name: /app\/index\.ts · revision 1/ }).first().click();
+    await page.getByRole('option', { name: `${note} · ${edited}` }).first().click();
     const card = page.getByRole('region', { name: 'Saved decision' });
     await card.getByText(note, { exact: true }).waitFor();
     await button('Open cited file', card).click();
@@ -157,7 +160,7 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     const walk = page.locator('.td-walk'), map = button('Map overview');
     await map.or(button('Walk Bramblewick')).first().waitFor();
     if (await map.count()) await map.click();
-    await button('Residents').click();
+    await button('Agents').click();
     await page.locator(`[data-resident-id='${JSON.stringify(['thread', threadId])}']`).click();
     const resident = page.getByRole('region', { name: 'Selected agent' });
     await resident.waitFor();
@@ -213,7 +216,7 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     await inspect(edited, 'audit');
     const cited = button('Open cited file', code);
     await cited.waitFor();
-    await server.startThread('Explain the audit caller');
+    const second = await server.startThread('Explain the audit caller');
     await rs.waitFor(async () => assert.notEqual(await digestOf(join(server.repository, edited)), saved.digest), patience);
     await cited.click();
     await code.getByText(/source changed since inspection/).waitFor();
@@ -222,6 +225,44 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     await code.getByText(/^Source changed ·/).waitFor();
     assert.deepEqual(await recalled(), [{ ...saved, source: 'changed' }]);
     reached('the decision knows that its file changed');
+
+    // The second thread is not the one on show. Its agent still stands at the file it edited, and a later turn of it
+    // takes the agent on to the next file.
+    await toggle(false);
+    const stands = (threadId: string, file: string) => page!.waitForFunction(([id, file]) =>
+      window.residents()[id]?.file === file, [threadId, file] as const);
+    await visit(edited);
+    await stands(second, edited);
+    await server.send(second, 'Explain the reader');
+    await visit('src/library.ts');
+    await stands(second, 'src/library.ts');
+    reached('the second agent follows its own edits');
+
+    // A third agent may not edit before a person agrees. That outranks everything else it does.
+    const asker = await server.startThread('Ask, then explain the consumer');
+    const needs = walk.getByRole('button', { name: /^Needs you: Ask, then explain/ });
+    await needs.waitFor();
+    assert.equal(await needs.getAttribute('aria-description'), 'Wants to edit consumer.ts');
+    await needs.click();
+    await world.locator('.td-town-caption').getByText('Needs you · Wants to edit consumer.ts').waitFor();
+    await shot('needs-you');
+    await button('Agents').click();
+    const row = page.locator(`[data-resident-id='${JSON.stringify(['thread', asker])}']`);
+    assert.match(await row.innerText(), /Needs you$/);
+    await escape(world);
+    await button('Show requests', world).click();
+    const request = world.getByRole('region', { name: 'Needs you' }).getByRole('listitem');
+    assert.deepEqual((await request.innerText()).split('\n').map(line => line.trim()).filter(Boolean),
+      ['Ask, then explain the consumer', 'Wants to edit consumer.ts', 'src/consumer.ts', 'Open request']);
+    await shot('request');
+    reached('the stopped agent needs you');
+
+    // The one button opens the request in T3. Once it is answered, the agent works again and stands at its file.
+    await button('Open request', request).click();
+    await page.getByRole('button', { name: /^(Approve|Allow)( once)?$/ }).first().click();
+    await rs.waitFor(async () => assert.match(await readFile(join(server.repository, 'src/consumer.ts'), 'utf8'), /only caller/), patience);
+    await needs.waitFor({ state: 'detached' });
+    reached('the answered agent goes on');
 
     // All of this came from the release that was installed.
     const release = await shipped(companion);

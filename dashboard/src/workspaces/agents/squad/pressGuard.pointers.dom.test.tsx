@@ -105,10 +105,10 @@ it.each([['updated in place', false], ['replaced', true]])('refuses a press when
   function Card() {
     const [[who, version], set] = useState(['Ada', 1] as [string, number]);
     show = (next, v) => set([next, v]);
-    return <div key={replaced ? version : 0} data-subject={who}><button onClick={() => visit(who)}>Visit resident</button></div>;
+    return <div key={replaced ? version : 0} data-subject={who}><button onClick={() => visit(who)}>Visit agent</button></div>;
   }
   render(<Guarded><Card /></Guarded>);
-  const button = () => screen.getByRole('button', { name: 'Visit resident' });
+  const button = () => screen.getByRole('button', { name: 'Visit agent' });
   fireEvent.pointerDown(button(), at(1));
   act(() => show('Ada', 2));
   click(button(), 1);

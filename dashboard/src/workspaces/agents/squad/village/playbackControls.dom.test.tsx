@@ -7,6 +7,7 @@ import type { Resident } from './residents.ts';
 import { Village } from './Village.tsx';
 
 const scene = vi.hoisted(() => ({
+  visit: vi.fn(),
   update: vi.fn<ReturnType<typeof mountWorld>['update']>(),
   reset: vi.fn(),
   close: vi.fn(),
@@ -175,7 +176,7 @@ it('applies a faster rate to the remaining time in the current frame', async () 
   position(0, '1 of 3');
   await tick(1);
   position(1, '2 of 3');
-  expect(caption()).toBe('Rowan · Test command · failed · Exit code 7');
+  expect(caption()).toBe('Rowan · Test command · Failed · Exit code 7');
   await tick(400);
   fireEvent.click(button('Pause'));
   await tick(4800);
@@ -195,12 +196,12 @@ it('seeks to the matching caption and workshop, then restores live linked reques
   fireEvent.click(button('Replay'));
   vi.useFakeTimers();
   expect(screen.queryByRole('button', { name: 'Show requests' })).toBeNull();
-  expect(caption()).toContain('update · completed');
+  expect(caption()).toContain('update · Done');
   expect(caption()).toContain('src/worker.ts');
   fireEvent.click(button('Play'));
   fireEvent.change(slider(), { target: { value: '1' } });
   expect(button('Play')).toBeTruthy();
-  expect(caption()).toBe('Rowan · Test command · failed · Exit code 7');
+  expect(caption()).toBe('Rowan · Test command · Failed · Exit code 7');
   let frame = scene.update.mock.lastCall!;
   expect(frame[0].flat()[0]).toMatchObject({ recorded: ['test'], active: [], requests: 0 });
   expect(frame[1]).toBe('lead');
@@ -208,7 +209,7 @@ it('seeks to the matching caption and workshop, then restores live linked reques
   await tick(4800);
   position(1, '2 of 3');
   fireEvent.change(slider(), { target: { value: '2' } });
-  expect(caption()).toContain('update · failed');
+  expect(caption()).toContain('update · Failed');
   expect(caption()).toContain('src/rejected.ts');
   frame = scene.update.mock.lastCall!;
   expect(frame[1]).toBe('child');
@@ -222,8 +223,8 @@ it('seeks to the matching caption and workshop, then restores live linked reques
   expect(scene.update.mock.lastCall?.[0].flat().map((row) => row.actor.id)).toEqual(['lead']);
   fireEvent.click(button('Back to live'));
   expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
-  expect(screen.getByText('1 pending request')).toBeTruthy();
-  expect(screen.getByText('Checking the patch')).toBeTruthy();
+  expect(screen.getAllByText('Needs you')).not.toHaveLength(0);
+  expect(screen.queryByText('Checking the patch')).toBeNull();
   fireEvent.click(button('Show requests'));
   expect(showRequests).toHaveBeenCalledOnce();
   const live = scene.update.mock.lastCall!;
@@ -245,7 +246,7 @@ it('keeps the visible caption when a document is hidden and waits for Play on re
   fireEvent(document, new Event('visibilitychange'));
   await tick(4800);
   position(1, '2 of 3');
-  expect(caption()).toBe('Rowan · Test command · failed · Exit code 7');
+  expect(caption()).toBe('Rowan · Test command · Failed · Exit code 7');
   expect(scene.update.mock.lastCall?.[3]).toBe(true);
   hidden.mockReturnValue(false);
   fireEvent(document, new Event('visibilitychange'));
@@ -330,7 +331,7 @@ it.each([
   await ready();
   fireEvent.click(button('Replay'));
   rerender(show({ ...owner, status: 'idle' }));
-  expect(caption()).toContain('Rowan · update · completed');
+  expect(caption()).toContain('Rowan · update · Done');
   rerender(show({ ...owner, ...replacement, name: 'Replacement' }));
   expect(screen.queryByRole('slider')).toBeNull();
   expect(screen.getByRole('status').textContent).toMatch(/recorded activity changed/);
@@ -347,10 +348,10 @@ it('changes the selected evidence without placing one resident in two simultaneo
   await ready();
   await user.click(button('Replay'));
   const selected = screen.getByRole('status', { name: 'Selected observation' });
-  expect(selected.textContent).toContain('completed · src/worker.ts · Checkout west');
+  expect(selected.textContent).toContain('Done · src/worker.ts · Checkout west');
   await user.click(button('Focus Rowan in replay · observation 2'));
-  expect(selected.textContent).toContain('Test command · failed · No file recorded · Checkout east');
-  expect(selected.textContent).toContain('Resident location unknown');
+  expect(selected.textContent).toContain('Test command · Failed · No file recorded · Checkout east');
+  expect(selected.textContent).toContain('Agent location unknown');
   expect(scene.update.mock.lastCall?.[7]?.selectedRecord).toBe(1);
   expect(screen.getAllByRole('listitem')).toHaveLength(2);
   const rows = scene.update.mock.lastCall![0].flat();
@@ -418,7 +419,7 @@ it('opens a static replay with reduced motion and keeps manual controls and capt
   expect(scene.update.mock.lastCall?.[3]).toBe(true);
   expect(scene.update.mock.lastCall?.[7]?.reducedMotion).toBe(true);
   fireEvent.click(button('Next observation'));
-  expect(caption()).toBe('Rowan · Test command · failed · Exit code 7');
+  expect(caption()).toBe('Rowan · Test command · Failed · Exit code 7');
   fireEvent.click(button('Play'));
   await tick(2400);
   position(2, '3 of 3');
@@ -441,7 +442,7 @@ it('pauses the current frame when reduced motion is enabled during playback', as
   position(0, '1 of 3');
   expect(scene.update.mock.lastCall?.[7]?.reducedMotion).toBe(true);
   fireEvent.click(button('Next observation'));
-  expect(caption()).toBe('Rowan · Test command · failed · Exit code 7');
+  expect(caption()).toBe('Rowan · Test command · Failed · Exit code 7');
 });
 
 it('labels the exit and captions honestly for a static Codex recording', async () => {

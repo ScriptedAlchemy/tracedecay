@@ -1,3 +1,4 @@
+import { agentWork, agentWord, recordWord } from '../../../../dashboard/src/workspaces/agents/squad/agentState.ts';
 import type { Actor, Squad } from '../../../../dashboard/src/workspaces/agents/squad/model.ts';
 import type {
   JourneyEvent, JourneyEventKind, JourneyLane, JourneyProjection, JourneyRelation,
@@ -67,13 +68,13 @@ export function projectThreads({ squad, threads }: ProjectSnapshot) {
     if (actor.historyIncomplete) problems.add('Some thread history is incomplete.');
     for (const tool of actor.tools ?? []) {
       observe(actor.id, tool.at, tool.kind === 'test' ? 'test_run' : 'tool_call', tool.id,
-        tool.kind.replaceAll('_', ' ') + ' · ' + tool.status,
+        tool.kind.replaceAll('_', ' ') + ' · ' + recordWord(tool.status),
         tool.exitCode === undefined ? null : 'Exit code ' + tool.exitCode);
     }
     for (const file of actor.files ?? []) {
       if (file.kind !== 'file_change') continue;
       observe(actor.id, file.at, 'file_edit', JSON.stringify([file.id, file.path]),
-        'File change · ' + file.status, file.path);
+        'File change · ' + recordWord(file.status), file.path);
     }
   }
   for (const receipt of squad.deliveries ?? []) {
@@ -170,5 +171,10 @@ export function projectThreads({ squad, threads }: ProjectSnapshot) {
       providers: [...providers.values()],
     },
   };
-  return { projection, owners, problems: [...problems], stops: datedStops(projection), weave: weaveThreads(projection) };
+  const { work } = agentWork(squad);
+  const words = new Map(squad.actors.map(actor => {
+    const { active, requests } = work.get(actor.id)!;
+    return [actor.id, agentWord({ actor, active, requests: requests.length })];
+  }));
+  return { projection, owners, words, problems: [...problems], stops: datedStops(projection), weave: weaveThreads(projection) };
 }

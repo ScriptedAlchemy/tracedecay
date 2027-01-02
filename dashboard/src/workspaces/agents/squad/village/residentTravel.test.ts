@@ -39,7 +39,7 @@ const second = posts(reader)[0]!.visit;
 it('admits only unambiguous, authorized observations in the live checkout and on the loaded street', () => {
   expect(first).toMatchObject({ reason: 'Last edit', key: a!.path });
   expect(second).toMatchObject({ reason: 'Last read', key: b!.path });
-  expect(posts(person({ retained: true }), person({ historyIncomplete: true }), { ...reader, recorded: [] },
+  expect(posts(person({ retained: true }), person({ historyIncomplete: true, editsIncomplete: true }), { ...reader, recorded: [] },
     person({ threadId: '' }), person({ checkout: { id: 'work', branch: 'other', name: 'test' } }),
     person({ checkout: { id: 'not-work', branch: 'main', name: 'test' } }),
     person({ files: [{ ...edit, action: 'delete' }] }), person({ files: [{ ...edit, revision: 'old' }] }),
@@ -161,7 +161,7 @@ it('keeps the bench beside the body and nearer the camera at doors on both sides
   const doors = [sites.find(({ side }) => side > 0)!, sites.find(({ side }) => side < 0)!];
   for (const site of doors) for (const aspect of [1.6, .51]) {
     const scene = new Scene(), cast = walkCharacters(scene, springTraveller(group(scene)), .32);
-    cast.update([{ role: 'gate', name: 'Agent', actorId: 'one', threadId: 'thread', active: true, status: 'active', requests: 0,
+    cast.update([{ role: 'gate', name: 'Agent', actorId: 'one', threadId: 'thread', active: true, status: 'active', word: 'Working', requests: 0,
       work: 'testing', visit: { ...first, key: site.key, path: site.entry!.path } }]);
     cast.advance(roads, 0, false);
     const road = roads.get(site.key)!, camera = new PerspectiveCamera(50, aspect, .055, 145);

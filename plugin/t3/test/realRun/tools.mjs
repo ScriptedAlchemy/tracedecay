@@ -41,6 +41,11 @@ export async function agentTools(session) {
   }
   return {
     find,
+    /** One of T3's own tools. @param {string} name @param {object} input */
+    async host(name, input) {
+      const { isError, content } = await rpc('tools/call', { name, arguments: input });
+      if (isError) throw new Error(`${name}: ${content?.map((/** @type {{ text?: string }} */ row) => row.text).join(' ')}`);
+    },
     /** @param {string} localId @param {object} input */
     async call(localId, input) {
       const name = await find(localId);

@@ -633,7 +633,7 @@ test.skipIf(Boolean(skip))('a new scene returns from a request to the walk that 
     await first.unmount();
     await first.act(async () => focus.resolve({ status: 'completed' }));
     const back = await visit();
-    assert.match(back.container.querySelector('[aria-label="Attention"]')?.textContent ?? '', /Open request/);
+    assert.match(back.container.querySelector('[aria-label="Needs you"]')?.textContent ?? '', /Open request/);
     assert.deepEqual(views, ['map', 'walk']);
   }, 30000);
 
@@ -707,7 +707,7 @@ test.skipIf(Boolean(skip))('a new scene restores the lead request once when T3 c
       return found;
     };
     const card = (container: Element) => [...container.querySelectorAll('li.td-squad-request')]
-      .find(row => row.textContent?.includes(owner.requestId));
+      .find(row => row.textContent?.includes('Check the library changes'));
     const button = (container: Element) => {
       const row = card(container);
       assert.ok(row);
@@ -741,7 +741,7 @@ test.skipIf(Boolean(skip))('a new scene restores the lead request once when T3 c
     const early = await visit();
     assert.match(early.container.textContent ?? '', /Showing saved activity while T3 catches up/);
     assert.equal(card(early.container)?.querySelector('button[aria-describedby]'), null);
-    assert.equal(document.activeElement?.textContent, 'Attention');
+    assert.equal(document.activeElement?.textContent, 'Needs you');
     catchingUp = false;
     await early.act(() => document.dispatchEvent(new window.Event('visibilitychange')));
     await early.settle();
@@ -816,3 +816,139 @@ test.skipIf(Boolean(skip))('cross-project file and request actions preserve refu
   await assert.rejects(travel.openRequest(owner), /no longer available/);
   assert.equal(calls.length, before, 'A withdrawn project is never asked');
 }, 30000);
+
+/** A list that builds a new array on every read, as T3's own does while project navigation is unavailable. */
+function unsteady(read: () => readonly PluginProjectDestination[]) {
+  const listeners = new Set<() => void>();
+  const list: Projects = {
+    getSnapshot: () => read().map(row => ({ ...row })),
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+  };
+  return { list, notify() { for (const listener of listeners) listener(); } };
+}
+
+for (const [name, rows] of [['no project', []], ['two projects', projects]] as const) {
+  test.skipIf(Boolean(skip))(`a list that is new on every read and holds ${name} settles`, async t => {
+    const panel = await mount(t, { scope: origin, projects: unsteady(() => rows).list });
+    assert.ok(panel.container.querySelector('.td-project-world'), 'the world stands');
+    assert.equal(panel.picker().disabled, rows.length === 0);
+    assert.equal(panel.calls.length, 1, 'the world reads its project once');
+  }, 30000);
+}
+
+test.skipIf(Boolean(skip))('project navigation that goes away mid-view leaves the world standing, and comes back', async t => {
+    const host = destinations();
+    const panel = await mount(t, { scope: origin, ...host.travel });
+    const world = panel.container.querySelector('.td-project-world');
+    assert.ok(world);
+    // A stopped server takes the list away. Every render from then on can bind another store.
+    for (let render = 0; render < 3; render++)
+      await panel.render({ scope: origin, projects: unsteady(() => []).list });
+    assert.equal(panel.container.querySelector('.td-project-world'), world);
+    assert.equal(panel.picker().disabled, true);
+    assert.match(panel.container.textContent, /Project navigation is unavailable/);
+    await panel.render({ scope: origin, ...host.travel });
+    assert.equal(panel.container.querySelector('.td-project-world'), world);
+    assert.deepEqual([...panel.picker().options].map(option => option.value), ['alpha', 'beta']);
+  }, 30000);
+
+test.skipIf(Boolean(skip))('an unsteady list still tells the world when T3 withdraws or renames a project', async t => {
+    let rows: readonly PluginProjectDestination[] = projects;
+    const host = unsteady(() => rows);
+    const panel = await mount(t, { scope: origin, projects: host.list });
+    rows = [{ projectId: 'alpha', label: 'Renamed' }];
+    await panel.act(() => host.notify());
+    assert.deepEqual([...panel.picker().options].map(option => option.textContent), ['Renamed (current)']);
+    // A list that differs on every read, with nobody notified, cannot run away either.
+    let reads = 0;
+    await panel.render({ scope: origin, projects: unsteady(() => [{ projectId: 'alpha', label: `Read ${reads++}` }]).list });
+    assert.match(panel.picker().textContent, /^Read \d+ \(current\)$/);
+  }, 30000);
+
+test.skipIf(Boolean(skip))('the next thread of a project keeps the roster on show while T3 catches up with it', async t => {
+    const { act, createElement, createRoot, FeatureClientProvider, World } = await load();
+    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: false });
+    t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
+    const row = (threadId: string) => ({ type: 'thread', threadId, revision: 'one', watermark: 1, operations: [], requests: [], gaps: [],
+      actors: [{ id: JSON.stringify(['thread', threadId]), name: threadId, provider: 'codex', parentId: null, link: 'root',
+        status: 'running', startedAt: null, endedAt: null }] });
+    const inputs: ReadInput[] = [];
+    let state = 'ready';
+    /** T3 binds a client for each thread in hand. */
+    const clientOf = () => partial<FeatureClient>({
+      availability: () => ({ available: false }), commandAvailability: () => ({ available: false }),
+      async invoke(_identity: unknown, operation: { localId: string }, input: ReadInput) {
+        if (operation.localId !== 'roster') return forbidden;
+        inputs.push(input);
+        return { ok: true, value: { revision: 1, state, next: null, threads: ['first', 'second'].map(row) } };
+      },
+    });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const view = createRoot(container);
+    t.onTestFinished(async () => { await act(() => view.unmount()); container.remove(); });
+    const host = destinations();
+    const show = async (threadId: string) => {
+      const client = clientOf();
+      await act(() => view.render(createElement(FeatureClientProvider, { client },
+        createElement(World, { scope: { ...project, threadId }, stay: 'one-stay', ...host.travel }))));
+      await act(() => new Promise(done => setTimeout(done, 20)));
+    };
+    await show('first');
+    assert.match(container.textContent, /second/);
+    assert.doesNotMatch(container.textContent, /Showing (stale|saved)/);
+
+    // Starting a turn in the next thread is itself news that the server has to catch up with.
+    state = 'updating';
+    await show('second');
+    assert.ok(inputs.length >= 2);
+    assert.equal(inputs.at(-1)?.knownRevision, 1, 'the reader still knows what it shows');
+    assert.match(container.textContent, /second/);
+    assert.doesNotMatch(container.textContent, /Showing (stale|saved)/, 'the roster was current a moment ago');
+  }, 30000);
+
+test.skipIf(Boolean(skip))('the world hears of a trip once it arrives, from either way to ask for one, and never of a refused one', async t => {
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, viewProps } = await load();
+    let travel: ReturnType<typeof useProjectTravel>;
+    function Probe() { travel = useProjectTravel(); return null; }
+    let answer: WorkspaceActionResult = { status: 'completed' };
+    const host = destinations(projects, async () => answer);
+    const view = createRoot(document.createElement('div'));
+    t.onTestFinished(() => act(() => view.unmount()));
+    const at = (projectId: string) => act(() => view.render(createElement(ProjectNavigation, {
+      ...viewProps({ scope: { ...project, projectId }, ...host.travel }), children: createElement(Probe) })));
+    const visit = (id: string) => act(async () => { travel?.visit?.(id); });
+    await at('alpha');
+    await at('beta');
+    assert.equal(travel?.visited, undefined, 'T3 moved the world by itself');
+    await visit('alpha');
+    assert.equal(travel?.visited, undefined, 'the trip has not arrived');
+    await at('alpha');
+    const first = travel?.visited;
+    assert.ok(first);
+    await at('alpha');
+    assert.equal(travel?.visited, first, 'one trip stays one trip');
+    answer = { status: 'refused', reason: 'permission-denied' };
+    await visit('beta');
+    await at('alpha');
+    assert.equal(travel?.visited, undefined);
+    await at('beta');
+    assert.equal(travel?.visited, undefined, 'a refused trip is not made later by someone else');
+  }, 30000);
+
+test.skipIf(Boolean(skip))('a found decision says what its file is like now, and calls a file just saved against unchanged', async t => {
+    const { decisionResultKey } = await load();
+    let source = 'matching';
+    const host = destinations();
+    const read: Read = async operation => operation.localId !== 'decision-search' ? forbidden : { ok: true, value: { state: 'ready', decisions: [{
+      path: 'src/readPages.ts', revision: 1, note: 'Keep the reader synchronous.', digest: 'a', worktree: 'b', threadId: 'origin-thread', source }] } };
+    const panel = await mount(t, { scope: origin, resultKey: decisionResultKey('src/readPages.ts', 1), ...host.travel }, read);
+    const card = () => panel.container.querySelector('[aria-label="Saved decision"]')?.textContent ?? '';
+    assert.match(card(), /^src\/readPages\.tsKeep the reader synchronous\.The file is unchanged since this was saved\./);
+    for (const [state, words] of [['changed', /has changed since/], ['other-worktree', /another checkout/], ['unavailable', /could not be checked/]] as const) {
+      source = state;
+      await panel.act(() => window.dispatchEvent(new window.Event('focus')));
+      await panel.settle();
+      assert.match(card(), words);
+    }
+  }, 30000);

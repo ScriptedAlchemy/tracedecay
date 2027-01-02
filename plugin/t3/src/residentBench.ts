@@ -1,5 +1,6 @@
 import type { FeatureClient } from '@t3tools/plugin-api/feature-client';
 import type { Actor, SymbolBench } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { lastEdit } from '../../../dashboard/src/workspaces/agents/squad/village/workPlace.ts';
 import type { CodeLineageResult } from './lineage/definition.ts';
 import { observationId, readResidentLineage, residentSources, type ResidentScope } from './residentEvidence.ts';
 
@@ -29,9 +30,7 @@ export function editedSymbol(result: CodeLineageResult, itemId: string): SymbolB
 export async function readSymbolBench(
   client: FeatureClient, scope: ResidentScope, actor: Actor, path: string, signal: AbortSignal,
 ): Promise<SymbolBench | undefined> {
-  let latest: NonNullable<Actor['files']>[number] | undefined;
-  for (const file of actor.files ?? [])
-    if (file.kind === 'file_change' && file.status === 'completed' && (!latest || file.at >= latest.at)) latest = file;
+  const latest = lastEdit(actor);
   if (latest?.path !== path) return;
   for (const source of residentSources(actor, scope) ?? []) {
     const read = await readResidentLineage(client, scope, source, path, signal);

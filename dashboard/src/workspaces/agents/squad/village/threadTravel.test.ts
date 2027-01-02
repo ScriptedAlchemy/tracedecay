@@ -8,7 +8,8 @@ import { avenuePitch } from './avenue.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import type { Resident } from './residents.ts';
 import { landTable } from './landTable.testHelper.ts';
-import { crossing, journeys, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
+import { observedDestination } from './workPlace.ts';
+import { crossing, journeys, locateStreet, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
 
 const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
   at: '2026-12-14T00:00:01Z' } as const;
@@ -30,7 +31,10 @@ it('uses completed scoped reads and changes, excluding ambiguous, failed or dele
     fileAccess: { kind: 'read', paths: ['lib/a.ts'] } } as const;
   expect(observedDestination({ ...a, actor: { ...a.actor, tools: [tool] } })).toMatchObject({ path: 'lib/a.ts', reason: 'Last read' });
   expect(observedDestination({ ...a, actor: { ...a.actor, tools: [{ ...tool, exitCode: 1 }] } })?.path).toBe(file.path);
-  expect(observedDestination({ ...a, actor: { ...a.actor, historyIncomplete: true } })).toBeUndefined();
+  // Something unread can be a later lookup, but a finished edit still happened at its file.
+  const partial = { ...a.actor, historyIncomplete: true as const, tools: [tool] };
+  expect(observedDestination({ ...a, actor: partial })).toMatchObject({ path: file.path, reason: 'Last edit' });
+  expect(observedDestination({ ...a, actor: { ...partial, editsIncomplete: true } })).toBeUndefined();
 });
 
 it('reserves separate doors when several real residents share a house style', () => {

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { actorLabel, actorStatus, sessionDiscriminators, type Actor } from './model.ts';
+import { agentWord } from './agentState.ts';
+import { actorLabel, sessionDiscriminators, type Actor } from './model.ts';
 
 function actor(id: string, name: string): Actor {
   return {
@@ -65,8 +66,9 @@ it('reads a name with and without a discriminator', () => {
 
 it('distinguishes a retained session from an unavailable live status', () => {
   const live = actor('thread', 'Agent');
-  expect(actorStatus(live)).toBe('Status unavailable');
-  expect(actorStatus({ ...live, retained: true })).toBe('Retained session');
+  const word = (row: Actor) => agentWord({ actor: row, active: [], requests: 0 });
+  expect(word(live)).toBe('Status unavailable');
+  expect(word({ ...live, retained: true })).toBe('');
 });
 
 it('distinguishes the same session identifier across providers', () => {

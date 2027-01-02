@@ -1715,7 +1715,7 @@ it('draws the same travelling agent once while the walker stays at the first gat
   const visit = (i: number) => ({ scope: 'local', path: entries[i]!.path, key: sites[i]!.key,
     at: i + 1, reason: 'Last edit' });
   const agent = { name: 'Lead', actorId: 'lead', threadId: 'thread-lead', active: true,
-    status: 'active' as const, requests: 0 };
+    status: 'active' as const, word: 'Working', requests: 0 };
   coast.cast([{ ...agent, role: 'gate', visit: visit(0) }]);
   coast.position({ path: road.path, distance: road.length, side: 0, facing: 1 }, 0);
   firstFrame();
@@ -1766,7 +1766,7 @@ it('lets a proven editor walk in while its workshop is open, and moves nobody wh
   mounted.push({ close() { coast.close(); } });
   coast.updateDistrict(sites, [], front, new Map());
   const person = (id: string, role: 'file-0' | 'file-1', door: number, at: number) => ({ name: id, actorId: id, threadId: 't-' + id, role,
-    active: false, status: 'idle' as const, requests: 0,
+    active: false, status: 'idle' as const, word: '', requests: 0,
     visit: { scope: 'local', path: entries[door]!.path, key: sites[door]!.key, at, reason: 'Last edit' } });
   const proof = (actorId: string) => ({ actorId, path: entries[0]!.path, digest: 'one', name: 'load', line: 1, endLine: 3 });
   const place = () => coast.position({ path: road.path, distance: road.length, side: 0, facing: 1 }, 0);
@@ -1832,7 +1832,7 @@ it('paces nearby work like the water, and keeps live work and search signs out o
   coast.updateDistrict(sites, [], front, new Map([['lead', road.path]]));
   const show = (replay?: Parameters<typeof world.update>[7]) =>
     world.update([[lead('test')]], null, false, false, false, new Map(), null, replay);
-  const agent = { name: 'Lead', actorId: 'lead', threadId: 'thread-lead', active: true, status: 'active' as const, requests: 0, role: 'gate' as const,
+  const agent = { name: 'Lead', actorId: 'lead', threadId: 'thread-lead', active: true, status: 'active' as const, word: 'Working', requests: 0, role: 'gate' as const,
     visit: { scope: 'local', path: site.entry!.path, key: site.key, at: 1, reason: 'Last edit' } };
   show();
   coast.cast([agent]);

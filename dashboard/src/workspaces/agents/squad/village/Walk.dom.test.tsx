@@ -426,7 +426,7 @@ it('opens the character’s own agent details and retires the label when the thr
   expect(button.getAttribute('aria-description')).toBe('Failed');
   rerender(<GuidedWalk {...props} residents={() => [{ ...stalled, requests: 2 }]} visitResident={visitResident} />);
   expect(button.textContent).toContain('2 requests');
-  expect(button.getAttribute('aria-description')).toBe('Request pending');
+  expect(button.getAttribute('aria-description')).toBe('Needs you · 2 requests');
   expect(button.title.endsWith(' · gate')).toBe(true);
   fireEvent.click(button);
   expect(visitResident).toHaveBeenLastCalledWith(gate.actor.id);
@@ -486,7 +486,7 @@ it('says where work without a file was last seen, and who matched the file at th
   const { key, entry } = sites[0]!;
   const post = (target: boolean) => ({
     row: { place: 0, requests: 0, actor: { id: 'scout', threadId: 'scout', name: 'Scout', provider: 'test', link: 'root' as const, parentId: null,
-      status: 'running', startedAt: null, endedAt: null },
+      checkout: { id: 'fixture', name: 'fixture', branch: 'main' }, status: 'running', startedAt: null, endedAt: null },
       active: [{ id: 'call', actorId: 'scout', kind: target ? 'file_change' : 'test', label: 'Work', status: 'running',
         ...(target && { target: { path: entry!.path, checkoutId: 'fixture', at: '2026-12-22T00:00:00Z' } }) }] },
     visit: { key, path: entry!.path, scope: 's', at: 1, reason: target ? 'Editing now' : 'Last edit' },
@@ -653,7 +653,7 @@ it('sleeps offscreen and resumes a guided gate return with the saved pose and le
     const finish = vi.fn();
     const follow = { name: 'Target', course: { to: road.path, arrival: { pose, route: road, look } },
       destination: road.path, path: road.path, phase: 'walking' as const, reason: 'Selected file',
-      problem: 'Route unavailable', explicit: false, target: undefined, room: undefined, failure: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+      problem: 'Route unavailable', explicit: false, agent: false, target: undefined, room: undefined, failure: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
     rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
     step(100);
     step(200);
@@ -705,7 +705,7 @@ it('announces fast travel only during a long guided trip and lands immediately w
     const finish = vi.fn();
     const follow = { name: 'Target', course: { to }, destination: to, path: to,
       phase: 'walking' as const, reason: 'Selected file', problem: 'Route unavailable',
-      explicit: false, target: undefined, room: undefined, failure: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
+      explicit: false, agent: false, target: undefined, room: undefined, failure: undefined, cancel: vi.fn(), resume: vi.fn(), finish };
     rerender(<><GuidedWalk {...props} village={{ ...props.village, follow }} /><input /></>);
     step(100);
     expect(screen.getByRole('status').textContent).toContain('Fast travel');

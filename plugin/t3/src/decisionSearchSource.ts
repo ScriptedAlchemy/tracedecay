@@ -7,7 +7,7 @@ import { Decision } from './impact.ts';
 /** Results open in the live view of this screen, beside the thread that was searched. */
 const pageId = 'tracedecay/workspace/bramblewick';
 const maxResults = 10;
-const maxTitleLength = 200;
+const maxTitleLength = 200, maxFileLength = 80;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const decodeCursor = Schema.decodeUnknownSync(FeatureProjectStorageCursor, { onExcessProperty: 'error' });
@@ -40,11 +40,12 @@ export function stableDecisionKey(path: string, revision: number) {
   return `decision:${revision}:${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-export function boundedDecisionTitle(path: string, revision: number) {
-  const suffix = ` · revision ${revision}`;
-  const maxPath = Math.max(1, maxTitleLength - suffix.length - 1);
-  const displayPath = path.length > maxPath ? `…${path.slice(-(maxPath - 1))}` : path;
-  return `${displayPath}${suffix}`;
+/** What was decided, as the person wrote it, and then the file it is about. T3 shows nothing else of a result. */
+export function decisionTitle(note: string, path: string) {
+  const file = path.length > maxFileLength ? `…${path.slice(1 - maxFileLength).toWellFormed()}` : path;
+  const text = note.replace(/\s+/g, ' ').trim();
+  const room = maxTitleLength - file.length - 3;
+  return `${text.length > room ? text.slice(0, room - 1).toWellFormed() + '…' : text} · ${file}`;
 }
 
 export const searchDecisions: PluginSearch = async (request: PluginSearchRequest) => {
@@ -60,9 +61,9 @@ export const searchDecisions: PluginSearch = async (request: PluginSearchRequest
   }
   const response = await request.invoke(readDecisions, { query, limit, page: true, ...(cursor && { cursor }) });
   if (request.signal.aborted || !response.ok || response.value.state !== 'ready') return { results: [] };
-  const results = response.value.decisions.slice(0, limit).map(({ path, revision }) => ({
+  const results = response.value.decisions.slice(0, limit).map(({ path, revision, note }) => ({
     id: stableDecisionKey(path, revision),
-    title: boundedDecisionTitle(path, revision),
+    title: decisionTitle(note, path),
     destination: { pageId, resultKey: decisionResultKey(path, revision) },
   }));
   return { results, ...(response.value.next && { nextCursor: JSON.stringify(response.value.next) }) };
