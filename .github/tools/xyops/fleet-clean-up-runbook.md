@@ -38,9 +38,9 @@ the checks of step 1 on **mini-linux first**, and go back at once if one fails. 
 
 | Gate | What must hold |
 | --- | --- |
-| mini-linux, in step 3 | `ask $MINI clean` prints a `before` and an `after` line, and not an error about `data_fleet` |
-| ubuntu-main, in step 4 | Cancel one `t3linux` and one `t3forklinux` job during their own clean-up, when their last line of output has come. The folder of the first is gone after the next clean-up. That of the second goes three hours later, because T3 Code's script writes no mark. The timer does not say `a process hides` each time |
-| MacBook, in step 6 | Cancel one `tdmac` job. After the next clean-up `~xyops-ci/jobs` is empty and `bazel-disk` is still there. The next `tdmac` does not say `not marked as ready` |
+| mini-linux, in step 3 | Start `fleet --on mini-linux --no-setup -- sleep 300`, and press Ctrl-C after ten seconds. Then `ask $MINI clean` prints a `before` and an `after` line, `0 folders to delete` in the second, no `RecursionError`, and not an error about `data_fleet` |
+| ubuntu-main, in step 4 | Cancel one `t3linux` and one `t3forklinux` job during their own clean-up, when their last line of output has come. The folder of the first is gone after the next clean-up. That of the second goes three hours later, because T3 Code's script writes no mark. The timer runs under systemd and does not say `a process hides` each time. After the cancelled `t3linux` job and the next clean-up, `fleet --on ubuntu-main --no-setup -- sh -c 'ls -d /dev/shm/td-tests-* \| wc -l'` counts only folders of running jobs. New ones are inside `/dev/shm/td-sdk-job.*`, so the number only falls |
+| MacBook, in step 6 | The times in the scheduled log change every five minutes. Cancel one `tdmac` job. After the next clean-up `~xyops-ci/jobs` is empty and `bazel-disk` is still there. The next `tdmac` uses its caches: it does not say `starts without caches` |
 
 `fleet --on ubuntu-main --no-setup -- ls -A /var/lib/xyops-worker/jobs` and `fleet --on mac --no-setup -- ls -A /Users/xyops-ci/jobs` show the folders.
 
@@ -53,6 +53,10 @@ the checks of step 1 on **mini-linux first**, and go back at once if one fails. 
 - The new bridge follows the new launcher. The old bridge removes folders in `~xyops-ci/jobs` by name. Until then both may remove the same
   folder, which harms neither. But if the old bridge's `rm` is stopped just as you replace it, what is left has no mark. Step 7 looks for that.
 - The other steps do not depend on their neighbours.
+
+**What cannot be undone.** Each `delete` that you answer in steps 3 and 5. The folder goes at once, and no way back brings it. `keep` and a line
+that stays at `?` delete nothing by themselves. But a folder with `keep` is the fleet's from then on, and goes at the limits in the README. Everything
+else in this file has a way back.
 
 ## Before you start
 
@@ -135,6 +139,11 @@ This reaches the MacBook, ubuntu-main and mini-linux at once. Jobs that run keep
 
 - **Save:** `save fleet here "$HOME/.local/bin/fleet"`
 - **Do:** `install -m 755 fleet ~/.local/bin/fleet`. Do it right after step 1. Until then jobs put their downloads into an unmarked folder.
+
+  **A known fault of the old client:** a folder nested more than about 1,000 deep in a job's temporary folder fails every later job that gets that
+  workspace, with a `RecursionError` from `shutil.rmtree`. It happened on the MacBook on 2027-01-02. The check is
+  `fleet --on mac --no-setup -- sh -c 'echo ok in $TMPDIR'`, and the same with `mini-linux`. The new client does not delete such
+  folders, so this step is the cure. Before it, remove `/tmp/fleet-WORKSPACE-*` of that workspace by hand.
 - **After:** `fleet --no-setup -- sh -c 'echo $TMPDIR; echo $PLAYWRIGHT_BROWSERS_PATH'` prints `/tmp/xyops-…` and `…/shared/downloads-…/browsers`.
 - **Back:** `install -m 755 "$saved/fleet" ~/.local/bin/fleet`
 

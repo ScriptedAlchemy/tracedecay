@@ -451,9 +451,10 @@ These go in this order. The clean-up checks the limits again after each one:
 5. Caches over their own limit
 6. Over the budget or below the space a job needs: stores, the downloads and caches, least recently used first
 
-Only one clean-up works at a time and the others wait for it. They must not skip their turn: on 2027-01-01
-several jobs ended while one clean-up ran. Each left its work to that one, which had already listed
-what to delete. 29 GB stayed on the MacBook, and no job could start there to remove it.
+Only one clean-up works at a time, and after jobs that end at most one more waits for it. That one must not skip its turn: on
+2027-01-01 several jobs ended while one clean-up ran. Each left its work to that one, which had already listed
+what to delete. 29 GB stayed on the MacBook, and no job could start there to remove it. A job script that starts on ubuntu-main
+begins no clean-up beside a running one. Whatever is wrong with one folder, the clean-up reports it and goes on with the rest.
 
 **What it may delete.** Folders that carry the fleet's mark, directly in one of these places. `~` is the home folder of the account that runs the
 jobs: `xyops-ci` on the MacBook, `xyops-worker` on ubuntu-main and `builder` on mini-linux.
@@ -463,7 +464,7 @@ jobs: `xyops-ci` on the MacBook, `xyops-worker` on ubuntu-main and `builder` on 
 | `~/.cache/xyops-fleet/checkouts`, `~/.cache/xyops-fleet/shared` | Workspaces, package stores, downloads | `fleet-worker.py` |
 | `/tmp`, `/dev/shm` | Temporary folders of jobs | `fleet-worker.py` and the job scripts |
 | `~/jobs`, `~/pr-checks` | Folders of jobs | `mac-job.sh`, `t3-linux.sh`, `td-pr-checks.sh` |
-| `~/jobs/t3code-JOB.XXXXXX` | **The exception, without a mark:** folders of T3 Code's jobs on ubuntu-main that are over three hours old and that no process uses | T3 Code's `linux.sh`, which writes none |
+| `~/jobs/t3code-JOB.XXXXXX` | **The exception, without a mark:** folders of T3 Code's jobs on ubuntu-main that are over three hours old and that no process uses. `JOB` must look like an ID of xyOps, `j` and 15 small letters or digits. If a clean-up is killed while it deletes one, the rest waits three hours again | T3 Code's `linux.sh`, which writes none |
 | `~/cache/bazel-bases` | Bazel bases that a job script has given up | `t3-linux.sh` |
 | `~/cache/tracedecay`, `~/cache/t3code` on the MacBook | The caches that `mac-job.sh` names, while no pull request job runs | `mac-job.sh` |
 | `~/.cache/xyops-fleet` | What older versions left, if someone marked it by hand | |
@@ -471,7 +472,7 @@ jobs: `xyops-ci` on the MacBook, `xyops-worker` on ubuntu-main and `builder` on 
 `places()` in the worker is this list. The worker finds its home folder once, and stops if `HOME` is unset or the fleet's folder leads to the home folder
 or above it. `delete()` is the only function that deletes folders. It opens each folder on the way from `/` and follows no link, and it enters no other volume.
 The login account of a Mac is refused. A job script removes only the folders that it made itself, with the same
-`delete()`, which takes the mark last. So the next clean-up finishes what a cancelled job began. The summary counts the unmarked folders that nobody uses in each of these places. T3 Code's iOS evidence and client builds in
+`delete()`, which takes the mark last. So the next clean-up finishes what a cancelled job began. It waits for that a minute at most. The summary counts the unmarked folders that nobody uses in each of these places. T3 Code's iOS evidence and client builds in
 `~/cache/t3code` have no mark, and T3 Code's own script limits them.
 
 **What counts.** Each file counts once, however many workspaces link it from the package store. On APFS

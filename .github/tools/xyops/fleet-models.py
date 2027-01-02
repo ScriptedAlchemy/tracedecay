@@ -198,7 +198,7 @@ class Run:
         root = home / "fleet"
         vars(worker).update(
             HOME=home, ROOT=root, WORKSPACES=root / "checkouts", SHARED=root / "shared", TEMPORARY=(home / "tmp",), Path=Folder,
-            lock=self.lock, processes=self.processes, free_space=self.free_space, clean_in_background=self.clean_in_background,
+            lock=self.lock, processes=self.processes, workplaces=self.processes, free_space=self.free_space, clean_in_background=self.clean_in_background,
             folder_size=lambda folder: (self.size(folder), [], []), read_json=lambda _: {}, write_json=lambda *_: None,
             whole=lambda _listed, src, _env: FILES <= set(os.listdir(src / PACKS.relative_to("src"))),
             shortage=str, say=lambda _: None, print=lambda *_, **__: None, os=System(self),
@@ -546,14 +546,14 @@ FAULTS = [
      '    cleaner = lock(ROOT / "cleanup.lock", wait=False)\n    if not cleaner:\n        return 0\n    with cleaner:\n',
      "onlyWarmWorkspacesStay"),
     ("unfinishedDeletions", "a job takes a workspace without its marker",
-     'slot.name.startswith(repo + "-") and is_ready(slot) and not (use', 'slot.name.startswith(repo + "-") and not (use',
+     'slot.name.startswith(repo + "-") and is_ready(slot) and not in_use', 'slot.name.startswith(repo + "-") and not in_use',
      "aFolderWithoutItsMarkerIsNeverUsed"),
     ("unfinishedDeletions", "a job takes a store without its marker",
      " if folder.name[:-9] == name and is_ready(folder)]", " if folder.name[:-9] == name]", "aFolderWithoutItsMarkerIsNeverUsed"),
     ("killedActor", "a deletion leaves the marker for the end",
      "        os.unlink(READY, dir_fd=inside)\n", "        pass\n", "aFolderWithoutItsMarkerIsNeverUsed"),
     ("unfinishedDeletions", "a clean-up leaves what an earlier one did not finish",
-     "garbage = [folder for folder in idle if not is_ready(folder) and (folder in others or not taken(folder, since))]", "garbage = []", "aFolderWithoutItsMarkerGoes"),
+     "garbage = [folder for folder in idle if not is_ready(folder) and not taken(folder, since)]", "garbage = []", "aFolderWithoutItsMarkerGoes"),
     ("killedActor", "a deletion removes the fleet's mark first",
      "elif folder != top or entry.name != OWNER:", "else:", "aFolderWithoutItsMarkerGoes"),
     ("brokenCleanUp", "a clean-up ignores the budget",
@@ -564,8 +564,8 @@ FAULTS = [
      '    with lock(ROOT / "workspace.lock"):  # No clean-up chooses', "    with contextlib.nullcontext():  # No clean-up chooses",
      "everyActorFinishes"),
     ("jobScript", "a clean-up looks at the processes before it lists the folders",
-     "    folders, others = [folder for folder in fleet_folders() if folder not in problems], old_t3_code_jobs()\n    use = processes()\n",
-     "    use = processes()\n    folders, others = [folder for folder in fleet_folders() if folder not in problems], old_t3_code_jobs()\n", "aFolderInUseIsNeverDeleted"),
+     "    folders = [folder for folder in may_go() if folder not in problems]\n    use = processes()\n",
+     "    use = processes()\n    folders = [folder for folder in may_go() if folder not in problems]\n", "aFolderInUseIsNeverDeleted"),
     ("pullRequestJob", "a clean-up does not look for a job again after it has taken the marker",
      "        if folder.parent in pull_request_caches() and not pull_requests_idle(processes()):\n", "        if False:\n", "aFolderInUseIsNeverDeleted"),
     ("stoppedCacheCleanUp", "a clean-up finishes a cache whose job began before its marker went",
@@ -575,7 +575,7 @@ FAULTS = [
     ("brokenCleanUp", "an error after the command of a job reaches its result",
      '        say(f"fleet worker: {step} failed: {error!r}")\n', "        raise\n", "aCleanUpErrorNeverFailsAJob"),
     ("brokenCleanUp", "a folder that cannot go stops the clean-up",
-     "                    if marked(folder):  #", "                    raise\n                    if marked(folder):  #", "everyActorFinishes"),
+     "                    if ours(folder):  #", "                    raise\n                    if ours(folder):  #", "everyActorFinishes"),
 ]
 
 

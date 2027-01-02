@@ -15,6 +15,7 @@ import os
 import platform
 import pwd
 import re
+import resource
 import shutil
 import signal
 import stat
@@ -53,8 +54,8 @@ OWNER, MARK = ".xyops-fleet", "xyOps fleet folder, see .github/tools/xyops/READM
 # Jobs use a folder only while it holds this file too. It comes last, once the folder is complete, and goes first.
 READY = ".xyops-ready"
 # The one exception: T3 Code's linux.sh makes these in `~/jobs` and writes no mark, and a cancelled job leaves its folder.
-# Once one is three hours old and no process uses it, a clean-up marks it itself.
-T3_CODE_JOB = re.compile(r"t3code-[\w-]+\.\w{6}")
+# Once one is three hours old and no process uses it, it goes. Its name holds the job's ID as xyOps makes it.
+T3_CODE_JOB = re.compile(r"t3code-j[a-z0-9]{15}\.[A-Za-z0-9]{6}")
 # What this machine keeps. A workspace takes about 7 GiB and a package store 12. The MacBook has 279 GiB.
 SMALL = sys.platform == "darwin"
 GIB = 2**30
@@ -109,8 +110,8 @@ class GitError(WorkerError):
     """Git failed on the files of a workspace, so no later job may use them."""
 
 
-class Stopped(Exception):
-    pass
+class Stopped(BaseException):
+    """No error, so nothing that goes on after an error catches it."""
 
 
 def stop(_signum, _frame):
@@ -207,8 +208,6 @@ def best_effort(step):
     """Report an error after a job's own work. It does not change the job's result."""
     try:
         yield
-    except Stopped:
-        raise
     except Exception as error:
         say(f"fleet worker: {step} failed: {error!r}")
 
@@ -312,18 +311,19 @@ def open_folder(name, parent=None):
 
 @contextlib.contextmanager
 def opened(folder):
-    """Open a folder of the fleet and its parent, from `/` down and through no link. Refuse any other folder."""
+    """Open a folder that the fleet may delete and its parent, from `/` down and through no link. Refuse any other folder."""
     if folder.parent not in places():
         raise PermissionError(f"{folder} is not in a folder of the fleet")
     files = [open_folder("/")]
     try:
         for name in folder.parts[1:]:
             files.append(open_folder(name, files[-1]))
-        owner = os.open(OWNER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=files[-1])
-        files.append(owner)
-        if not proves(os.read(owner, 8192).decode(errors="replace"), folder, os.listdir(files[-2])):
-            raise PermissionError(f"{folder} does not carry the fleet's mark")
-        yield files[-3], files[-2]
+        parent, inside = files[-2:]
+        if not old_t3_code_job(folder, os.fstat(inside)):
+            files.append(os.open(OWNER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=inside))
+            if not proves(os.read(files[-1], 8192).decode(errors="replace"), folder, os.listdir(inside)):
+                raise PermissionError(f"{folder} does not carry the fleet's mark")
+        yield parent, inside
     finally:
         for file in files:
             os.close(file)
@@ -360,7 +360,8 @@ def delete(folder):
     with opened(folder) as (parent, inside):
         take_marker(inside)
         empty(inside)
-        os.unlink(OWNER, dir_fd=inside)
+        with contextlib.suppress(FileNotFoundError):  # T3 Code's folders have none.
+            os.unlink(OWNER, dir_fd=inside)
         os.rmdir(folder.name, dir_fd=parent)
 
 
@@ -526,6 +527,25 @@ def processes():
     return use if use.paths else None
 
 
+def workplaces():
+    """Return the folders in which processes of this account work. A job start asks only this, which takes 0.02 s.
+
+    Everything that processes() looks at takes a second on ubuntu-main, most of it for the lists of sockets and mapped
+    files. A clean-up needs that, because it deletes. A job only avoids a workspace in which an older job's server still runs.
+    """
+    use = Use()
+    if sys.platform == "darwin":
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            done = subprocess.run(["/usr/sbin/lsof", "-nPw", "-a", "-d", "cwd", "-u", str(os.getuid()), "-Fn"],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
+            use.paths.update(line[1:] for line in done.stdout.decode(errors="replace").splitlines() if line.startswith("n"))
+    else:
+        for process in PROC.glob("[0-9]*"):
+            with contextlib.suppress(OSError):  # It has ended, or belongs to another account.
+                use.paths.add(os.readlink(process / "cwd"))
+    return use
+
+
 def in_use(folder, use):
     path, inside = str(folder), f"{folder}/"
     return use is None or any(used == path or used.startswith(inside) for used in use.paths)
@@ -535,11 +555,21 @@ def has_socket(folder, use):
     """Whether a process can have one of the sockets in a folder. This reads the whole folder, so hold no lock."""
     if use.sockets == set():
         return False
-    for path, _, names in os.walk(folder):
-        for name in names if use.sockets is None else use.sockets.intersection(names):
-            with contextlib.suppress(FileNotFoundError):
-                if stat.S_ISSOCK(os.lstat(os.path.join(path, name)).st_mode) and (use.sockets or answers(path, name)):
-                    return True
+    folders = [folder]  # No recursion, as in empty(). `os.walk` has one in Python 3.10.
+    while folders:
+        path = folders.pop()
+        try:
+            with os.scandir(path) as entries:
+                found = list(entries)
+        except OSError:
+            continue
+        for entry in found:
+            if entry.is_dir(follow_symlinks=False):
+                folders.append(entry.path)
+            elif use.sockets is None or entry.name in use.sockets:
+                with contextlib.suppress(FileNotFoundError):
+                    if stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode) and (use.sockets or answers(path, entry.name)):
+                        return True
     return False
 
 
@@ -577,12 +607,18 @@ def pull_requests_idle(use):
     return not in_use(HOME / "jobs", use)
 
 
-def old_t3_code_jobs():
-    found = []
+def old_t3_code_job(folder, found):
+    """Whether this is the one exception to the mark. `found` is what the system says about the folder."""
+    return (folder.parent == HOME / "jobs" and T3_CODE_JOB.fullmatch(folder.name) and found.st_uid == os.geteuid()
+            and time.time() - found.st_mtime > 3 * 3600)
+
+
+def may_go():
+    """Return all folders that a clean-up may delete: those with the fleet's mark, and the one exception."""
+    found = fleet_folders()
     for folder in real_folders(HOME / "jobs"):
         with contextlib.suppress(OSError):  # Its job has just removed it.
-            if (T3_CODE_JOB.fullmatch(folder.name) and ours(folder) and not marked(folder)
-                    and time.time() - folder.stat().st_mtime > 3 * 3600):
+            if folder not in found and old_t3_code_job(folder, folder.lstat()):
                 found.append(folder)
     return found
 
@@ -592,7 +628,7 @@ def pull_closed(slot, closed):
     branches = slot / "branches"
     try:
         names, began = read_text(branches).splitlines(), branches.stat().st_mtime
-    except OSError:
+    except (OSError, ValueError):
         return False
     return len(names) == 1 and began < closed.get(slot.name[:-9], {}).get(names[0], 0)
 
@@ -646,18 +682,13 @@ def choose(sizes, closed, problems):
     time.sleep(0.02)  # A change gets a time that can be one tick of the kernel too early. WSL1 has the longest, 16 ms.
     since = time.time() - 0.016
     # First, because job scripts open a folder and then mark it.
-    folders, others = [folder for folder in fleet_folders() if folder not in problems], old_t3_code_jobs()
+    folders = [folder for folder in may_go() if folder not in problems]
     use = processes()
     if SMALL and not pull_requests_idle(use):  # Such a job can have begun before a stopped clean-up took a cache's marker.
         folders = [folder for folder in folders if folder.parent not in pull_request_caches()]
-    for folder in others:
-        if not in_use(folder, use):
-            with contextlib.suppress(OSError):
-                mark(folder)
-                folders.append(folder)
     idle = [folder for folder in folders if not in_use(folder, use)]
     with lock(ROOT / "workspace.lock"):
-        garbage = [folder for folder in idle if not is_ready(folder) and (folder in others or not taken(folder, since))]
+        garbage = [folder for folder in idle if not is_ready(folder) and not taken(folder, since)]
         for folder in () if garbage else unwanted(idle, sizes, closed):
             try:
                 if not taken(folder, since) and retire(folder):
@@ -667,16 +698,22 @@ def choose(sizes, closed, problems):
     return garbage, use
 
 
-def clean(closed=None):
+def clean(closed=None, turn=None):
     """Bring this machine back within its limits and return the size of what is left.
 
     Each step starts from what is on the disk, so the next run finishes one that was killed. It writes
-    nothing until it is done, because it must work on a disk that has no space for a file.
+    nothing until it is done, because it must work on a disk that has no space for a file. `turn` is the lock
+    of the one that waits.
     """
     make_folders()
+    # Deleting takes one open file for each nested folder. On the MacBook launchd starts the schedule with a limit of 256.
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, min(hard, 10240)), hard))
     # Wait for a running clean-up. It may already have passed what the caller leaves
     # behind, and no later job comes to a machine whose disk is full.
     with lock(ROOT / "cleanup.lock"):
+        if turn:
+            turn.close()
         counted = count(read_json(ROOT / "sizes.json"))
         known = read_json(ROOT / "closed.json") if closed is None else closed
         problems = {}
@@ -689,13 +726,13 @@ def clean(closed=None):
                     delete(folder)
                     say(f"deleted {folder}")
                     counted.pop(str(folder), None)
-                except (OSError, subprocess.TimeoutExpired) as error:
-                    if marked(folder):  # Otherwise its job has removed it.
+                except Exception as error:  # Whatever is wrong with one folder, the others go.
+                    if ours(folder):  # Otherwise its job has removed it.
                         problems[folder] = error
             if not going:
                 break
         for folder, error in problems.items():
-            say(f"fleet worker: {folder} stays for now: {error}")
+            say(f"fleet worker: {folder} stays for now: {type(error).__name__}: {error}")
         if use is None:
             say("fleet worker: a process hides what it uses, so everything stays for now")
         if closed is not None:  # For the workspaces that jobs still use.
@@ -727,7 +764,10 @@ def clean_in_background():
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         os.nice(10)
         with best_effort("the clean-up"):
-            clean()
+            # One that waits for the running one is enough, because it then sees what all others would.
+            turn = lock(ROOT / "waiting.lock", wait=False)
+            if turn:
+                clean(turn=turn)
     finally:
         os._exit(0)
 
@@ -741,7 +781,7 @@ def clean_on_request(closed):
     def report(when, used=""):
         slots, use = fleet_folders(WORKSPACES), processes()
         strangers = Counter(str(folder.parent) for folder in unmarked() if not in_use(folder, use))
-        going = [folder for folder in fleet_folders() if not is_ready(folder) and not in_use(folder, use)]
+        going = [folder for folder in may_go() if not is_ready(folder) and not in_use(folder, use)]
         say(f"{time.strftime('%F %T')} {when}: {len(slots)} workspaces, in use: "
             f"{' '.join(slot.name[-8:] for slot in slots if in_use(slot, use)) or 'none'}; {len(going)} folders to delete; "
             f"without the fleet's mark: {', '.join(f'{n} in {place}' for place, n in strangers.items()) or 'none'}; "
@@ -810,16 +850,13 @@ def mark_old_folders(request):
 
 def remove(folders):
     """Delete the folders of a job script that ends. What is left keeps its mark, and the next clean-up goes on."""
-    failed = False
     for folder in map(Path, folders):
         try:
             delete(folder.resolve())
         except FileNotFoundError:
             pass
         except OSError as error:
-            failed = True
             say(f"The next clean-up of the fleet removes the rest of {folder}: {error}")
-    return failed
 
 
 def make_folders():
@@ -856,12 +893,12 @@ def workspace(repo, clean_first, others=lambda slot: ()):
     """Hold a workspace for a job, and with it the folders that `others` chooses. All of it takes the lock once."""
     make_folders()
     require_space()
-    use = processes()  # Before the lock, because this takes seconds on a busy machine.
+    use = workplaces()  # Before the lock, for which other jobs wait.
     with lock(ROOT / "workspace.lock"):
         lease = None
         for slot in reversed(fleet_folders(WORKSPACES)):
             # A process that outlived its job can still write there. If nobody can tell, the lock decides.
-            if slot.name.startswith(repo + "-") and is_ready(slot) and not (use and in_use(slot, use)):
+            if slot.name.startswith(repo + "-") and is_ready(slot) and not in_use(slot, use):
                 with contextlib.suppress(OSError):  # Without its lock file nobody can use it. The clean-up removes it.
                     lease = lock(slot / "lock", wait=False, create=False)
                 if lease:
@@ -1291,7 +1328,11 @@ if __name__ == "__main__":
             sys.exit(remove(sys.argv[2:]))
         if script == ["clean"]:
             make_folders()
-            sys.exit(clean_in_background())
+            running = lock(ROOT / "cleanup.lock", wait=False)
+            if running:  # Nobody else has it. At the start of a job, one clean-up at a time is enough.
+                running.close()
+                clean_in_background()
+            sys.exit()
         if "data_mark" in os.environ:
             sys.exit(mark_old_folders(os.environ["data_mark"]))
         if "data_clean" in os.environ:

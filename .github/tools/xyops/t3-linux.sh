@@ -28,10 +28,12 @@ mark_folder() (
   cd -P -- "$1" # That keeps the folder in use until the mark is whole.
   printf '%s\n' 'xyOps fleet folder, see .github/tools/xyops/README.md' "$PWD" >.xyops-fleet
 )
-fleet_worker() { git -C "$HOME/cache/git/tracedecay.git" show refs/heads/master:.github/tools/xyops/fleet-worker.py | python3 - "$@"; }
+# No job waits longer than a minute for the worker, whatever holds it up.
+fleet_worker() { git -C "$HOME/cache/git/tracedecay.git" show refs/heads/master:.github/tools/xyops/fleet-worker.py | perl -e 'alarm 60; exec @ARGV' python3 - "$@"; }
 # Remove folders that this job made, with the worker's own function. It takes the mark last, so the next clean-up finishes
 # a removal that was killed. A process that the job left can still use them, and that must not fail the job.
-remove_own() { fleet_worker remove "$@" || echo "The next clean-up of the fleet removes what is left of $*"; }
+# A stop ends a `wait`, but not a command in the foreground.
+remove_own() { fleet_worker remove "$@" & wait $! || echo "The next clean-up of the fleet removes what is left of $*"; }
 # Delete what killed jobs left and what no job wants any more. This job does not wait for it, and it holds nothing of the job.
 clean_up_fleet() { fleet_worker clean </dev/null >/dev/null 2>&1 6<&- 7<&- 8>&- & }
 # Lease a warm Bazel output base, so a job does not clone and extract every external
@@ -90,6 +92,8 @@ W=$(mktemp -d "$HOME/jobs/$JOB_ID.XXXX"); exec 7<"$W"; mark_folder "$W"; mkdir "
 # The SDK test has 120 seconds and copies 20,000 small files. On the shared disk each one can
 # wait for the ext4 journal, which other jobs keep busy, so that test writes to memory.
 sdk_tmp=$(mktemp -d /dev/shm/td-sdk-job.XXXXXX); exec 6<"$sdk_tmp"; mark_folder "$sdk_tmp"
+# run-tests.mjs puts the temporary files of all tests there too. So they go with this folder after a cancelled job.
+export TD_SDK_TMPDIR=$sdk_tmp
 cleanup() { cd /; remove_own "$W" "$sdk_tmp"; }
 trap cleanup EXIT
 began=$SECONDS
@@ -208,7 +212,7 @@ echo "Ready after $((SECONDS - began)) s"
 # Every test has a time limit. Several suites that start together would all run too slowly.
 if [[ -x /usr/local/bin/ci-admit ]]; then /usr/local/bin/ci-admit 900 || true; fi
 s=$SECONDS; code=0
-TD_SDK_TMPDIR=$sdk_tmp TEST_JOBS=$jobs bash .github/tools/remote-canary/linux-suite.sh host evidence installed native > "$W/temp/suite.log" 2>&1 || code=$?
+TEST_JOBS=$jobs bash .github/tools/remote-canary/linux-suite.sh host evidence installed native > "$W/temp/suite.log" 2>&1 || code=$?
 sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' "$W/temp/suite.log" > "$W/temp/suite.txt"
 grep -E '^::error::|^ ?FAIL |^ *(Expected|AssertionError|TimeoutError|Error:)' "$W/temp/suite.txt" | awk '!s[$0]++' | head -60 || true
 grep '^reader timings ' "$W/temp/suite.txt" || true

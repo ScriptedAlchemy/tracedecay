@@ -766,6 +766,52 @@ class FleetTests(TestCase):
         self.wait_for_cleanups()
         self.assertEqual(self.left(old), [False])
 
+    def test_one_clean_up_at_most_waits_for_the_running_one(self):
+        left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+        running = worker.lock(worker.ROOT / "cleanup.lock")
+        for _ in range(6):  # As jobs do that end.
+            worker.clean_in_background()
+        waiting = set(self.forked)
+        for _ in range(400):
+            waiting = {process for process in waiting if not os.waitpid(process, os.WNOHANG)[0]}
+            if len(waiting) == 1:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(waiting), 1)
+        self.assertIsNone(worker.lock(worker.ROOT / "waiting.lock", wait=False))
+        running.close()
+        os.waitpid(waiting.pop(), 0)
+        self.assertFalse(left.exists())
+        count = worker.count
+
+        def others_can_wait(known):
+            worker.lock(worker.ROOT / "waiting.lock", wait=False).close()
+            return count(known)
+
+        with patch.object(worker, "count", others_can_wait):  # Before it looks at anything.
+            worker.clean(turn=worker.lock(worker.ROOT / "waiting.lock"))
+
+    def test_the_start_of_a_job_script_begins_no_clean_up_beside_a_running_one(self):
+        worker.make_folders()
+        (self.root / ".cache" / "xyops-fleet").symlink_to(worker.ROOT)
+        source = self.script().replace('"xyops-ci"', f'"{getpass.getuser()}"')
+        left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+        for busy in (True, False):
+            running = worker.lock(worker.ROOT / "cleanup.lock") if busy else None
+            subprocess.run([sys.executable, "-c", source, "clean"], env={**os.environ, "HOME": str(self.root)}, check=True)
+            if running:
+                time.sleep(0.5)
+                worker.lock(worker.ROOT / "waiting.lock", wait=False).close()
+                running.close()
+                time.sleep(0.5)
+                self.assertTrue(left.exists())
+        for _ in range(400):
+            if not left.exists():
+                break
+            time.sleep(0.05)
+        self.assertFalse(left.exists())
+        worker.lock(worker.ROOT / "cleanup.lock").close()  # It has finished with the folder of this test.
+
     def test_clean_ups_and_jobs_at_once_keep_every_workspace_in_use(self):
         original = worker.delete
 
@@ -930,6 +976,24 @@ class FleetTests(TestCase):
             worker.clean_on_request(request)
         return log.getvalue()
 
+    def test_the_summary_counts_what_should_go_and_what_nobody_marked(self):
+        left = [self.folder(worker.TEMPORARY[0], "left", ready=False) for _ in range(3)]
+        old = [self.root / "jobs" / name for name in ("a", "b", "c")]
+        for folder in old:
+            folder.mkdir(parents=True)
+        self.warm("repo")
+
+        def counts():
+            return re.findall(r"(\d+) folders to delete; without the fleet's mark: (.*?);", self.summary())
+
+        with self.process_in(left[0]), self.process_in(old[0]):
+            with patch.object(worker, "delete", side_effect=OSError("stuck")):
+                self.assertEqual(counts(), [("2", f"2 in {old[0].parent}")] * 2)
+            self.assertEqual(counts(), [(number, f"2 in {old[0].parent}") for number in "20"])
+        self.assertEqual(counts(), [(number, f"3 in {old[0].parent}") for number in "10"])
+        shutil.rmtree(old[0].parent)
+        self.assertEqual(counts(), [("0", "none")] * 2)
+
     def test_a_cache_changes_hands_only_while_no_pull_request_job_runs(self):
         cache, job = self.root / "cache" / "repo" / "npm", self.root / "jobs" / "j1"
         for folder in (cache, job):
@@ -984,22 +1048,34 @@ class FleetTests(TestCase):
             self.assertEqual(self.left(*folders), [False] * 7)
 
     def test_only_old_and_unused_jobs_of_t3_code_need_no_mark(self):
-        """Its linux.sh makes `~/jobs/t3code-JOB.XXXXXX`. This is the old rule of t3-linux.sh, behind the look for processes."""
+        """Its linux.sh makes `~/jobs/t3code-JOB.XXXXXX`. An ID of xyOps has 16 characters. A full disk has no room for a mark."""
         jobs = self.root / "jobs"
-        names = ("t3code-jmyeaaaa.ABCDEF", "t3code-jmyebbbb.ABCDEF", "t3code-jmyecccc.ABCDEF", "jmyedddd.ABCD", "notes", "t3code-notes",
-                 "my-t3code-jmyeaaaa.ABCDEF")
+        names = ("t3code-jmyeb7v0wqchaaaa.Z7DGFW", "t3code-jmyeb7v0wqchbbbb.ABCDEF", "t3code-jmyeb7v0wqchcccc.ABCDEF", "jmyeb7v0wqchdddd.ABCD",
+                 "notes", "t3code-notes", "my-t3code-jmyeb7v0wqchaaaa.ABCDEF", "t3code-notes.backup", "t3code-evidence.folder",
+                 "t3code-jmyeb7v0wqchaaa.ABCDEF", "t3code-jmyeb7v0wqchaaaaa.ABCDEF", "t3code-jmyeb7v0wqchAAAA.ABCDEF",
+                 "t3code-jmyeb7v0wqchaaaa.ABCDEFG", "t3code-jmyeb7v0wqchaaaa.ABC_EF", "t3code-manual.ABCDEF")
         outside = self.outside("store")
         for name in names:
             (jobs / name / "src").mkdir(parents=True)
             os.link(outside / "keep" / "file", jobs / name / "src" / "hard-link")
             os.utime(jobs / name, (time.time() - (2.9 if "cccc" in name else 4) * 3600,) * 2)
-        with self.process_in(jobs / names[1] / "src"):
+        elsewhere = worker.TEMPORARY[0] / names[0]
+        elsewhere.mkdir()
+        os.utime(elsewhere, (1, 1))
+        with self.assertRaises(OSError):
+            worker.delete(elsewhere)
+        self.assertTrue(elsewhere.exists())
+        mine = os.geteuid()
+        with patch.object(os, "geteuid", lambda: mine + 1):
+            self.assertEqual(worker.may_go(), [])
+        with patch.object(worker, "delete", side_effect=OSError("stuck")):
+            self.assertRegex(self.summary(), f"(?s)before: .* 2 folders to delete;.*{names[0]} stays for now: OSError: stuck.*after: .* 2 folders to delete;")
+        with self.process_in(jobs / names[1] / "src"), patch.object(worker, "mark", side_effect=OSError("No space left on device")):
             self.clean()
-            self.assertEqual(self.left(*(jobs / name for name in names)), [False, *[True] * 6])
+            self.assertEqual(self.left(*(jobs / name for name in names)), [False, *[True] * 14])
             self.assertEqual(oct((outside / "keep" / "file").stat().st_mode)[-3:], "444")
-        self.assertFalse((jobs / names[1] / worker.OWNER).exists())
         self.clean()
-        self.assertEqual(self.left(*(jobs / name for name in names)), [False, False, *[True] * 5])
+        self.assertEqual(self.left(*(jobs / name for name in names)), [False, False, *[True] * 13])
 
     # Nothing outside can be deleted, whatever links and names a job leaves.
 
@@ -1109,19 +1185,43 @@ class FleetTests(TestCase):
         self.assertEqual(self.left(cache), [False])
 
     def test_a_thousand_nested_folders_go(self):
-        slot, file = self.warm("repo"), os.open(self.root, os.O_RDONLY)
+        """Nothing recurses, whatever Python's limit is, and launchd starts the schedule with a limit of 256 open files.
+
+        800 folders, because a run that is killed leaves them, and `shutil.rmtree` in an older client fails at about 1,000.
+        """
+        nested, other = (self.folder(worker.TEMPORARY[0], "left", ready=False, used=at) for at in range(2))
+        with chdir(nested):
+            os.mkdir("d")
+            for _ in range(800):  # From the inside out, because WSL1 takes longer for each level of a path.
+                os.mkdir("outer")
+                os.rename("d", "outer/d")
+                os.rename("outer", "d")
+        os.utime(nested, (1, 1))
+        use, limits, recursion = worker.processes(), resource.getrlimit(resource.RLIMIT_NOFILE), sys.getrecursionlimit()
+        use.sockets = None  # As in WSL1, where the clean-up looks for sockets in the folder itself.
+        resource.setrlimit(resource.RLIMIT_NOFILE, (256, limits[1]))
+        sys.setrecursionlimit(300)
         try:
-            inner = os.open(slot, os.O_RDONLY)
-            for _ in range(1100):
-                os.mkdir("d", dir_fd=inner)
-                deeper = os.open("d", os.O_RDONLY, dir_fd=inner)
-                os.close(inner)
-                inner = deeper
-            os.close(inner)
+            with patch.object(worker, "processes", lambda: use):
+                self.assertNotIn("stays for now", self.clean())
         finally:
-            os.close(file)
-        worker.delete(slot)
-        self.assertFalse(slot.exists())
+            sys.setrecursionlimit(recursion)
+            resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+        self.assertEqual(self.left(nested, other), [False, False])
+
+    def test_no_exception_about_one_folder_stops_the_rest(self):
+        odd, stuck, other = self.warm("repo"), *(self.folder(worker.TEMPORARY[0], "left", ready=False, used=at) for at in range(2))
+        (odd / "branches").write_bytes(b"\xff\n")
+        original = worker.has_socket
+
+        def has_socket(folder, use):
+            if folder == stuck:
+                raise RecursionError("too deep")
+            return original(folder, use)
+
+        with patch.object(worker, "has_socket", has_socket):
+            self.assertIn(f"{stuck} stays for now: RecursionError: too deep\n", self.clean())
+        self.assertEqual(self.left(odd, stuck, other), [True, True, False])
 
     def test_nothing_that_a_job_names_like_a_fleet_file_stops_a_clean_up_or_a_job(self):
         for make in (os.mkfifo, os.mkdir, lambda path: path.symlink_to(self.root / "target")):
@@ -1236,7 +1336,7 @@ class FleetTests(TestCase):
     @skipUnless(sys.platform == "linux", "only Linux refuses for a moment")
     def test_a_process_that_refuses_for_a_moment_does_not_hide(self):
         code = ("import threading; libc = ctypes.CDLL(None); libc.prctl(4, 0, 0, 0, 0); "
-                "threading.Timer(0.3, libc.prctl, (4, 1, 0, 0, 0)).start(); os.chdir(folder)")
+                "threading.Timer(0.6, libc.prctl, (4, 1, 0, 0, 0)).start(); os.chdir(folder)")
         left = self.folder(worker.TEMPORARY[0], "left", ready=False)
         with self.process_in("/", f"folder = {str(left)!r}\n{code}") as process, patch.object(Processes, "hidden", (process.pid,)):
             self.assertTrue(worker.in_use(left, worker.processes()))
@@ -1258,6 +1358,8 @@ class FleetTests(TestCase):
         for lsof, known in ((answer(), False), (answer(1, b"tREG\nn/a\n"), False), (answer(0, b""), False), (answer(0, b"tREG\nn/a\n"), True)):
             with lsof:
                 self.assertEqual(worker.processes() is not None, known)
+        with answer():  # A job starts then, and the lock decides.
+            self.assertEqual(worker.workplaces().paths, set())
         self.assertIs(subprocess.run, original)
 
     def test_a_folder_that_a_job_script_marks_during_the_look_at_processes_stays(self):
@@ -1309,15 +1411,41 @@ class FleetTests(TestCase):
             hold.__exit__(None, None, None)
             self.wait_for_cleanups()
 
-    def test_nobody_looks_at_all_processes_while_jobs_wait_for_the_lock(self):
-        self.warm("other", used=-worker.MAX_AGE)
-        original, locks, free = worker.processes, [], []
+    def test_what_a_job_holds_after_the_look_at_processes_stays_even_if_it_is_not_ready(self):
+        original, left, held = worker.processes, self.folder(worker.TEMPORARY[0], "left", ready=False), []
 
         def processes():
-            lease = lock(worker.ROOT / "workspace.lock", wait=False)
-            free.append(bool(lease))
-            lease and lease.close()
-            return original()
+            use = original()
+            held.append(worker.hold(left))
+            return use
+
+        with patch.object(worker, "processes", processes):
+            self.clean()
+        self.assertEqual(self.left(left), [True])
+        for file in held:
+            os.close(file)
+        self.clean()
+        self.assertEqual(self.left(left), [False])
+
+    def test_a_script_can_name_its_folder_through_a_link_or_after_it_has_gone(self):
+        folder, link = self.folder(worker.TEMPORARY[0], "tdlinuxci"), self.root / "link"
+        link.symlink_to(self.root)
+        with redirect_stdout(StringIO()) as log:
+            for _ in range(2):
+                worker.remove([str(link / folder.relative_to(self.root))])
+        self.assertEqual((folder.exists(), log.getvalue()), (False, ""))
+
+    def test_nobody_looks_at_processes_while_jobs_wait_for_the_lock(self):
+        self.warm("other", used=-worker.MAX_AGE)
+        locks, looks = [], []
+
+        def outside(original):
+            def look():
+                lease = lock(worker.ROOT / "workspace.lock", wait=False)
+                looks.append((original.__name__, bool(lease)))
+                lease and lease.close()
+                return original()
+            return look
 
         lock = worker.lock
 
@@ -1327,12 +1455,14 @@ class FleetTests(TestCase):
 
         self.assertEqual(self.run_fleet()[0], 0)
         self.wait_for_cleanups()
-        with patch.multiple(worker, processes=processes, lock=counted), patch.object(worker, "clean_in_background", lambda: None):
+        with patch.multiple(worker, processes=outside(worker.processes), workplaces=outside(worker.workplaces), lock=counted), \
+                patch.object(worker, "clean_in_background", lambda: None):
             self.assertEqual(self.run_fleet()[0], 0)
             self.assertEqual(locks.count("workspace.lock"), 1)
+            self.assertEqual(looks, [("workplaces", True)])  # A job does not wait for the long look at everything.
             self.clean()
-        self.assertGreater(len(free), 2)
-        self.assertTrue(all(free))
+        self.assertGreater(len(looks), 2)
+        self.assertEqual(set(looks[1:]), {("processes", True)})
 
     def test_a_job_that_lost_its_lock_file_keeps_its_workspace(self):
         with worker.workspace("repo", False) as slot:
@@ -1402,7 +1532,7 @@ class FleetTests(TestCase):
             self.wait_for_cleanups()
         # Nobody reads the log of the bridge's job, and a job script on ubuntu-main has none. Only the schedule empties the file.
         (self.root / ".cache" / "xyops-fleet").symlink_to(worker.ROOT)
-        source = self.script().replace('"xyops-ci"', f'"{getpass.getuser()}"').replace("def clean(closed=None):", "def clean(closed=None):\n    raise RuntimeError('cannot delete')\n\n\ndef unused():")
+        source = self.script().replace('"xyops-ci"', f'"{getpass.getuser()}"').replace("def clean(closed=None, turn=None):", "def clean(closed=None, turn=None):\n    raise RuntimeError('cannot delete')\n\n\ndef unused():")
         subprocess.run([sys.executable, "-c", source, "clean"], env={**os.environ, "HOME": str(self.root)}, check=True)
         for _ in range(200):
             if "cannot delete" in (worker.ROOT / "cleanup.log").read_text():
@@ -1425,7 +1555,7 @@ class FleetTests(TestCase):
             (stuck / name).touch()
         os.utime(stuck, (1, 1))
         with patch.object(os, "unlink", unlink):
-            self.assertRegex(self.clean(), f"{stuck} stays for now: not this one")
+            self.assertRegex(self.clean(), f"{stuck} stays for now: PermissionError: not this one")
         self.assertEqual(sorted(path.name for path in stuck.iterdir()), [worker.OWNER, "stuck"])
         self.assertFalse(other.exists())
         self.clean()
@@ -1456,6 +1586,14 @@ class FleetTests(TestCase):
         with patch.object(os, "scandir", scandir):
             self.assertEqual(self.clean(SMALL=True, folder_size=count), "")
         self.assertEqual(self.left(slot, cache, left), [True, False, False])
+
+        def delete(folder):
+            shutil.rmtree(folder)  # Its job was faster.
+            raise FileNotFoundError(folder)
+
+        left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+        with patch.object(worker, "delete", delete):
+            self.assertEqual(self.clean(), "")
 
         original, folders = os.unlink, worker.real_folders
         left = self.folder(worker.TEMPORARY[0], "left", ready=False)
