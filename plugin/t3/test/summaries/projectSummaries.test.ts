@@ -379,7 +379,7 @@ hostTest('a waiting turn can be started unless a task is on its way to it', opti
     assert.equal(yield* app.drain, 1);
     app.script.answer = failing();
     yield* app.settle;
-    assert.deepEqual([yield* stopReason(app), present(record(app, 'a-4')).status], ['model-failed', 'prepared']);
+    assert.deepEqual([yield* stopReason(app), present(record(app, 'a-4')).status], ['request-refused', 'prepared']);
     app.script.answer = scripted();
     yield* app.on({ hourlyLimit: 50 });
     assert.deepEqual(yield* offered('a'), [4, 3]);
@@ -581,7 +581,7 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
     app.script.answer = failing();
     yield* app.say('a', 1);
     yield* app.settle;
-    assert.equal(yield* stopReason(app), 'model-failed');
+    assert.equal(yield* stopReason(app), 'request-refused');
     yield* app.say('a', 2);
     yield* app.settle;
     assert.equal(app.requests.length, 1, 'nothing is sent after a stop');
@@ -594,7 +594,7 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
     yield* app.settle;
     assert.equal(yield* stopReason(app), 'model-use-off');
     const stopped = ready(yield* app.search('a'));
-    assert.deepEqual(stopped.generation, { state: 'stopped', ...ready(yield* app.settings).settings?.stopped });
+    assert.deepEqual(stopped.generation, { state: 'stopped', ...ready(yield* app.settings).settings?.stopped, instanceId: model.instanceId });
     assert.equal(app.requests.length, 1, 'reading status never starts a model');
     yield* app.modelUse({ enabled: true, dailyCallLimit: 1 });
     yield* app.on();
@@ -616,7 +616,7 @@ hostTest('a provider failure or a refusal by T3 stops everything until the user 
     const before = app.requests.length;
     yield* app.say('a', 6);
     yield* app.settle;
-    assert.equal(yield* stopReason(app), 'model-missing');
+    assert.equal(yield* stopReason(app), 'model-not-listed');
     const saved = ready(yield* app.search('a'));
     assert.equal(saved.generation.state, 'stopped');
     assert.equal(saved.summaries.length, 3, 'previous summaries stay readable during a stop');

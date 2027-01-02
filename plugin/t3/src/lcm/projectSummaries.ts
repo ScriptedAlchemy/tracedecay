@@ -19,7 +19,7 @@ import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import * as SchemaTransformation from 'effect/SchemaTransformation';
 import * as Semaphore from 'effect/Semaphore';
-import { providerIsAvailable, runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
+import { runHostedAutomationGeneration } from '../automation/hostedGeneration.ts';
 import { jsonDigest } from '../core/digest.ts';
 import { sameProviderChoice } from '../generationModel.ts';
 import { readRunSources, readSummaryRun, scopeKey, threadActivity, workspaceFor } from './turnEvidence.ts';
@@ -274,12 +274,6 @@ const writeTurn = defineFeatureTask({
         yield* commit(id, mutation('changed-'), () => ({ record: null }));
         return plan(done);
       }
-      if (!(yield* providerIsAvailable(modelSelection))) {
-        // Just after a start, T3 may still be connecting to the provider.
-        if (!lastAttempt) return yield* new FeatureGenerationError({ code: 'unavailable', retryable: true });
-        return yield* stop('model-missing');
-      }
-
       const sources = record.sources.map((citation, index) => ({ citation, text: texts[index]!.text }));
       const prompt = summaryPrompt(sources.map((source, index) => promptMessage(source, index + 1)), 'numbers', record.leftOut);
       const keys = record.sources.map(({ key }) => key);
@@ -321,8 +315,17 @@ const writeTurn = defineFeatureTask({
 
       if (outcome.state === 'ready' || (outcome.state === 'stale' && outcome.dispatched)) return next();
       if (outcome.state === 'invalid-output') return yield* skip('bad-answer', { inRow: 'bad-answers' });
-      if (outcome.state === 'unavailable') return yield* stop('model-missing');
+      if (outcome.state === 'unavailable') {
+        if (outcome.code !== 'unavailable') return yield* stop('request-refused');
+        // Just after a start, T3 may still be connecting to this provider.
+        if (outcome.retryable && !lastAttempt) return yield* new FeatureGenerationError({ code: 'unavailable', retryable: true });
+        return yield* stop('provider-unavailable');
+      }
       const code = 'code' in outcome ? outcome.code : undefined;
+      if (code === 'model-not-listed' || code === 'provider-changed' || code === 'provider') {
+        const reason = code === 'provider' ? 'request-refused' : code;
+        return yield* outcome.state === 'uncertain' && !outcome.notSent ? skip('failed', { stop: reason }) : stop(reason);
+      }
       if (code === 'background-off' || code === 'daily-limit') {
         const reason = code === 'daily-limit' ? code : 'model-use-off';
         // Only T3 can say that a refused request had not already been sent once.

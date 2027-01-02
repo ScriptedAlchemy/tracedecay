@@ -10,11 +10,13 @@ import * as Exit from 'effect/Exit';
 import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import {
-  conversationSummariesScreen, deleteProjectSummaries, projectSummaryDomain, readConversationSummariesScreen, saveConversationSummaries,
+  conversationSummariesScreen, deleteProjectSummaries, projectSummaryDomain, ProjectSummarySettings, readConversationSummariesScreen,
+  saveConversationSummaries, threadReadEvidence,
 } from '../../src/lcm/projectDefinition.ts';
 import { traceDecayRelease } from '../../src/release.ts';
 import { bramblewickScreen } from '../../src/bramblewickScreen.ts';
 import { model as fixtureModel, projectSummaryHost } from '../projectSummaryFixture.mjs';
+import { refusal } from '../generationFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
 const options = { timeout: 30_000 };
@@ -66,6 +68,17 @@ test('Bramblewick opens from the sidebar and project-wide summaries stay in Sett
   }
   assert.deepEqual(release.domains?.find(domain => domain.localId === projectSummaryDomain.localId)?.commands
     .find(entry => entry.localId === deleteProjectSummaries.localId)?.confirm, deleteProjectSummaries.confirm);
+});
+
+test('an old stop cannot be diagnosed as a missing model after update', () => {
+  const at = '2027-01-02T12:28:54.000Z';
+  const modelSelection = { ...fixtureModel, revision: 'existing-consent' };
+  const settings = Schema.decodeUnknownSync(ProjectSummarySettings)({
+    enabled: true, modelSelection, hourlyLimit: 7, since: at, changedAt: at, optIn: 1,
+    stopped: { reason: 'model-missing', at },
+  });
+  assert.deepEqual(settings.stopped, { reason: 'provider-unverified', at });
+  assert.deepEqual(settings.modelSelection, modelSelection);
 });
 
 hostTest('review, save, retry and pause summaries in the addressed project', options, async t => {
@@ -164,11 +177,11 @@ hostTest('a model that changes between review and save is never asked', options,
     const enable = command(yield* review(app, old, '7'), 'Enable summaries');
     account = 'second@example.com';
     yield* app.command(app.project, saveConversationSummaries.localId, enable);
-    assert.ok(items(yield* read(app), 'text').some(item => item.tone === 'danger' && /no longer available/.test(item.text)));
+    assert.ok(items(yield* read(app), 'text').some(item => item.tone === 'danger' && /configuration .* changed/.test(item.text)));
     yield* app.say('stale-thread', 1);
     yield* app.settle;
     assert.equal(app.requests.length, 0);
-    assert.equal((yield* settings(app))?.stopped?.reason, 'model-missing');
+    assert.equal((yield* settings(app))?.stopped?.reason, 'provider-changed');
 
     const stopped = yield* read(app);
     assert.match(items(stopped, 'text')[0]?.text ?? '', /Summaries stopped/);
@@ -181,6 +194,61 @@ hostTest('a model that changes between review and save is never asked', options,
     assert.equal((yield* settings(app))?.stopped, undefined);
   }));
 });
+
+hostTest('saves a cited summary using the picker choice in a mixed provider roster', options, async t => {
+  const app = await projectSummaryHost(t, 'summary-screen-provider-roster', { mixedProviders: true });
+  await app.run(Effect.gen(function* () {
+    const threadId = 'mixed-provider-thread';
+    const runId = `${threadId}-1`;
+    yield* app.start(threadId);
+    const screen = yield* read(app);
+    const model = modelChoice(screen, 'small-model');
+    assert.equal(items(screen, 'choice')[0]?.options.filter(option => option.generationModel).length, 1);
+    yield* app.command(app.project, saveConversationSummaries.localId,
+      command(yield* review(app, model, '7'), 'Enable summaries'));
+    yield* app.say(threadId, 1, { question: 'Where should the ledger live?', answer: 'Use Postgres for transactions.' });
+    yield* app.settle;
+
+    modelChoice(yield* read(app), 'small-model');
+    assert.equal((yield* settings(app))?.stopped, undefined);
+    assert.deepEqual(app.requests.map(({ modelSelection }) => modelSelection), [fixtureModel]);
+    const cited = yield* app.invoke(threadReadEvidence, app.thread(threadId), { runIds: [runId] });
+    assert.equal(cited.summaries.length, 1);
+    assert.equal(cited.summaries[0]?.text, 'The ledger uses Postgres for its transactions.');
+    assert.deepEqual(cited.summaries[0]?.sources.map(({ messageId }) => messageId), [`${runId}-user`, `${runId}-assistant`]);
+  }));
+});
+
+for (const [reason, message] of [
+  ['provider-unavailable', /provider .* is unavailable/i],
+  ['model-not-listed', /no longer lists/i],
+  ['request-refused', /refused the request/i],
+] as const) {
+  hostTest(`shows ${reason} and the selected instance in the tool and in Settings`, options, async t => {
+    let enabled = false;
+    const app = await projectSummaryHost(t, 'summary-screen-stop', {
+      available: () => !enabled || reason !== 'provider-unavailable',
+      listed: () => !enabled || reason !== 'model-not-listed',
+      answer: () => Effect.fail(refusal('provider')),
+    });
+    await app.run(Effect.gen(function* () {
+      yield* app.start('stopped-thread');
+      yield* app.on();
+      enabled = true;
+      yield* app.say('stopped-thread', 1);
+      yield* app.settle;
+      const report = yield* app.search('stopped-thread');
+      assert.equal(report.state, 'ready');
+      assert.equal(report.generation.state, 'stopped');
+      assert.equal(report.generation.reason, reason);
+      assert.equal(report.generation.instanceId, fixtureModel.instanceId);
+      const stop = items(yield* read(app), 'text')[0]?.text ?? '';
+      assert.match(stop, message);
+      assert.ok(stop.includes(fixtureModel.instanceId));
+      assert.equal(app.requests.length, reason === 'request-refused' ? 1 : 0);
+    }));
+  });
+}
 
 hostTest('a project without models offers a refresh that keeps the choices', options, async t => {
   let offered = true;

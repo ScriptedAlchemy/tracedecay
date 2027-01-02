@@ -113,7 +113,10 @@ test('hosted recovery uses a checkpointed answer and rejects publication on stal
 test('an unavailable provider is distinguishable from a duplicate or potentially sent request', async () => {
   const h = hostedTask();
   const { provider: _, ...unsupported } = h.adapter();
-  assert.deepEqual(await h.run(unsupported), { state: 'unavailable' });
+  assert.deepEqual(await h.run(unsupported), { state: 'unavailable', code: 'unavailable', retryable: false });
+  const disconnected = h.adapter();
+  disconnected.provider.generate = () => Effect.fail(new FeatureGenerationError({ code: 'unavailable', retryable: true }));
+  assert.deepEqual(await h.run(disconnected), { state: 'unavailable', code: 'unavailable', retryable: true });
   const duplicate = hostedTask({ reserved: true });
   assert.deepEqual(await duplicate.run(duplicate.adapter()), { state: 'uncertain' });
   assert.equal(duplicate.sends(), 0);

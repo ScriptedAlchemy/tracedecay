@@ -89,9 +89,9 @@ export const setSummaries = (host, projectId, input) => Effect.gen(function* () 
  * scripted, and this fixture counts what the plugin reads from threads. `modelLists: false` omits the project model read. While `offersModels` is false the screen reads an empty list.
  * @param {import('@rstest/core').TestContext} t
  * @param {string} projectId
- * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, offersModels?: () => boolean, otherModels?: string[], account?: () => string, beforeScreenModelRead?: Effect.Effect<void>, beforeCommandCommit?: (id: string) => Effect.Effect<void>, onSettingsDecision?: () => void, settingsLogicalTime?: () => string | undefined }} [options]
+ * @param {{ root?: string, answer?: ScriptAnswer, modelLists?: boolean, offersModels?: () => boolean, otherModels?: string[], account?: () => string, available?: () => boolean, listed?: () => boolean, mixedProviders?: boolean, beforeScreenModelRead?: Effect.Effect<void>, beforeCommandCommit?: (id: string) => Effect.Effect<void>, onSettingsDecision?: () => void, settingsLogicalTime?: () => string | undefined }} [options]
  */
-export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, offersModels = () => true, otherModels, account, beforeScreenModelRead = Effect.void, beforeCommandCommit, onSettingsDecision, settingsLogicalTime } = {}) {
+export async function projectSummaryHost(t, projectId, { root, answer = scripted(), modelLists = true, offersModels = () => true, otherModels, account, available, listed, mixedProviders, beforeScreenModelRead = Effect.void, beforeCommandCommit, onSettingsDecision, settingsLogicalTime } = {}) {
   const manifest = traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json');
   const host = await fixtureHost(t, projectId, manifest, root);
   const { featurePlugin } = await import('../src/server.ts');
@@ -169,7 +169,7 @@ export async function projectSummaryHost(t, projectId, { root, answer = scripted
       return { ...handler, handle: input => handler.handle(input).pipe(countProject, Effect.updateService(FeatureEvidence, counted)) };
     }))),
   };
-  const stores = await providerLayer(host.infrastructure, model, request => { requests.push(request); return script.answer(request); }, otherModels, root && join(root, 'provider-home'), account);
+  const stores = await providerLayer(host.infrastructure, model, request => { requests.push(request); return script.answer(request); }, otherModels, root && join(root, 'provider-home'), account, { available, listed, mixedProviders });
   const domain = beforeCommandCommit ? Layer.fresh(host.Domain.layer).pipe(Layer.provide(Layer.effect(host.Sink.EventSinkV2,
     Effect.map(host.Sink.EventSinkV2, sink => ({
       ...sink, commitFeatureCommand: plan => Effect.andThen(beforeCommandCommit(plan.write.commandId), sink.commitFeatureCommand(plan)),
