@@ -826,7 +826,7 @@ for the verdict, subject and mode.
 | Contract | What must hold for every admitted input |
 | --- | --- |
 | [Job outcomes](job_outcome.blood) | Admission before allocation, the 30-second deadline, publication, and which result can settle a job |
-| [Graph queries](graph_policy.blood) and [relations](evidence.blood) | Query size and depth, relation authority and role bounds, and whether shadowing disqualifies a call |
+| [Graph queries](graph_policy.blood) and [relations](evidence.blood) | Query size and depth, relation authority, and whether shadowing disqualifies a call |
 | [Memory](memory_policy.blood) | When measured pressure blocks growth above the bookkeeping floor |
 | [Extraction](repair_decision.blood) and [source positions](source_shape.blood) | Eligible arguments, retry acceptance, complete extraction, and protection of non-ASCII bytes and line endings |
 

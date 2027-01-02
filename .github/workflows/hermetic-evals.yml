@@ -7,12 +7,14 @@ on:
     paths:
       - "evals/agent_adoption/**"
       - "scripts/lib/portable_process.py"
+      - "scripts/test-portable-process.py"
       - ".github/workflows/hermetic-evals.yml"
   push:
     branches: [master]
     paths:
       - "evals/agent_adoption/**"
       - "scripts/lib/portable_process.py"
+      - "scripts/test-portable-process.py"
       - ".github/workflows/hermetic-evals.yml"
 
 permissions:
@@ -57,6 +59,8 @@ jobs:
           --test_output=errors
       - name: Execute stock-edit oracle regressions
         run: python3 evals/agent_adoption/stock_check_selftest.py
+      - name: Test that an evaluation leaves no process behind
+        run: python3 scripts/test-portable-process.py
 
       - name: Save newly fetched Bazel dependencies
         if: always() && !cancelled() && steps.bazel.outputs.repository-cache-key != ''

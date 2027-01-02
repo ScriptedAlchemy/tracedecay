@@ -80,7 +80,6 @@ _CONTRACTS = [
     "pressure_blocks",
     "proven_authority",
     "query_arguments",
-    "relation_role",
     "replaceable_byte",
     "settle",
     "valid_query_depth",

@@ -323,8 +323,7 @@ fleet --on mac -- sh -c 'pnpm build && pnpm test'
 `linux` selects ubuntu-main and `mac` the MacBook Pro. xyOps picks the eligible worker with
 the lowest measured CPU usage. When all are busy or offline the request
 can wait up to an hour. Up to 50 commands can wait per target set.
-Use `--on ubuntu-main` for local browser tests. The isolated Mac CI launcher has
-its own browser cache. Windows and the Mac Studio take no fleet jobs.
+Use `--on ubuntu-main` for browser tests. Windows and the Mac Studio take no fleet jobs.
 
 **MINI.** Fleet uses MINI only when you name it. On 2026-12-27 one
 package install inside WSL1 took over 13 minutes and 2 of 49 jobs passed. The
@@ -352,8 +351,25 @@ when lockfiles, manifests, patches or pinned versions change. Setup never edits 
 lockfile: if you changed `package.json`, install locally first. To replace the
 detected command, commit a shell script named `.fleet-setup` in the repository
 root. An empty one turns setup off. Workers provide the pinned Node and pnpm,
-npm and Bazelisk. Programs in `node_modules/.bin`
-also work by name. Other tools must come from the setup.
+npm, Bazelisk and the Rust of the worker's account. Programs in `node_modules/.bin`
+also work by name. Other tools, such as uv, bun and yarn, must come from the setup.
+
+**Environment.** Before the command starts, the client's own source runs on the worker and
+completes what an install leaves out:
+
+- If `playwright-core` or `electron` is installed at the root of the checkout, it fetches
+  headless Chromium or the Electron program. It does so once after each install. `--no-setup`
+  skips it. A failed download prints a line and the command still runs. The next job tries again.
+- Checked-out files get modes 644 and 755, and the umask is 022.
+- `TMPDIR` is a new folder in `/tmp` for each job, such as `/tmp/fleet-k3x9a_2b-q7d0mz1c`. The
+  worker's own is inside `.cache`, and packagers skip folders whose names start with a dot. The
+  folder goes when the command ends. If the job is stopped first, the next job in that workspace
+  removes it, or any job a day later.
+
+The workspaces of a machine share `~/.cache/xyops-fleet/downloads`, so `--clean` does not fetch
+these again: Playwright browsers, Electron, electron-builder's tools, Cargo's registry and the npm
+downloads of commands. Playwright removes browsers that no workspace needs. Nothing removes the
+others. Delete the folder while no job runs if it grows too large.
 
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
@@ -388,17 +404,33 @@ sudo install -o root -g wheel -m 755 xyops-mac-fleet /usr/local/libexec/xyops-ma
 
 Install the program last, because fleet switches accounts as soon as it exists.
 
+Jobs get Rust if their account has `~/.cargo/bin/cargo`. The `xyops-ci` account cannot log in,
+so install it as an administrator and name both folders:
+
+```sh
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+cd / && sudo -u xyops-ci env HOME=/Users/xyops-ci CARGO_HOME=/Users/xyops-ci/.cargo \
+  RUSTUP_HOME=/Users/xyops-ci/.rustup sh /tmp/rustup-init.sh -y --no-modify-path
+```
+
+Jobs use these toolchains, but keep Cargo's registry in the shared downloads.
+
 Jobs have no terminal or input. Ctrl-C, or ending the client with a timeout, stops
 the job. The client overwrites its upload after the run.
 
 ### Install and update
 
-The client needs Python 3.9 or later and the bridge's run-and-stop key. The client
-and the event's script depend on each other, so update both together:
+The client needs Python 3.9 or later and the bridge's run-and-stop key. Install it with
+`install -m 755 .github/tools/xyops/fleet ~/.local/bin/fleet`.
 
-1. `install -m 755 .github/tools/xyops/fleet ~/.local/bin/fleet`
-2. Paste [fleet-worker.py](fleet-worker.py) into the script of the xyOps event
-   `fleetrun`, a manual Shell Script event with log timestamps off.
+The worker is the script of the xyOps event `fleetrun`, a manual Shell Script event with log
+timestamps off. To update it, paste [fleet-worker.py](fleet-worker.py) there as an
+administrator. The bridge's key cannot edit events.
+
+A change to the environment above needs only a new client, because every job brings its client's
+source. Update both together if you change the manifest, the `fleet-ready` and `fleet-output`
+lines, or what `prepare` in the client expects of a workspace: its `src`, `home` and `setup`
+entries and the index `.git/fleet-index`.
 
 The event targets the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the CPU and memory checks above. Its limits match those in `fleet`. The worker
