@@ -19,7 +19,7 @@ const page: JourneyProjection = {
     grade: 'explicit', kind: 'spawn', basis: 'Delegated' }],
   events: [{ id: 'run', laneId: 'test', kind: 'test_run', time: 600, sequence: 1,
     grade: 'exact', source: 'recorded_event', label: 'Tests complete', detail: null, ref: 'run' }],
-  extent: { start: 100, end: 900 }, gaps: [], intervals: [],
+  extent: { start: 100, end: 900 },
   stats: { lanes: 2, roots: 1, subagents: 1, messages: 0, undated: 0, openEnded: 0, hollow: 2,
     providers: [{ id: 'codex', lanes: 2, messages: 0 }] },
 };
@@ -27,9 +27,9 @@ const page: JourneyProjection = {
 function draw(width: number, height: number, view: SceneWindow, time: number | null) {
   const options: LayoutOptions = {
     viewport: { width, left: 0, right: 0, window: { start: 0, end: 1000 } },
-    zoom: 'event', branches: { collapsed: new Set<string>(), expanded: new Set<string>() },
+    branches: { collapsed: new Set<string>(), expanded: new Set<string>() },
     selectedLaneId: null, selectedEventId: 'run', reveal: { time: 600, laneId: 'test', sequence: 1 },
-    hiddenKinds: new Set(), denseLaneThreshold: 48,
+    denseLaneThreshold: 48,
   };
   const model = layoutSpindle(page, layoutTemporalScene(page, options), options);
   const gradient = () => ({ addColorStop() {} });
