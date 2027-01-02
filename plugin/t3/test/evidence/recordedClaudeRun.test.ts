@@ -18,7 +18,7 @@ import { squadForProject, threadKey } from '../../src/projection.ts';
 
 type Row = {
   id: string; runId?: string | null; nodeId?: string | null; type?: string; status?: string; title?: string; projectId?: string;
-  fileName?: string; pendingBackgroundTasks?: unknown[];
+  fileName?: string; kind?: string; rootNodeId?: string | null; pendingBackgroundTasks?: unknown[];
 };
 type Logged = { sequence: number; at: string; event: string; threadId?: string; projectId?: string; entityId?: string; kind?: string; record?: Row };
 type Step = { at: string; threadId: string; rewound?: true; record: Row };
@@ -135,6 +135,26 @@ for (const { threadId, at, record } of steps.filter(({ rewound }) => rewound))
     assert.deepEqual(squad.requests.map(({ implicated, target }) => [implicated?.actorId, target]).at(-1),
       [threadKey(threadId), { kind: 'file', path: local(threadId, record.fileName!) }]);
   });
+
+test('an edit that T3’s own records do not tie to the turn of its thread is nobody’s', async () => {
+  const { threadId, at } = edits[0]!, source = recorded(threadId, at);
+  const editsOf = async (change: (kind: string, row: Row) => Row | undefined) => {
+    const readRecords: typeof source.readRecords = input => Effect.map(source.readRecords!(input), batch => {
+      const records = batch.records.flatMap(({ id, json }) => {
+        const row = change(input.kind, JSON.parse(json)), text = JSON.stringify(row);
+        return row ? [{ id, json: text, characters: text.length }] : [];
+      });
+      return { ...batch, records, omitted: input.ids.filter(id => !records.some(row => row.id === id)).map(id => ({ id, reason: 'not-found' as const })) };
+    });
+    const { actors: [actor] } = await Effect.runPromise(readThread({ ...source, readRecords }, ThreadId.make(threadId)));
+    return [actor!.files?.length ?? 0, actor!.editsIncomplete];
+  };
+  assert.deepEqual(await editsOf((_, row) => row), [1, undefined]);
+  assert.deepEqual(await editsOf((kind, row) => kind === 'run' ? undefined : row), [0, true], 'T3 shows no such run');
+  assert.deepEqual(await editsOf((kind, row) => kind === 'run' ? { ...row, rootNodeId: 'node:run:other' } : row), [0, true], 'the run has another root');
+  assert.deepEqual(await editsOf((kind, row) => kind === 'node' && row.id.startsWith('node:run:') ? { ...row, kind: 'subagent' } : row), [0, true],
+    'the root is no turn');
+});
 
 test('every agent stands at its latest work when the run is over', async () => {
   const titled = (name: string) => log.findLast(row => row.kind === 'thread' && row.record!.title === name)!.threadId!;
