@@ -228,11 +228,12 @@ export async function withVillageHost(t, visit, { links = {}, claimLinkedWorktre
     );
     const readRequest = () => execute(projection.getRuntimeRequest(threadId, request.requestId));
     const requestStatus = async () => (await readRequest())?.status;
+    // The worker may read one thread for 30 seconds before it gives up, and `busy` is its answer until the first is saved.
     const waitForThreads = matches => rs.waitFor(async () => {
       const { outcome } = await execute(host.readRoster());
       assert.equal(outcome.status, 'complete');
       assert.ok(matches(outcome.threads));
-    }, { timeout: 10000 });
+    }, { timeout: 60_000 });
     const waitForRoster = matches => waitForThreads(threads => threads.some(matches));
     const advance = async () => {
       await execute(sink.write({ events: events.advanced }));
