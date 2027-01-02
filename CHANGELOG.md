@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.0-beta.167](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.166...v1.0.0-beta.167) (2027-01-02)
+
+
+### Features
+
+* **t3:** recall what a person typed, in any thread, without a model ([#6131](https://github.com/ScriptedAlchemy/tracedecay/issues/6131)) ([8fabe99](https://github.com/ScriptedAlchemy/tracedecay/commit/8fabe99e01fc05bc8901a4afeaea1d5058f47bf0))
+
+
+### Bug Fixes
+
+* **bramblewick:** controls look and read like T3 ([#6130](https://github.com/ScriptedAlchemy/tracedecay/issues/6130)) ([73b019a](https://github.com/ScriptedAlchemy/tracedecay/commit/73b019a953755fdb4dd16537a652b03c8e35d000))
+* **ci:** a folder vanishing from /dev/shm no longer fails a job ([#6129](https://github.com/ScriptedAlchemy/tracedecay/issues/6129)) ([f3f002e](https://github.com/ScriptedAlchemy/tracedecay/commit/f3f002e2621393038974af85dce5d1c51c6e562b))
+* **t3:** person recall no longer imports T3 thread link code ([#6136](https://github.com/ScriptedAlchemy/tracedecay/issues/6136)) ([bf2b4f4](https://github.com/ScriptedAlchemy/tracedecay/commit/bf2b4f4125bf8869c9728304c0942322083e7f77))
+* **t3:** real Claude edits place the agent at its file ([#6132](https://github.com/ScriptedAlchemy/tracedecay/issues/6132)) ([5a4bb2d](https://github.com/ScriptedAlchemy/tracedecay/commit/5a4bb2d3655d8df4a3b267f1d23de76d6552ccb4))
+* **t3:** say why conversation summaries stopped ([#6133](https://github.com/ScriptedAlchemy/tracedecay/issues/6133)) ([cf77594](https://github.com/ScriptedAlchemy/tracedecay/commit/cf775944b4d6b6941b6ed9176f620c1ef742a894))
+* **t3:** show who needs you and put agents at the files they edit ([#6126](https://github.com/ScriptedAlchemy/tracedecay/issues/6126)) ([4580f46](https://github.com/ScriptedAlchemy/tracedecay/commit/4580f4679cda79a4df5a11d354bbbb96211bcf09))
+* **t3:** stage and peer reads match the T3 now tested against ([#6137](https://github.com/ScriptedAlchemy/tracedecay/issues/6137)) ([921cc19](https://github.com/ScriptedAlchemy/tracedecay/commit/921cc19dd33dba506533a10fc9ce2b87d406b622))
+
 ## [1.0.0-beta.166](https://github.com/ScriptedAlchemy/tracedecay/compare/v1.0.0-beta.165...v1.0.0-beta.166) (2027-01-02)
 
 
