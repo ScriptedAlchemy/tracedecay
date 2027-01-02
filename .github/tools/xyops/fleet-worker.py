@@ -38,7 +38,9 @@ GIB = 2**30
 WARM_WORKSPACES = 1 if SMALL else 4  # For each repository, including those in use.
 MAX_AGE = 7 * 86400
 BUDGET = (50 if SMALL else 200) * GIB  # For everything in ROOT and job_caches().
-CACHE_CAP = 8 * GIB  # For each of job_caches().
+CACHE_CAP = 8 * GIB  # For each of job_caches() but the next.
+# `bazel-disk`. A full one has 12 GiB. The MacBook has no remote cache, so each job after a clean-up would build everything.
+BAZEL_CAP = 16 * GIB
 MIN_FREE = (40 if SMALL else 20) * GIB  # No job starts below this.
 TRIM_BELOW = (60 if SMALL else 80) * GIB  # Idle workspaces go below this, so that running jobs have room to grow.
 MAX_PACK = 256 * 2**20
@@ -422,7 +424,7 @@ def unwanted(sizes, closed=None):
     stores = package_stores()
     yield from stores[:-2]
     caches = job_caches() if job_caches_idle() else []
-    yield from (cache for cache in caches if sizes.get(cache, 0) > CACHE_CAP)
+    yield from (cache for cache in caches if sizes.get(cache, 0) > (BAZEL_CAP if cache.name == "bazel-disk" else CACHE_CAP))
     if used > BUDGET or free_space() < MIN_FREE:
         downloads = filter(real_folder, [ROOT / "downloads"])
         yield from sorted([*([] if running else [*stores, *downloads]), *caches], key=lambda p: p.stat().st_mtime)

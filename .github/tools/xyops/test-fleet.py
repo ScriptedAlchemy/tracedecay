@@ -414,7 +414,7 @@ class FleetTests(TestCase):
         self.assertEqual(self.left(downloads), [False])
 
     def test_caches_of_pull_request_jobs_share_the_budget_and_stay_while_one_runs(self):
-        names = ("npm", "bazel-disk", "ios-evidence/j1", "ios-evidence/j2")
+        names = ("npm", "playwright", "ios-evidence/j1", "ios-evidence/j2")
         caches = [self.root / "cache" / "repo" / name for name in names]
         job = self.root / "jobs" / "j1.aB123456"
         job.mkdir(parents=True)
@@ -429,6 +429,144 @@ class FleetTests(TestCase):
             worker.clean()
             # One is over its own cap. Then the least recently used goes until the rest fits.
             self.assertEqual(self.left(*caches), [False, False, True, True])
+
+    def caches(self, **sizes):
+        """Make caches of pull request jobs, each used a second after the one before."""
+        made = []
+        for at, (name, megabytes) in enumerate(sizes.items()):
+            made.append(self.root / "cache" / "repo" / name.replace("_", "-"))
+            made[-1].mkdir(parents=True)
+            (made[-1] / "content").write_bytes(os.urandom(megabytes * 2**20))
+            os.utime(made[-1], (at + 1, at + 1))
+        return made
+
+    def test_a_cache_goes_at_its_own_limit_and_bazels_is_higher(self):
+        caches = self.caches(npm=3, pnpm=5, bazel_disk=7)
+        with patch.object(worker, "SMALL", True), self.disk(100, CACHE_CAP=4, BAZEL_CAP=8):
+            worker.clean()
+            self.assertEqual(self.left(*caches), [True, False, True])
+            (caches[2] / "more").write_bytes(os.urandom(2 * 2**20))
+            (worker.ROOT / "sizes.json").unlink()  # An hour later
+            worker.clean()
+        self.assertEqual(self.left(*caches), [True, False, False])
+
+    def test_the_caches_of_linux_jobs_are_not_the_clean_ups_business(self):
+        caches = self.caches(npm=5)
+        with patch.object(worker, "SMALL", False), self.disk(1, CACHE_CAP=1, BUDGET=1, MIN_FREE=9, TRIM_BELOW=9):
+            worker.clean()
+            self.assertEqual(self.left(*caches), [True])
+        with patch.object(worker, "SMALL", True), self.disk(1, CACHE_CAP=1, BUDGET=1, MIN_FREE=9, TRIM_BELOW=9):
+            worker.clean()
+        self.assertEqual(self.left(*caches), [False])
+
+    def test_the_temporary_folder_of_a_running_job_stays(self):
+        with worker.workspace("repo", False) as slot, worker.temporary_folder(slot) as folder:
+            os.utime(folder, (1, 1))
+            with patch.object(worker, "open_files", set):  # Between two commands nothing may be open there.
+                worker.clean()
+            self.assertTrue(folder.exists())
+
+    def test_a_branch_that_closed_in_another_repository_changes_nothing(self):
+        ours, theirs = (self.warm(name * 64, branches=["topic"]) for name in "ab")
+        with redirect_stdout(StringIO()):
+            worker.clean_on_request(json.dumps({"b" * 64: {"topic": time.time()}}))
+        self.assertEqual(self.left(ours, theirs), [True, False])
+
+    def test_counting_hides_no_warm_workspace_from_a_job(self):
+        slot = self.warm("repo")
+        original, used = worker.busy, []
+
+        def start():
+            with worker.workspace("repo", False) as found:
+                used.append(found)
+
+        jobs = []
+
+        def busy(folder):  # A job starts while the clean-up holds this lock to test it.
+            lease = worker.lock(folder / "lock", wait=False)
+            jobs.append(Thread(target=start))
+            jobs[-1].start()
+            time.sleep(0.5)
+            lease.close()
+            return original(folder)
+
+        with patch.object(worker, "busy", busy):
+            worker.measure()
+        for job in jobs:
+            job.join()
+        self.assertEqual(used, [slot])
+
+    def test_a_folder_that_goes_while_it_is_counted_does_not_stop_a_clean_up(self):
+        old, new = self.warm("repo"), self.warm("repo", used=1)
+        caches = self.caches(first=1, second=1)
+        original = worker.folder_size
+
+        def count(folder):  # xyops-ios.sh deletes old evidence without a lock of the fleet.
+            worker.subprocess.run(["rm", "-rf", caches[1]], check=True)
+            return original(folder)
+
+        with patch.multiple(worker, SMALL=True, folder_size=count):
+            worker.clean()
+        self.assertEqual(self.left(old, new, *caches), [False, True, True, False])
+
+    def test_what_a_job_adds_counts_at_the_next_clean_up(self):
+        slot, other = self.warm("a"), self.warm("b")
+        now = (time.time() // 3600) * 3600 + 100
+
+        def used(minutes):
+            with patch.object(worker.time, "time", lambda: now + minutes * 60):
+                return round(worker.clean() / 2**20)
+
+        with patch.object(worker, "MAX_AGE", float("inf")):
+            self.assertEqual(used(0), 0)
+            (slot / "content").write_bytes(os.urandom(2 * 2**20))
+            os.utime(slot, (now, now))  # As a job does when it ends.
+            self.assertEqual(used(1), 2)
+            with worker.lock(other / "lock"):  # A job that still runs is counted again every quarter of an hour.
+                used(2)
+                (other / "content").write_bytes(os.urandom(3 * 2**20))
+                self.assertEqual(used(3), 2)
+                self.assertEqual(used(20), 5)
+
+    def test_a_clean_up_outlives_its_job_and_holds_nothing_of_it(self):
+        self.warm("repo")
+        older = self.warm("repo", used=-1)
+        blocked = worker.lock(worker.ROOT / "cleanup.lock")  # Keeps the clean-up waiting until the job has gone.
+        reader, writer = os.pipe()
+        job = os.fork()
+        if not job:
+            try:
+                os.close(reader)
+                blocked.close()
+                os.setsid()  # xyOps starts each job in a session of its own.
+                for stream in (1, 2):
+                    os.dup2(writer, stream)
+                os.close(writer)
+                with worker.workspace("other", False) as slot:
+                    print(slot, flush=True)
+            finally:
+                os._exit(0)
+        os.close(writer)
+        with open(reader) as output:
+            slot = Path(output.readline().strip())
+            closed = Thread(target=output.read, daemon=True)
+            closed.start()
+            closed.join(20)
+            self.assertFalse(closed.is_alive(), "xyOps waits for the job's output to close")
+        os.waitpid(job, 0)
+        with suppress(ProcessLookupError):
+            os.killpg(job, signal.SIGKILL)  # What is left of the session goes too.
+        lease = worker.lock(slot / "lock", wait=False)
+        self.assertTrue(lease)
+        lease.close()
+        self.assertTrue(older.exists())
+        blocked.close()
+        for _ in range(400):
+            if not older.exists():
+                break
+            time.sleep(0.05)
+        self.assertFalse(older.exists())
+        worker.lock(worker.ROOT / "cleanup.lock").close()  # It has finished with the folder of this test.
 
     def test_a_job_makes_room_before_it_starts_or_says_what_is_missing(self):
         old = self.warm("old", megabytes=2)
