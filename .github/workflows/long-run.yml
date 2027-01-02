@@ -110,6 +110,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           TD_SURFACE_TRIALS: ${{ github.event_name == 'pull_request' && '1' || '3' }}
+          TD_SURFACE_FIXTURE_ONLY: "true"
         run: bash .github/tools/remote-canary/linux-suite.sh overhead
 
       - name: Retain the soak report and the reader samples

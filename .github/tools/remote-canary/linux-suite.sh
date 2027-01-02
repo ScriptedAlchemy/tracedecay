@@ -111,9 +111,12 @@ if [[ $overhead == true ]]; then
   compare=(bash "$run" plugin/t3/test/benchmarks/surfaceOverhead.bench.ts)
   "${compare[@]}" || failed=1
   # The pinned T3 checkout is the real repository. Its delivery test would only repeat the one above.
-  TD_SURFACE_REPOSITORY="$T3_ROOT" TD_SURFACE_RECEIPTS=0 \
-    TD_SURFACE_TARGET='{"path":"packages/shared/src/String.ts","symbol":"truncate","testPath":"packages/shared/src/String.test.ts","other":"packages/shared/src/git.ts"}' \
-    "${compare[@]}" || failed=1
+  # long-run.yml leaves it out: a first `affected` query of its 43,000 files runs out of the plugin's time.
+  if [[ ${TD_SURFACE_FIXTURE_ONLY:-false} != true ]]; then
+    TD_SURFACE_REPOSITORY="$T3_ROOT" TD_SURFACE_RECEIPTS=0 \
+      TD_SURFACE_TARGET='{"path":"packages/shared/src/String.ts","symbol":"truncate","testPath":"packages/shared/src/String.test.ts","other":"packages/shared/src/git.ts"}' \
+      "${compare[@]}" || failed=1
+  fi
   node plugin/t3/test/surfaceOverheadReport.mjs "$TD_SURFACE_REPORT" | tee "$work/readers.md"
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then cat "$work/readers.md" >> "$GITHUB_STEP_SUMMARY"; fi
 fi

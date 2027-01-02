@@ -385,9 +385,10 @@ TD_SURFACE_REPORT="$PWD/readers.jsonl" pnpm exec rstest run --root plugin/t3 --i
   for the short history control. The journal records sends without a provider.
 
 The [long-run workflow](../../.github/workflows/long-run.yml) runs this comparison
-every week, twice with three trials: on the synthetic fixture, and on the pinned
-T3 checkout as a real repository. Other pull requests skip it. To measure the
-companion of one run, start `td-remote-t3-bazel.yml` by hand with `benchmarks` checked.
+every week on the synthetic fixture with three trials. Other pull requests skip it.
+Start `td-remote-t3-bazel.yml` by hand with `benchmarks` checked to run it twice: on the
+fixture, and on the pinned T3 checkout as a real repository. That second run fails for now,
+because a first `affected` query of its 43,000 files runs out of the plugin's time.
 [surfaceOverheadReport.mjs](test/surfaceOverheadReport.mjs) turns
 the samples into the job summary and labels each workload. It subtracts the MCP
 time from the T3 and CLI times within each trial. It refuses a report with a
