@@ -6,7 +6,8 @@ import { openPanel } from '../openPanel.mjs';
 
 type Client = { invoke: () => Promise<{ ok: false; code: 'unavailable'; retryable: true }> };
 declare const window: Window & {
-  mount: (client: Client, props: object, kind?: string) => Promise<void>;
+  mount: (client: Client, state: object) => Promise<void>;
+  mountContribution: (client: Client, props: object, kind: string) => Promise<void>;
   unmount: () => Promise<void>;
 };
 type Manifest = { exposes: { path: string; assets: Record<'js' | 'css', { sync: string[] }> }[] };
@@ -14,7 +15,7 @@ type Manifest = { exposes: { path: string; assets: Record<'js' | 'css', { sync: 
 const remote = process.env.TRACEDECAY_WEB_DIST ?? resolve(import.meta.dirname, '../../dist/web');
 
 // T3 waits for the plugin's entry before it starts its own app, and gives up on a contribution that throws.
-test.skipIf(!process.env.T3_ROOT)('The entry only registers, and a panel whose download drops can be tried again', async t => {
+test.skipIf(!process.env.T3_ROOT)('The entry only registers, and a view whose download drops can be tried again', async t => {
   const { exposes }: Manifest = JSON.parse(await readFile(join(remote, 'mf-manifest.json'), 'utf8'));
   const assets = exposes.find(({ path }) => path === './ui')?.assets;
   assert.ok(assets);
@@ -32,15 +33,15 @@ test.skipIf(!process.env.T3_ROOT)('The entry only registers, and a panel whose d
     return route.abort('internetdisconnected');
   });
   // Resolves when React commits, and reports what that first commit drew.
-  const open = (kind: string) => page.evaluate(async kind => {
+  const open = () => page.evaluate(async () => {
     await window.mount({ invoke: async () => ({ ok: false, code: 'unavailable', retryable: true }) }, {
       scope: { environmentId: 'env', projectId: 'project' }, activity: { subscribe: () => () => {} }, actions: {},
-    }, kind);
+    });
     return document.querySelectorAll('.td-project-world').length;
-  }, kind);
+  });
 
   // Each view brings every style it uses, whichever opens first.
-  await page.evaluate(() => window.mount({ invoke: async () => ({ ok: false, code: 'unavailable', retryable: true }) }, {
+  await page.evaluate(() => window.mountContribution({ invoke: async () => ({ ok: false, code: 'unavailable', retryable: true }) }, {
     surface: 'file.preview.actions', scope: { environmentId: 'env', projectId: 'project', threadId: 'thread' },
     data: { path: 'src/a.ts', text: '', workspaceRevision: null },
   }, 'view.contribution'));
@@ -48,7 +49,7 @@ test.skipIf(!process.env.T3_ROOT)('The entry only registers, and a panel whose d
   await page.evaluate(() => window.unmount());
 
   offline = true;
-  assert.equal(await open('workspace.panel'), 0);
+  assert.equal(await open(), 0);
   const retry = page.getByRole('button', { name: 'Try again' });
   await retry.waitFor();
   const first = refused;
@@ -60,10 +61,8 @@ test.skipIf(!process.env.T3_ROOT)('The entry only registers, and a panel whose d
   await retry.click();
   await page.locator('.td-project-world').waitFor();
 
-  // The panel and the page share the loaded code, so either draws at once and can take over the other's scene.
-  for (const kind of ['navigation.page', 'workspace.panel']) {
-    await page.evaluate(() => window.unmount());
-    assert.equal(await open(kind), 1, kind);
-  }
+  // T3 can end a scene and start another. Its code is here, so the next one draws at once.
+  await page.evaluate(() => window.unmount());
+  assert.equal(await open(), 1);
   assert.deepEqual(errors, []);
 }, 60000);

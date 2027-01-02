@@ -12,31 +12,30 @@ import {
 } from './model.ts';
 import { coastalHarbor } from './village/coastalHarbor.ts';
 import { dispose } from './village/models.ts';
-import { districtPlaces, districtRoute, placeTable, type DistrictSite } from './village/coastalDistrict.ts';
+import { districtPlaces, districtRoute, type DistrictSite } from './village/coastalDistrict.ts';
 import { addresses, coastalRoute } from './village/coastalRoutes.ts';
 import { streetKit } from './village/streetKit.ts';
 import { surveyPages } from './village/surveyPage.testHelper.ts';
-import { crossing, crossingFor, passage, roadPosition } from './village/threadTravel.ts';
+import { crossing, journeys, roadPosition, type Stance } from './village/threadTravel.ts';
 import type { LandClaim } from './village/landClaims.ts';
 import { mountWorld, type WorldView } from './village/world.ts';
 import './village/CoastalWalk.tsx';
 
 const position = vi.hoisted(() => vi.fn());
 const explore = vi.hoisted(() => vi.fn());
+const build = vi.hoisted(() => vi.fn());
 const close = vi.hoisted(() => vi.fn());
 const mounted = vi.hoisted(() => ({ sites: [] as readonly DistrictSite[] }));
 const plan = vi.hoisted(() => vi.fn());
 const depart = vi.hoisted(() => vi.fn(() => true));
 const clearFrame = vi.hoisted(() => vi.fn());
 let project: (view: WorldView) => void;
-let departure: ReturnType<typeof roadPosition> | undefined;
 let harborScene: { harbor: ReturnType<typeof coastalHarbor>; town: Group } | undefined;
 
 vi.mock('./village/world.ts', () => ({
   mountWorld: vi.fn((_: HTMLCanvasElement, show: typeof project) => {
     project = show;
     return {
-      departure,
       update() {}, reset() {}, presence() {}, visit() {}, close() {},
       streets: () => ({ seed: 12, renderer: {}, wake() {}, release() {}, clearSoftwareFrame: clearFrame }),
       viewpoint: () => ({ x: 0, y: 0, z: 0, width: 10 }),
@@ -49,7 +48,7 @@ const house = vi.hoisted(() => ({
 }));
 vi.mock('./village/coastalScene.ts', () => ({
   *raiseCoast() {},
-  coastalScene: (...args: unknown[]) => ({
+  coastalScene: (...args: unknown[]) => (build(), {
     updateDistrict(sites: DistrictSite[]) {
       plan(sites);
       mounted.sites = sites;
@@ -88,9 +87,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   frames.clear();
-  departure = undefined;
   position.mockClear();
   explore.mockReset();
+  build.mockClear();
   close.mockClear();
   plan.mockClear();
   depart.mockClear();
@@ -566,18 +565,17 @@ it('cancels a standalone read on project switch and withdraws the new source on 
     source: 'indexed', startOnFoot: true, readMap: indexedMap(scope), readSource,
   }, { ...live, scope });
   const view = render(project('old'));
-  async function open(action: string) {
-    const walk = await standingWalk();
-    await within(walk).findByRole('option', { name: source.path });
-    chooseFootpath(walk, source.path);
-    walkTo(walk, 'ArrowUp');
-    fireEvent.click(within(walk).getByRole('button', { name: action }));
-  }
-  await open('Enter building');
+  const walk = await standingWalk();
+  await within(walk).findByRole('option', { name: source.path });
+  chooseFootpath(walk, source.path);
+  walkTo(walk, 'ArrowUp');
+  fireEvent.click(within(walk).getByRole('button', { name: 'Enter building' }));
   expect(screen.queryByLabelText('Open local index')).toBeNull();
   view.rerender(project('new'));
   expect(readSource.mock.calls[0]![1].aborted).toBe(true);
-  await open('Inspect file');
+  // The walker stays at the door, which is now the new project's own.
+  await waitFor(() => expect(screen.getByRole('group', { name: 'Walk Bramblewick' }).dataset.road).toContain('new'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Inspect file' }));
   const code = await screen.findByLabelText('Source');
   expect(readSource.mock.calls.map(([query]) => query.checkoutId)).toEqual(['old', 'new']);
   await act(async () => finish({ ...source, source: 'foreign source', symbols: [] }));
@@ -680,7 +678,7 @@ it.each([
   chooseFootpath(walk, 'Workshop · Market square', 'workshop');
   walkTo(walk, 'ArrowUp');
   fireEvent.click(within(walk).getByRole('button', { name: 'Open source' }));
-  expect(onInspectFile).toHaveBeenCalledWith(resident, 'src/own.ts', { x: 0, y: 0, z: 0, width: 10 });
+  expect(onInspectFile).toHaveBeenCalledWith(resident, 'src/own.ts');
   expect(inspectPath).not.toHaveBeenCalled();
   view.rerender(squad(projectWork, { ...model, coverage: { ...model.coverage, stale: true } }, resident.id));
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
@@ -711,8 +709,7 @@ it('keeps a held walk going while the roster is reread, without its agents', asy
 
 it('keeps the mounted coast when the roster takes the follow data away', async () => {
   const { journey, ...withheld } = followWork(vi.fn(async () => projectMap([entry('docs', true)])));
-  const bridge = { take() {}, park() {} } as unknown as NonNullable<NonNullable<ProjectWork['journey']>['bridge']>;
-  const work: ProjectWork = { ...withheld, journey: { ...journey, switched: false, bridge } };
+  const work: ProjectWork = { ...withheld, journey: { ...journey, switched: false } };
   const model = { ...live, actors: [active] };
   const view = render(squad(work, model));
   const walk = await standingWalk();
@@ -1332,30 +1329,12 @@ it('stays at the project’s own gate when its workspace opens there, with every
   walkTo(before, 'ArrowUp');
   const visited = await within(before).findByRole<HTMLOptionElement>('option', { name: 'away · away.ts' });
   const key = visited.value;
-  const gate = districtPlaces(places, undefined, 0, [], placeTable(places)).find(site => site.project?.id === 'away')!;
-  first.unmount();
-
-  departure = roadPosition({ path: gate.key, distance: districtRoute(gate).length, side: 0, facing: 1 }, gate);
-  const pageBridge = crossing();
-  pageBridge.park({ domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
-    forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer, streetKit());
-  onTestFinished(pageBridge.release);
-  let asked!: () => void;
-  let answer!: (page: RepositorySurvey) => void;
-  const request = new Promise<void>(resolve => { asked = resolve; });
-  const reply = new Promise<RepositorySurvey>(resolve => { answer = resolve; });
-  const readMap = () => { asked(); return reply; };
-  const { container } = render(view('away', { readMap, pageBridge, returnGate: () => undefined }));
-  await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
-  await act(() => vi.dynamicImportSettled());
-  const walk = await standingWalk();
-  await act(() => request);
-  await act(async () => answer(page('away')));
-  expect(within(walk).getByRole<HTMLOptionElement>('option', { name: 'away.ts' }).value).toBe(key);
-  await waitFor(() => expect(walk.dataset.road).toBe(gate.key));
+  first.rerender(view('away', { returnGate: () => undefined }));
+  await waitFor(() => expect(within(before).getByRole<HTMLOptionElement>('option', { name: 'away.ts' }).value).toBe(key));
   runFrames(5);
-  expect(walk.dataset.zone).toBe('Gate');
-  expect(walk.dataset.follow).toBeUndefined();
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(before);
+  expect(before.dataset.zone).toBe('Gate');
+  expect(before.dataset.follow).toBeUndefined();
 });
 
 it('keeps the walker on the road when T3 empties the project list of a page it is leaving', async () => {
@@ -1383,24 +1362,28 @@ it('keeps one scene, both streets and a held key when the host moves the page to
   const resident = (id: string): Actor => ({ ...active, id: id + '-agent', name: id + ' agent', threadId: id + '-thread' });
   const late: ((value: RepositorySurvey) => void)[] = [];
   const readers = new Map<string, ProjectWork['readMap']>();
-  // T3 lists projects in a layout effect of the visit's first render, and names their generations afresh.
-  function Host({ id, visit, arriving = false, listed = places }: {
-    id: string; visit: number; arriving?: boolean; listed?: typeof places;
+  // T3 names the listed generations afresh with each visit. The plugin holds the last list for the first render of one.
+  function Host({ id, visit, stay = visit, arriving = false, listed = places }: {
+    id: string; visit: number; stay?: number; arriving?: boolean; listed?: typeof places;
   }) {
-    const [mounted, mount] = useState<number>();
-    useLayoutEffect(() => mount(visit), [visit]);
-    return view(id, visit, { arriving, listed: mounted === visit ? listed : [], settling: mounted !== undefined && mounted !== visit });
+    const [held, hold] = useState({ visit, listed });
+    useLayoutEffect(() => hold({ visit, listed }), [visit, listed]);
+    const settling = held.visit !== visit, current = settling ? held : { visit, listed };
+    return view(id, stay, { arriving, settling, listed: current.listed, generation: current.visit });
   }
-  const view = (id: string, visit: number, { listed = places, arriving = false, settling = false } = {}) => {
+  const view = (id: string, visit: number, { listed = places, arriving = false, settling = false, generation = visit } = {}) => {
     const key = id + visit;
     if (!readers.has(key)) readers.set(key, visit === 3 ? () => new Promise(resolve => late.push(resolve)) : async query => page(id, query));
     return <SquadView model={{ ...live, scope: id, actors: arriving ? [] : [resident(id)], ...(arriving && { coverage: unlisted }) }}
-      selectedId={null} onSelect={vi.fn()} projectWork={{ readMap: readers.get(key)!, startOnFoot: true, continuous: true,
-        ...(arriving && { arriving }), ...(settling && { settling }), returnGate: () => undefined }}
-      projectTravel={listed.length ? { title: id, currentId: id, visit: vi.fn(), picker: null, readRegion: async (other, query) => page(other, query),
-        places: listed.map(place => ({ ...place, generation: place.id + visit })) } : undefined} />;
+      selectedId={null} onSelect={vi.fn()} projectWork={{ readMap: readers.get(key)!, startOnFoot: true,
+        ...(arriving && { arriving }), returnGate: () => undefined }}
+      projectTravel={listed.length ? { title: id, currentId: id, settling, visit: vi.fn(), picker: null, readRegion: async (other, query) => page(other, query),
+        places: listed.map(place => ({ ...place, generation: place.id + generation })) } : undefined} />;
   };
+  /** Every build of a scene so far, also one that a later commit or a timer brought. */
+  const oneScene = () => expect([build.mock.calls.length, vi.mocked(mountWorld).mock.calls.length]).toEqual([1, 1]);
   const move = (id: string, visit: number, options = {}) => {
+    oneScene();
     ui.rerender(<Host id={id} visit={visit} arriving {...options} />);
   };
   const ui = render(<Host id="home" visit={1} />);
@@ -1454,8 +1437,8 @@ it('keeps one scene, both streets and a held key when the host moves the page to
   runFrames(4);
   expect(walk.dataset.follow).toBeUndefined();
   expect(at()).toMatchObject({ path: door, distance: rested.distance });
-  // The host's address can settle after its project, which replaces the project list once more.
-  move('home', 8);
+  // The host's address can settle after its project, which replaces only the project list once more.
+  move('home', 8, { stay: 7 });
   runFrames(4);
   expect(at()).toMatchObject({ path: door, distance: rested.distance });
   expect(plots()).toEqual(settled);
@@ -1480,29 +1463,33 @@ it('keeps one scene, both streets and a held key when the host moves the page to
 
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
   expect(ui.container.querySelector('canvas')).toBe(canvas);
-  expect(mountWorld).toHaveBeenCalledOnce();
+  await act(() => vi.dynamicImportSettled());
+  oneScene();
   expect(close).not.toHaveBeenCalled();
 });
 
-it('goes on from the last surface at its exact step and lens, and takes up a key only while it repeats', async () => {
+/** A crossing that holds the scene which the last mount cleared, with the walker where it stood. */
+function parked(origin: Stance) {
+  const bridge = crossing();
+  const renderer = { domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
+    forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
+  bridge.park(renderer, streetKit(), { origin, dispose() {} } as never);
+  onTestFinished(bridge.release);
+  return bridge;
+}
+
+it('goes on from the last mount at its exact step and lens, and takes up a key only while it repeats', async () => {
   const site = districtPlaces([], projectMap([{ ...entry('home.ts'), parcel: 0 }]))[0]!;
   const look = { yaw: .2, pitch: .1 };
   const pose = { path: site.key, distance: 2, side: 0, facing: 1 as const };
-  const identity = {};
-  const renderer = { domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
-    forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
-  const coast = { origin: { ...roadPosition(pose, site), look, keys: ['ArrowUp'] }, dispose() {} };
-  crossingFor(identity).park(renderer, streetKit(), coast as never);
-  onTestFinished(crossingFor(identity).release);
-  const pageBridge = passage();
-  pageBridge.share(crossingFor(identity));
-  const ui = render(squad({ startOnFoot: true, continuous: true, arriving: true, pageBridge, returnGate: () => { throw new Error('No walk back'); },
+  const bridge = parked({ ...roadPosition(pose, site), look, keys: ['ArrowUp'] }), { canvas } = bridge;
+  const ui = render(squad({ startOnFoot: true, arriving: true, bridge, returnGate: () => { throw new Error('No walk back'); },
     readMap: () => new Promise(() => {}) }, { ...live, coverage: unlisted }));
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
-  // The key is still down from the last surface. It repeats before the coast stands, and must count after that.
+  // The key is still down from the last mount. It repeats before the coast stands, and must count after that.
   expect(walk.getAttribute('aria-disabled')).toBe('true');
   fireEvent.keyDown(walk, { key: 'ArrowUp', repeat: true });
-  expect(ui.container.querySelector('canvas')).toBe(renderer.domElement);
+  expect(ui.container.querySelector('canvas')).toBe(canvas);
   expect(ui.container.textContent).not.toContain('Opening streets');
   await act(() => vi.dynamicImportSettled());
   await standingWalk();
@@ -1526,22 +1513,15 @@ it('goes on from the last surface at its exact step and lens, and takes up a key
   expect(close).toHaveBeenLastCalledWith(true);
 });
 
-it('drops a key that was let go between two surfaces and pressed again while the coast is being built', async () => {
+it('drops a key that was let go between two mounts and pressed again while the coast is being built', async () => {
   const site = districtPlaces([], projectMap([{ ...entry('home.ts'), parcel: 0 }]))[0]!;
   const look = { yaw: .2, pitch: .1 };
   const pose = { path: site.key, distance: 2, side: 0, facing: 1 as const };
-  const identity = {};
-  const renderer = { domElement: document.createElement('canvas'), renderLists: { dispose() {} }, dispose() {},
-    forceContextLoss() {}, getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
-  const coast = { origin: { ...roadPosition(pose, site), look, keys: ['ArrowUp'] }, dispose() {} };
-  crossingFor(identity).park(renderer, streetKit(), coast as never);
-  onTestFinished(crossingFor(identity).release);
-  const pageBridge = passage();
-  pageBridge.share(crossingFor(identity));
-  const ui = render(squad({ startOnFoot: true, continuous: true, arriving: true, pageBridge, returnGate: () => { throw new Error('No walk back'); },
+  const bridge = parked({ ...roadPosition(pose, site), look, keys: ['ArrowUp'] });
+  const ui = render(squad({ startOnFoot: true, arriving: true, bridge, returnGate: () => { throw new Error('No walk back'); },
     readMap: () => new Promise(() => {}) }, { ...live, coverage: unlisted }));
   const walk = await screen.findByRole('group', { name: 'Walk Bramblewick' });
-  // The release reached neither surface. This press is new, and so is every repeat of it.
+  // The release reached neither mount. This press is new, and so is every repeat of it.
   expect(walk.getAttribute('aria-disabled')).toBe('true');
   fireEvent.keyDown(walk, { key: 'ArrowUp' });
   await act(() => vi.dynamicImportSettled());
@@ -1553,7 +1533,7 @@ it('drops a key that was let go between two surfaces and pressed again while the
   ui.unmount();
 });
 
-it('finishes a retained page crossing at the verified sidestep, facing and camera', async () => {
+it('walks back to a project’s file gate in the same world, at the verified sidestep, facing and camera', async () => {
   const path = 'guide.ts';
   const page = projectMap([{ ...entry(path), ordinal: 0 }]);
   const { path: address, length, near, far } = districtRoute(districtPlaces([], page)[0]!);
@@ -1562,23 +1542,11 @@ it('finishes a retained page crossing at the verified sidestep, facing and camer
   const gate = { checkoutId: page.checkoutId, head: page.head, branch: page.branch, path,
     pose, route: { path: address, length, near, far }, look };
   const rememberGate = vi.fn();
-  departure = roadPosition({ path: 'hall', distance: .4, side: 0, facing: 1 });
-  // Only a parked page canvas carries a departure into the next street.
-  const pageBridge = crossing();
-  const canvas = document.createElement('canvas');
-  const renderer = { domElement: canvas, renderLists: { dispose() {} }, dispose() {}, forceContextLoss() {},
-    getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
-  pageBridge.park(renderer, streetKit());
-  // The mocked world never takes ownership of the parked graphics.
-  onTestFinished(pageBridge.release);
-  const { container } = render(squad({ readMap: async () => page, startOnFoot: true, returnGate: () => gate,
-    pageBridge, rememberGate }));
-  await waitFor(() => expect(container.querySelector('.td-town[data-ready="true"]')).toBeTruthy());
-  await act(() => vi.dynamicImportSettled());
+  const ui = render(squad({ readMap: async () => projectMap([entry('other.ts')]), startOnFoot: true }, { ...live, scope: 'other' }));
   const walk = await standingWalk();
+  await within(walk).findByRole('option', { name: 'other.ts' });
+  ui.rerender(squad({ readMap: async () => page, startOnFoot: true, returnGate: () => gate, rememberGate }));
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
-  expect(vi.mocked(mountWorld).mock.lastCall?.[0]).toBe(canvas);
-  expect(walk.dataset.road).toBe('hall');
   expect(rememberGate).not.toHaveBeenCalled();
   runFrames(2);
   expect(walk.dataset.follow).toBeUndefined();
@@ -1780,22 +1748,20 @@ it('keeps requests usable but holds the walker before graphics mount, without ta
   }
 });
 
-it('cancels queued graphics construction when a pending scope is replaced', async () => {
+it('builds one world on one canvas when the project changes before it is built', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
     const { rerender } = render(squad({ startOnFoot: true }));
     await act(() => vi.dynamicImportSettled());
-    const oldCanvas = document.querySelector('canvas');
-    expect(oldCanvas).toBeTruthy();
+    const canvas = document.querySelector('canvas');
+    expect(canvas).toBeTruthy();
 
     rerender(squad({ startOnFoot: true }, { ...live, scope: 'neighbor' }));
     await act(() => vi.dynamicImportSettled());
-    const newCanvas = document.querySelector('canvas');
-    expect(newCanvas).toBeTruthy();
-    expect(newCanvas).not.toBe(oldCanvas);
+    expect(document.querySelector('canvas')).toBe(canvas);
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(mountWorld).toHaveBeenCalledOnce();
-    expect(vi.mocked(mountWorld).mock.calls[0]?.[0]).toBe(newCanvas);
+    expect(vi.mocked(mountWorld).mock.calls[0]?.[0]).toBe(canvas);
   } finally {
     vi.useRealTimers();
   }
@@ -1869,13 +1835,12 @@ it('starts a first visit on foot even when it opens with a saved roster', async 
   expect(await standingWalk()).toBe(walk);
 });
 
-it('returns from a request to the walk after a source was opened there', async () => {
+it('returns from a request to the walk', async () => {
   const owner = { environmentId: 'env', projectId: 'here', threadId: 'thread', requestId: 'one' };
   const request: Squad['requests'][number] = { owner, implicated: null, kind: 'approval', reason: null, response: { type: 'live' } };
   const rememberView = vi.fn();
   render(<SquadView model={{ ...live, requests: [request] }} selectedId={null} onSelect={vi.fn()} returnToRequest={owner}
-    projectWork={{ startOnFoot: true, readMap: async () => projectMap([entry('one.ts')]), returnOnFoot: true, rememberView,
-      sourceReturn: { actorId: 'actor', checkoutDigest: 'digest', path: 'one.ts' } }} />);
+    projectWork={{ startOnFoot: true, readMap: async () => projectMap([entry('one.ts')]), returnOnFoot: true, rememberView }} />);
   await standingWalk();
   expect(rememberView).toHaveBeenLastCalledWith(true);
 });
@@ -2056,7 +2021,7 @@ it('gives up the look-up of a folder’s gate when the page moves to another pro
     lookup = signal;
     return new Promise(() => {});
   };
-  const view = render(squad({ startOnFoot: true, continuous: true, readMap }));
+  const view = render(squad({ startOnFoot: true, readMap }));
   const walk = await standingWalk();
   await standAt(walk, 'garden');
   await standAtLoaded(walk, 'garden/rose.ts');
@@ -2066,7 +2031,7 @@ it('gives up the look-up of a folder’s gate when the page moves to another pro
   returning = true;
   fireEvent.click(within(walk).getByRole('button', { name: 'Parent folder' }));
   await waitFor(() => expect(lookup?.aborted).toBe(false));
-  view.rerender(squad({ startOnFoot: true, continuous: true, readMap: async () => projectMap([entry('other.ts')]) }, { ...live, scope: 'other' }));
+  view.rerender(squad({ startOnFoot: true, readMap: async () => projectMap([entry('other.ts')]) }, { ...live, scope: 'other' }));
   expect(lookup!.aborted).toBe(true);
   walkTo(walk, 'ArrowDown');
   await within(walk).findByRole('option', { name: 'other.ts' });
@@ -2542,7 +2507,7 @@ it.each(['github.com/crew/mill', 'gitlab.com/crew/mill', 'github.com/crew/yard']
 function followWork(readMap: NonNullable<ProjectWork['readMap']>) {
   return {
     readMap, readIssues: vi.fn(), inspectPath: vi.fn(), currentActorId: active.id, startOnFoot: true,
-    journey: { switched: true, projectChanged: false, remember: vi.fn(), place: vi.fn() },
+    journey: { switched: true, projectChanged: false, place: vi.fn() },
   };
 }
 
@@ -2613,7 +2578,8 @@ it.each(['during lookup', 'at the gate'])('keeps surveyed gates when all residen
   expect(inspectPath).toHaveBeenCalledExactlyOnceWith('quiet.ts');
 
   const replacement = { ...rowan, threadId: 'replacement-thread', name: 'Replacement' };
-  view.rerender(squad({ ...followWork(readMap), currentActorId: replacement.id },
+  const late = followWork(readMap);
+  view.rerender(squad({ ...late, journey: { ...late.journey, switched: false }, currentActorId: replacement.id },
     { ...live, actors: [replacement] }));
   await ui.findByRole('option', { name: 'quiet.ts' });
   expect(walk.dataset.follow).toBeUndefined();
@@ -3010,11 +2976,171 @@ it('walks from the last known door to a newer observation, then to an explicitly
   expect(map.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['readme.md', 'src/focus.ts', 'child/tools.ts']);
 });
 
+it('stays put when the user opens the file where they stand, and walks to another one', async () => {
+  const work = followWork(async ({ locate }) => projectMap([{ ...entry(locate ?? 'lib/active.ts'), ordinal: 0 }]));
+  const reading = (path: string) => squad({ ...work, operator: { actorId: active.id, state: 'file' as const, path } }, { ...live, actors: [active] });
+  const view = render(squad(work, { ...live, actors: [active] }));
+  const walk = await standingWalk();
+  await waitFor(() => { runFrames(2); expect(walk.dataset.follow).toBe('arrived'); });
+  walkTo(walk, 'ArrowDown');
+  walkTo(walk, 'ArrowUp');
+  expect(walk.dataset).toMatchObject({ zone: 'Gate', follow: 'paused' });
+  view.rerender(reading('lib/active.ts'));
+  await act(async () => {});
+  expect(walk.dataset.follow).toBe('paused');
+  view.rerender(reading('lib/next.ts'));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+});
+
+/** Feeds the world as the plugin does: one journey and one set of readers for each thread. */
+function threadsInHand(read: (actor: Actor, query: MapQuery) => RepositorySurvey) {
+  const begin = journeys(), bridge = crossing();
+  const stays = new Map<string, ProjectWork>();
+  return (actor: Actor, actors: Actor[], selectedId: string | null = null) => {
+    let work = stays.get(actor.id);
+    if (!work) {
+      const { journey, activate } = begin(live.scope, actor.id, stays.size > 0);
+      activate();
+      stays.set(actor.id, work = { startOnFoot: true, currentActorId: actor.id, journey, bridge, readMap: async query => read(actor, query) });
+    }
+    return squad(work, { ...live, actors }, selectedId);
+  };
+}
+const briar: Actor = { ...active, id: 'briar', threadId: 'briar-thread', name: 'Briar',
+  files: [{ ...active.files![0]!, path: 'lib/next.ts' }] };
+
+it('walks on to another thread on the same canvas, with its lens and a held key', async () => {
+  const view = threadsInHand(({ files }, { locate }) => {
+    const paths = ['lib/active.ts', 'lib/next.ts'];
+    return projectMap((locate ? paths : ['lib/active.ts', files![0]!.path]).map((path, ordinal) => ({ ...entry(path), ordinal })));
+  });
+  const ui = render(view(active, [active, briar]));
+  const walk = await standingWalk();
+  const canvas = ui.container.querySelector('canvas');
+  const world = vi.mocked(mountWorld).mock.results[0]!.value as ReturnType<typeof mountWorld>;
+  const closeWorld = vi.spyOn(world, 'close');
+  await waitForFootpath(walk, 'lib/active.ts');
+  chooseFootpath(walk, 'lib/active.ts');
+  walk.focus();
+  fireEvent.keyDown(walk, { key: 'ArrowUp' });
+  runFrames(4);
+  walk.setPointerCapture = vi.fn();
+  fireEvent.pointerDown(walk, { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
+  fireEvent.pointerMove(walk, { pointerId: 1, buttons: 1, clientX: 60, clientY: 90 });
+  fireEvent.pointerUp(walk, { pointerId: 1 });
+  const [before, , lens] = position.mock.lastCall!;
+  expect(before.distance).toBeGreaterThan(0);
+  expect(lens.yaw).not.toBe(0);
+
+  ui.rerender(view(briar, [active, briar]));
+  const [after, , kept] = position.mock.lastCall!;
+  expect(after).toMatchObject({ distance: before.distance, side: before.side, facing: before.facing });
+  expect(kept).toEqual(lens);
+  // The key was down before the thread changed. It keeps its walk, and the journey waits for its release.
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  runFrames(4);
+  expect(position.mock.lastCall![0].distance).toBeGreaterThan(before.distance);
+  expect(position.mock.lastCall![2]).toEqual(lens);
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  runFrames(3);
+  expect(walk.dataset.follow).toBe('arrived');
+  expect(walk.dataset.road).toBe(JSON.stringify(['path', 'project', 'lib/next.ts']));
+  expect(within(walk).getByRole('region', { name: 'Doorstep' }).textContent).toContain('Briar');
+
+  expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
+  expect(ui.container.querySelector('canvas')).toBe(canvas);
+  // The world owns the WebGL context. It was built once and never closed.
+  expect(mountWorld).toHaveBeenCalledOnce();
+  expect(closeWorld).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+});
+
+it('waits where it stands for a new thread in another checkout that the roster does not list yet', async () => {
+  const elsewhere: Actor = { ...briar, checkout: { id: 'worktree', name: 'Worktree', branch: 'topic' },
+    files: [{ ...briar.files![0]!, checkoutId: 'worktree' }] };
+  const view = threadsInHand((actor, { locate }) => projectMap([{ ...entry(locate ?? actor.files![0]!.path), ordinal: 0 }], 0,
+    { checkoutId: actor.checkout!.id, branch: actor.checkout!.branch! }));
+  const ui = render(view(active, [active]));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'lib/active.ts');
+  chooseFootpath(walk, 'lib/active.ts');
+  walkTo(walk, 'ArrowUp');
+  const { distance } = position.mock.lastCall![0];
+
+  ui.rerender(view(elsewhere, [active]));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 500)); });
+  // Nothing of the last thread stays behind, and the walker does not go back to the square.
+  expect(ui.container.textContent).not.toMatch(/Aster|active\.ts/);
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance });
+  expect(walk.dataset.follow).not.toBe('arrived');
+
+  ui.rerender(view(elsewhere, [active, elsewhere]));
+  expect(position.mock.lastCall![0]).toMatchObject({ path: 'departure', distance });
+  await waitFor(() => { runFrames(3); expect(walk.dataset.follow).toBe('arrived'); });
+  expect(walk.dataset.road).toBe(JSON.stringify(['path', 'worktree', 'lib/next.ts']));
+  expect(mountWorld).toHaveBeenCalledOnce();
+});
+
+it('drops a walk chosen for the last thread, and a new press ends the next journey while it waits', async () => {
+  const view = threadsInHand(({ files }, { locate }) => {
+    const paths = ['lib/active.ts', 'lib/next.ts'];
+    return projectMap((locate ? paths : ['lib/active.ts', files![0]!.path]).map((path, ordinal) => ({ ...entry(path), ordinal })));
+  });
+  const ui = render(view(active, [active, briar]));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'lib/active.ts');
+  chooseFootpath(walk, 'lib/active.ts');
+  walk.focus();
+  fireEvent.keyDown(walk, { key: 'ArrowUp' });
+  runFrames(2);
+  ui.rerender(view(briar, [active, briar]));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+  fireEvent.keyDown(walk, { key: 'ArrowRight' });
+  expect(walk.dataset.follow).toBe('paused');
+  fireEvent.keyUp(walk, { key: 'ArrowRight' });
+  fireEvent.keyUp(walk, { key: 'ArrowUp' });
+  const stopped = position.mock.lastCall![0];
+  runFrames(20);
+  expect(position.mock.lastCall![0]).toEqual(stopped);
+  // Another thread is another journey, whatever was said about the last one.
+  const cleo = { ...briar, id: 'cleo', threadId: 'cleo-thread', name: 'Cleo' };
+  ui.rerender(view(cleo, [active, briar, cleo]));
+  await waitFor(() => { runFrames(3); expect(walk.dataset.follow).toBe('arrived'); });
+  expect(within(walk).getByRole('status').textContent).toContain('Cleo');
+});
+
+it('closes the details opened for the last thread and keeps the roster as it was', async () => {
+  const view = threadsInHand(() => projectMap([entry('lib/next.ts')]));
+  const ui = render(view(active, [active, briar], briar.id));
+  const details = await screen.findByRole('complementary', { name: 'Agent details' });
+  expect(details.textContent).toContain('Briar');
+  ui.rerender(view(briar, [active, briar]));
+  expect(screen.queryByRole('complementary')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Residents' }));
+  expect(screen.getByRole('complementary', { name: 'Agents' }).textContent).toMatch(/Aster[^]*Briar/);
+});
+
+it('keeps the map open on a thread change and walks to the thread once the user goes on foot', async () => {
+  const view = threadsInHand((_, { locate }) => projectMap([{ ...entry(locate ?? 'lib/next.ts'), ordinal: 0 }]));
+  const ui = render(view(active, [active, briar]));
+  const walk = await standingWalk();
+  await waitForFootpath(walk, 'lib/next.ts');
+  fireEvent.keyDown(walk, { key: 'm' });
+  const resume = screen.getByRole('button', { name: 'Walk Bramblewick' });
+  ui.rerender(view(briar, [active, briar]));
+  expect(screen.getByRole('button', { name: 'Walk Bramblewick' })).toBe(resume);
+  fireEvent.click(resume);
+  const resumed = await standingWalk();
+  await waitFor(() => { runFrames(3); expect(resumed.dataset.follow).toBe('arrived'); });
+  expect(within(resumed).getByRole('status').textContent).toContain('Briar');
+  expect(mountWorld).toHaveBeenCalledOnce();
+});
+
 it('keeps the connecting road out of the manual route picker and arrow cycle', async () => {
   const work = followWork(async ({ locate }) => projectMap([{ ...entry(locate ?? 'lib/active.ts'), ordinal: 0 }]));
-  const origin = { pose: { path: 'departure', distance: 1, side: 0, facing: 1 as const },
-    lane: { key: 'departure', label: 'Connecting road', x: -4.6, y: .33, z: 10.3, lane: 12, side: -1 } };
-  render(squad({ ...work, journey: { ...work.journey, origin } }, { ...live, actors: [active] }));
+  const bridge = parked({ pose: { path: 'departure', distance: 1, side: 0, facing: 1 },
+    lane: { key: 'departure', label: 'Connecting road', x: -4.6, y: .33, z: 10.3, lane: 12, side: -1 } });
+  render(squad({ ...work, bridge }, { ...live, actors: [active] }));
   const walk = await standingWalk();
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
   runFrames(2);

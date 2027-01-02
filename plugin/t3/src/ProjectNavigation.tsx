@@ -1,8 +1,8 @@
-import type { PluginProjectNavigation, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
+import type { ScreenViewProps, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
 import { NavigationRefusal, type ProjectTravel } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
+import { useScopedRef, useScopedState } from '../../../dashboard/src/workspaces/agents/squad/scopedState.ts';
 import { createContext, useCallback, useContext, useMemo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 
-import { usePluginActions } from '@t3tools/plugin-api/ui';
 import { requireOpened } from './hostUi.ts';
 import { mapNotice, noticeScope, readingMap } from './mapNotice.ts';
 import { sourceOwner, squadForProject } from './projection.ts';
@@ -11,48 +11,35 @@ import { identity, projectGraph, projectPlaces, projectLand, projectSurvey, read
 import { useProjectMembers, type Destination } from './useProjectMembers.ts';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;
-const projectPage = 'tracedecay/workspace/squad';
-/** A neighbor's roster is bounded to its first threads. Its own workspace reads the rest. */
+/** A neighbor's roster is bounded to its first threads. The world reads the rest once it stands there. */
 const regionSquadPages = 4;
 
-// A thread panel and its destination page need not share a scene. The host
-// replaces the source during openProject, before the destination roster is ready.
-const visits = new Set<{ environmentId: string; destination: string }>();
-
-export function openingProject(environmentId: string, projectId: string) {
-  return [...visits].some(visit => visit.environmentId === environmentId && visit.destination === projectId);
-}
-
 const Travel = createContext<ProjectTravel | undefined>(undefined);
-const Settling = createContext(false);
 
 export function useProjectTravel() {
   return useContext(Travel);
 }
 
-/** T3 fills a fresh project list in a layout effect. Until the update that follows, an empty list says nothing about access. */
-export function useProjectsSettling() {
-  return useContext(Settling);
+/**
+ * The projects that T3 lists. T3 fills a fresh list in a layout effect, so the first render that brings one
+ * finds it empty. Until the update that follows, the last list stands, and no project seems withdrawn.
+ * A fresh list also names every generation anew, so the world has to know that the two lists are of one place.
+ */
+function useListedProjects({ getSnapshot, subscribe }: ScreenViewProps['travel']['projects']):
+  { readonly projects: readonly Destination[]; readonly settling: boolean } {
+  const listed = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  const [held, hold] = useState({ getSnapshot, listed });
+  useLayoutEffect(() => hold({ getSnapshot, listed }), [getSnapshot, listed]);
+  const settling = held.getSnapshot !== getSnapshot;
+  return { projects: settling ? held.listed : listed, settling };
 }
 
-const noProjects: ReturnType<PluginProjectNavigation['getSnapshot']> = [];
-const empty = () => noProjects;
-const idle = () => () => {};
-
-export function ProjectNavigation({ environmentId, projectId, navigation, children }: {
-  environmentId: string;
-  projectId: string;
-  navigation?: PluginProjectNavigation;
-  children: ReactNode;
-}) {
+export function ProjectNavigation({ environmentId, place: { projectId, stay, actions }, hand, travel: { projects: list, movingTo, go }, children }:
+  Pick<ScreenViewProps, 'environmentId' | 'place' | 'hand' | 'travel'> & { children: ReactNode }) {
   const selector = useRef<HTMLSelectElement>(null);
-  const projects: readonly Destination[] = useSyncExternalStore(navigation?.subscribe ?? idle,
-    navigation?.getSnapshot ?? empty, navigation?.getSnapshot ?? empty);
-  const [bound, bind] = useState(navigation);
-  useLayoutEffect(() => bind(navigation), [navigation]);
-  const settling = !!navigation && bound !== navigation;
+  const { projects, settling } = useListedProjects(list);
   // A new generation renames the region, so a replaced root withdraws its streets and rooms.
-  const read = navigation?.readProject;
+  const read = list.readProject;
   const members = useProjectMembers(read && __TRACEDECAY_HAS_ENGINE__ ? read : undefined, environmentId, projectId, projects);
   const places = useMemo(() => projects.flatMap(({ projectId: id, label, generation }) => {
     const known = members.get(id);
@@ -72,49 +59,39 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
   const current = places.find(place => place.id === projectId);
   const labels = new Map<string, number>();
   for (const project of projects) labels.set(project.label, (labels.get(project.label) ?? 0) + 1);
-  const [choice, setChoice] = useState({ navigation, projectId, id: projectId });
-  const [result, setResult] = useState<WorkspaceActionResult | 'pending'>();
-  const sameOwner = choice.navigation === navigation && choice.projectId === projectId;
-  const requested = sameOwner ? choice.id : projectId;
-  const selectedId = projects.some(project => project.projectId === requested) ? requested
-    : projects.some(project => project.projectId === projectId) ? projectId : '';
-  if (!sameOwner || choice.id !== selectedId) setChoice({ navigation, projectId, id: selectedId });
-  // Removing the capability ends the visit even if T3 later restores the same controller.
-  if (!sameOwner) setResult(undefined);
+  // A choice and the outcome of a trip belong to one stay. What T3 answers after it is dropped.
+  const visit = JSON.stringify([environmentId, projectId, stay]);
+  const [choice, choose] = useScopedState(visit, () => projectId);
+  const [outcome, setOutcome] = useScopedState<WorkspaceActionResult | 'pending' | undefined>(visit, () => undefined);
+  const isListed = (id: string) => projects.some(project => project.projectId === id);
+  const selectedId = isListed(choice) ? choice : isListed(projectId) ? projectId : '';
+  if (choice !== selectedId && choice !== projectId) choose(projectId);
+  const attempt = useScopedRef<object | undefined>(visit, () => undefined);
+  const pending = outcome === 'pending' || movingTo !== null;
 
-  const active = useRef<object | undefined>(undefined);
-  const pending = result === 'pending';
-  useLayoutEffect(() => () => { active.current = undefined; }, [navigation, projectId]);
-
-  async function openProject(destination: string) {
-    // Membership can change between the rendered choice and the click. The host
-    // independently revalidates access and owns the destination's clean scope.
-    if (!navigation || pending || active.current || !destination || destination === projectId) return;
-    if (!navigation.getSnapshot().some(project => project.projectId === destination)) {
-      setResult({ status: 'refused', reason: 'unavailable' });
-      return;
-    }
-    const attempt = { environmentId, destination };
-    visits.add(attempt);
-    active.current = attempt;
-    setResult('pending');
-    try {
-      const outcome = await navigation.openProject(destination, projectPage);
-      if (active.current === attempt) setResult(outcome);
-    } catch {
-      if (active.current === attempt) setResult({ status: 'failed' });
-    } finally {
-      visits.delete(attempt);
-      if (active.current === attempt) active.current = undefined;
-    }
+  async function depart(trip: () => Promise<WorkspaceActionResult>) {
+    if (pending || attempt.current) return;
+    const own = attempt.current = {};
+    setOutcome('pending');
+    const result = await trip().catch((): WorkspaceActionResult => ({ status: 'failed' }));
+    if (attempt.current !== own) return;
+    attempt.current = undefined;
+    setOutcome(result);
+  }
+  function openProject(destination: string) {
+    if (!destination || destination === projectId) return;
+    // Membership can change between the rendered choice and the click. T3 checks access again.
+    if (!list.getSnapshot().some(project => project.projectId === destination))
+      return setOutcome({ status: 'refused', reason: 'unavailable' });
+    void depart(() => go(destination));
   }
 
   const message = projects.length === 0 ? 'Project navigation is unavailable.'
     : pending ? 'Opening project…'
-    : result?.status === 'failed' ? 'T3 could not open this project. Try again.'
-    : result?.status === 'refused' ? result.reason === 'permission-denied'
+    : outcome?.status === 'failed' ? 'T3 could not open this project. Try again.'
+    : outcome?.status === 'refused' ? outcome.reason === 'permission-denied'
       ? 'Access to this project was withdrawn.'
-      : result.reason === 'unavailable' ? 'This project is no longer available.'
+      : outcome.reason === 'unavailable' ? 'This project is no longer available.'
         : 'Project navigation changed. Choose a project again.'
     : null;
 
@@ -157,9 +134,8 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
       return result.value;
     } : undefined, [read, select]);
   const saved = useSyncExternalStore(mapNotice.subscribe, () => mapNotice.get(noticeScope(environmentId, projectId)));
-  const actions = usePluginActions();
   function requireListed(id: string) {
-    if (!navigation?.getSnapshot().some(project => project.projectId === id))
+    if (!list.getSnapshot().some(project => project.projectId === id))
       throw new NavigationRefusal('unavailable');
   }
   const openSource = actions?.openSource;
@@ -183,6 +159,7 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
     title: current.label,
     currentId: projectId,
     places,
+    settling,
     ...(read && regionPlaces && readRegionGraph && readLand && __TRACEDECAY_HAS_ENGINE__ && {
       regionPlaces, readRegionGraph, readLand, ...(readRegionSquad && { readRegionSquad }),
       async readRegion(id, query, signal) {
@@ -195,31 +172,33 @@ export function ProjectNavigation({ environmentId, projectId, navigation, childr
         return result.value;
       },
     }),
-    visit: (id: string) => { void openProject(select(id).scope.projectId); },
+    visit: (id: string) => openProject(select(id).scope.projectId),
     picker: <button type="button" onClick={() => selector.current?.focus()}>Choose project</button>,
   } : undefined;
 
-  const controls = navigation && <div className="td-project-navigation-controls" aria-busy={pending}>
-    <label>Project
-      <select ref={selector} value={selectedId} disabled={projects.length === 0 || pending}
-        onChange={event => {
-          setChoice({ navigation, projectId, id: event.currentTarget.value });
-          setResult(undefined);
-        }}>
-        {!selectedId && <option value="">{projects.length ? 'Choose a project' : 'Project unavailable'}</option>}
-        {projects.map(project => <option key={project.projectId} value={project.projectId}>
-          {project.label}{(labels.get(project.label) ?? 0) > 1
-            ? ` · ${project.projectId}` : ''}{project.projectId === projectId ? ' (current)' : ''}
-        </option>)}
-      </select>
-    </label>
-    <button type="button" disabled={pending || !selectedId || selectedId === projectId}
-      onClick={() => { void openProject(selectedId); }}>Visit project</button>
-    {message && <p role="status">{message}</p>}
-  </div>;
+  const home = hand.at === 'elsewhere' ? hand : undefined;
   return <div className="td-project-navigation-shell">
-    {controls}
+    <div className="td-project-navigation-controls" aria-busy={pending}>
+      <label>Project
+        <select ref={selector} value={selectedId} disabled={projects.length === 0 || pending}
+          onChange={event => {
+            choose(event.currentTarget.value);
+            setOutcome(undefined);
+          }}>
+          {!selectedId && <option value="">{projects.length ? 'Choose a project' : 'Project unavailable'}</option>}
+          {projects.map(project => <option key={project.projectId} value={project.projectId}>
+            {project.label}{(labels.get(project.label) ?? 0) > 1
+              ? ` · ${project.projectId}` : ''}{project.projectId === projectId ? ' (current)' : ''}
+          </option>)}
+        </select>
+      </label>
+      <button type="button" disabled={pending || !selectedId || selectedId === projectId}
+        onClick={() => openProject(selectedId)}>Visit project</button>
+      {(home || hand.at === 'returning') && <button type="button" disabled={pending || !home}
+        title="Return to this thread’s project" onClick={() => { if (home) void depart(home.back); }}>Return</button>}
+      {message && <p role="status">{message}</p>}
+    </div>
     {saved && <p className="td-project-map-notice" role="status">{saved}</p>}
-    <div className="td-project-navigation-content"><Settling value={settling}><Travel value={travel}>{children}</Travel></Settling></div>
+    <div className="td-project-navigation-content"><Travel value={travel}>{children}</Travel></div>
   </div>;
 }

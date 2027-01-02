@@ -28,6 +28,8 @@ const status = {
   unindexed: 'This file could not be indexed.',
   'repository-required': 'This project holds several repositories. Choose the repository that contains this file.',
 };
+/** Why a request ended that nobody cancelled and no newer one replaced. */
+const paused = 'paused';
 type OpenFile = (path: string, line?: number, sha256?: string) => void;
 
 function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile | undefined }) {
@@ -78,7 +80,8 @@ function Candidates({ analysis, open }: { analysis: Ready; open: OpenFile | unde
   </>;
 }
 
-export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<WorkspacePanelProps, 'scope' | 'actions'> & {
+export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<WorkspacePanelProps, 'scope'> & {
+  actions: Pick<WorkspacePanelProps['actions'], 'openSource'>;
   inspectFile: Ref<(path: string, symbol?: string) => void>;
   work: readonly LinkedWork[];
 }) {
@@ -100,10 +103,14 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
   const active = useRef<AbortController | null>(null);
   const currentInspection = useRef<Inspection>(undefined);
   const latestJump = useRef(0);
-  useLayoutEffect(() => () => {
-    currentInspection.current = undefined;
-    latestJump.current++;
-    active.current?.abort();
+  // A visit to another project pauses these effects. The inspection on show is current again after it.
+  useLayoutEffect(() => {
+    currentInspection.current = inspection;
+    return () => {
+      currentInspection.current = undefined;
+      latestJump.current++;
+      active.current?.abort(paused);
+    };
   }, []);
   const report = inspection?.report;
   const locked = inspection?.owner !== undefined;
@@ -197,14 +204,15 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     setMessage('Inspecting the current worktree…');
     try {
       const response = await readReport(file, query, controller.signal, chosen);
-      if (controller.signal.aborted) return;
+      controller.signal.throwIfAborted();
       if (response.ok) {
         publishInspection({ report: response.value, token: {}, ...(chosen && { repository: chosen }) });
         setMessage('');
         if (response.value.analysis.state === 'repository-required') await listRepositories(controller.signal);
       } else setMessage(response.code === 'invalid-input' ? status['invalid-path'] : 'Unable to read this worktree. Try again.');
     } catch {
-      if (!controller.signal.aborted) setMessage('The connection was interrupted. Try again.');
+      if (controller.signal.reason === paused) setMessage('The inspection stopped when you left this project. Inspect again.');
+      else if (!controller.signal.aborted) setMessage('The connection was interrupted. Try again.');
     } finally {
       if (active.current === controller) {
         active.current = null;
@@ -234,7 +242,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
     try {
       const result = await client.command(identity, decisionDomain.localId, remember, request.input,
         { scope, commandId: request.id, signal: controller.signal });
-      if (controller.signal.aborted) return;
+      controller.signal.throwIfAborted();
       if (result.ok) {
         acknowledged = true;
         setPending(undefined);
@@ -246,7 +254,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         }
         setMessage(saved + ' Refreshing project decisions…');
         const refreshed = await readReport(request.input.path, symbol, controller.signal, request.input.repository);
-        if (controller.signal.aborted) return;
+        controller.signal.throwIfAborted();
         if (!refreshed.ok || refreshed.value.analysis.state !== 'ready' ||
           refreshed.value.analysis.worktree !== request.input.worktree) {
           setMessage(refreshNeeded);
@@ -263,7 +271,7 @@ export function ImpactPanel({ scope, actions, inspectFile, work }: Pick<Workspac
         setMessage('Decision was not saved. Inspect the latest snapshot before retrying.');
       }
     } catch {
-      if (!controller.signal.aborted) setMessage(acknowledged ? refreshNeeded : uncertain);
+      if (!controller.signal.aborted || controller.signal.reason === paused) setMessage(acknowledged ? refreshNeeded : uncertain);
     } finally {
       active.current = null;
       setBusy(undefined);

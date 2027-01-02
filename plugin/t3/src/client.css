@@ -225,7 +225,7 @@
 
 .td-world-tools-content .td-impact { margin: 0; }
 .td-world-tools-content .td-impact:last-child { border-bottom: 0; }
-.td-world-compaction { padding: 0.5rem 0.75rem; font-size: 0.75rem; }
+.td-world-tools-note { padding: 0.5rem 0.75rem; font-size: 0.75rem; }
 
 @media (forced-colors: active) {
   .td-project-navigation-shell { --td-host-focus: Highlight; }
@@ -237,22 +237,43 @@
   }
 }
 
-/* A path has no spaces to wrap at, and a phone is narrower than most. */
-.td-decision-result {
+/* In the flow under the toolbar, so the street, its notices and its controls stay clear of it. */
+.td-decision-card {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: 0.75rem;
+  border-block-end: 1px solid var(--contrast-border, var(--border));
+  background: var(--popover);
+  color: var(--contrast-popover-foreground, var(--popover-foreground));
+  font: 0.8125rem/1.5 system-ui, sans-serif;
+  /* A path has no spaces to wrap at, and a phone is narrower than most. */
   overflow-wrap: anywhere;
 }
 
-.td-decision-result button {
+.td-decision-card :is(h3, p) { margin: 0 0 0.35rem; }
+.td-decision-card h3 { font-size: inherit; font-weight: 600; }
+.td-decision-note { white-space: pre-wrap; }
+.td-decision-card > div { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
+.td-decision-card button {
   padding: 0.4rem 0.65rem;
+  border: 1px solid var(--contrast-toolbar-border, var(--toolbar-border));
   border-radius: 0.5rem;
+  background: var(--toolbar-control);
+  color: var(--contrast-toolbar-control-foreground, var(--toolbar-control-foreground));
   font: inherit;
+  cursor: pointer;
 }
+
+.td-decision-card button:hover { background: var(--toolbar-control-hover); }
+.td-decision-card button:focus-visible { outline: 2px solid var(--td-host-focus); outline-offset: 2px; }
 
 /* A finger needs 44 px. The host reports touch only as a coarse pointer. */
 @media (pointer: coarse) {
   :is(.td-project-navigation-controls :is(button, select), .td-world-toolbar > button, .td-world-tools > summary,
-      .td-decision-result button) {
+      .td-decision-card button) {
     min-block-size: 44px;
     min-inline-size: 44px;
   }

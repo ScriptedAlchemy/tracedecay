@@ -24,7 +24,7 @@ type Reveal = { path: string; position: { side: string; line: number } | undefin
 declare const window: Window & {
   readWorkspace: (input: Query) => Promise<{ ok: true; value: Result }>;
   revealed: Reveal | null;
-  mount: (client: object, props: Record<string, unknown>, kind: 'pull-request.code-view') => Promise<void>;
+  mountContribution: (client: object, props: Record<string, unknown>, kind: 'pull-request.code-view') => Promise<void>;
 };
 
 test.skipIf(Boolean((!process.env.T3_ROOT || !process.env.T3_PR_LENS_DIST) && 'Requires an emitted T3 PR Lens v2 remote.'))('emitted PR Lens uses changed lines only for matching TraceDecay workspace bytes', async t => {
@@ -65,7 +65,7 @@ test.skipIf(Boolean((!process.env.T3_ROOT || !process.env.T3_PR_LENS_DIST) && 'R
           const result = await window.readWorkspace(input);
           return signal.aborted ? cancelled : result;
         };
-        await window.mount({}, {
+        await window.mountContribution({}, {
           url: 'https://github.com/example/fixture/pull/7', environmentId: scope.environmentId,
           headOid: head, commitOid: null, headChecks: null, locale: 'en', hasMoreFiles: false,
           reviewThreadsTruncated: false, featureContext: { scope, operations: [{ ...operation, read }] },

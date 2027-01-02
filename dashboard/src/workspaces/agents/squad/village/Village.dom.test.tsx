@@ -858,46 +858,23 @@ it('keeps a checkpoint with unknown checkout separate from earlier edits at the 
   expect(screen.queryByText('The checkout for this record could not be verified.')).toBeNull();
 });
 
-it.each(['current', 'foreign'] as const)(
-  'binds source return focus and camera to the %s checkout digest',
-  async (origin) => {
-    const props = villageFixture();
-    const row = props.streets[0]![0]!;
-    const checkout = { id: 'checkout', digest: 'current', name: 'Town', branch: 'main' };
-    const actor = {
-      ...row.actor,
-      checkout,
-      files: row.actor.files.map(file => ({ ...file, checkoutId: checkout.id })),
-    };
-    const camera = { x: 4, y: 1.16, z: 10, width: 17 };
-    const inspect = vi.fn();
-    scene.viewpoint.mockReturnValueOnce(camera);
-    scene.restore.mockClear();
-    const evidence = (resident: Actor) => <span>Evidence for {resident.name}</span>;
-    const { container, rerender } = render(<Village {...props} streets={[[{ ...row, actor }]]} selectedId={actor.id} inspect={inspect}
-      renderEvidence={evidence}
-      projectWork={{
-        readIssues: vi.fn(),
-        sourceReturn: { actorId: actor.id, checkoutDigest: origin, path: actor.files[0]!.path, camera },
-      }} />);
-    await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
-    const action = screen.getByRole('button', { name: 'Inspect current file' });
-    if (origin === 'current') {
-      await waitFor(() => expect(document.activeElement).toBe(action));
-      expect(scene.restore).toHaveBeenCalledExactlyOnceWith(camera);
-    } else {
-      expect(document.activeElement).not.toBe(action);
-      expect(scene.restore).not.toHaveBeenCalled();
-    }
-    fireEvent.click(action);
-    expect(inspect).toHaveBeenCalledExactlyOnceWith(actor, actor.files[0]!.path, camera);
-    expect(screen.getByText(`Evidence for ${actor.name}`)).toBeTruthy();
-    rerender(<Village {...props} streets={[[{ ...row, actor }]]} selectedId={actor.id} inspect={inspect}
-      stale renderEvidence={evidence} />);
-    expect(screen.queryByText(`Evidence for ${actor.name}`)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Inspect current file' })).toBeNull();
-  },
-);
+it('inspects the file at a resident’s house and withdraws both file and evidence once they are stale', async () => {
+  const props = villageFixture();
+  const row = props.streets[0]![0]!;
+  const checkout = { id: 'checkout', digest: 'current', name: 'Town', branch: 'main' };
+  const actor = { ...row.actor, checkout, files: row.actor.files.map(file => ({ ...file, checkoutId: checkout.id })) };
+  const inspect = vi.fn();
+  const view = (stale: boolean) => <Village {...props} streets={[[{ ...row, actor }]]} selectedId={actor.id} inspect={inspect} stale={stale}
+    renderEvidence={resident => <span>Evidence for {resident.name}</span>} projectWork={{ readIssues: vi.fn() }} />;
+  const { container, rerender } = render(view(false));
+  await waitFor(() => expect(container.querySelector('.td-town')?.getAttribute('data-ready')).toBe('true'));
+  fireEvent.click(screen.getByRole('button', { name: 'Inspect current file' }));
+  expect(inspect).toHaveBeenCalledExactlyOnceWith(actor, actor.files[0]!.path);
+  expect(screen.getByText(`Evidence for ${actor.name}`)).toBeTruthy();
+  rerender(view(true));
+  expect(screen.queryByText(`Evidence for ${actor.name}`)).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Inspect current file' })).toBeNull();
+});
 
 it('shows scope on same-number work links until each kind has just one destination', async () => {
   const props = villageFixture();

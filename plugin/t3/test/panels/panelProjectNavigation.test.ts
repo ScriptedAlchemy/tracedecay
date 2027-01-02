@@ -4,15 +4,14 @@ import { createRequire, registerHooks } from 'node:module';
 import { join, resolve } from 'node:path';
 import { test, type TestContext } from '@rstest/core';
 import type { FeatureClient } from '@t3tools/plugin-api/feature-client';
-import type { PluginProjectDestination, PluginProjectNavigation, WorkspaceActionResult }
-  from '@t3tools/plugin-api/ui';
-import type { ComponentType, ReactNode } from 'react';
+import type { PluginProjectDestination, ScreenViewProps, WorkspaceActionResult } from '@t3tools/plugin-api/ui';
+import type { ReactNode } from 'react';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { identity } from '../../src/schema.ts';
 
 const root = process.env.T3_ROOT;
 const skip = !root && 'T3_ROOT is not set';
-const pageId = 'tracedecay/workspace/squad';
+const project = { environmentId: 'environment', projectId: 'alpha' };
 const origin = { environmentId: 'environment', projectId: 'alpha', threadId: 'origin-thread' };
 const projects: [PluginProjectDestination, PluginProjectDestination] = [
   { projectId: 'alpha', label: 'Shared name' },
@@ -20,20 +19,20 @@ const projects: [PluginProjectDestination, PluginProjectDestination] = [
 ];
 const forbidden = { ok: false, code: 'forbidden', retryable: false };
 
-type PageKind = 'navigation.page' | 'workspace.panel';
 type Root = { render: (node: ReactNode) => void; unmount: () => void };
 type ReadScope = { type?: string; environmentId: string; projectId: string; threadId?: string };
 type ReadInput = { knownRevision?: number; cursor?: { afterKey?: string }; repository?: string };
 type Read = (operation: { localId: string }, input: ReadInput,
   options: { scope: ReadScope; signal: AbortSignal }) => Promise<object>;
 type Call = { operation: string; input: ReadInput; scope: ReadScope; signal: AbortSignal };
-type Navigation = { -readonly [Key in keyof PluginProjectNavigation]: PluginProjectNavigation[Key] };
-type OpenProject = Navigation['openProject'];
-type PageProps = {
+type Projects = { -readonly [Key in keyof ScreenViewProps['travel']['projects']]: ScreenViewProps['travel']['projects'][Key] };
+type Go = ScreenViewProps['travel']['go'];
+type State = {
   scope: { environmentId: string; projectId: string; threadId?: string };
-  projectNavigation?: Navigation;
-  presentation?: object;
-  followSession?: object;
+  stay?: string;
+  away?: { threadId: string; projectId: string };
+  projects?: Projects;
+  go?: Go;
   resultKey?: string;
   actions?: object;
 };
@@ -82,8 +81,8 @@ async function loadModules() {
     for (const key of ['window', 'document', 'navigator', 'Element', 'HTMLElement', 'Node', 'Event', 'MutationObserver'])
       Object.defineProperty(globalThis, key, { value: key === 'window' ? dom.window : Reflect.get(dom.window, key), configurable: true });
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true, __TRACEDECAY_IDENTITY__: identity });
-    const [{ act, createElement }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
-      { ProjectNavigation, useProjectTravel }, { useRegionWalk }, { onSurface }] = await Promise.all([
+    const [{ act, createElement, useLayoutEffect }, { createRoot }, { FeatureClientProvider }, { uiPlugin }, { decisionResultKey },
+      { ProjectNavigation, useProjectTravel }, { useRegionWalk }, { viewProps, worldOf }] = await Promise.all([
       import('react'),
       // The plugin package has no react-dom types; the module comes from the T3 web app.
       import('react-dom/client' as string) as Promise<{ createRoot: (container: Element) => Root }>,
@@ -93,23 +92,21 @@ async function loadModules() {
       // The views load on demand. Warm them here so a mount does not wait for transpiling.
       import('../../src/client.tsx'),
     ]);
-    return { act, createElement, createRoot, FeatureClientProvider, uiPlugin, decisionResultKey, dom,
-      ProjectNavigation, useProjectTravel, useRegionWalk, onSurface };
+    return { act, createElement, createRoot, useLayoutEffect, FeatureClientProvider, uiPlugin, decisionResultKey, dom,
+      ProjectNavigation, useProjectTravel, useRegionWalk, viewProps, World: worldOf(uiPlugin) };
 }
 
-function destinations(initial: readonly PluginProjectDestination[] = projects,
-  open: OpenProject = async () => ({ status: 'completed' })) {
+function destinations(initial: readonly PluginProjectDestination[] = projects, open: Go = async () => ({ status: 'completed' })) {
   let snapshot = initial;
   const listeners = new Set<() => void>();
-  const calls: Parameters<OpenProject>[] = [];
-  const navigation: Navigation = {
+  const calls: string[] = [];
+  const list: Projects = {
     getSnapshot: () => snapshot,
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-    async openProject(...args) { calls.push(args); return open(...args); },
   };
   return {
-    calls, listeners,
-    navigation,
+    calls, listeners, list,
+    travel: { projects: list, async go(projectId: string) { calls.push(projectId); return open(projectId); } },
     update(next: readonly PluginProjectDestination[], notify = true) {
       snapshot = next;
       if (notify) for (const listener of listeners) listener();
@@ -117,8 +114,8 @@ function destinations(initial: readonly PluginProjectDestination[] = projects,
   };
 }
 
-async function mount(t: TestContext, kind: PageKind, props: PageProps, read: Read = async () => forbidden) {
-  const { act, createElement, createRoot, FeatureClientProvider, uiPlugin, dom, onSurface } = await load();
+async function mount(t: TestContext, state: State, read: Read = async () => forbidden) {
+  const { act, createElement, createRoot, useLayoutEffect, FeatureClientProvider, dom, World } = await load();
   const calls: Call[] = [];
   const client = partial<FeatureClient>({
     availability: () => ({ available: false }),
@@ -130,9 +127,8 @@ async function mount(t: TestContext, kind: PageKind, props: PageProps, read: Rea
       return read(operation, input, options);
     },
   });
-  const activity = { subscribe: () => () => {} };
   const actions = {
-    openResource() { throw new Error('Project travel must not reopen the originating request'); },
+    openRuntimeRequest() { throw new Error('Project travel must not reopen the originating request'); },
     openSource() { throw new Error('Project travel must not reopen the originating source'); },
   };
   const container = document.createElement('div');
@@ -140,38 +136,46 @@ async function mount(t: TestContext, kind: PageKind, props: PageProps, read: Rea
   const view = createRoot(container);
   let mounted = true;
   const settle = () => act(() => new Promise(done => setTimeout(done, 0)));
-  const render = async (next: PageProps, destination: PageKind = kind) => {
-    const contribution = uiPlugin.contributions.find(contribution => contribution.kind === destination);
-    assert.ok(contribution && 'Component' in contribution);
-    const Component = contribution.Component as ComponentType<object>;
-    await act(() => view.render(createElement(FeatureClientProvider, { client }, createElement(onSurface(Component), {
-      ...(destination === 'workspace.panel' && { activity, actions }), ...next,
-    }))));
+  /** A component above the world, whose layout effect runs after the world's own. */
+  function Host({ effect, children }: { effect: () => void; children?: ReactNode }) {
+    useLayoutEffect(effect);
+    return children;
+  }
+  const render = async (next: State, effect = () => {}) => {
+    await act(() => view.render(createElement(FeatureClientProvider, { client },
+      createElement(Host, { effect }, createElement(World, { actions, ...next })))));
     await settle();
   };
   const unmount = async () => {
     if (mounted) { mounted = false; await act(() => view.unmount()); }
   };
   t.onTestFinished(async () => { await unmount(); container.remove(); });
-  const selector = () => container.querySelector<HTMLSelectElement>('.td-project-navigation-controls select');
-  const button = () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Visit project');
-  const picker = () => { const found = selector(); assert.ok(found); return found; };
-  const visitButton = () => { const found = button(); assert.ok(found); return found; };
-  const select = async (projectId: string) => {
+  const control = (label: string) => {
+    const found = [...container.querySelectorAll('label')].find(row => row.firstChild?.textContent === label)?.querySelector('select');
+    assert.ok(found, label);
+    return found;
+  };
+  const picker = () => control('Project');
+  const visitButton = () => {
+    const found = [...container.querySelectorAll('button')].find(button => button.textContent === 'Visit project');
+    assert.ok(found);
+    return found;
+  };
+  const select = async (value: string, label = 'Project') => {
     await act(() => {
-      picker().value = projectId;
-      picker().dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      control(label).value = value;
+      control(label).dispatchEvent(new dom.window.Event('change', { bubbles: true }));
     });
   };
   const click = async () => { await act(() => visitButton().click()); await settle(); };
-  await render(props);
-  return { act, container, calls, selector, picker, visitButton, select, click, render, settle, unmount };
+  await render(state);
+  return { act, container, calls, control, picker, visitButton, select, click, render, settle, unmount };
 }
 
-for (const kind of ['navigation.page', 'workspace.panel'] as const) {
-  test.skipIf(Boolean(skip))(`${kind} uses project IDs for duplicate names and keeps the current scope until the host remounts`, async t => {
+test.skipIf(Boolean(skip))('the world uses project IDs for duplicate names and keeps its place until T3 moves it', async t => {
+    for (const scope of [origin, project]) {
       const host = destinations();
-      const panel = await mount(t, kind, { scope: origin, projectNavigation: host.navigation });
+      const panel = await mount(t, { scope, ...host.travel });
       assert.deepEqual([...panel.picker().options].map(option => [option.value, option.textContent]), [
         ['alpha', 'Shared name · alpha (current)'], ['beta', 'Shared name · beta'],
       ]);
@@ -180,45 +184,59 @@ for (const kind of ['navigation.page', 'workspace.panel'] as const) {
       assert.equal(panel.calls.length, 1);
       const [first] = panel.calls;
       assert.ok(first);
-      assert.deepEqual(first.scope, { type: 'project', environmentId: origin.environmentId, projectId: 'alpha' });
+      assert.deepEqual(first.scope, { type: 'project', ...project });
       await panel.select('beta');
       await panel.click();
-      assert.deepEqual(host.calls, [['beta', pageId]], 'Only the target ID and this plugin page cross the boundary');
-      assert.equal(first.signal.aborted, false, 'A callback completion does not rewrite the mounted project');
+      assert.deepEqual(host.calls, ['beta'], 'Only the target ID crosses the boundary');
+      assert.equal(first.signal.aborted, false, 'The answer to a trip does not move the world');
       assert.equal(panel.calls.length, 1);
 
-      const next = { environmentId: origin.environmentId, projectId: 'beta' };
-      await panel.render({ scope: next, projectNavigation: host.navigation }, 'navigation.page');
+      await panel.render({ scope: { ...project, projectId: 'beta' }, ...(scope === origin && { away: origin }), ...host.travel });
       assert.equal(first.signal.aborted, true, 'The departing project read is cancelled');
       assert.equal(panel.picker().value, 'beta');
       assert.equal(panel.visitButton().disabled, true);
       assert.deepEqual(panel.calls.at(-1)?.scope, { type: 'project', environmentId: origin.environmentId, projectId: 'beta' });
       assert.equal(panel.calls.length, 2);
-    }, 30000);
+      const back = [...panel.container.querySelectorAll('button')].some(button => button.textContent === 'Return');
+      assert.equal(back, scope === origin, 'Only a thread in hand has a project to return to');
+      await panel.unmount();
+    }
+  }, 30000);
 
-  test.skipIf(Boolean(skip))(`${kind} keeps the current project view when project navigation is absent or removed`, async t => {
-      const panel = await mount(t, kind, { scope: origin });
-      assert.equal(panel.selector(), null);
-      assert.match(panel.container.textContent, /Project evidence is unavailable for this project/);
-      const world = panel.container.querySelector('.td-project-world');
-      const [first] = panel.calls;
-      assert.ok(first);
-      const host = destinations();
-      await panel.render({ scope: origin, projectNavigation: host.navigation });
-      assert.ok(panel.selector());
-      await panel.render({ scope: origin });
-      assert.equal(panel.selector(), null);
-      assert.equal(panel.container.querySelector('.td-project-world'), world);
-      assert.equal(first.signal.aborted, false);
-      assert.equal(panel.calls.length, 1, 'Capability changes do not restart current-project evidence');
-      assert.equal(host.listeners.size, 0);
-    }, 30000);
-}
+test.skipIf(Boolean(skip))('the world stays while T3 lists no project, and a fresh list shows no empty one in between', async t => {
+    const panel = await mount(t, { scope: origin });
+    assert.equal(panel.picker().disabled, true);
+    assert.match(panel.container.textContent, /Project navigation is unavailable/);
+    const world = panel.container.querySelector('.td-project-world');
+    const [first] = panel.calls;
+    assert.ok(first);
+    const host = destinations();
+    await panel.render({ scope: origin, ...host.travel });
+    assert.equal(panel.picker().disabled, false);
+    assert.equal(host.listeners.size, 1);
+
+    // T3 binds its next list empty, and fills it in a layout effect above the world.
+    const next = destinations([]);
+    const seen: (string | null)[] = [];
+    const watch = new MutationObserver(() => seen.push(panel.picker().textContent));
+    watch.observe(panel.container, { childList: true, subtree: true, characterData: true });
+    await panel.render({ scope: origin, ...next.travel }, () => next.update(projects));
+    watch.disconnect();
+    assert.ok(seen.every(text => !text?.includes('Project unavailable')), JSON.stringify(seen));
+    assert.equal(panel.picker().options.length, 2);
+    assert.equal(host.listeners.size, 0);
+
+    await panel.render({ scope: origin });
+    assert.equal(panel.picker().disabled, true);
+    assert.equal(panel.container.querySelector('.td-project-world'), world);
+    assert.equal(first.signal.aborted, false);
+    assert.equal(panel.calls.length, 1, 'The list of projects does not restart this project’s evidence');
+  }, 30000);
 
 test.skipIf(Boolean(skip))('live destination withdrawal clears selection, blocks a stale click, and shows host refusals', async t => {
     let complete: ((result: WorkspaceActionResult) => void) | undefined;
     const host = destinations(projects, () => new Promise<WorkspaceActionResult>(resolve => { complete = resolve; }));
-    const panel = await mount(t, 'workspace.panel', { scope: origin, projectNavigation: host.navigation });
+    const panel = await mount(t, { scope: origin, ...host.travel });
     await panel.select('beta');
     host.update([projects[0]], false);
     await panel.click();
@@ -234,7 +252,7 @@ test.skipIf(Boolean(skip))('live destination withdrawal clears selection, blocks
     await panel.act(() => host.update([{ projectId: 'alpha', label: 'Renamed project' }]));
     assert.ok(complete);
     await panel.act(() => complete?.({ status: 'refused', reason: 'permission-denied' }));
-    assert.deepEqual(host.calls, [['beta', pageId]]);
+    assert.deepEqual(host.calls, ['beta']);
     assert.equal(panel.picker().value, 'alpha');
     assert.match(panel.container.textContent, /Access to this project was withdrawn/);
     assert.match(panel.picker().textContent, /Renamed project \(current\)/);
@@ -246,33 +264,34 @@ test.skipIf(Boolean(skip))('live destination withdrawal clears selection, blocks
     assert.equal(panel.calls.length, 1, 'Travel refusal never reads another project');
   }, 30000);
 
-test.skipIf(Boolean(skip))('controller replacement and unmount ignore late project-navigation completions', async t => {
-    let finishOld: ((result: WorkspaceActionResult) => void) | undefined;
-    let finishCurrent: ((result: WorkspaceActionResult) => void) | undefined;
-    const old = destinations(projects, () => new Promise<WorkspaceActionResult>(resolve => { finishOld = resolve; }));
-    const current = destinations(projects, () => new Promise<WorkspaceActionResult>(resolve => { finishCurrent = resolve; }));
-    const panel = await mount(t, 'navigation.page', { scope: origin, projectNavigation: old.navigation });
+test.skipIf(Boolean(skip))('another stay and the end of the scene ignore late answers to a trip', async t => {
+    const answers: ((result: WorkspaceActionResult) => void)[] = [];
+    const host = destinations(projects, () => new Promise<WorkspaceActionResult>(resolve => answers.push(resolve)));
+    const answer = (index: number, result: WorkspaceActionResult) => {
+      const finish = answers[index];
+      assert.ok(finish);
+      return finish(result);
+    };
+    const panel = await mount(t, { scope: origin, stay: 'first', ...host.travel });
     await panel.select('beta');
     await panel.click();
     assert.match(panel.container.textContent, /Opening project/);
-    await panel.render({ scope: origin, projectNavigation: current.navigation });
-    assert.equal(old.listeners.size, 0);
-    assert.equal(current.listeners.size, 1);
+    // T3 binds new props in the same stay, as after any route change. The trip goes on.
+    await panel.render({ scope: origin, stay: 'first', ...host.travel });
+    assert.match(panel.container.textContent, /Opening project/);
+    await panel.render({ scope: origin, stay: 'second', ...host.travel });
     assert.equal(panel.picker().value, 'alpha');
     assert.doesNotMatch(panel.container.textContent, /Opening project/);
-    assert.ok(finishOld);
-    await panel.act(() => finishOld?.({ status: 'refused', reason: 'permission-denied' }));
+    await panel.act(() => answer(0, { status: 'refused', reason: 'permission-denied' }));
     assert.doesNotMatch(panel.container.textContent, /Access to this project was withdrawn/);
     await panel.select('beta');
     await panel.click();
     await panel.unmount();
-    assert.equal(current.listeners.size, 0);
-    assert.equal(panel.calls[0]?.signal.aborted, true);
-    assert.ok(finishCurrent);
-    await panel.act(() => finishCurrent?.({ status: 'completed' }));
+    assert.equal(host.listeners.size, 0);
+    assert.equal(panel.calls.at(-1)?.signal.aborted, true);
+    await panel.act(() => answer(1, { status: 'completed' }));
     assert.equal(panel.container.childElementCount, 0);
-    assert.deepEqual(old.calls, [['beta', pageId]]);
-    assert.deepEqual(current.calls, [['beta', pageId]]);
+    assert.deepEqual(host.calls, ['beta', 'beta']);
   }, 30000);
 
 test.skipIf(Boolean(skip))('a first visit opens the world during roster paging without exposing a partial roster', async t => {
@@ -282,10 +301,10 @@ test.skipIf(Boolean(skip))('a first visit opens the world during roster paging w
     const thread = { type: 'thread', threadId: 'first', revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
       actors: [{ id: JSON.stringify(['thread', 'first']), name: 'First resident', provider: 'codex', parentId: null,
         link: 'root', status: 'running', startedAt: null, endedAt: null }] };
-    const read: Read = async (operation, input) => operation.localId !== 'squad' ? forbidden
+    const read: Read = async (operation, input) => operation.localId !== 'roster' ? forbidden
       : input.cursor ? new Promise<object>(resolve => { finish = resolve; })
       : { ok: true, value: { revision: 1, state: 'ready', next: { revision: 1, afterKey: 'first' }, threads: [thread] } };
-    const panel = await mount(t, 'navigation.page', { scope: origin, projectNavigation: destinations().navigation }, read);
+    const panel = await mount(t, { scope: project, ...destinations().travel }, read);
     assert.ok(finish);
     const board = panel.container.querySelector('.td-squad');
     assert.ok(board, 'The first page already admits the project');
@@ -295,7 +314,7 @@ test.skipIf(Boolean(skip))('a first visit opens the world during roster paging w
     assert.match(panel.container.textContent, /First resident/);
     assert.equal(panel.container.querySelector('.td-squad'), board);
 
-    const denied = await mount(t, 'navigation.page', { scope: origin, projectNavigation: destinations().navigation }, read);
+    const denied = await mount(t, { scope: project, ...destinations().travel }, read);
     assert.ok(denied.container.querySelector('.td-squad'));
     await denied.act(() => finish?.(forbidden));
     await denied.settle();
@@ -303,23 +322,19 @@ test.skipIf(Boolean(skip))('a first visit opens the world during roster paging w
     assert.match(denied.container.textContent, /Project evidence is unavailable for this project/);
   }, 30000);
 
-test.skipIf(Boolean(skip))('a page kept across projects starts every reading again and ignores the last project’s late replies', async t => {
+test.skipIf(Boolean(skip))('a world moved across projects starts every reading again and ignores the last project’s late replies', async t => {
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
-    const { uiPlugin } = await load();
-    const page = uiPlugin.contributions.find(({ kind }) => kind === 'navigation.page');
-    assert.ok(page && 'retainAcrossProjects' in page);
-    assert.equal(page.retainAcrossProjects, true);
     const thread = (id: string) => ({ type: 'thread', threadId: id, revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
       actors: [{ id: JSON.stringify(['thread', id]), name: id + ' resident', provider: 'codex', parentId: null, link: 'root',
         status: 'running', startedAt: null, endedAt: null }] });
     const roster = (id: string) => ({ ok: true, value: { revision: 1, state: 'ready', next: null, threads: [thread(id)] } });
     const held: (() => void)[] = [];
     let hold = false;
-    const read: Read = async (operation, _input, { scope }) => operation.localId !== 'squad' ? forbidden
+    const read: Read = async (operation, _input, { scope }) => operation.localId !== 'roster' ? forbidden
       : hold ? new Promise<object>(resolve => held.push(() => resolve(roster(scope.projectId)))) : roster(scope.projectId);
-    const at = (projectId: string) => ({ scope: { environmentId: origin.environmentId, projectId }, projectNavigation: destinations().navigation });
-    const panel = await mount(t, 'navigation.page', at('alpha'), read);
+    const at = (projectId: string) => ({ scope: { environmentId: origin.environmentId, projectId }, ...destinations().travel });
+    const panel = await mount(t, at('alpha'), read);
     const board = panel.container.querySelector('.td-squad');
     assert.match(panel.container.textContent, /alpha resident/);
     hold = true;
@@ -344,48 +359,14 @@ test.skipIf(Boolean(skip))('a page kept across projects starts every reading aga
     assert.equal(panel.container.querySelector('.td-squad'), board);
   }, 30000);
 
-test.skipIf(Boolean(skip))('a surface shows the scene that the last one parks, before its own roster arrives', async t => {
-    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
-    const { dom } = await load();
-    const { crossingFor } = await import('../../../../dashboard/src/workspaces/agents/squad/village/threadTravel.ts');
-    class Observer { observe() {} disconnect() {} }
-    const browser = { WebGL2RenderingContext: class {}, IntersectionObserver: Observer, ResizeObserver: Observer };
-    Object.assign(globalThis, browser);
-    Object.assign(dom.window, { matchMedia: () => Object.assign(new dom.window.EventTarget(), { matches: true }) });
-    t.onTestFinished(() => { for (const key of ['__TRACEDECAY_HAS_ENGINE__', ...Object.keys(browser)]) Reflect.deleteProperty(globalThis, key); });
-    const pending: Read = async () => new Promise<object>(() => {});
-    const surfaces: [PageKind, object?][] = [['navigation.page'], ['workspace.panel'], ['workspace.panel', {}]];
-    for (const [kind, followSession] of surfaces) {
-      const presentation = Object.freeze({});
-      const canvas = document.createElement('canvas');
-      const renderer = { domElement: canvas, renderLists: { dispose() {} }, dispose() {}, forceContextLoss() {},
-        getContext: () => ({ isContextLost: () => false }) };
-      type Park = Parameters<ReturnType<typeof crossingFor>['park']>;
-      crossingFor(presentation).park(partial<Park[0]>(renderer), partial<Park[1]>({ close() {} }),
-        partial<NonNullable<Park[2]>>({ origin: { pose: { path: 'hall', distance: 1, side: 0, facing: 1 } }, dispose() {} }));
-      t.onTestFinished(crossingFor(presentation).release);
-      // The stand-in renderer cannot draw, so the village gives the canvas up again soon after.
-      let adopted = false;
-      const watch = new MutationObserver(() => { adopted ||= !!canvas.closest('.td-town'); });
-      watch.observe(document.body, { childList: true, subtree: true });
-      const panel = await mount(t, kind, { scope: origin, presentation, ...(followSession && { followSession }),
-        projectNavigation: destinations().navigation }, pending);
-      assert.ok(panel.container.querySelector('.td-squad'), kind + ' shows its world at once');
-      watch.disconnect();
-      assert.ok(adopted, kind + ' adopts the parked canvas');
-      assert.doesNotMatch(panel.container.textContent, /Opening streets/);
-      await panel.unmount();
-    }
-  }, 30000);
-
 test.skipIf(Boolean(skip))('losing a project during a move takes its world away', async t => {
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
     let refuse = false;
-    const read: Read = async operation => operation.localId !== 'squad' || refuse ? forbidden
+    const read: Read = async operation => operation.localId !== 'roster' || refuse ? forbidden
       : { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
-    const at = (projectId: string) => ({ scope: { environmentId: origin.environmentId, projectId }, projectNavigation: destinations().navigation });
-    const panel = await mount(t, 'navigation.page', at('alpha'), read);
+    const at = (projectId: string) => ({ scope: { environmentId: origin.environmentId, projectId }, ...destinations().travel });
+    const panel = await mount(t, at('alpha'), read);
     assert.ok(panel.container.querySelector('.td-squad'));
     refuse = true;
     await panel.render(at('beta'));
@@ -394,62 +375,15 @@ test.skipIf(Boolean(skip))('losing a project during a move takes its world away'
     assert.match(panel.container.textContent, /Project evidence is unavailable for this project/);
   }, 30000);
 
-test.skipIf(Boolean(skip))('replacing the host’s shared identity ends the visit, and its late arrival does not', async t => {
-    Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
-    t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
-    const read: Read = async operation => operation.localId !== 'squad' ? forbidden
-      : { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
-    for (const kind of ['navigation.page', 'workspace.panel'] as const) {
-      const props = { scope: origin, projectNavigation: destinations().navigation };
-      const panel = await mount(t, kind, props, read);
-      const world = panel.container.querySelector('.td-project-world');
-      const presentation = Object.freeze({});
-      await panel.render({ ...props, presentation });
-      assert.equal(panel.container.querySelector('.td-project-world'), world);
-      await panel.render(props);
-      assert.equal(panel.container.querySelector('.td-project-world'), world);
-      await panel.render({ ...props, presentation: Object.freeze({}) });
-      assert.notEqual(panel.container.querySelector('.td-project-world'), world);
-      await panel.unmount();
-    }
-  }, 30000);
-
-test.skipIf(Boolean(skip))('restoring the same controller after removal permits a fresh visit and ignores the old result', async t => {
-    const pending: ((result: WorkspaceActionResult) => void)[] = [];
-    const host = destinations(projects, () => new Promise<WorkspaceActionResult>(resolve => pending.push(resolve)));
-    const settleVisit = (index: number, result: WorkspaceActionResult) => {
-      const finish = pending[index];
-      assert.ok(finish);
-      return panel.act(() => finish(result));
-    };
-    const props = { scope: origin, projectNavigation: host.navigation };
-    const panel = await mount(t, 'navigation.page', props);
-    await panel.select('beta');
-    await panel.click();
-    await panel.render({ scope: origin });
-    await panel.render(props);
-    assert.equal(panel.picker().value, 'alpha');
-    assert.equal(panel.picker().disabled, false);
-    await panel.select('beta');
-    await panel.click();
-    assert.deepEqual(host.calls, [['beta', pageId], ['beta', pageId]]);
-    await settleVisit(0, partial<WorkspaceActionResult>({ status: 'failed' }));
-    assert.match(panel.container.textContent, /Opening project/);
-    await settleVisit(1, { status: 'completed' });
-    assert.equal(panel.picker().disabled, false);
-    assert.doesNotMatch(panel.container.textContent, /Opening project|could not open/);
-    assert.equal(panel.calls.length, 1, 'Restoring navigation does not restart the current project read');
-  }, 30000);
-
 test.skipIf(Boolean(skip))('a recreated project exposes its unchanged checkout only after a fresh listing', async t => {
-    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, viewProps } = await load();
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
-    const project = (generation: string) => [{ ...projects[0], generation }];
-    const host = destinations(project('first'));
+    const listed = (generation: string) => [{ ...projects[0], generation }];
+    const host = destinations(listed('first'));
     const listing = (checkoutId: string) => ({ ok: true, value: { checkoutId, members: [], partial: false } });
     let reply = Promise.resolve(listing('root'));
-    host.navigation.readProject = partial<NonNullable<Navigation['readProject']>>(
+    host.list.readProject = partial<NonNullable<Projects['readProject']>>(
       (_identity: unknown, operation: { localId: string }) => operation.localId === 'project-members' ? reply : Promise.resolve(forbidden));
     function Checkout() {
       const travel = useProjectTravel();
@@ -459,20 +393,19 @@ test.skipIf(Boolean(skip))('a recreated project exposes its unchanged checkout o
     const container = document.createElement('div');
     const view = createRoot(container);
     t.onTestFinished(() => act(() => view.unmount()));
-    await act(() => view.render(createElement(onSurface(ProjectNavigation), {
-      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
-      children: createElement(Checkout),
+    await act(() => view.render(createElement(ProjectNavigation, {
+      ...viewProps({ scope: project, ...host.travel }), children: createElement(Checkout),
     })));
     const checkout = () => container.querySelector('output')?.textContent;
     assert.equal(checkout(), 'root');
 
     const stale = Promise.withResolvers<ReturnType<typeof listing>>();
     reply = stale.promise;
-    await act(() => host.update(project('second')));
+    await act(() => host.update(listed('second')));
     assert.equal(checkout(), 'unknown');
     const fresh = Promise.withResolvers<ReturnType<typeof listing>>();
     reply = fresh.promise;
-    await act(() => host.update(project('third')));
+    await act(() => host.update(listed('third')));
     await act(() => stale.resolve(listing('obsolete')));
     assert.equal(checkout(), 'unknown');
     await act(() => fresh.resolve(listing('root')));
@@ -480,7 +413,7 @@ test.skipIf(Boolean(skip))('a recreated project exposes its unchanged checkout o
   }, 30000);
 
 test.skipIf(Boolean(skip))('a destination replaced under the same ID and title withdraws its streets and rooms before another read', async t => {
-    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk, onSurface } = await load();
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, useRegionWalk, viewProps } = await load();
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
     const entries = [{ path: 'src/index.ts', folder: false, files: 1, changed: 0, extension: '.ts' }];
@@ -502,7 +435,7 @@ test.skipIf(Boolean(skip))('a destination replaced under the same ID and title w
         ? { gate: 1, land: [{ band: 2, bands: 1, width: 1 }], settled: 2 } : { gate: 0, land: [{ band: 1, bands: 1, width: 1 }], settled: 1 } };
       return operation.localId === 'project-map' ? { ok: true, value: survey } : forbidden;
     };
-    host.navigation.readProject = partial<NonNullable<Navigation['readProject']>>(
+    host.list.readProject = partial<NonNullable<Projects['readProject']>>(
       (_identity: unknown, ...request: Parameters<Read>) => readProject(...request));
     let region: ReturnType<typeof useRegionWalk> | undefined;
     let travel: ReturnType<typeof useProjectTravel>;
@@ -518,9 +451,8 @@ test.skipIf(Boolean(skip))('a destination replaced under the same ID and title w
     const container = document.createElement('div');
     const view = createRoot(container);
     t.onTestFinished(() => act(() => view.unmount()));
-    await act(() => view.render(createElement(onSurface(ProjectNavigation), {
-      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
-      children: createElement(Region),
+    await act(() => view.render(createElement(ProjectNavigation, {
+      ...viewProps({ scope: project, ...host.travel }), children: createElement(Region),
     })));
     const visit = () => act(() => walk().enter({ id: 'beta', label: 'Visited', group: origin.environmentId }));
     const doors = () => walk().sites.filter(site => site.region?.project.id === 'beta').length;
@@ -564,7 +496,7 @@ test.skipIf(Boolean(skip))('a destination replaced under the same ID and title w
   }, 30000);
 
 test.skipIf(Boolean(skip))('another project’s agents are read in its own scope, bounded, and refused as a denial', async t => {
-    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
+    const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, viewProps } = await load();
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
     const thread = (id: string) => ({ type: 'thread', threadId: id, revision: 'r', watermark: 1, operations: [], requests: [], gaps: [],
@@ -579,15 +511,14 @@ test.skipIf(Boolean(skip))('another project’s agents are read in its own scope
       reads.push([operation.localId, options.scope, input]);
       return reply(input);
     };
-    host.navigation.readProject = partial<NonNullable<Navigation['readProject']>>(
+    host.list.readProject = partial<NonNullable<Projects['readProject']>>(
       (_identity: unknown, ...request: Parameters<Read>) => readProject(...request));
     let travel: ReturnType<typeof useProjectTravel>;
     function Travel() { travel = useProjectTravel(); return null; }
     const view = createRoot(document.createElement('div'));
     t.onTestFinished(() => act(() => view.unmount()));
-    const render = () => act(() => view.render(createElement(onSurface(ProjectNavigation), {
-      environmentId: origin.environmentId, projectId: origin.projectId, navigation: host.navigation,
-      children: createElement(Travel),
+    const render = () => act(() => view.render(createElement(ProjectNavigation, {
+      ...viewProps({ scope: project, ...host.travel }), children: createElement(Travel),
     })));
     await render();
     const reader = travel?.readRegionSquad;
@@ -599,7 +530,7 @@ test.skipIf(Boolean(skip))('another project’s agents are read in its own scope
     assert.deepEqual(ready.squad.actors.map(actor => actor.name), ['t0', 't1', 't2', 't3']);
     assert.equal(ready.squad.coverage.actors, 'partial', 'An unread page is reported, not hidden');
     assert.equal(reads.length, 4, 'A neighbor never reads its whole history');
-    assert.ok(reads.every(([id, scope]) => id === 'squad' && scope.type === 'project' && scope.projectId === 'beta' &&
+    assert.ok(reads.every(([id, scope]) => id === 'roster' && scope.type === 'project' && scope.projectId === 'beta' &&
       scope.environmentId === origin.environmentId && !('threadId' in scope)));
     reply = input => ({ ok: true, value: { revision: input.knownRevision, state: 'unchanged', threads: [], next: null } });
     assert.deepEqual(await reader('beta', 3, signal), { state: 'unchanged' });
@@ -619,8 +550,9 @@ test.skipIf(Boolean(skip))('the cited file’s button keeps focus while its sour
     let reads = 0, reread = Promise.withResolvers<void>();
     const decision = { path: 'src/account.ts', revision: 7, note: 'Check totals', threadId: 'author',
       digest: 'a'.repeat(64), worktree: 'b'.repeat(64) };
-    const panel = await mount(t, 'navigation.page', { scope: origin, resultKey: decisionResultKey(decision.path, decision.revision),
-      actions: { openSource() { origins.push(document.activeElement); return shown.promise; } } }, async () => {
+    const panel = await mount(t, { scope: origin, resultKey: decisionResultKey(decision.path, decision.revision),
+      actions: { openSource() { origins.push(document.activeElement); return shown.promise; } } }, async ({ localId }) => {
+      if (localId !== 'decision-search') return forbidden;
       if (reads++) await reread.promise;
       return { ok: true, value: { state: 'ready', decisions: [decision] } };
     });
@@ -664,39 +596,30 @@ async function observeVillage(t: TestContext, walkOnFirst = false) {
     return views;
 }
 
-test.skipIf(Boolean(skip))('only the project being opened via Visit starts on foot without a shared scene', async t => {
+test.skipIf(Boolean(skip))('the world opens on foot with a thread in hand and on the map without one, and a trip changes neither', async t => {
     const views = await observeVillage(t);
-    const opening = Promise.withResolvers<WorkspaceActionResult>();
-    const host = destinations(projects, () => opening.promise);
-    const source = await mount(t, 'workspace.panel', { scope: origin, projectNavigation: host.navigation });
-    await source.select('beta');
-    await source.click();
-    await source.unmount();
-    const read = async () => ({ ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } });
-    const page = (projectId: string) => mount(t, 'navigation.page', {
-      scope: { environmentId: origin.environmentId, projectId }, projectNavigation: destinations().navigation,
-    }, read);
-    const other = await page('alpha');
-    await other.unmount();
-    const destination = await page('beta');
-    await destination.unmount();
-    await source.act(async () => opening.resolve({ status: 'completed' }));
-    await page('beta');
-    assert.deepEqual(views, ['map', 'walk', 'map']);
+    const read: Read = async ({ localId }) => localId === 'roster'
+      ? { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } } : forbidden;
+    for (const scope of [project, origin]) {
+      const panel = await mount(t, { scope, ...destinations().travel }, read);
+      await panel.render({ scope: { ...project, projectId: 'beta' }, ...destinations().travel });
+      await panel.unmount();
+    }
+    assert.deepEqual(views, ['map', 'walk']);
   }, 30000);
 
-test.skipIf(Boolean(skip))('the project page returns from a request to the walk that the user left', async t => {
+test.skipIf(Boolean(skip))('a new scene returns from a request to the walk that the user left', async t => {
     const views = await observeVillage(t, true);
     const scope = { environmentId: 'env', projectId: 'alpha' };
     const lead = { name: 'Lead', id: JSON.stringify(['thread', 'lead']), provider: 'codex', parentId: null,
       link: 'root', status: 'waiting', startedAt: null, endedAt: null };
-    const read: Read = async ({ localId }) => localId !== 'squad' ? forbidden : { ok: true, value: {
+    const read: Read = async ({ localId }) => localId !== 'roster' ? forbidden : { ok: true, value: {
       revision: 1, state: 'ready', next: null, threads: [{ type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
         actors: [lead], operations: [], requests: [{ owner: { ...scope, threadId: 'lead', requestId: 'review' }, kind: 'command',
           reason: 'Check', implicated: { actorId: lead.id, precision: 'exact' }, response: { type: 'live' } }] }],
     } };
     const focus = Promise.withResolvers<WorkspaceActionResult>();
-    const visit = () => mount(t, 'navigation.page', { scope, projectNavigation: destinations().navigation,
+    const visit = () => mount(t, { scope, ...destinations().travel,
       actions: { openRuntimeRequest: () => focus.promise } }, read);
     const press = (container: Element, label: string) => {
       const found = [...container.querySelectorAll('button')].find(row => (row.getAttribute('aria-label') ?? row.textContent) === label);
@@ -714,11 +637,11 @@ test.skipIf(Boolean(skip))('the project page returns from a request to the walk 
     assert.deepEqual(views, ['map', 'walk']);
   }, 30000);
 
-test.skipIf(Boolean(skip))('a selected decision can travel without forwarding its thread, result or source actions', async t => {
+test.skipIf(Boolean(skip))('a visit leaves the found decision behind with the thread it was found in', async t => {
     const { decisionResultKey } = await load();
     const host = destinations();
-    const panel = await mount(t, 'navigation.page', {
-      scope: origin, projectNavigation: host.navigation, resultKey: decisionResultKey('src/account.ts', 7),
+    const panel = await mount(t, {
+      scope: origin, ...host.travel, resultKey: decisionResultKey('src/account.ts', 7),
       actions: {
         openSource() { throw new Error('A project change must not carry the source action'); },
         openRuntimeRequest() { throw new Error('A project change must not carry the runtime request'); },
@@ -727,21 +650,20 @@ test.skipIf(Boolean(skip))('a selected decision can travel without forwarding it
       { path: 'src/account.ts', revision: 7, note: 'Origin-only decision' },
     ] } } : forbidden);
     assert.match(panel.container.textContent, /Origin-only decision/);
-    const [decision] = panel.calls;
+    const decision = panel.calls.find(({ operation }) => operation === 'decision-search');
     assert.ok(decision);
     assert.deepEqual(decision.scope, origin);
     await panel.select('beta');
     await panel.click();
-    assert.deepEqual(host.calls, [['beta', pageId]]);
-    await panel.render({ scope: { environmentId: origin.environmentId, projectId: 'beta' }, projectNavigation: host.navigation });
+    assert.deepEqual(host.calls, ['beta']);
+    await panel.render({ scope: { environmentId: origin.environmentId, projectId: 'beta' }, away: origin, ...host.travel });
     assert.equal(decision.signal.aborted, true);
     assert.doesNotMatch(panel.container.textContent, /Origin-only decision|src\/account.ts/);
-    assert.equal(panel.calls.length, 2);
     assert.deepEqual(panel.calls.at(-1)?.scope, { type: 'project', environmentId: origin.environmentId, projectId: 'beta' });
     assert.equal(panel.picker().value, 'beta');
   }, 30000);
 
-test.skipIf(Boolean(skip))('the project page restores the lead request once when the host confirms focus after departure', async t => {
+test.skipIf(Boolean(skip))('a new scene restores the lead request once when T3 confirms focus after the last one ended', async t => {
     Object.assign(globalThis, { __TRACEDECAY_HAS_ENGINE__: true });
     t.onTestFinished(() => { Reflect.deleteProperty(globalThis, '__TRACEDECAY_HAS_ENGINE__'); });
     const scope = { environmentId: 'env', projectId: 'library' };
@@ -761,7 +683,7 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
         count: 0, total: 0, partial: true, observedAt: 1, tips: [], largest: [], changes: [], entries: [],
       } };
       if (operation.localId === 'project-repositories') return { ok: true, value: { repositories: [{ id, name: 'api' }] } };
-      return operation.localId === 'squad' ? { ok: true, value: {
+      return operation.localId === 'roster' ? { ok: true, value: {
         revision: 1, state: catchingUp ? 'updating' : 'ready', next: null, threads: [{
           type: 'thread', threadId: 'lead', revision: '1', watermark: 1, gaps: [],
           actors: [lead, tester, reviewer], operations: [], requests: [{
@@ -776,8 +698,8 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
     };
     let focus = Promise.withResolvers<WorkspaceActionResult>();
     const opened: object[] = [];
-    const props = { scope, actions: { openRuntimeRequest(request: object) { opened.push(request); return focus.promise; } } };
-    const visit = () => mount(t, 'navigation.page', props, read);
+    const state = { scope, actions: { openRuntimeRequest(request: object) { opened.push(request); return focus.promise; } } };
+    const visit = () => mount(t, state, read);
     const first = await visit();
     const element = (parent: Element, selector: string) => {
       const found = parent.querySelector<HTMLElement>(selector);
@@ -833,39 +755,39 @@ test.skipIf(Boolean(skip))('the project page restores the lead request once when
 
     await again.act(() => document.dispatchEvent(new window.Event('visibilitychange')));
     await again.settle();
-    assert.ok(again.selector());
+    assert.ok(again.control('Repository'));
     focus = Promise.withResolvers<WorkspaceActionResult>();
     await again.act(() => button(again.container).click());
     assert.equal(opened.length, 2);
     for (const value of [id, '']) {
-      await again.select(value);
-      assert.equal(again.picker().value, value);
+      await again.select(value, 'Repository');
+      assert.equal(again.control('Repository').value, value);
     }
     await again.unmount();
     await again.act(async () => focus.resolve({ status: 'completed' }));
     const changed = await visit();
     assert.notEqual(document.activeElement, button(changed.container),
       'A round trip to another repository cancels the pending return');
-    // A page that stays mounted returns to the request only once its roster names it.
+    // Whoever goes elsewhere in the same scene has not left it for that request, and is not taken back to it.
     focus = Promise.withResolvers<WorkspaceActionResult>();
     if (!card(changed.container)) await changed.act(() => element(changed.container, '[aria-label="Requests"]').click());
     await changed.act(() => button(changed.container).click());
-    await changed.render({ ...props, scope: { ...scope, projectId: 'elsewhere' } });
+    await changed.render({ ...state, scope: { ...scope, projectId: 'elsewhere' } });
     await changed.act(async () => focus.resolve({ status: 'completed' }));
-    await changed.render(props);
+    await changed.render(state);
     await changed.settle();
-    assert.ok(document.activeElement === button(changed.container), 'The kept page returns to its request');
-    // Without a request to return to, a second visit still shows the agent that was chosen here.
-    await changed.render({ ...props, scope: { ...scope, projectId: 'elsewhere' } });
+    assert.notEqual(document.activeElement?.textContent, 'Open request');
+    // A second visit still shows the agent that was chosen here.
+    await changed.render({ ...state, scope: { ...scope, projectId: 'elsewhere' } });
     assert.equal(changed.container.querySelector('[aria-label="Selected agent"]'), null);
-    await changed.render(props);
+    await changed.render(state);
     await changed.settle();
     assert.match(element(changed.container, '[aria-label="Selected agent"]').textContent ?? '', /Reviewer/);
   }, 30000);
 
 
 test.skipIf(Boolean(skip))('cross-project file and request actions preserve refusals, including an interrupted session', async t => {
-  const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, onSurface } = await load();
+  const { act, createElement, createRoot, ProjectNavigation, useProjectTravel, viewProps } = await load();
   const host = destinations();
   let reply: WorkspaceActionResult;
   const calls: string[][] = [];
@@ -875,8 +797,7 @@ test.skipIf(Boolean(skip))('cross-project file and request actions preserve refu
   function Travel() { travel = useProjectTravel()!; return null; }
   const view = createRoot(document.createElement('div'));
   t.onTestFinished(() => act(() => view.unmount()));
-  await act(() => view.render(createElement(onSurface(ProjectNavigation), { environmentId: 'environment', projectId: 'alpha',
-    navigation: host.navigation, scope: origin, actions }, createElement(Travel))));
+  await act(() => view.render(createElement(ProjectNavigation, { ...viewProps({ scope: origin, ...host.travel, actions }), children: createElement(Travel) })));
   const owner = { environmentId: 'environment', projectId: 'beta', threadId: 'worker', requestId: 'r1' };
   const { openSource, openRequest } = travel;
   assert.ok(openSource && openRequest);

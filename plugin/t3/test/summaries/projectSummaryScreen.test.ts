@@ -13,7 +13,7 @@ import {
   conversationSummariesScreen, deleteProjectSummaries, projectSummaryDomain, readConversationSummariesScreen, saveConversationSummaries,
 } from '../../src/lcm/projectDefinition.ts';
 import { traceDecayRelease } from '../../src/release.ts';
-import { squadScreen } from '../../src/squadScreen.ts';
+import { bramblewickScreen } from '../../src/bramblewickScreen.ts';
 import { model as fixtureModel, projectSummaryHost } from '../projectSummaryFixture.mjs';
 
 const hostTest = test.skipIf(!process.env.T3_ROOT);
@@ -52,15 +52,14 @@ const settings = (app: App) => Effect.map(app.settings, report => {
   return report.settings;
 });
 
-test('Squad opens from the sidebar and project-wide summaries stay in Settings', () => {
+test('Bramblewick opens from the sidebar and project-wide summaries stay in Settings', () => {
   const release = Schema.decodeUnknownSync(FeaturePluginRelease)(
     traceDecayRelease('http://127.0.0.1/mf-manifest.json', '/federation/tracedecay/mf-manifest.json'));
-  assert.ok(release.contributions?.some(entry => entry.kind === 'navigation.page' && entry.localId === 'squad'));
   assert.ok(!release.contributions?.some(entry => entry.kind === 'settings.page' && entry.localId === screenId));
-  for (const screen of [conversationSummariesScreen, squadScreen]) {
+  for (const screen of [conversationSummariesScreen, bramblewickScreen]) {
     const declared = release.screens?.find(entry => entry.localId === screen.localId);
     assert.ok(declared && !declared.linkOnly);
-    assert.deepEqual(declared.placements, screen === squadScreen ? ['sidebar'] : undefined);
+    assert.deepEqual(declared.placements, screen === bramblewickScreen ? ['sidebar'] : undefined);
     assert.deepEqual(release.operations?.find(entry => entry.localId === declared.operationId), {
       localId: screen.operationId, version: '1', scope: 'project', access: 'read',
     });

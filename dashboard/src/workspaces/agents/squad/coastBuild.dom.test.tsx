@@ -89,11 +89,13 @@ it('builds one step per task and retires a half-built coast once when the walk c
   expect(build).toMatchObject({ steps, retired: 1, scenes: 0 });
 });
 
-it('retires the old build and starts another when the project changes', async () => {
+it('goes on with the same build when the project changes', async () => {
   const { page } = await halfBuilt();
+  const { steps } = build;
   page.rerender(view('two'));
   await wait(120);
-  expect(build).toMatchObject({ retired: 1, scenes: 0 });
+  expect(build.retired).toBe(0);
+  expect(build.steps).toBeGreaterThan(steps);
 });
 
 it('holds the walker until the coast stands and keeps nothing pressed before that', async () => {

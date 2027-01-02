@@ -111,7 +111,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const NodeCrypto = await platform('NodeCrypto');
   const Config = await load('config');
   const Host = await load('plugins/FeatureHostLayers');
-  const { layerTest: layerPeekabooAccess } = await load('plugins/PeekabooAccess');
+  const { layerTest: layerNativeInput } = await load('plugins/NativeInputAccess');
   const { ServerEnvironmentIdentity } = await load('environment/ServerEnvironment');
   const Sqlite = await load('persistence/Sqlite');
   const Projection = await load('orchestration-v2/ProjectionStore');
@@ -203,8 +203,8 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const services = Layer.mergeAll(provider, issues, Layer.succeed(ServerEnvironmentIdentity, {
     getEnvironmentId: Effect.succeed(environmentId),
   })).pipe(Layer.provideMerge(stores));
-  // No Peekaboo consent is granted, as in a fresh profile.
-  const base = Host.layerEvents.pipe(Layer.provide(layerPeekabooAccess(undefined)), Layer.provideMerge(services));
+  // No plugin may control the desktop, as in a fresh profile.
+  const base = Host.layerEvents.pipe(Layer.provide(layerNativeInput(undefined)), Layer.provideMerge(services));
   const home = join(await realpath(root), 'test-home');
   const cacheRoot = join(home, 'userdata', 'plugin-project-cache');
   const files = await workspaceFiles();
@@ -313,7 +313,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
   const keepReading = (...projectIds) => Effect.gen(function* () {
     const runtime = yield* Runtime.FeatureRuntime;
     for (const id of projectIds) yield* Effect.suspend(() => runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
-      operationId: 'squad', operationVersion: '1', requestId: 'panel-' + (++reads),
+      operationId: 'roster', operationVersion: '1', requestId: 'panel-' + (++reads),
       scope: { type: 'project', environmentId, projectId: id }, input: {}, deadlineMs: 10000 }, principal)).pipe(
         Effect.ignore, Effect.repeat(Schedule.spaced('1 second')), Effect.forkScoped);
   });
@@ -331,7 +331,7 @@ export async function fixtureHost(t, projectId, packaged, retainedRoot, configur
           return saved;
         }
         const response = await execute(runtime.invoke({ ...identity, generation: runtime.catalog[0].generation,
-          operationId: 'squad', operationVersion: '1', requestId: 'roster-' + (++reads),
+          operationId: 'roster', operationVersion: '1', requestId: 'roster-' + (++reads),
           scope: { type: 'project', environmentId, projectId }, input }, principal).pipe(
             Effect.map(({ value }) => ({ ok: true, value })),
             Effect.catch(error => Effect.succeed({ ok: false, code: error.code,

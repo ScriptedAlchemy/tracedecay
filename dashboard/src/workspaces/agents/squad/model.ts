@@ -418,23 +418,18 @@ export interface ProjectWork {
   /** Whether the walker was on foot when the user left for a request. Set only while returning from it. */
   readonly returnOnFoot?: boolean | undefined;
   rememberView?: (onFoot: boolean) => void;
+  /** The first file to walk to. A mounted world sets out for a new one at once. */
   readonly startFile?: string;
-  /** The host keeps this page mounted when its project changes, so the scene and the walker stay. */
-  readonly continuous?: boolean;
-  /** The host is replacing its project list. What it leaves out is not yet withdrawn. */
-  readonly settling?: boolean;
+  /** Called once the first picture of the coast is on show. */
+  drawn?: () => void;
   /** The walk is already underway while this scope's first roster is read. */
   readonly arriving?: boolean;
-  readonly pageBridge?: import('./village/threadTravel.ts').Passage | undefined;
+  /** Keeps the cleared scene and the walker while the host takes this world off its mount. */
+  readonly bridge?: import('./village/threadTravel.ts').Crossing;
+  /** The visit to the thread in hand. Another one on a mounted world is a thread change, and the walker sets out for it. */
   readonly journey?: import('./village/threadTravel.ts').Journey;
   readonly followFile?: string;
   readonly source?: 'indexed';
-  readonly sourceReturn?: {
-    readonly actorId: string;
-    readonly checkoutDigest: string;
-    readonly path: string;
-    readonly camera?: VillageViewpoint;
-  };
   /** Opaque ID of a repository or linked worktree explicitly selected in the owner's project. */
   readonly selectedRepository?: string;
   /** Set while the streets belong to a linked worktree. */
@@ -449,8 +444,6 @@ export interface ProjectWork {
   readSource?: (query: IndexedAddress & { path: string }, signal: AbortSignal) => Promise<VerifiedSource>;
   readPlaces?: (query: PlaceQuery, signal: AbortSignal) => Promise<PlaceResult>;
   readMap?: (query: MapQuery, signal: AbortSignal) => Promise<RepositorySurvey>;
-  /** Verified doors for observed work on a host that sends snapshots and cannot request streets. */
-  readonly residentSurvey?: RepositorySurvey;
   readBench?: (actor: Actor, path: string, signal: AbortSignal) => Promise<SymbolBench | undefined>;
   readGraph?: (query: GraphQuery, signal: AbortSignal) => Promise<RepositoryGraph>;
   readIssues?(signal: AbortSignal): Promise<OpenIssues>;
@@ -646,6 +639,8 @@ export interface ProjectTravel {
   readonly picker: ReactNode;
   readonly places?: readonly TravelPlace[];
   readonly currentId?: string;
+  /** The host is naming its projects afresh. These places are still the last ones, and their streets go on under the new names. */
+  readonly settling?: boolean;
   readonly visit?: (id: string) => void;
 }
 
@@ -656,7 +651,7 @@ export interface SquadViewProps {
   readonly returnToRequest?: RequestOwner;
   readonly projectWork?: ProjectWork;
   readonly renderEvidence?: (actor: Actor) => ReactNode;
-  readonly onInspectFile?: (actor: Actor, path: string, camera?: VillageViewpoint) => void;
+  readonly onInspectFile?: (actor: Actor, path: string) => void;
   readonly onOpenRequest?: (owner: RequestOwner) => Promise<void>;
   readonly projectTravel?: ProjectTravel | undefined;
 }

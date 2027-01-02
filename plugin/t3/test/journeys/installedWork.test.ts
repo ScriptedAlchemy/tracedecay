@@ -117,6 +117,7 @@ function threads(root: string) {
   return { events, thinks };
 }
 const expected: Record<string, [prop: string, ...lines: string[]]> = {
+  tests: ['work-testing', 'Running tests'],
   parcel: ['work-finished', 'Completed', 'Last edit in weigh'],
   checks: ['work-testing', 'Running tests', 'Last edit was here'],
   commands: ['work-command', 'Running a command', 'Last edit was here'],
@@ -128,8 +129,8 @@ const expected: Record<string, [prop: string, ...lines: string[]]> = {
 
 // T3 admits one plugin host per process. Set TOUCH=1 for the phone view.
 const width = process.env.TOUCH ? 460 : 1280;
-const playerTitle = 'Agent tests running the complete integration suite for the current checkout';
-// The panel's own thread, `tests`, is the player. Every other thread is a resident.
+const longTitle = 'Agent tests running the complete integration suite for the current checkout';
+// `tests` is the thread in hand. It stands at its own file like every other resident.
 test.skipIf(skip)(`each recorded activity plays at its thread’s last known file at ${width} px`, { timeout: 420_000 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'td-work-')));
   t.onTestFinished(() => rm(root, { recursive: true, force: true }));
@@ -152,7 +153,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
     yield* host.createProjectAt(projectId, root);
     const sink = yield* host.Sink.EventSinkV2;
     for (const [threadId, events] of Object.entries(work))
-      yield* sink.write({ events: [host.threadCreated({ projectId, threadId }, { title: threadId === 'tests' ? playerTitle : 'Agent ' + threadId,
+      yield* sink.write({ events: [host.threadCreated({ projectId, threadId }, { title: threadId === 'tests' ? longTitle : 'Agent ' + threadId,
         // T3 lets a panel read the edits of its own thread and of the work it delegated.
         ...(['parcel', 'packs'].includes(threadId) && { createdBy: 'agent', creationSource: 'mcp', forkedFrom: { type: 'node', nodeId: 'task-' + threadId },
           lineage: { parentThreadId: 'tests', relationshipToParent: 'subagent', rootThreadId: 'tests' } }) }), ...events] });
@@ -225,11 +226,10 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
           _plugin: unknown, operation: { localId: string; version: string }, input: unknown, options: { scope: Scope; deadlineMs?: number },
         ) => window.workInvoke(operation.localId, operation.version, input, options.scope, options.deadlineMs);
         const readProject = window.tourProjectReads({ environmentId: scope.environmentId, rows, isCurrent: () => true, invoke,
-          entry: { id: identity.pluginId + '/squad', pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'work' } });
+          entry: { id: identity.pluginId + '/bramblewick', pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'work' } });
         const listed = Object.freeze(rows.map((row: { id: string; title: string }) => ({ projectId: row.id, label: row.title })));
         return window.mount({ availability: () => ({ available: true }), commandAvailability: () => ({ available: false }), invoke }, { scope, actions: {},
-          projectNavigation: Object.freeze({ readProject, getSnapshot: () => listed, subscribe: () => () => {},
-            openProject: async () => ({ status: 'refused', reason: 'unavailable' }) }) });
+          projects: { readProject, getSnapshot: () => listed, subscribe: () => () => {} } });
       }, { identity, rows, scope: { environmentId, projectId, threadId: 'tests' } });
 
       const walk = page.getByRole('group', { name: 'Walk Bramblewick' });
@@ -249,19 +249,17 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
         }, path, { timeout: 120_000 });
       };
       const checkNavigation = async () => {
-        const player = walk.locator('[data-character="traveller"]');
         // Labels are placed with the next drawn frame, which can take seconds on a busy machine.
-        await player.waitFor().catch(cause => { throw new Error(`missing player at ${width}px`, { cause }); });
+        await walk.locator('[data-character]:visible').first().waitFor().catch(cause => { throw new Error(`no label at ${width}px`, { cause }); });
         const { buttons, labels } = await walk.evaluate(root => {
           const boxes = (selector: string) => [...root.querySelectorAll<HTMLElement>(selector)].filter(node => node.checkVisibility())
             .map(node => ({ name: node.innerText, ...node.getBoundingClientRect().toJSON() }));
           return { buttons: boxes('.td-walk-sign button, .td-symbol-open, .td-walk-enter, .td-walk-dock button'),
             labels: boxes('[data-character]') };
         });
-        assert.ok((await player.getAttribute('aria-label'))?.includes(playerTitle));
-        const lines = await player.locator('[data-character-name]').evaluate(name =>
-          name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight));
-        assert.ok(lines > 0 && lines <= 2.1, `player name takes ${lines} lines at ${width}px`);
+        const names = await walk.locator('[data-character]:visible [data-character-name]').evaluateAll(all => all.map(name =>
+          ({ text: name.textContent, lines: name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight) })));
+        for (const { text, lines } of names) assert.ok(lines > 0 && lines <= 2.1, `“${text}” takes ${lines} lines at ${width}px`);
         assert.ok(buttons.some(button => button.name === 'Return to square'));
         for (const label of labels) for (const button of buttons)
           assert.ok(label.right <= button.left || button.right <= label.left || label.bottom <= button.top || button.bottom <= label.top,
@@ -277,6 +275,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
         const worker = await page.waitForFunction(id => (window.workers()[id]?.distance ?? Infinity) < 12 && window.workers()[id], thread)
           .then(handle => handle.jsonValue() as Promise<Walker>);
         assert.equal(worker.file, pathOf(thread));
+        if (thread === 'tests') assert.ok((await label.getAttribute('aria-label'))?.includes(longTitle));
         if (prop === 'work-working') assert.equal(worker.clipboard, true);
         else assert.deepEqual(worker.props, [prop], thread);
         await page.waitForTimeout(500);
@@ -285,7 +284,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       }
       assert.equal(await page.evaluate(() => window.signs()), 3, 'one sign at each matched door, and the searcher at its own');
 
-      // Three threads and the player share one door. Every body has its own place and every label can be read.
+      // Three threads share one door. Every body has its own place and every label can be read.
       await visit(pathOf('shared'));
       await page.waitForFunction(ids => ids.every(id => window.workers()[id]), crowd);
       await page.waitForTimeout(500);
@@ -304,7 +303,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
         for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1))
           assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, `“${a.name}” covers “${b.name}”`);
         const labelled = (id: string) => labels.some(({ name }) => name.includes('Agent ' + id));
-        assert.ok(labelled('tests') && crowd.filter(labelled).length >= 2, 'the player and two threads are in view');
+        assert.ok(crowd.filter(labelled).length >= 2, 'two threads are in view');
         return { labelled, card };
       }, { timeout: 20_000 });
       // The end of the line can stand below the edge of a wide view, or behind the card on a phone.

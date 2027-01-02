@@ -34,17 +34,14 @@ type ProjectStore = { listShells: () => Effect.Effect<readonly ProjectRow[], unk
 type NavigationEntry = Pick<FeaturePluginIdentity, 'pluginId' | 'releaseId'> & { id: string; instanceId: string };
 type Mount = (
   client: { availability: () => { available: boolean }; commandAvailability: () => { available: boolean }; invoke: BrowserInvoke },
-  props: {
+  state: {
     scope: { environmentId: string; projectId: string };
-    openPluginView: () => Promise<boolean>;
-    projectNavigation: {
+    projects: {
       readProject: BrowserInvoke;
       getSnapshot: () => readonly { projectId: string; label: string }[];
       subscribe: () => () => void;
-      openProject: () => Promise<{ status: 'refused'; reason: 'unavailable' }>;
     };
   },
-  kind: string,
 ) => Promise<void>;
 
 declare const window: Window & {
@@ -162,11 +159,10 @@ test.skipIf(Boolean(skip))('the installed map stays on its ground when the panel
         const invoke: BrowserInvoke = (_plugin, operation, input, options) =>
           window.terrainInvoke(operation.localId, operation.version, input, options.scope, options.deadlineMs);
         const readProject = window.tourProjectReads({ environmentId: scope.environmentId, rows, isCurrent: () => true, invoke,
-          entry: { id: identity.pluginId + '/squad', pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'terrain' } });
+          entry: { id: identity.pluginId + '/bramblewick', pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'terrain' } });
         const listed = Object.freeze(rows.map(row => ({ projectId: row.id, label: row.title })));
         return window.mount({ availability: () => ({ available: true }), commandAvailability: () => ({ available: false }), invoke },
-          { scope, openPluginView: async () => false, projectNavigation: Object.freeze({ readProject, getSnapshot: () => listed,
-            subscribe: () => () => {}, openProject: async () => ({ status: 'refused' as const, reason: 'unavailable' as const }) }) }, 'navigation.page');
+          { scope, projects: { readProject, getSnapshot: () => listed, subscribe: () => () => {} } });
       }, { identity, rows, scope: { environmentId, projectId } });
 
       const canvas = page.locator('.td-town canvas');

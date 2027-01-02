@@ -1,7 +1,7 @@
 import '~/i18n/initializeI18n';
 import { createHashHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useLocation } from '@tanstack/react-router';
 import { scopedThreadKey, scopeThreadRef } from '@t3tools/client-runtime/environment';
-import { onSurface } from './hostSurface.mjs';
+import { worldOf } from './hostSurface.mjs';
 import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
 import { createActivityController } from '@t3tools/plugin-api/ui';
 import { derivePluginActivity, resolveWorkspaceRuntimeRequest } from '@t3tools/client-runtime/state/plugin-activity';
@@ -118,7 +118,8 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     const { createFeatureClientLifetime } = await import('~/federation/featureClientLifetime');
     const installation = await initializeFederatedFeaturePlugins(undefined,
       { format: 1, plugins: [{ enabled: true, release: projectRelease }] }, load);
-    const page = installation.registry.getSnapshot().pages.find(item => item.id === 'tracedecay/workspace/squad');
+    const page = installation.registry.getSnapshot().screenViews.find(item => item.id === 'tracedecay/workspace/bramblewick');
+    const World = worldOf({ views: { bramblewick: page } });
     const root = createRootRoute({ component: Outlet });
     const project = createRoute({ getParentRoute: () => root, path: '/extensions/$',
       validateSearch: validatePluginPageSearch, component: Project });
@@ -154,7 +155,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
             : access.invoke(identity, operation, input, options),
       };
       return h(Fragment, null,
-        h(FeatureClientProvider, { client: scoped }, h(onSurface(page.Component), { scope, actions })),
+        h(FeatureClientProvider, { client: scoped }, h(World, { scope, actions })),
         h(WorkspaceSourceDialog, { host: visit }));
     }
     window.connection = { environmentId };
@@ -169,7 +170,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     await import('~/components/plugins/workspaceRuntimeRequests');
   const focus = createRuntimeRequestFocusPort();
   const { uiPlugin } = await load();
-  const { Component } = uiPlugin.contributions.find(item => item.kind === 'workspace.panel');
+  const World = worldOf(uiPlugin);
   const navigation = { current: null };
   const source = createWorkspaceSourceAction({
     environmentId, projectId, entry, parent: threadRef, view: window,
@@ -178,7 +179,7 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     navigation: () => navigation,
     destination() {},
   });
-  const props = {
+  const state = {
     scope,
     activity: feed.controller,
     actions: {
@@ -187,15 +188,15 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
         window.sources.push({ location, result });
         return result;
       },
-      openResource(resource) {
+      async openRuntimeRequest({ projectId: owner, ...resource }) {
         const resolve = () => resolveWorkspaceRuntimeRequest({
           scope, resource, sourceThreadIds: [threadId], root: window.owner, owner: window.owner,
           rootStatus: 'live', ownerStatus: 'live',
         });
         const request = resolve();
-        if (!request) return { status: 'refused', reason: 'unavailable' };
+        if (owner !== projectId || !request) return { status: 'refused', reason: 'unavailable' };
         window.destinations.push(resource);
-        const result = focusRuntimeRequest({
+        return recordRequest(await focusRuntimeRequest({
           target: threadRef, request, focus,
           destination: requestDestination({ ownThread: true, view: window, mainWindow: window, popout: null }),
           isAvailable: () => readEnvironmentScope(environmentId, AuthOrchestrationReadScope) && resolve() !== null,
@@ -204,12 +205,11 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
             history.pushState(null, '', '#conversation');
             renderRoute();
           },
-        });
-        return { status: 'pending', result: result.then(recordRequest) };
+        }));
       },
     },
   };
-  // Match HostWorkspacePanel's presence admission independently of file access.
+  // Match StagedScreenView's presence admission independently of file access.
   function Panel() {
     const enabled = readEnvironmentScope(environmentId, AuthOrchestrationReadScope) &&
       readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) &&
@@ -217,8 +217,8 @@ window.startVillage = async ({ scope, entry, workspaceRoot, permissions, project
     const signals = useOperatorPresenceSnapshot(window, threadRef, projectId,
       enabled ? workspaceRuntimeRequestGeneration(config, scope, entry) : null);
     return h(Fragment, null,
-      h(FeatureClientProvider, { client }, h(onSurface(Component), {
-        ...props, operatorActivity: signals.activity, operatorPresence: signals.value,
+      h(FeatureClientProvider, { client }, h(World, {
+        ...state, operatorActivity: signals.activity, operatorPresence: signals.value,
       })),
       sourceDialog());
   }

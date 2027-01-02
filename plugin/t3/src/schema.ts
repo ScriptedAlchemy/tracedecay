@@ -190,7 +190,7 @@ export const openPullRequests = defineFeatureOperation({
 });
 
 export const readSquad = defineFeatureOperation({
-  localId: 'squad', version: '1', scope: 'project', access: 'read',
+  localId: 'roster', version: '1', scope: 'project', access: 'read',
   input: Schema.Struct({
     cursor: Schema.optionalKey(FeatureProjectStorageCursor),
     knownRevision: Schema.optionalKey(Schema.Int),

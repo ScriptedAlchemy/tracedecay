@@ -5,6 +5,7 @@ import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
 import { navigationNotice, actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
 import { useScopedState } from './scopedState.ts';
+import { useThreadLeg } from './village/useThreadLeg.ts';
 import { MapDoors } from './village/MapDoors.tsx';
 import { useSurvey } from './village/useSurvey.ts';
 import { currentHomes } from './village/history.ts';
@@ -497,14 +498,13 @@ function supportsVillage() {
     && typeof ResizeObserver === 'function';
 }
 
-function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, stage, returnToRequest, projectTravel }: SquadViewProps & {
+function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, onInspectFile, renderEvidence, slots, returnToRequest, projectTravel }: SquadViewProps & {
   slots: ReadonlyMap<string, number>;
-  /** Names the mounted scene. It outlives `model.scope` where the host keeps the world across projects. */
-  stage: string;
 }) {
   const { scope } = model;
-  // A saved selection can only be shown once the first roster names its resident.
-  const rosterScope = projectWork?.arriving ? scope + ' arriving' : scope;
+  const leg = useThreadLeg(projectWork);
+  // Another thread in hand brings its own selection and closes what was open for the last one. The roster stays.
+  const stay = leg ? JSON.stringify([scope, leg]) : scope;
   const headingId = useId();
   const unavailableId = useId();
   const board = useRef<HTMLElement>(null);
@@ -519,7 +519,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const focusAfterClose = useRef<HTMLElement | null>(null);
   const focusAttentionOnOpen = useRef(false);
   const rosterPanel = useRef<HTMLElement>(null);
-  const [rosterOrigin, setRosterOrigin] = useScopedState<string | null>(scope, () => null);
+  const [rosterOrigin, setRosterOrigin] = useScopedState<string | null>(stay, () => null);
   const agentsControl = useRef<HTMLButtonElement>(null);
   const requestsControl = useRef<HTMLButtonElement>(null);
   const requestTriggerRef = useCallback((button: HTMLButtonElement | null) => {
@@ -534,14 +534,20 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }, []);
   const drawerId = useId();
   const returning = returnToRequest && requestKey(returnToRequest);
-  const [requestTarget, setRequestTarget] = useScopedState(scope, () => returning);
-  const [liveDrawer, setDrawer] = useScopedState<'agents' | 'requests' | 'agent' | null>(rosterScope, () =>
-    returnToRequest ? 'requests'
-      : selectedId === null || (onInspectFile && supportsVillage()) ? null : 'agent',
-  );
+  const [requestTarget, setRequestTarget] = useScopedState(stay, () => returning);
+  const savedDrawer = () => returnToRequest ? 'requests'
+    : selectedId === null || (onInspectFile && supportsVillage()) ? null : 'agent';
+  const [liveDrawer, setDrawer] = useScopedState<'agents' | 'requests' | 'agent' | null>(stay, savedDrawer);
+  // A saved selection can only be shown once the first roster names its resident. A drawer opened before then stays.
+  const arriving = !!projectWork?.arriving;
+  const [awaitsRoster, setAwaitsRoster] = useScopedState(stay, () => arriving);
+  if (awaitsRoster && !arriving) {
+    setAwaitsRoster(false);
+    if (liveDrawer === null) setDrawer(savedDrawer());
+  }
   const [replaying, setReplaying] = useScopedState(scope, () => false);
   const drawer = replaying ? null : liveDrawer;
-  const [requestActors, setRequestActors] = useScopedState<readonly string[] | undefined>(scope, () => undefined);
+  const [requestActors, setRequestActors] = useScopedState<readonly string[] | undefined>(stay, () => undefined);
   if (liveDrawer !== 'requests' && requestActors !== undefined) setRequestActors(undefined);
   useLayoutEffect(() => {
     if (returning) {
@@ -576,7 +582,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const [drilldown, setDrilldown] = useScopedState<{ sector: number; page: number } | null>(scope, () => null);
   const [villageAvailable, setVillageAvailable] = useState(supportsVillage);
   const [press] = useState(pressGuard);
-  const [followRequest, setFollowRequest] = useScopedState<{ actorId: string } | undefined>(scope, () => undefined);
+  const [followRequest, setFollowRequest] = useScopedState<{ actorId: string } | undefined>(stay, () => undefined);
   const { coverage } = model;
   const omissions = actorOmissions(coverage);
   const requestsBlocked = model.scope === 'codex-replay' || coverage.stale || coverage.requests === 'unavailable';
@@ -810,7 +816,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 renderEvidence={liveDrawer ? undefined : renderEvidence}
                 onReplayChange={setReplaying}
                 scope={model.scope}
-                stage={stage}
+                leg={leg}
                 survey={readMap ? survey : undefined}
                 actorsAvailable={coverage.actors !== 'unavailable'}
                 partialRoster={coverage.actors !== 'complete'}
@@ -1041,12 +1047,5 @@ export function SquadView(props: SquadViewProps) {
     setHistory(next);
   }
 
-  // One host page can outlive its project. Its scene stays, and every scoped state below starts again.
-  const [stage, setStage] = useState({ scope: model.scope, key: model.scope });
-  let { key } = stage;
-  if (stage.scope !== model.scope) {
-    if (!props.projectWork?.continuous) key = model.scope;
-    setStage({ scope: model.scope, key });
-  }
-  return <SquadBoard key={key} {...props} model={normalizedModel} slots={slots} stage={key} />;
+  return <SquadBoard {...props} model={normalizedModel} slots={slots} />;
 }

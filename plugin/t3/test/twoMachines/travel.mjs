@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 
 export async function travel({ page, url, environmentId, projectId, harbor, button, shot }) {
   const { linked, project } = harbor;
-  const pageOf = id => address => address.pathname === '/extensions/tracedecay/workspace/squad' &&
+  const pageOf = id => address => address.pathname === '/extensions/tracedecay/workspace/bramblewick' &&
     address.searchParams.get('projectId') === id;
   const ready = () => page.locator('.td-town[data-ready=true]').waitFor({ timeout: 60_000 });
   const focused = locator => locator.and(page.locator(':focus')).waitFor();
 
-  await page.goto(`${url}/extensions/tracedecay/workspace/squad?${new URLSearchParams({ environmentId, projectId })}`);
+  await page.goto(`${url}/extensions/tracedecay/workspace/bramblewick?${new URLSearchParams({ environmentId, projectId })}`);
   await ready();
   // A reload would clear this. Travel has to happen inside the running app.
   await page.evaluate(() => { window.sameVisit = true; });
@@ -36,13 +36,14 @@ export async function travel({ page, url, environmentId, projectId, harbor, butt
   const visitRequest = async () => {
     await open.click();
     await focused(row);
-    assert.equal(new URL(page.url()).pathname, `/${environmentId}/${linked.threadId}`);
+    // T3 opens the conversation over the world, which keeps its page.
+    await page.getByRole('dialog').filter({ has: row }).waitFor();
+    assert.ok(pageOf(harbor.projectId)(new URL(page.url())));
     assert.equal(await page.locator(`[data-runtime-request-id="${other}"]`).count(), 0);
   };
   const back = async () => {
-    await page.goBack();
-    await page.waitForURL(pageOf(harbor.projectId));
-    await ready();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
   };
   // Coming back without an answer returns to the control that opened the request.
   await visitRequest();

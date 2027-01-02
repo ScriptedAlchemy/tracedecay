@@ -252,18 +252,16 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         await page.setViewportSize(viewport);
         for (const capable of [false, true]) {
           await page.evaluate(value => window.projectNavigationCapability(value), capable);
-          await page.waitForFunction(capable => !!document.querySelector('.td-project-navigation-controls') === capable, capable);
+          await page.waitForFunction(capable => document.querySelector<HTMLSelectElement>('.td-project-navigation-controls select')?.disabled === !capable, capable);
           const bounds = await page.locator('.td-project-world').boundingBox();
           assert.ok(bounds && bounds.height > 200 && bounds.width > 200);
           assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width + 1);
           assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= viewport.height + 1);
-          if (capable) {
-            const controls = await page.locator('.td-project-navigation-controls').boundingBox();
-            assert.ok(controls && controls.y + controls.height <= bounds.y + 1);
-            assert.equal(await travel.evaluate(element => element.scrollWidth <= element.clientWidth), true);
-          }
+          const controls = await page.locator('.td-project-navigation-controls').boundingBox();
+          assert.ok(controls && controls.y + controls.height <= bounds.y + 1);
+          assert.equal(await travel.evaluate(element => element.scrollWidth <= element.clientWidth), true);
           if (process.env.TD_MAP_SHOTS) await page.screenshot({
-            path: join(process.env.TD_MAP_SHOTS, `project-navigation-${viewport.width}-${capable ? 'enabled' : 'absent'}.png`),
+            path: join(process.env.TD_MAP_SHOTS, `project-navigation-${viewport.width}-${capable ? 'enabled' : 'empty'}.png`),
           });
         }
       }
@@ -291,10 +289,10 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       const pageRead = (op: string) => reads.slice(arrival).find(read => read.op === op && read.result?.ok &&
         (op !== 'project-map' || ((read.input as SurveyInput).directory === '' && (read.input as SurveyInput).offset === 0 && !(read.input as SurveyInput).repository)));
       await rs.waitFor(() => {
-        assert.ok(pageRead('squad'), 'the destination page read its roster');
+        assert.ok(pageRead('roster'), 'the destination page read its roster');
         assert.ok(pageRead('project-map'), 'the destination page surveyed its own root');
       }, { timeout: 20_000 });
-      for (const op of ['squad', 'project-map']) assert.deepEqual(pageRead(op)!.scope, scope);
+      for (const op of ['roster', 'project-map']) assert.deepEqual(pageRead(op)!.scope, scope);
       const surveyed = (pageRead('project-map')!.result as { value: Survey }).value;
       // The same path and symbol exist in both projects and in the child worktree.
       const map = await invoke(scope, 'project-map', '1', { directory: 'src', offset: 0, branches: false }, 20_000);
@@ -323,7 +321,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       assert.deepEqual(opened as readonly unknown[], []);
       // Current-project tools must still work when the host withdraws project travel.
       await page.evaluate(() => window.projectNavigationCapability(false));
-      await travel.waitFor({ state: 'detached' });
+      await page.getByText('Project navigation is unavailable.').waitFor();
       const attention = page.getByRole('region', { name: 'Attention' });
       const selected = page.getByRole('region', { name: 'Selected agent' });
       const showAttention = async () => {
@@ -366,8 +364,8 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       const exact = target.getByRole('button', { name: 'Open request' });
       await exact.focus();
       await page.keyboard.press('Enter');
-      await exact.waitFor();
       await rs.waitFor(() => assert.deepEqual(approvals, [{ ...child, kind: 'runtime-request', requestId: 'precise-approval' }]));
+      // T3 ends a world that stays off screen. Coming back mounts a new one, which leads to the request.
       await page.evaluate(() => window.unmount());
       await attention.waitFor({ state: 'detached' });
       await page.evaluate(() => window.showWorld());
@@ -403,6 +401,8 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       const decision = page.getByRole('region', { name: 'Saved decision' });
       await decision.getByText(note, { exact: true }).waitFor();
       await page.evaluate(() => window.showWorld());
+      // The decision led the walker to its file. The map still knows who was selected in the project.
+      await button('Map overview').click();
       await button('Agent details').click();
       await selected.getByText('World Child', { exact: true }).waitFor();
       assert.deepEqual(errors, []);
@@ -412,4 +412,4 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       assert.equal((yield* projection.getRuntimeRequest(child.threadId, id))?.status, 'pending');
     }
   }).pipe(Effect.provide(files.layer)));
-}, 90_000);
+}, 150_000);

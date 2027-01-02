@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 case "${1:-}" in
-  doctor|village|touch|journey|rooms|travel|terrain|world|full) mode=$1 ;;
-  *) echo "Usage: $0 doctor|village|touch|journey|rooms|travel|terrain|world|full" >&2; exit 2 ;;
+  doctor|village|touch|journey|rooms|travel|terrain|stage|world|full) mode=$1 ;;
+  *) echo "Usage: $0 doctor|village|touch|journey|rooms|travel|terrain|stage|world|full" >&2; exit 2 ;;
 esac
 : "${T3_ROOT:?Set T3_ROOT to the paired T3 checkout}"
 T3_ROOT="$(cd "$T3_ROOT" && pwd -P)"
@@ -98,6 +98,7 @@ verify() {
   if [[ "$mode" == rooms || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedInterior.test.ts); fi
   if [[ "$mode" == travel || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedProjectTravel.test.ts); fi
   if [[ "$mode" == terrain || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedTerrain.test.ts); fi
+  if [[ "$mode" == stage || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedStage.test.ts); fi
   if [[ "$mode" == world || "$mode" == full ]]; then tests+=(plugin/t3/test/journeys/installedWorld.test.ts); fi
   echo "Running ${tests[*]}"
   run_tests "${tests[@]}" || result=1

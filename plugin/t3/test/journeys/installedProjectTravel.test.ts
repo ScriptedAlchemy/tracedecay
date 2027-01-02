@@ -41,7 +41,7 @@ type Road = {
   value: string; label: string | null; path?: string; checkoutId?: string; projectId?: string; landing?: string; civic?: boolean;
 };
 type Route = { environmentId: string; projectId: string; threadId?: string | undefined };
-type Visit = { from: string; destination: string; qualifiedPageId: string; scope: Route | null };
+type Visit = { from: string; destination: string; scope: Route | null };
 type Survey = typeof projectSurvey.output.Type;
 type PlacesPage = Extract<typeof projectPlaces.output.Type, { state: 'page' }>;
 type Graph = typeof projectGraph.output.Type;
@@ -75,9 +75,8 @@ type Navigation = {
   readProject: BrowserInvoke;
   getSnapshot: () => readonly { projectId: string; label: string }[];
   subscribe: () => () => void;
-  openProject: (projectId: string, qualifiedPageId: string) => Promise<
-    { status: 'completed' } | { status: 'refused'; reason: 'inactive' | 'unavailable' }>;
 };
+type Go = (projectId: string) => Promise<{ status: 'completed' } | { status: 'refused'; reason: 'inactive' | 'unavailable' }>;
 type Matrix = { toArray: () => Coordinates; elements: Coordinates };
 type Coordinates = [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number];
 type Point = [number, number, number];
@@ -131,16 +130,16 @@ declare const window: Window & {
   tourInvoke: TourInvoke;
   tourProjects: () => Promise<ProjectsRow[]>;
   tourPlaces: () => Promise<ProjectLabel[]>;
-  tourVisit: (from: string, destination: string, qualifiedPageId: string) => Promise<Route | null>;
-  tourPageScope: (options: { page: { id: string; kind: string }; scope: Route }) => Route | null;
+  tourVisit: (from: string, destination: string) => Promise<Route | null>;
+  tourPageScope: (options: { page: { id: string }; scope: Route }) => Route | null;
   tourProjectReads: (options: {
     environmentId: string; rows: ProjectsRow[]; isCurrent: () => boolean;
     entry: Pick<FeaturePluginIdentity, 'pluginId' | 'releaseId'> & { id: string; instanceId: string }; invoke: BrowserInvoke;
   }) => BrowserInvoke;
-  mount: (client: BrowserClient, props: { scope: Route; projectNavigation: Navigation; actions?: object; key?: string;
-    pageInstance?: object; openPluginView?: () => Promise<boolean> }, kind?: string) => Promise<void>;
-  showPanel: (scope: Route) => Promise<void>;
-  showPage: (scope: Route) => Promise<void>;
+  mount: (client: BrowserClient, state: { scope: Route; stay: string; projects: Navigation; go: Go; actions: object;
+    away?: { threadId: string; projectId: string } }) => Promise<void>;
+  /** T3 shows the world beside this scope's thread, or on its own page for a project without one. */
+  show: (scope: Route) => Promise<void>;
   renderedWalker: (atCurrentPose?: boolean) => WalkerPose | undefined;
   renderedGate: (key: string, stopped?: boolean) => GatePose | undefined;
   squareFrame: () => SquareFrame;
@@ -191,8 +190,8 @@ const cases = {
   crossing: 'a walk crosses into another project on foot and opens it at its root',
   hall: 'a project hall returns to the folder gate and visits another project',
   refusal: 'a refused visit leaves the walker in place, and a reload keeps only each scope’s resident',
-  thread: 'a project page returns to the file gate its thread panel left',
-  file: 'a project page returns to its own file gate and keeps the shared coast',
+  thread: 'a project returns to the file gate that was left with a thread in hand',
+  file: 'a project returns to its own file gate on the same coast',
 };
 // Each case renders WebGL and runs its own host. More than this beside other work slows every walk.
 // A caller that runs nothing else at the time can ask for more.
@@ -243,6 +242,7 @@ async function travel(t: TestContext, id: CaseId) {
   const { release } = selected;
   const { pluginId, releaseId, hostApiVersion } = release;
   const identity = { pluginId, releaseId, hostApiVersion };
+  const viewId = pluginId + '/bramblewick';
   const remote = dirname(join(store, '..', 'public', release.artifacts.web!.entry));
 
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-project-travel-')));
@@ -364,19 +364,18 @@ async function travel(t: TestContext, id: CaseId) {
         ...(await stored()).filter(row => row.archivedAt == null).map(({ id, title }) => ({ id, label: title })),
         ...(world.listedOnly ?? []),
       ]);
-      await page.exposeFunction('tourVisit', async (from: string, destination: string, qualifiedPageId: string) => {
-        const target = release.contributions.find(row =>
-          row.kind === 'navigation.page' && pluginId + '/' + row.localId === qualifiedPageId);
+      await page.exposeFunction('tourVisit', async (from: string, destination: string) => {
+        assert.deepEqual(release.screens!.filter(screen => screen.view).map(screen => pluginId + '/' + screen.localId), [viewId]);
         const rows = await stored();
-        const allowed = !!target && [from, destination].every(id => rows.some(row => row.id === id && row.archivedAt == null));
+        const allowed = [from, destination].every(id => rows.some(row => row.id === id && row.archivedAt == null));
         const scope = allowed ? await page.evaluate(args => window.tourPageScope(args), {
-          page: { id: qualifiedPageId, kind: target!.kind },
+          page: { id: viewId },
           scope: { environmentId, projectId: destination },
         }) : null;
-        visits.push({ from, destination, qualifiedPageId, scope });
+        visits.push({ from, destination, scope });
         return scope;
       });
-      const install = () => page.evaluate(({ identity, pageId }) => {
+      const install = () => page.evaluate(({ identity, viewId }) => {
         const disposed = new Set<number>();
         let frame: Scene | undefined, canvas: HTMLCanvasElement | undefined, lens: Camera | undefined;
         let rendered: WalkerPose | undefined, presented: WalkerPose | undefined;
@@ -467,13 +466,13 @@ async function travel(t: TestContext, id: CaseId) {
               least.clone().set(least.x + (most.x - least.x) * u, least.y + (most.y - least.y) * v, most.z)).project(lens!).toArray()))];
           }));
         };
-        /** Where a character's feet, waist and head were drawn, across and up the canvas from -1 to 1. */
+        /** Where the feet, waist and head of the walker or of a character were drawn, across and up the canvas from -1 to 1. */
         window.bodyPoints = role => {
           let body: SceneNode | undefined;
-          frame!.traverseVisible(node => { if (node.userData.role === role) body ??= node; });
+          frame!.traverseVisible(node => { if (role === 'walker' ? node.name === 'actor' : node.userData.role === role) body ??= node; });
           if (!body) return [];
           const origin = body.position.clone();
-          const height = role === 'traveller' ? 1 : 2.2;
+          const height = role === 'walker' ? 1 : 2.2;
           return [.1, .5, .9].map(share => body!.localToWorld(origin.clone().set(0, share * height, 0)).project(lens!).toArray());
         };
         window.hasDoor = key => !!frame?.getObjectByName(key);
@@ -518,34 +517,39 @@ async function travel(t: TestContext, id: CaseId) {
           const projects = Object.freeze((await window.tourPlaces()).map(({ id, label }) => ({ projectId: id, label })));
           const readProject = window.tourProjectReads({
             environmentId: scope.environmentId, rows: await window.tourProjects(), isCurrent: () => held === lease,
-            entry: { id: pageId, pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'tour' },
+            entry: { id: viewId, pluginId: identity.pluginId, releaseId: identity.releaseId, instanceId: 'tour' },
             invoke: (plugin, operation, input, options) => window.tourInvoke(plugin, operation.localId,
               operation.version, input, options.scope, options.deadlineMs, 'project-navigation'),
           });
-          return Object.freeze({
-            readProject,
-            getSnapshot: () => held === lease ? projects : empty,
-            subscribe: () => () => {},
-            async openProject(projectId: string, qualifiedPageId: string) {
+          return {
+            projects: Object.freeze({
+              readProject,
+              getSnapshot: () => held === lease ? projects : empty,
+              subscribe: () => () => {},
+            }),
+            go: async (projectId: string) => {
               if (held !== lease) return { status: 'refused' as const, reason: 'inactive' as const };
-              const next = await window.tourVisit(scope.projectId, projectId, qualifiedPageId);
+              const next = await window.tourVisit(scope.projectId, projectId);
               if (!next || held !== lease) return { status: 'refused' as const, reason: 'unavailable' as const };
-              await window.showPage(next);
+              await arrive(next);
               return { status: 'completed' as const };
             },
-          });
+          };
         };
-        window.showPanel = async scope => window.mount(client, {
-          scope, actions: {}, projectNavigation: await navigation(scope),
-        });
-        // T3 replaces the keyed feature provider for each owner. Only the page
-        // identity survives that remount, including on a return visit.
-        const pageInstance = Object.freeze({});
-        window.showPage = async scope => window.mount(client, {
-          key: JSON.stringify([scope.environmentId, scope.projectId, scope.threadId]), pageInstance,
-          scope, openPluginView: async () => false, projectNavigation: await navigation(scope),
-        }, 'navigation.page');
-      }, { identity, pageId: pluginId + '/squad' });
+        // One mount, which T3 moves by new props. A trip keeps the thread in hand, and each project begins a stay.
+        let inHand: { threadId: string; projectId: string } | undefined, stays = 0, place = '';
+        const arrive = async ({ environmentId, projectId }: Route) => {
+          if (place !== projectId) stays++;
+          place = projectId;
+          const here = inHand?.projectId === projectId ? inHand : undefined;
+          const scope = { environmentId, projectId, ...(here && { threadId: here.threadId }) };
+          await window.mount(client, { scope, stay: String(stays), actions: {}, ...(inHand && !here && { away: inHand }), ...await navigation(scope) });
+        };
+        window.show = async scope => {
+          inHand = scope.threadId ? { threadId: scope.threadId, projectId: scope.projectId } : undefined;
+          await arrive(scope);
+        };
+      }, { identity, viewId });
       await install();
 
       const street$ = page.getByRole('group', { name: 'Walk Bramblewick' });
@@ -569,10 +573,11 @@ async function travel(t: TestContext, id: CaseId) {
         assert.equal(await selectedAgent.textContent(), resident);
       };
       const chosen = async (resident: string | undefined) => {
-        // A project page opens the details of its remembered resident. A thread panel leaves them closed.
-        await agentDetails.waitFor();
-        if (await agentDetails.getAttribute('aria-expanded') !== 'true') await agentDetails.click();
-        assert.equal(await selectedAgent.textContent(), resident);
+        // The last project's resident stays selected until this one's first roster is read.
+        await rs.waitFor(async () => {
+          if (await agentDetails.getAttribute('aria-expanded', { timeout: 1000 }) !== 'true') await agentDetails.click({ timeout: 1000 });
+          assert.equal(await selectedAgent.textContent({ timeout: 1000 }), resident);
+        }, { timeout: 20_000 });
       };
       const projectLabel = (project: ProjectLabel) => {
         const twins = [...world.projects, ...(world.listedOnly ?? [])].filter(other => other.label === project.label);
@@ -641,12 +646,14 @@ async function travel(t: TestContext, id: CaseId) {
         const all = await roads();
         const to = all.findIndex(road => road.value === value);
         assert.ok(to >= 0, 'no footpath ' + value);
-        const current = await footpath.inputValue();
+        // After a visit the walker can stand on the connecting road, which the list leaves out. The keys start before its first entry.
+        const current = await street$.getAttribute('data-road');
         const at = all.findIndex(road => road.value === current);
-        assert.ok(at >= 0);
-        const right = (to - at + all.length) % all.length;
-        const key = right <= all.length - right ? 'ArrowRight' : 'ArrowLeft';
-        for (let presses = Math.min(right, all.length - right); presses > 0; presses--) await page.keyboard.press(key);
+        assert.ok(at >= 0 || current === 'departure', 'the walk stands on ' + current);
+        const right = to > at ? to - at : to - at + all.length;
+        const left = at > to ? at - to : Math.max(0, at) - to + all.length;
+        const key = right <= left ? 'ArrowRight' : 'ArrowLeft';
+        for (let presses = to === at ? 0 : Math.min(right, left); presses > 0; presses--) await page.keyboard.press(key);
         assert.equal(await footpath.inputValue(), value, 'the arrow keys chose the road');
         return all[to]!;
       }
@@ -780,14 +787,10 @@ async function travel(t: TestContext, id: CaseId) {
           }, door.pose.matrix, { timeout: strideMs });
           const returned = await renderedGate();
           assert.equal(await street$.getAttribute('data-zone'), 'Gate');
-          if (door.panel) {
-            // The original thread panel and the project page are different host surfaces.
-            assert.notEqual(returned.scene, door.pose.scene);
-            assert.notEqual(returned.actor, door.pose.actor);
-          } else {
-            assert.equal(returned.scene, door.pose.scene);
-            assert.equal(returned.actor, door.pose.actor);
-            // The same surface at the same size frames the restored walker with the same lens.
+          assert.equal(returned.scene, door.pose.scene);
+          assert.equal(returned.actor, door.pose.actor);
+          if (!door.panel) {
+            // The world at the same size frames the restored walker with the same lens.
             assert.deepEqual(await streetSizeInPixels(), door.size);
             assert.equal(returned.camera, door.pose.camera);
             for (const key of ['eye', 'world', 'projection', 'feet'] as const)
@@ -809,13 +812,13 @@ async function travel(t: TestContext, id: CaseId) {
         // The click starts navigation. The source can still refresh until the host switches scope.
         const from = visits.at(-1)!.from;
         await rs.waitFor(() => assert.ok(calls.slice(since).some(call =>
-          call.operationId === 'squad' && call.scope.projectId === project.id &&
+          call.operationId === 'roster' && call.scope.projectId === project.id &&
           call.result?.ok && call.result.value.state === 'ready')), { timeout: 20_000 });
         const first = calls.findIndex((call, index) => index >= since && call.scope.projectId !== from);
         assert.ok(first >= since);
         onlyReads(first, project, from);
         // Nearby projects can answer first. Those reads carry the navigation route, and `onlyReads` has checked them.
-        const roster = calls.slice(first).find(call => call.operationId === 'squad' && !call.route);
+        const roster = calls.slice(first).find(call => call.operationId === 'roster' && !call.route);
         assert.deepEqual(roster!.scope, { type: 'project', environmentId, projectId: project.id });
       }
 
@@ -828,7 +831,7 @@ async function travel(t: TestContext, id: CaseId) {
           !(index < entered && call.scope.projectId === from && !call.route));
         const expectedRead = (call: OperationCall) => call.operationId === 'project-members'
           ? isDeepStrictEqual(call.input, {}) && planted.has(call.scope.projectId)
-          : ['project-map', 'project-graph', 'project-land', 'squad'].includes(call.operationId);
+          : ['project-map', 'project-graph', 'project-land', 'roster'].includes(call.operationId);
         assert.deepEqual(foreign.filter(call => !expectedRead(call) || call.route !== 'project-navigation' ||
           !isDeepStrictEqual(call.scope, { type: 'project', environmentId, projectId: call.scope.projectId }))
           .map(call => [call.operationId, call.route, call.scope]), [], 'an unexpected read for another project after arriving in ' + project.id);
@@ -878,7 +881,7 @@ async function travel(t: TestContext, id: CaseId) {
           const box = document.querySelector('.td-town canvas')!.getBoundingClientRect();
           const controls = [...document.querySelectorAll<HTMLElement>('.td-walk :is(button, select, .td-coast-card), .td-squad-coverage')]
             .filter(node => node.checkVisibility({ visibilityProperty: true })).map(node => [node, node.getBoundingClientRect()] as const);
-          return Object.entries({ ...window.gateBoards(key), walker: window.bodyPoints('traveller') }).flatMap(([part, points]) => {
+          return Object.entries({ ...window.gateBoards(key), walker: window.bodyPoints('walker') }).flatMap(([part, points]) => {
             if (!points.length) return [part + ' was not drawn'];
             return [...new Set(points.flatMap(([across, up]) => {
               const x = box.x + box.width * (across + 1) / 2, y = box.y + box.height * (1 - up) / 2;
@@ -1071,12 +1074,11 @@ async function travel(t: TestContext, id: CaseId) {
         await button('Return to square', street$).click();
       }
 
-      async function leftWorkshop(door: WorkshopDoor | undefined) {
-        if (!door) return;
-        await page.waitForFunction(({ walk, scene }) => !walk.isConnected && window.sceneDisposed(scene),
-          { walk: door.walk, scene: door.pose.scene });
-        await door.walk.dispose();
-        console.log('gate-unloaded ' + door.pose.scene);
+      /** The walk and the scene that stood at a door are the ones on show now. */
+      async function keptScene(door: WorkshopDoor) {
+        assert.equal(await door.walk.evaluate(node => node === document.querySelector('.td-walk')), true);
+        assert.equal(await page.evaluate(id => window.sceneDisposed(id), door.pose.scene), false);
+        assert.equal(await page.locator('canvas').count(), 1);
       }
 
       /** Enters a file's building, then checks what the walker read against the bytes in the checkout. */
@@ -1173,7 +1175,7 @@ async function travel(t: TestContext, id: CaseId) {
 
       /** Starts in the first project's thread panel with its resident selected. */
       async function startInPanel() {
-        await page.evaluate(scope => window.showPanel(scope), originScope);
+        await page.evaluate(scope => window.show(scope), originScope);
         await town.waitFor();
         await zone('Market square').waitFor();
         await button('Map overview', street$).click();
@@ -1185,7 +1187,7 @@ async function travel(t: TestContext, id: CaseId) {
       /** Opens a project page directly, as T3's own navigation does. */
       async function openPage(project: Project) {
         const since = calls.length;
-        await page.evaluate(scope => window.showPage(scope), { environmentId, projectId: project.id });
+        await page.evaluate(scope => window.show(scope), { environmentId, projectId: project.id });
         await town.waitFor();
         assert.equal(await agentDetails.count(), 0);
         return startWalk(project, 'project-map', since, await button('Walk Bramblewick').isVisible());
@@ -1391,10 +1393,10 @@ async function travel(t: TestContext, id: CaseId) {
           if (second.resident) {
             await gate.getByRole('group', { name: 'Agents in ' + second.label, exact: true })
               .getByRole('group', { name: second.resident, exact: true }).waitFor();
-            assert.ok(calls.slice(beforeWalk).some(call => call.operationId === 'squad' && call.scope.projectId === second.id &&
+            assert.ok(calls.slice(beforeWalk).some(call => call.operationId === 'roster' && call.scope.projectId === second.id &&
               call.route === 'project-navigation' && call.result?.ok));
             await shot('second-agents-in-place');
-            await inView('project gate', 'traveller');
+            await inView('project gate', 'walker');
             if (second.editing) {
               await button('Walk to ' + second.editing, gate).tap();
               const door = JSON.stringify(['path', arrival.checkoutId, second.editing]);
@@ -1408,7 +1410,7 @@ async function travel(t: TestContext, id: CaseId) {
               assert.ok(agent, second.resident + ' stands at ' + second.editing);
               await shot('second-agent-at-its-file');
               await inView('file door', agent);
-              await inView('file door', 'traveller');
+              await inView('file door', 'walker');
               await button('Walk back to gate', street$).tap();
               await checkLanding(projectRoad(second));
               await renderedGate({ address: projectRoad(second) });
@@ -1432,9 +1434,13 @@ async function travel(t: TestContext, id: CaseId) {
           await visit.focus();
           await page.keyboard.press('Enter');
           await page.setViewportSize({ width: 1300, height: 900 });
+          // The walker keeps standing at the gate of the project it opened there, with its thread still in hand.
+          await gate.getByText('Current project', { exact: true }).waitFor();
+          await button('Return', page).waitFor();
+          await button('Return to square', street$).click();
           await arrived(second, since);
           assert.deepEqual(visits.at(-1), { from: origin.id, destination: second.id,
-            qualifiedPageId: pluginId + '/squad', scope: { environmentId, projectId: second.id } });
+            scope: { environmentId, projectId: second.id } });
           await squareShot('second-arrival');
           const secondRoot = await startWalk(second, 'project-map', since);
           assert.notEqual(secondRoot.checkoutId, originRoot.checkoutId);
@@ -1463,6 +1469,8 @@ async function travel(t: TestContext, id: CaseId) {
           await button('Choose project', hallGate).click();
           await pick(third);
           await page.setViewportSize({ width: 390, height: 900 });
+          // The walker stays at the hall it asked from.
+          await button('Return to square', street$).click();
           await arrived(third, since);
           const thirdRoot = await startWalk(third, 'project-map', since);
           assert.notEqual(thirdRoot.checkoutId, secondRoot.checkoutId);
@@ -1540,16 +1548,21 @@ async function travel(t: TestContext, id: CaseId) {
           await atRootHall(third);
           onlyReads(since, third);
           if (second.resident) {
-            await page.evaluate(scope => window.showPage(scope), { environmentId, projectId: second.id });
-            await street$.waitFor({ state: 'detached' });
+            await page.evaluate(scope => window.show(scope), { environmentId, projectId: second.id });
+            // The walker stays on foot. The map shows who was selected here.
+            await button('Map overview', street$).click();
             await chosen(second.resident);
             await shot('second-page-own-resident');
           }
           await page.setViewportSize({ width: 460, height: 840 });
           since = calls.length;
-          await page.evaluate(scope => window.showPanel(scope), originScope);
+          await page.evaluate(scope => window.show(scope), originScope);
           await chosen(origin.resident);
-          await startWalk(origin, 'checkout-map', since, true);
+          // The world sets out for a thread that is taken in hand while it stands. The square is the user's own choice.
+          await button('Walk Bramblewick').click();
+          await page.locator('.td-walk[data-follow="arrived"]').waitFor({ timeout: strideMs });
+          await button('Return to square', street$).click();
+          await startWalk(origin, 'checkout-map', since);
           await atRootHall(origin);
           await squareShot('origin-panel-after-reload');
           await exploreSquare(1300, false);
@@ -1567,11 +1580,13 @@ async function travel(t: TestContext, id: CaseId) {
           const originRoot = await startInPanel();
           for (const folder of folders) await enterFolder(origin, folder, 'checkout-map', originRoot.checkoutId);
           const originDoor = await visitWorkshop(origin, originRoot.checkoutId, true);
+          // T3 opens the project's own page, which leaves the thread behind. The walker stays where it is.
+          await page.evaluate(scope => window.show(scope), { environmentId, projectId: origin.id });
           let since = calls.length;
           await pick(third);
           await page.setViewportSize({ width: 390, height: 900 });
           await arrived(third, since);
-          await leftWorkshop(originDoor);
+          await keptScene(originDoor);
           const settled = calls.length;
           const thirdRoot = await startWalk(third, 'project-map', since);
           assert.notEqual(thirdRoot.checkoutId, originRoot.checkoutId);
@@ -1589,7 +1604,7 @@ async function travel(t: TestContext, id: CaseId) {
           // A roster refresh can start while the old page is still on screen.
           await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
           await rs.waitFor(() => assert.ok(calls.slice(since).some(call =>
-            call.operationId === 'squad' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
+            call.operationId === 'roster' && call.scope.projectId === third.id && call.result?.ok)), { timeout: 20_000 });
           const leaving = await renderedGate();
           await page.evaluate(() => { window.crossingFrames = []; });
           await button('Open workspace · ' + origin.label, gate).tap();
@@ -1629,10 +1644,8 @@ async function travel(t: TestContext, id: CaseId) {
           assert.ok(restored);
           assert.equal(restored.scene, quietDoor.pose.scene);
           assert.equal(restored.actor, quietDoor.pose.actor);
-          assert.equal(await quietDoor.walk.evaluate(node => node.isConnected), false);
-          await quietDoor.walk.dispose();
+          await keptScene(quietDoor);
           assert.equal(await page.evaluate(key => window.hasDoor(key), quietDoor.value), false);
-          assert.equal(await page.evaluate(id => window.sceneDisposed(id), quietDoor.pose.scene), false);
           console.log('retained-coast ' + JSON.stringify({ scene: restored.scene, actor: restored.actor }));
           since = calls.length;
           await pick(third);

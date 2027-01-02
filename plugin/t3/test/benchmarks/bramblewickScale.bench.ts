@@ -95,7 +95,7 @@ function install({ scope, threads, request }: Fixture) {
     commandAvailability: () => ({ available: false }),
     async invoke(_: unknown, { localId }: { localId: string }, input: { knownRevision?: number }) {
       let value: { state?: string; [key: string]: unknown };
-      if (localId === 'squad') {
+      if (localId === 'roster') {
         // Keep a read in flight while the operator opens the still-current request.
         if (revision === 3 && !log.openAt) {
           await new Promise<void>(resolve => { window.releaseRefresh = resolve; });
@@ -119,7 +119,7 @@ function install({ scope, threads, request }: Fixture) {
   const props = {
     scope,
     activity: { subscribe(refresh: () => void) { window.refresh = refresh; return () => { delete window.refresh; }; } },
-    actions: { openResource(resource: unknown) {
+    actions: { async openRuntimeRequest(resource: unknown) {
       log.opened.push(resource);
       log.openAt = performance.now();
       return { status: 'completed' };
@@ -242,14 +242,14 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   if (!touch) assert.ok(result.tabsToOpen - result.tabsToRequests! <= 2 * (initial + 1), 'Tab traversed controls outside the request list');
   assert.deepEqual(opened, [{ kind: 'runtime-request', environmentId, threadId, requestId }]);
   assert.equal(input, touch ? 'touch' : 'Enter');
-  const readAt = reads.find(r => r.localId === 'squad' && r.revision === 2 && r.state === 'ready')!.at;
+  const readAt = reads.find(r => r.localId === 'roster' && r.revision === 2 && r.state === 'ready')!.at;
   assert.ok(eventAt <= readAt && readAt <= badgeAt && badgeAt <= inputAt && inputAt <= clickAt && clickAt <= openAt,
     JSON.stringify({ eventAt, readAt, badgeAt, inputAt, clickAt, openAt }));
   Object.assign(result, { correct: true, eventToReadMs: readAt - eventAt, eventToBadgeMs: badgeAt - eventAt,
     eventToOpenMs: openAt - eventAt, inputToOpenMs: openAt - inputAt, clickToOpenMs: openAt - clickAt });
 
   await page.evaluate(() => window.releaseRefresh!());
-  await page.waitForFunction(() => window.log.reads.some(r => r.localId === 'squad' && r.revision === 3 && r.state === 'ready'));
+  await page.waitForFunction(() => window.log.reads.some(r => r.localId === 'roster' && r.revision === 3 && r.state === 'ready'));
 
   result.phase = 'return';
   await dispose(canvas, page, 1);
