@@ -45,7 +45,11 @@ test('the summary reader refuses a newer store and recovers citations and consen
     const scope = { environmentId: host.environmentId, projectId, threadId: 'author' };
     const { client } = reviewFixture(host, scope);
     let requests = 0;
-    const providers = await providerLayer(host.infrastructure, model, (request: ScriptRequest) => { requests++; return scripted('We keep decisions in a store.')(request); });
+    const providers = await providerLayer(host.infrastructure, model, (request: ScriptRequest) => {
+      requests++;
+      assert.deepEqual(request.modelSelection, model);
+      return scripted('We keep decisions in a store.')(request);
+    }, [], undefined, undefined, { mixedProviders: true });
     const drain = await drainGeneration(Layer.empty);
     const records = phase === 1 ? setReaderFloor(2) : undefined;
     const result = await host.run(Effect.gen(function* () {

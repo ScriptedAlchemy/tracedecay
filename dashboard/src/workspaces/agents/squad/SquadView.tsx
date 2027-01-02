@@ -14,6 +14,8 @@ import { currentHomes } from './village/history.ts';
 import { Village } from './village/Village.tsx';
 import { pressGuard } from './pressGuard.ts';
 import { assignDistricts, isActive, matchLabel, streets, type Districts, type Resident } from './village/residents.ts';
+import { observedDestination } from './village/workPlace.ts';
+import { callText } from './village/workState.ts';
 
 const EMPTY_SLOTS: ReadonlyMap<string, number> = new Map();
 const SLOT_SCOPES = 8;
@@ -177,12 +179,27 @@ function AgentMarker({ agent, selected, onSelect, label, rosterMatch }: {
   );
 }
 
+/** What an agent without a running call did last. The same evidence decides where it stands and where following it leads. */
+function LatestWork({ agent, head }: { agent: AgentOnBoard; head: string | null | undefined }) {
+  const { actor } = agent, latest = observedDestination(agent, head);
+  if (latest?.path) return (
+    <ul className="td-squad-operations">
+      <li>
+        <span><strong>{latest.reason}</strong><small>{latest.path}</small></span>
+        <span><time dateTime={new Date(latest.at).toISOString()}>{new Date(latest.at).toLocaleString()}</time></span>
+      </li>
+    </ul>
+  );
+  const recorded = latest || actor.files?.length || actor.tools?.length || actor.refusals?.length || actor.historyIncomplete || actor.editsIncomplete;
+  return <p className="td-squad-muted">{recorded ? 'Work location unknown.' : 'No activity yet.'}</p>;
+}
+
 function OperationList({ operations, stopped = false }: { operations: readonly Operation[]; stopped?: boolean }) {
   return (
     <ul className="td-squad-operations">
       {operations.map((operation) => (
         <li key={operation.id}>
-          <span><strong>{operation.label}</strong></span>
+          <span><strong>{callText(operation)}</strong></span>
           <span data-tone={!stopped && isActive(operation.status) ? 'active' : 'quiet'}>{recordWord(stopped ? 'waiting' : operation.status)}</span>
         </li>
       ))}
@@ -420,8 +437,10 @@ function MessageDeliveries({ deliveries, partial, selectedId, onSelect, discrimi
   );
 }
 
-function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, follow, discriminators, deliveries, headingRef }: {
+function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, follow, discriminators, deliveries, headingRef, head }: {
   agent: AgentOnBoard;
+  /** The revision that the map shows. */
+  head: string | null | undefined;
   parent: Actor | undefined;
   children: readonly Actor[];
   coverage: Squad['coverage'];
@@ -478,7 +497,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
       {coverage.operations === 'unavailable' && <p className="td-squad-muted">Activity can’t be read right now.</p>}
       {coverage.operations === 'partial' && <p className="td-squad-muted">Some activity may be missing.</p>}
       {operations.length > 0 ? <OperationList operations={operations} stopped={agentState(agent) === 'needs-you'} /> :
-        coverage.operations !== 'unavailable' && <p className="td-squad-muted">No activity yet.</p>}
+        coverage.operations !== 'unavailable' && <LatestWork agent={agent} head={head} />}
     </section>
   );
 }
@@ -717,7 +736,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       <div>
         <dl className="td-squad-observations" aria-label="What is shown">
           <Observation label="Agents" count={agents.length} coverage={coverage.actors} />
-          <Observation label="Working now" count={model.operations.filter(({ status }) => isActive(status)).length} coverage={coverage.operations} />
+          <Observation label="Working now" count={agents.filter(agent => agentState(agent) === 'working').length} coverage={coverage.operations} />
           <Observation label="Requests" count={model.requests.length} coverage={coverage.requests} />
         </dl>
         {coverage.reasons.length > 0 && <ul>{coverage.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>}
@@ -966,6 +985,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               <SelectedAgent
                 key={selected.actor.id}
                 agent={selected}
+                head={snapshot?.head}
                 parent={parent}
                 children={childrenByParent.get(selected.actor.id) ?? []}
                 coverage={coverage}

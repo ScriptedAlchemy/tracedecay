@@ -88,9 +88,9 @@ export function callText({ kind, label, target }: Operation) {
   return file ? `${label} · ${file}` : label;
 }
 
-/** Whether the shown activity happens at a file that its own evidence names. */
+/** Whether the shown activity happens at a file that its own evidence names. A request holds up the call behind it, at that call's file. */
 export const placed = (row: Resident, kind: WorkKind | undefined) =>
-  row.active.some(op => op.target && !op.target.more && op.target.checkoutId === row.actor.checkout?.id && operationKind(op) === kind);
+  row.active.some(op => op.target && !op.target.more && op.target.checkoutId === row.actor.checkout?.id && (kind === 'asking' || operationKind(op) === kind));
 
 /**
  * The files of a thread's latest search, for as long as no later work has been recorded. One match is a place, not a list.
