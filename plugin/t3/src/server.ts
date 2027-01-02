@@ -47,6 +47,7 @@ import { collection, landWorker, skills, worker } from './release.ts';
 import { readSkillMarkdown } from './skillMarkdown.ts';
 import { linkedWork } from './linkedWork.ts';
 import { threadSearch } from './threadSearch.ts';
+import { personRecall } from './lcm/personRecall.ts';
 import { earlierTurns, projectSummaryReader, projectSummarySearch, projectSummarySettings, threadSummaries } from './lcm/projectRead.ts';
 import { projectSummaryScreen } from './lcm/projectSummaryScreen.ts';
 import { projectSummaries, projectSummaryStorage } from './lcm/projectSummaries.ts';
@@ -1242,5 +1243,6 @@ export const featurePlugin = {
   activate: Effect.succeed([read, projectBramblewickScreen, projectSymbolSearchScreen, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeSource, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity,
     decisionCurationReader, modelReviewReader, modelChoices, memorySearch,
-    threadSearch, threadSummaries, linkedWork, projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns, skillReader]),
+    threadSearch, threadSummaries, linkedWork, projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns,
+    personRecall(scope => workers.get(projectKey(scope))?.worktrees), skillReader]),
 } satisfies ServerFeaturePlugin;

@@ -6,14 +6,19 @@ disable-model-invocation: true
 
 # Recover context from T3 threads
 
-For a known thread, start with `t3_thread_read`. Check any generated summaries
-against the original messages named in `itemIds`.
+When asked **what a person said**, use TraceDecay's `person-recall` in the right
+project and environment. Search with distinctive words or a quoted phrase.
+It finds original web and phone messages, including in a running delegated
+thread, without relying on summaries. Add `threadId` if you know the thread.
+Exact words come first; other word forms and near spellings follow. Continue
+with `next` as `cursor` even after an empty page. On `conflict`, restart without
+a cursor. A related result is a suggestion; check its original text.
 
-Otherwise, use `t3_thread_search` in the relevant project and environment with
-distinctive words or a quoted phrase. A `relatedBy` hit can come from a citation
-even when the message uses different words. Read the hit with `t3_thread_read`,
-its `threadId`, `itemId` and `view: "activity"`. For truncated text, pass
-`nextTextOffset` back as `textOffset` on that item.
+For other speakers, use `t3_thread_search` to find the thread, or `t3_thread_read`
+if you know it. A `relatedBy` hit can come from a citation even when the message
+uses different words. Read the result with `t3_thread_read`, its `threadId`,
+`itemId` and `view: "activity"`. For truncated text, pass `nextTextOffset` back
+as `textOffset` on that item. Check summaries against their original messages.
 
 For saved project summaries, discover TraceDecay's summary tools by description
 in T3. Follow their source citations. Leave generation and permissions unchanged.
