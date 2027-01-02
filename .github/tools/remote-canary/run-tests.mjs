@@ -35,7 +35,7 @@ const scratch = mkdtempSync(join(sharedLinux ? process.env.TD_SDK_TMPDIR || '/de
 const children = new Set();
 for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
   process.on(name, (_, number) => {
-    for (const child of children) child.kill(name);
+    for (const child of children) child.kill(); // Node's test runner passes SIGTERM on, but not SIGHUP.
     try {
       rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
     } catch (error) {

@@ -108,6 +108,8 @@ class FleetTests(TestCase):
         temporary = (self.root / "tmp", self.root / "shm")
         for folder in temporary:
             folder.mkdir()
+        (self.root / "processes").mkdir()
+        (self.root / "processes" / "1").symlink_to("/proc/self")
         # A clean-up in the background must not outlive a run that is killed. Only it calls this.
         self.enterContext_(patch.object(os, "nice", lambda _: signal.alarm(60)))
         fork, self.forked = os.fork, []
@@ -173,12 +175,8 @@ class FleetTests(TestCase):
         It sees no process but itself. GitHub's machine has one of the same account that hides what it uses, so a clean-up keeps everything.
         """
         source = Path(worker.__file__).read_text()
-        processes = self.root / "processes"
-        if not processes.exists():
-            processes.mkdir()
-            (processes / "1").symlink_to("/proc/self")
         self.assertEqual(source.count('PROC = Path("/proc")'), 1)
-        source = source.replace('PROC = Path("/proc")', f"PROC = Path({str(processes)!r})")
+        source = source.replace('PROC = Path("/proc")', f"PROC = Path({str(self.root / 'processes')!r})")
         for place, folder in (("/tmp", "tmp"), ("/dev/shm", "shm")):
             self.assertEqual(source.count(f'Path("{place}")'), 1)
             source = source.replace(f'Path("{place}")', f"Path({str(self.root / folder)!r})")
@@ -281,18 +279,16 @@ class FleetTests(TestCase):
 
     def test_a_clean_up_cannot_take_a_workspace_while_its_packs_are_linked(self):
         slot, lease = self.busy_workspace()
-        cleaning = Thread(target=worker.clean)
 
         def end():  # The other job ends, and a clean-up wants its workspace.
             lease.close()
             os.utime(slot, (1, 1))
-            cleaning.start()
+            worker.clean_in_background()
             time.sleep(0.5)
             self.assertTrue(worker.is_ready(slot))
 
         with self.after_the_first_link(end):
             self.run_whole()
-        cleaning.join()
         self.wait_for_cleanups()
         self.assertFalse(slot.exists())
         self.assertLess(self.sent[-1], 1000)  # All packs came from the other workspace.

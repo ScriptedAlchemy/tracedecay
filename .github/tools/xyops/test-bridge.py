@@ -1397,18 +1397,19 @@ class JobScriptTests(unittest.TestCase):
     def test_the_clean_up_that_a_job_starts_holds_nothing_of_the_job(self):
         tools = self.folder / "bin"
         tools.mkdir()
-        for name, body in {"git": "echo script", "python3": f'cat >{self.folder}/script; echo "$*" >{self.folder}/started; sleep 5'}.items():
+        for name, body in {"git": "echo script", "python3": f'cat >{self.folder}/script; echo "$*" >{self.folder}/started; while [ ! -e {self.folder}/done ]; do sleep 0.1; done'}.items():
             (tools / name).write_text(f"#!/bin/sh\n{body}\n")
             (tools / name).chmod(0o755)
         helpers = (self.scripts / "t3-linux.sh").read_text()
         function = "".join(re.findall(r"(?m)^(?:fleet_worker|clean_up_fleet)\(\) .*\n", helpers))
         script = f'exec 6<"$HOME" 7<"$HOME" 8>"$HOME/lock"; flock -n 8; {function}clean_up_fleet'
-        began = time.time()
-        subprocess.run(["bash", "-c", script], env={"PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(self.folder)}, check=True, stdout=subprocess.PIPE)
-        self.assertLess(time.time() - began, 4)  # Neither the job nor whoever reads its output waits.
-        worker.lock(self.folder / "lock", wait=False).close()
-        while not (self.folder / "started").exists():
+        self.addCleanup((self.folder / "done").touch)
+        # Neither the job nor whoever reads its output waits for the clean-up, which goes on until this test ends.
+        subprocess.run(["bash", "-c", script], env={"PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(self.folder)}, check=True,
+                       stdout=subprocess.PIPE, timeout=60)
+        while not (self.folder / "started").exists() or not (self.folder / "started").read_text():
             time.sleep(0.01)
+        worker.lock(self.folder / "lock", wait=False).close()
         self.assertEqual([(self.folder / name).read_text() for name in ("script", "started")], ["script\n", "- clean\n"])
 
     def test_a_mac_job_uses_only_caches_that_are_ready(self):
