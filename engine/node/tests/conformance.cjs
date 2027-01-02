@@ -11,16 +11,9 @@ const { promiseHooks } = require('node:v8');
 const { Worker } = require('node:worker_threads');
 
 const {
-  addon, covered, digest, edit, files, importStatement, indexWorkers, native: { CodeEngine, rankBatch }, open, publish,
+  addon, ballast, covered, digest, edit, files, importStatement, indexWorkers, native: { CodeEngine, rankBatch }, open, publish,
   retain, settledWorkers,
 } = require('./support/graph.cjs');
-
-/**
- * Enough files to keep a job running until `cancel()` is called. A job of one small file can end
- * on its worker first, and then there is nothing left to cancel.
- */
-const ballast = (extension, line) => Array.from({ length: 64 }, (_, i) =>
-  ({ path: `ballast/file${i}.${extension}`, source: line.repeat(1024) }));
 
 /** A file as a host supplies it to an account. */
 function supplied(path, text) {

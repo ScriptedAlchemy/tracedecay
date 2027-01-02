@@ -462,6 +462,8 @@ export function coastalMap(canvas: HTMLCanvasElement, show: (view: WorldView) =>
   }
   function zoom(factor: number, cursor?: T.Vector2) {
     if (!active) return;
+    // A button zooms the view that was asked for, even when no frame has shown it yet.
+    if (pending && !cursor && lens) frameTarget(lens.aspect);
     const current = shown();
     const next = T.MathUtils.clamp(current / factor, 6, fit);
     if (next >= fit && !cursor) return reset();

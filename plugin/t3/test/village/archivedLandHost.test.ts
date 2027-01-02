@@ -44,7 +44,7 @@ const running = (host: Host, projectId: string) => Effect.gen(function* () {
 });
 
 const restarted = 'after a restart T3 still keeps new projects off the land of archived ones';
-if (!process.env.TD_ARCHIVED_RESTART) test.skipIf(!process.env.T3_ROOT)('a project added while others are archived never moves, in a real T3', { timeout: 340000 }, async t => {
+if (!process.env.TD_ARCHIVED_RESTART) test.skipIf(!process.env.T3_ROOT)('a project added while others are archived never moves, in T3’s plugin host across a restart', { timeout: 340000 }, async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'td-archived-')));
   t.onTestFinished(() => rm(root, { recursive: true, force: true }));
   const host = await fixtureHost(t, 'alpha', undefined, join(root, 'host')), beta = join(root, 'beta');

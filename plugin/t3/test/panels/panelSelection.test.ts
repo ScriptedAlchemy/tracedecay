@@ -74,10 +74,8 @@ declare const window: Window & typeof globalThis & {
   finishSource: Settle;
   delaySource: boolean;
   allow: boolean;
-  refuse: boolean;
   refuseRequest: boolean;
   projectRequestResult: Outcome;
-  navigate: OpenDestination;
   visits: string[];
   previousScopeRead: AbortSignal | undefined;
   requestRead: AbortSignal | undefined;
@@ -262,16 +260,21 @@ async function changeScope(page: Page, next: Scope) {
   await openAttention(page);
 }
 
-test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact owning request and restores only its own project selection', async t => {
+test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact owning request, returns focus to it once and restores only its own project selection', async t => {
     const { page, errors } = await mountSquad(t);
     await page.evaluate(() => {
       window.request().owner.threadId = 'grandchild';
       window.request().owner.requestId = 'deep-request';
-      window.showProject();
+      const { scope, activity } = window.props({ environmentId: 'env', projectId: 'project' });
+      return window.mount(window.client, { scope, ...(activity && { activity }) });
     });
     await openAttention(page);
+    const open = attention(page).getByRole('button', { name: 'Open request' });
+    assert.equal(await open.count(), 0, 'hosts without request navigation remain read-only');
+    await page.evaluate(() => window.showProject());
+    await openAttention(page);
     await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
-    await leaveFor(page, () => attention(page).getByRole('button', { name: 'Open request' }).click());
+    await leaveFor(page, () => open.press('Enter'));
     assert.deepEqual(await page.evaluate(() => window.opened), [
       { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'grandchild', requestId: 'deep-request' },
     ]);
@@ -291,19 +294,24 @@ test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact ow
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.match(await focusedRequest(page), /deep-request/);
 
+    // A refused opening leaves nothing to return to.
     await page.evaluate(() => { window.refuseRequest = true; });
-    await attention(page).getByRole('button', { name: 'Open request' }).click();
+    await open.click();
     await attention(page).getByRole('alert').waitFor();
     assert.equal((await page.evaluate(() => window.opened)).length, 1);
+    await page.evaluate(() => window.unmount());
+    await attention(page).waitFor({ state: 'detached' });
+    await page.evaluate(() => window.showProject());
+    await openAttention(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
+    assert.doesNotMatch(await focusedRequest(page), /deep-request/);
 
     await page.evaluate(() => {
       window.refuseRequest = false;
       window.projectRequestResult = { status: 'completed', returnFocus: false };
     });
-    await attention(page).getByRole('button', { name: 'Open request' }).click();
-    await attention(page).getByRole('alert').waitFor({ state: 'detached' });
-    assert.equal((await page.evaluate(() => window.opened)).length, 2);
+    await open.click();
+    await page.waitForFunction(() => window.opened.length === 2);
     await page.evaluate(() => window.unmount());
     await attention(page).waitFor({ state: 'detached' });
     await page.evaluate(() => window.showProject());
@@ -510,46 +518,6 @@ test.skipIf(!process.env.T3_ROOT)('a remembered selection is released when proje
     await page.evaluate(() => window.show());
     await page.getByRole('heading', { name: 'Selected agent unavailable' }).waitFor();
     assert.equal(await selectedHeading(page).filter({ hasText: /^(Lead|Delegate)$/ }).count(), 0);
-    assert.deepEqual(errors, []);
-  }, 90000);
-
-test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact owner and restores the selected agent and request on return', async t => {
-    const { page, errors } = await mountSquad(t);
-    await page.evaluate(() => {
-      window.show = () => window.mount(window.client, {
-        scope: { environmentId: 'env', projectId: 'project' },
-        ...(window.navigate && { actions: { openRuntimeRequest: window.navigate } }),
-      });
-      return window.show();
-    });
-    await openAttention(page);
-    const open = attention(page).getByRole('button', { name: 'Open request' });
-    assert.equal(await open.count(), 0, 'hosts without request navigation remain read-only');
-    await page.evaluate(() => {
-      window.navigate = async owner => {
-        window.opened.push(owner);
-        if (window.refuse) return { status: 'refused', reason: 'unavailable' };
-        return new Promise(resolve => { window.finish = { [owner.requestId]: resolve }; });
-      };
-      window.refuse = true;
-      return window.show();
-    });
-    await openAttention(page);
-    await attention(page).getByRole('button', { name: 'Grandchild', exact: true }).click();
-    await open.click();
-    await attention(page).getByRole('alert').waitFor();
-    await remount(page);
-    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
-
-    await page.evaluate(() => { window.refuse = false; });
-    await leaveFor(page, () => open.press('Enter'));
-    const owner = { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' };
-    assert.deepEqual(await page.evaluate(() => window.opened), [owner, owner]);
-    await remount(page);
-    assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-    assert.match(await focusedRequest(page), /root-approval/);
-    await remount(page);
-    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
     assert.deepEqual(errors, []);
   }, 90000);
 

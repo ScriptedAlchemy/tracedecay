@@ -13,7 +13,7 @@ Use the [standalone reference](STANDALONE.md) for the commands and
 | Automation | Scheduled work, dispatch admission, receipt recovery, erasure and isolation | [CLI and scheduler](test/automation/automationStandalone.test.ts), [erasure](test/summaries/summaryErasureAdversarial.test.ts), [scope](test/summaries/summaryScopeAdversarial.test.ts) |
 | SDK and dashboard | Offline install, source lookup, decision persistence, stale writes and private access | [Installed packages](../../sdks/typescript/test/installed-package.test.mjs) |
 | Release | Offline npm install, native code queries and packaged servers | [Package tests](test/release/standalonePackage.test.ts), [npm registry installs](test/release/npmPackages.test.ts), [MCPB exercise](../../scripts/build-mcpb.py) |
-| T3 | Hosted startup and worker restart without a TraceDecay daemon | [Hosted startup](test/host/hostedStartup.test.ts) |
+| T3 | Project worker start and restart without a TraceDecay daemon | [Worker startup](test/host/workerStartup.test.ts) |
 | T3 project memory | Fact tools and retries, recall across threads and restarts, erasure, project isolation and the panel | [Facts](test/memory/facts.test.ts), [panel](test/panels/panelFacts.test.ts) |
 
 For native tests, point `TRACEDECAY_ENGINE_ADDON` at the Bazel-built addon
