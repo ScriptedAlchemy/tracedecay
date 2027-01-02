@@ -33,7 +33,7 @@ async function open(t: TestContext) {
     const client = () => ({
       commandAvailability: () => ({ available: false }),
       invoke(_identity: object, operation: { localId: string }, input: object) {
-        if (operation.localId !== 'squad') return Promise.resolve({ ok: false, code: 'forbidden', retryable: false });
+        if (operation.localId !== 'roster') return Promise.resolve({ ok: false, code: 'forbidden', retryable: false });
         window.reads.push(input);
         return new Promise(resolve => { window.answer = resolve; });
       },
