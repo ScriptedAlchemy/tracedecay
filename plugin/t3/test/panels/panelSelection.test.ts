@@ -565,7 +565,7 @@ test.skipIf(!process.env.T3_ROOT)('the town keeps a blocked grandchild reachable
     await page.getByText('Showing stale observations').waitFor();
     assert.equal(await button('Open request').count(), 0);
     await page.evaluate(() => { window.requests = []; window.mode = 'ready'; window.refresh(); });
-    await page.getByText('No requests observed.').waitFor();
+    await page.getByText('No requests need you.').waitFor();
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.equal(await button('Open request').count(), 0);
     assert.deepEqual(errors, []);
