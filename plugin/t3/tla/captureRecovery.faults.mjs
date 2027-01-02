@@ -1,52 +1,19 @@
-const rule = '../src/captureSettled.ts';
+const fault = (name, find, replace, breaks) => ({ name, file: '../src/captureSettled.ts', find, replace, breaks });
+const settles = 'saved !== undefined && !(replaceable(saved) && hasText)';
 export default [
-  {
-    name: 'a text delivery no longer fills a saved gap',
-    file: rule,
-    find: "saved === 'gap' && hasText",
-    replace: 'false',
-    breaks: 'theSenderStopsOnlyWhenItsTextIsSettled',
-  },
-  {
-    name: 'a gap fills a saved gap',
-    file: rule,
-    find: "saved === 'gap' && hasText",
-    replace: "saved === 'gap'",
-    breaks: 'resendsWriteNothing',
-  },
-  {
-    name: 'a resend overwrites a redacted row',
-    file: 'captureRecovery.tla.ts',
-    find: "if (row === 'none' || fills)",
-    replace: "if (row !== 'text' || fills)",
-    breaks: 'aRedactionIsFinal',
-  },
-  {
-    name: 'commit skips the second ownership check',
-    file: 'captureRecovery.tla.ts',
-    find: 'if (moved[who]) {',
-    replace: 'if (false) {',
-    breaks: 'onlyTheCheckedOwnerIsWritten',
-  },
+  fault('a text delivery no longer fills a saved gap', "=> saved === 'gap'", '=> false', 'theSenderStopsOnlyWhenItsTextIsSettled'),
+  fault('a resend overwrites a saved text', "=> saved === 'gap'", "=> saved !== 'redacted'", 'resendsWriteNothing'),
+  fault('a resend overwrites a redacted row', "=> saved === 'gap'", "=> saved !== 'text'", 'aRedactionIsFinal'),
+  fault('the last ownership check passes another checkout', 'now.project === admitted.project', 'now.project !== undefined',
+    'onlyTheCheckedOwnerIsWritten'),
+  fault('a timed out sender with text is told a gap settles it', settles, 'saved !== undefined', 'theSenderStopsOnlyWhenItsTextIsSettled'),
+  fault('a timed out damaged delivery stops with nothing saved', settles, `!hasText || (${settles})`, 'aDamagedDeliveryStopsOnlyWhenItsGapIsSettled'),
   {
     name: 'admission ignores the writer lock',
     file: 'captureRecovery.tla.ts',
+    outside: 'SQLite gives the writer lock to one connection',
     find: "if (phase[who] !== 'checked' || locked()) return;",
     replace: "if (phase[who] !== 'checked') return;",
     breaks: 'oneWriter',
-  },
-  {
-    name: 'a timed out sender with text is told a gap settles it',
-    file: 'captureRecovery.tla.ts',
-    find: "const settled = row !== 'none' && !fillsGap(row, input[who] === 'text');",
-    replace: "const settled = row !== 'none';",
-    breaks: 'theSenderStopsOnlyWhenItsTextIsSettled',
-  },
-  {
-    name: 'a timed out damaged delivery stops with nothing saved',
-    file: 'captureRecovery.tla.ts',
-    find: "const settled = row !== 'none' && !fillsGap(row, input[who] === 'text');",
-    replace: "const settled = input[who] === 'damaged' || row === 'text' || row === 'redacted';",
-    breaks: 'aDamagedDeliveryStopsOnlyWhenItsGapIsSettled',
   },
 ];
