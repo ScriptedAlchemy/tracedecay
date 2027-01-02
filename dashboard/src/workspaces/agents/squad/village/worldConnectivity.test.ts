@@ -28,7 +28,7 @@ function doors(id: string, survey: Survey, table: ReturnType<typeof sharedRegion
   return regionStreet({ id, label: id, group: 'host' }, id + '-tree', entries, table, 0);
 }
 
-it.each(Array.from({ length: 40 }, (_, seed) => seed + 1))('joins every door of three seeded projects on foot, without overlap (seed %i)', seed => {
+it.each(Array.from({ length: 40 }, (_, seed) => seed + 1))('routes between the doors of three seeded projects without a jump or an overlap (seed %i)', seed => {
   const random = brush(seed), ids = ['a', 'b', 'c'];
   const coast = landCoast();
   const paths = new Map(ids.map(id => [id, repository(random, id)]));

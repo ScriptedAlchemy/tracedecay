@@ -64,7 +64,7 @@ const place = ({ x, y, z, lane, side }: DistrictSite) => ({ x, y, z, lane, side 
 const placeOf = (site: Pick<DistrictSite, 'x' | 'lane'>) => placeAt(site.x, site.lane);
 const pathOf = (site: DistrictSite) => site.entry?.path ?? site.region?.entry.path;
 
-it('walks from the first file of one project to every door of both, using only the step-right key', async () => {
+it('leads from the first file of one project through every door of both, each time to the next door', async () => {
   const { sites, stand } = await world(worlds, 'harbor');
   const seen = new Map<string, ReturnType<typeof place>>();
   const walked: string[] = [], paths = new Set<string>();
