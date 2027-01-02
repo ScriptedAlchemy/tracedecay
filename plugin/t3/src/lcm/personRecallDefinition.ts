@@ -13,7 +13,6 @@ const ThreadPage = strictStruct({
 });
 const Position = strictStruct({
   binding: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u)),
-  phase: Match,
   afterThreadId: Schema.optionalKey(ThreadId),
   page: Schema.optionalKey(ThreadPage),
 });
@@ -44,5 +43,5 @@ export const recallPersonMessages = defineFeatureOperation({
 export const personRecallTool = {
   localId: recallPersonMessages.localId, access: 'read', operationId: recallPersonMessages.localId,
   title: 'Recall what a person said',
-  description: 'Search original messages a person typed in this T3 project on web or phone, even in a delegated child or while its turn is running. Exact words come first; other word forms and near spellings follow. Quote a phrase to require it verbatim apart from case and whitespace. Returns individual messages with thread links and item IDs. Follow next as cursor with the same query, even after an empty page; restart without a cursor on conflict. Optional threadId restricts the search. Works with conversation summaries off and never calls a model.',
+  description: 'Search original messages a person typed in this T3 project on web or phone, even in a delegated child or while its turn is running. Each result says whether it matched the exact words (literal) or another word form or near spelling (related). Quote a phrase to require it verbatim apart from case and whitespace. Returns individual messages with thread links and item IDs. Follow next as cursor with the same query, even after an empty page; restart without a cursor on conflict. Optional threadId restricts the search. Works with conversation summaries off and never calls a model.',
 } as const satisfies FeatureToolDeclaration;

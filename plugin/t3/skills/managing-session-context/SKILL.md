@@ -10,7 +10,8 @@ When asked **what a person said**, use TraceDecay's `person-recall` in the right
 project and environment. Search with distinctive words or a quoted phrase.
 It finds original web and phone messages, including in a running delegated
 thread, without relying on summaries. Add `threadId` if you know the thread.
-Exact words come first; other word forms and near spellings follow. Continue
+Each result says whether it matched your exact words or another word form
+or near spelling. Continue
 with `next` as `cursor` even after an empty page. On `conflict`, restart without
 a cursor. A related result is a suggestion; check its original text.
 

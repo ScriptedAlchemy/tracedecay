@@ -60,13 +60,13 @@ export const personRecall = (worktreesFor: (scope: { environmentId: string; proj
     if (!only && !worktrees) return unavailable;
     const binding = jsonDigest([scope.environmentId, scope.projectId, only, query]);
     if (cursor && cursor.binding !== binding) return conflict;
-    let { phase, afterThreadId, page: position }: Position = cursor ?? { binding, phase: 'literal' };
+    let { afterThreadId, page: position }: Position = cursor ?? { binding };
     let roster: readonly ThreadId[] = [];
     let rosterEnded = false;
     const matches: Match[] = [];
     let skipped = 0;
     const answer = (next: Position | null) => ({ state: 'ready' as const, next, matches, skipped });
-    const next = (): Position => ({ binding, phase, ...(afterThreadId && { afterThreadId }), ...(position && { page: position }) });
+    const next = (): Position => ({ binding, ...(afterThreadId && { afterThreadId }), ...(position && { page: position }) });
     const deadline = (yield* Clock.currentTimeMillis) + 4_000;
     for (let scanned = 0; scanned < 40 && (yield* Clock.currentTimeMillis) < deadline; scanned++) {
       if (!roster.length && !rosterEnded) {
@@ -82,13 +82,7 @@ export const personRecall = (worktreesFor: (scope: { environmentId: string; proj
       }
       const threadId = roster[0];
       if (position && threadId !== position.threadId) return conflict;
-      if (!threadId) {
-        if (phase === 'related' || /^"[^"]+"$/u.test(query)) return answer(null);
-        phase = 'related';
-        afterThreadId = undefined;
-        rosterEnded = false;
-        continue;
-      }
+      if (!threadId) return answer(null);
       const evidence = yield* project.thread(threadId);
       const workspace = yield* evidence.readWorkspace;
       const { revision } = workspace;
@@ -112,11 +106,13 @@ export const personRecall = (worktreesFor: (scope: { environmentId: string; proj
         if (tooLarge(row)) { skipped++; continue; }
         const message = yield* decodeMessage(yield* readWhole(reader, row.id));
         if (message.id !== row.id || message.threadId !== threadId || !personTyped(message)) return conflict;
-        if (message.streaming || !isRetainableMessage(message.text) || matcher(message.text) !== phase) continue;
+        // One pass finds both kinds: a second pass for other word forms would start only after every thread was read.
+        const match = message.streaming || !isRetainableMessage(message.text) ? undefined : matcher(message.text);
+        if (!match) continue;
         const itemId = yield* sourceItem(evidence, revision, threadId, row.runId, message.id);
         if (!itemId) { skipped++; continue; }
         const text = summaryExcerpt(message.text, excerptSize);
-        fromPage.push({ threadId, itemId, messageId: message.id, match: phase, text, truncated: text.length < message.text.length,
+        fromPage.push({ threadId, itemId, messageId: message.id, match, text, truncated: text.length < message.text.length,
           link: formatThreadLink({ environmentId: scope.environmentId, threadId }, workspace.threadTitle),
           createdAt: DateTime.formatIso(message.createdAt) });
         if (matches.length + fromPage.length === limit) { offset++; break; }
