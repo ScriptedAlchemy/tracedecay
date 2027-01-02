@@ -30,7 +30,7 @@ export const routeFailures = {
   missing: 'No file at this path in the checkout.',
   unverified: 'The file’s door could not be verified.',
   unsupported: 'These streets have no file lookup.',
-  resident: 'This resident has no known door.',
+  resident: 'This agent has no known door.',
   road: 'No footpath reaches this door yet.',
 } as const;
 export type RouteFailure = keyof typeof routeFailures;

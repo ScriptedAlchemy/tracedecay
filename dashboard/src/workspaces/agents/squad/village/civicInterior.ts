@@ -277,7 +277,7 @@ export function civicPlan(source: CivicSource, abilities: CivicAbilities = {}): 
       return {
         key: source.key, theme, title: source.label, subtitle: source.key === 'hall' ? 'Guild hall · Records' : 'Civic building',
         facts, rooms, omitted, actions, provenance,
-        empty: 'No resident thread works here right now.',
+        empty: 'No agent works here right now.',
       };
     }
   }
