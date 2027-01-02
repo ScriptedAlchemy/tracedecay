@@ -22,6 +22,7 @@ import { readThread as readThreadOnce, type ThreadHistory } from '../../src/evid
 import { changeStages } from '../../../../dashboard/src/workspaces/agents/squad/village/changeStages.ts';
 import { changeWitness } from '../../../../dashboard/src/workspaces/agents/squad/village/changeWitness.ts';
 import { observedTravel } from '../../../../dashboard/src/workspaces/agents/squad/village/travel.ts';
+import { observedDestination } from '../../../../dashboard/src/workspaces/agents/squad/village/workPlace.ts';
 import { squadForProject, threadKey, unreadGap } from '../../src/projection.ts';
 import { stackGaps } from '../../src/stackGaps.ts';
 import { worker } from '../../src/release.ts';
@@ -354,15 +355,19 @@ test('a running call names its file only from provider evidence in the thread’
     const summary = await Effect.runPromise(readThread(sourceFor(thread.id, records, false, false, options), thread.id));
     const { operations, actors } = squadForProject('project', [summary], false);
     return { targets: operations.flatMap(({ kind, target }) => target ? [[kind, target.path, target.at]] : []),
-      checkouts: new Set(operations.flatMap(({ target }) => target ? [target.checkoutId] : [])), actors, operations };
+      checkouts: operations.flatMap(({ target }) => target ? [target.checkoutId] : []), actors, operations };
   };
   const { targets, checkouts, actors, operations } = await observe();
-  assert.deepEqual(targets, [['file_change', 'src/index.ts', timestamp], ['file_search', 'src/read.ts', timestamp]]);
-  assert.deepEqual([...checkouts], [actors[0]!.checkout!.id]);
+  const named = [['file_change', 'src/index.ts', timestamp], ['file_change', 'a.ts', timestamp], ['file_search', 'src/read.ts', timestamp]];
+  const { id } = actors[0]!.checkout!;
+  assert.deepEqual(targets, named);
+  assert.deepEqual(checkouts, [id, id, id]);
   assert.equal(operations.length, items.length, 'Every concurrent call stays separate');
   assert.doesNotMatch(JSON.stringify(operations), /private|Write result|vitest/);
-  // Without a continuous checkout history the same calls run nowhere in particular.
-  assert.deepEqual((await observe({ checkoutChanges: [] })).targets, []);
+  // Without a continuous checkout history only an absolute path still proves where its call runs.
+  const unproven = await observe({ checkoutChanges: [] });
+  assert.deepEqual(unproven.targets, named);
+  assert.deepEqual(unproven.checkouts, [null, null, id]);
 });
 
 test('retains an oversized thread and resolves overlapping calls through its completed turn', async () => {
@@ -1193,11 +1198,13 @@ test('the native list pages the project roster and refuses foreign or stale cont
   await store.run(ids, undefined, { records, archived: ['archived'], onReady: async () => {
     const first = await open();
     assert.equal(first.waitedMs, 0, 'a current roster answers at once');
-    assert.match(first.text, /2 of 33 agents working/);
+    // An agent that is stopped on a request needs you, whatever its run says.
+    assert.match(first.text, /32 agents need you · 1 of 33 agents working/);
     // The fixture gives each of the 32 threads the same request.
     assert.deepEqual(first.metrics, {});
-    assert.match(first.text, /lead · Command/);
-    assert.match(first.text, /Review 0 .*Running · codex/);
+    assert.match(first.text, /Review 0 x+ · Wants to run a command/);
+    assert.match(first.text, /Review 0 .*Needs you · Wants to run a command · codex/);
+    assert.match(first.text, /lead · Working/);
     assert.match(first.text, /other-9 ·/);
     assert.doesNotMatch(first.text, /archived|reviewer|providerSessionId|session/);
     const tail = await open({ list: 'requests', offset: '30' });
@@ -1242,7 +1249,7 @@ test('an agent opens from the native list with its requests, team and activity',
     const all = await openList(store);
     const child = await openList(store, all.follow(/^Review 0/));
     assert.match(child.view.title!, /^Review 0/);
-    assert.match(child.text, /Running · codex · started 5 min ago/);
+    assert.match(child.text, /Needs you · codex · started 5 min ago/);
     assert.equal(child.metrics.Requests, '1');
     assert.match(child.text, /It waits in the thread “lead”/);
     // Both pages open the same request. A client that cannot open it stays where the row says what waits.
@@ -1283,8 +1290,8 @@ test('a large list page stays inside one answer and says what it left out', () =
     id: JSON.stringify(['thread', 'agent-' + i]), name: `Agent ${i} ` + '漢'.repeat(100), provider: 'codex', parentId: null,
     link: 'root' as const, status: i % 2 ? 'running' : 'completed', startedAt: timestamp, endedAt: null,
   }));
-  const requests = actors.map((_, i) => ({ kind: 'command', reason: '漢'.repeat(500), implicated: null, response: { type: 'live' as const },
-    owner: { environmentId: 'environment', projectId: 'project', threadId: 'agent-' + i, requestId: 'request-' + i } }));
+  const requests = Array.from({ length: 300 }, (_, i) => ({ kind: 'command', reason: '漢'.repeat(500), implicated: null, response: { type: 'live' as const },
+    owner: { environmentId: 'environment', projectId: 'project', threadId: 'agent-' + i * 2, requestId: 'request-' + i } }));
   const next = { pluginId: 'tracedecay/workspace', collectionId: 'execution', environmentId: 'environment', projectId: 'project',
     revision: 1, prefix: 'thread/', afterKey: 'thread/agent-599' };
   const page = { revision: 1, state: 'ready', next,
@@ -1294,7 +1301,7 @@ test('a large list page stays inside one answer and says what it left out', () =
   Schema.decodeUnknownSync(readBramblewickScreen.output)(view);
   assert.ok(Buffer.byteLength(JSON.stringify(view)) < 64 * 1024);
   const footers = view.sections.flatMap(({ title, footer }) => footer ? [[title, footer] as const] : []);
-  assert.deepEqual(footers.map(([title]) => title), ['Pending requests', 'Working', 'Other agents']);
+  assert.deepEqual(footers.map(([title]) => title), ['Needs you', 'Working', 'Other agents']);
   for (const [, footer] of footers) assert.match(footer, /^Showing (0|1–\d+) of \d+ on this page\.$/);
   assert.ok(view.sections.at(-1)!.items.some(item => item.kind === 'submit' && item.label === 'Next page'));
 });
@@ -1327,7 +1334,7 @@ test('every request and agent that one list answer cannot hold is reachable from
       at = undefined;
       for (const item of items) {
         if (item.kind === 'link' && item.label.startsWith('Show more ') && item.parameters) {
-          assert.match(item.label, /^Show more (pending requests|agents|delegates)$/);
+          assert.match(item.label, /^Show more (requests|agents|delegates)$/);
           assert.equal(item.parameters.after, place.after);
           assert.equal(item.parameters.agent, place.agent);
           at = item.parameters;
@@ -1339,7 +1346,7 @@ test('every request and agent that one list answer cannot hold is reachable from
   };
   const expected = requests.map((_, i) => i);
   for (const place of [{}, { agent: threadKey('lead'), after: 'earlier' }]) {
-    const { rows, reads } = readAll(place, 'Pending requests');
+    const { rows, reads } = readAll(place, 'Needs you');
     assert.ok(reads > 1);
     assert.deepEqual(rows.map(row => Number(/Request (\d+)\./.exec(row.text)?.[1])), expected);
     assert.deepEqual(rows.map(row => row.request), requests.map(({ owner: { environmentId: _, ...request } }) => request), 'each row opens its own request');
@@ -1350,7 +1357,7 @@ test('every request and agent that one list answer cannot hold is reachable from
   ] as const) {
     const { rows } = readAll(place, title);
     assert.deepEqual(rows.map(row => row.parameters?.agent).sort(), [...ids].sort());
-    assert.equal(new Set(rows.map(row => row.text.split(' Completed')[0])).size, ids.length, 'clipped names stay distinct');
+    assert.equal(new Set(rows.map(row => row.text.split(' Done')[0])).size, ids.length, 'clipped names stay distinct');
   }
 });
 
@@ -4345,4 +4352,147 @@ test('rows that a trim leaves in place equal those of a full rebuild', { timeout
     }
   }
   assert.ok(kept > 500, `${kept} rows were kept`);
+});
+
+const claudeTool = (id: string) => ({ driver: 'claudeAgent', nativeId: 'native-' + id, strength: 'strong' });
+const second = (index: number) => new Date(Date.parse(timestamp) + index * 1000).toISOString();
+/** An edit as T3 records Claude's: an absolute path and no list of changes. */
+const claudeEdit = (id: string, index: number, file: string, details: Fields = {}) => fileItem(id, id, {
+  fileName: file, nativeItemRef: claudeTool(id), startedAt: second(index), completedAt: second(index), updatedAt: second(index), ...details });
+const toolNodes = (items: readonly { id: string }[], details: Fields = {}) => items.map(({ id }) => ({
+  ...executionNode(id, 'tool_call', 'root'), status: 'completed', ...details }));
+/** Where the world puts each agent, from what T3 recorded. */
+async function placesOf(ids: readonly string[], records: Records, options: SourceOptions = {}) {
+  const threads = await Promise.all(ids.map(id => Effect.runPromise(readThread(sourceFor(id, records, false, false, options), id))));
+  const { actors, operations } = squadForProject('project', threads, false);
+  return new Map(actors.map(actor => {
+    const place = observedDestination({ actor, active: operations.filter(row => row.actorId === actor.id) });
+    return [actor.id, place && [place.reason, place.path]];
+  }));
+}
+const lead = threadKey('lead');
+
+test('an edit keeps its place when T3 names the thread while its turn runs, or records no continuous history', async () => {
+  const items = [claudeEdit('edit', 1, workspaceRoot + '/src/readPages.ts')];
+  const records = { thread: [appThread('lead')], 'turn-item': items,
+    node: [{ ...executionNode('root', 'root_turn', null), status: 'running' }, ...toolNodes(items)] };
+  const row = (eventType: string, entityId: string) => ({ subject: 'thread', eventType, entityId });
+  // The title arrives seconds after the first message, in the middle of the first turn.
+  const named = [row('thread.created', 'lead'), row('run.created', 'run'), row('run.updated', 'run'),
+    row('turn-item.updated', 'edit'), row('thread.metadata-updated', 'lead')];
+  for (const changes of [named, []])
+    assert.deepEqual((await placesOf(['lead'], records, { changes })).get(lead), ['Last edit', 'src/readPages.ts']);
+  // A relative path proves no checkout, and a path in another folder is not in this one.
+  for (const file of ['src/readPages.ts', '/fixtures/elsewhere/trace/src/readPages.ts'])
+    assert.equal((await placesOf(['lead'], { ...records, 'turn-item': [claudeEdit('edit', 1, file)] }, { changes: named })).get(lead), undefined);
+});
+
+test('a search, an outside file or an unknown tool after an edit does not take the agent from the file it edited', async () => {
+  const edit = claudeEdit('edit', 1, workspaceRoot + '/src/readPages.ts');
+  const tool = (id: string, index: number, details: Fields) => claudeEdit(id, index, 'unused', { type: 'dynamic_tool', input: {}, ...details });
+  const outside = { file_path: '/fixtures/memory/notes.md' };
+  const later = [
+    tool('grep', 2, { toolName: 'Grep', input: { pattern: 'private' } }),
+    tool('read', 3, { toolName: 'Read', input: outside }),
+    tool('todo', 4, { toolName: 'TodoWrite' }),
+    claudeEdit('outside', 5, outside.file_path),
+  ];
+  const place = async (items: readonly { id: string }[], options?: SourceOptions) => (await placesOf(['lead'], { thread: [appThread('lead')],
+    'turn-item': items, node: [executionNode('root', 'root_turn', null), ...toolNodes(items)] }, options)).get(lead);
+  assert.deepEqual(await place([edit, ...later]), ['Last edit', 'src/readPages.ts']);
+  // Several edits in one turn: the agent stands at the last one to complete, in whatever order T3 lists them.
+  assert.deepEqual(await place([claudeEdit('z', 2, workspaceRoot + '/src/second.ts'), edit, ...later]), ['Last edit', 'src/second.ts']);
+  // More tool output than one read admits says nothing about the edits.
+  const loud = Array.from({ length: 6 }, (_, i) => tool('loud-' + i, 10 + i, { toolName: 'Read', input: outside, output: 'x'.repeat(100_000) }));
+  assert.deepEqual(await place([edit, ...loud]), ['Last edit', 'src/readPages.ts']);
+  // An edit that T3 recorded without its file can be anywhere, so the earlier one is no longer the last.
+  assert.equal(await place([edit, claudeEdit('nameless', 6, 'Edit result')]), undefined);
+});
+
+test('a delegated agent stands at the file it edited, whichever thread recorded the edit', async () => {
+  const own = { threadId: 'child', runId: null };
+  const thread = [appThread('lead'), appThread('child', {
+    lineage: { parentThreadId: 'lead', relationshipToParent: 'subagent', rootThreadId: 'lead' } })];
+  const file = workspaceRoot + '/src/delegated.ts';
+  const childNodes = [{ ...executionNode('child-root', 'root_turn', null), ...own, rootNodeId: 'child-root' },
+    { ...executionNode('edit', 'tool_call', 'child-root'), ...own, rootNodeId: 'child-root', status: 'completed' }];
+  const inChild = { thread, subagent: [subagentRecord(0, 'running', 'child')], node: [executionNode('root', 'root_turn', null), ...childNodes],
+    'turn-item': [claudeEdit('edit', 1, file, own)] };
+  const inParent = { thread, subagent: [subagentRecord(0, 'running', 'child')],
+    node: [executionNode('root', 'root_turn', null), { ...executionNode('edit', 'tool_call', 'child-0'), status: 'completed' }],
+    'turn-item': [claudeEdit('edit', 1, file)] };
+  // T3 updates a subagent's thread whenever its model or title becomes known.
+  const changes = ['child', 'lead'].map(id => ({ subject: 'thread', eventType: 'thread.metadata-updated', entityId: id }));
+  for (const records of [inChild, inParent]) for (const options of [{}, { changes }]) {
+    const places = await placesOf(['lead', 'child'], records, options);
+    assert.deepEqual(places.get(threadKey('child')), ['Last edit', 'src/delegated.ts']);
+    assert.equal(places.get(lead), undefined, 'the parent did not edit it');
+  }
+});
+
+test('an edit in progress names its file as soon as T3 does, and never a placeholder', async () => {
+  const running = { status: 'running', completedAt: null };
+  const target = async (fileName: string, details: Fields = {}, options?: SourceOptions) => {
+    const items = [claudeEdit('edit', 1, fileName, { ...running, ...details })];
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')], 'turn-item': items,
+      node: [executionNode('root', 'root_turn', null), ...toolNodes(items, { status: 'running' })] }, false, false, options), 'lead'));
+    const place = observedDestination({ actor: squadForProject('project', [summary], false).actors[0]!, active: summary.operations });
+    const named = summary.operations[0]!.target;
+    return { named: named && [named.path, named.more], place: place && [place.reason, place.path] };
+  };
+  const file = workspaceRoot + '/src/readPages.ts';
+  assert.deepEqual(await target(file), { named: ['src/readPages.ts', undefined], place: ['Editing now', 'src/readPages.ts'] });
+  // T3 writes these while Claude is still writing the call.
+  for (const placeholder of ['file', 'Edit result'])
+    assert.deepEqual(await target(placeholder), { named: undefined, place: undefined });
+  // A change to several files names one and counts the rest. It is in no single place.
+  const several = { nativeItemRef: null, changes: ['a.ts', 'b.ts', 'c.ts'].map(path => ({ operation: 'update', path })) };
+  assert.deepEqual(await target('a.ts', several), { named: ['a.ts', 2], place: undefined });
+  // Without a proven checkout the file is still known, but not where it is.
+  const unproven = { nativeItemRef: null, changes: [{ operation: 'update', path: 'src/readPages.ts' }] };
+  assert.deepEqual(await target('unused', unproven, { changes: [] }), { named: ['src/readPages.ts', undefined], place: undefined });
+});
+
+test('a roster row too large for its budget never calls an older edit the last one', async () => {
+  const wide = (index: number, size: number) => claudeEdit('wide-' + index, index, `${workspaceRoot}/src/${'w'.repeat(size)}${index}.ts`);
+  const items = [claudeEdit('small', 1, workspaceRoot + '/src/small.ts'), ...Array.from({ length: 60 }, (_, i) => wide(i + 2, 1500))];
+  const store = workerStore();
+  await store.run(['lead'], undefined, { records: { thread: [appThread('lead')], 'turn-item': items,
+    node: [executionNode('root', 'root_turn', null), ...toolNodes(items)] }, onReady: async () => {
+    const { threads: [summary] } = await readSquadPage(store);
+    const [actor] = squadForProject('project', [summary!], false).actors;
+    assert.ok(actor!.files!.length < items.length, 'the row was cut');
+    assert.match(observedDestination({ actor: actor!, active: [] })!.path!, /w61\.ts$/);
+  } });
+});
+
+test('a request says which file or command it is about, from the call that waits for it', async () => {
+  const claude = claudeTool('edit');
+  const pendingRequest = (id: string, nodeId: string, kind: string, at = timestamp) => ({ id, nodeId, providerTurnId: null, nativeRequestRef: null, kind,
+    status: 'pending', responseCapability: { type: 'live', providerSessionId: 'session' }, createdAt: at, resolvedAt: null });
+  const ask = (id: string, requestKind: string, prompt: string) => fileItem('ask-' + id, 'wait-' + id,
+    { type: 'approval_request', requestId: id, requestKind, prompt, status: 'waiting', completedAt: null });
+  const waits = (id: string, parentNodeId: string, nativeItemRef: object | null) =>
+    ({ ...executionNode('wait-' + id, 'approval_request', parentNodeId), status: 'waiting', nativeItemRef });
+  const running = { status: 'running', completedAt: null };
+  const target = async (file: string, wait: object, items: object[] = []) => {
+    const summary = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')],
+      node: [{ ...executionNode('root', 'root_turn', null), status: 'running' },
+        { ...executionNode('edit', 'tool_call', 'root'), nativeItemRef: claude }, wait],
+      'runtime-request': [pendingRequest('request-1', 'wait-request-1', 'file-change')],
+      'turn-item': [claudeEdit('edit', 1, file, running), ask('request-1', 'file-change', 'Edit: ' + file), ...items] }), 'lead'));
+    return summary.requests[0]!.target;
+  };
+  const file = workspaceRoot + '/src/readPages.ts';
+  // Claude and Codex put the request below its call. An ACP agent gives both the same native item.
+  assert.deepEqual(await target(file, waits('request-1', 'edit', null)), { kind: 'file', path: 'src/readPages.ts' });
+  assert.deepEqual(await target(file, waits('request-1', 'root', claude)), { kind: 'file', path: 'src/readPages.ts' });
+  assert.deepEqual(await target('/etc/private/hosts', waits('request-1', 'edit', null)), { kind: 'file', path: 'hosts', outside: true });
+  assert.equal(await target(file, waits('request-1', 'root', null)), undefined, 'an unrelated call names nothing');
+
+  const command = await Effect.runPromise(readThread(sourceFor('lead', { thread: [appThread('lead')],
+    node: [executionNode('root', 'root_turn', null), waits('request-1', 'root', null)],
+    'runtime-request': [pendingRequest('request-1', 'wait-request-1', 'command')],
+    'turn-item': [ask('request-1', 'command', 'pnpm test')] }), 'lead'));
+  assert.deepEqual(command.requests.map(({ at, target }) => [at, target]), [[timestamp, { kind: 'command', text: 'pnpm test' }]]);
 });

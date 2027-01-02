@@ -100,12 +100,12 @@ function threads(root: string) {
 }
 const expected: Record<string, [prop: string, ...lines: string[]]> = {
   tests: ['work-testing', 'Running tests'],
-  parcel: ['work-finished', 'Completed', 'Last edit in weigh'],
+  parcel: ['work-finished', 'Done', 'Last edit in weigh'],
   checks: ['work-testing', 'Running tests', 'Last edit was here'],
   commands: ['work-command', 'Running a command', 'Last edit was here'],
   looks: ['work-searching', 'Searching files', 'Last edit was here'],
-  thinks: ['work-thinking', 'Thinking', 'Last edit was here'], asks: ['work-asking', 'Waiting for you'],
-  fails: ['work-failed', 'Failed'], stops: ['work-interrupted', 'Interrupted'], leads: ['work-delegating', 'Waiting for 2 agents'],
+  thinks: ['work-thinking', 'Thinking', 'Last edit was here'], asks: ['work-asking', 'Needs you'],
+  fails: ['work-failed', 'Failed'], stops: ['work-interrupted', 'Paused'], leads: ['work-delegating', 'Waiting for 2 agents'],
   searches: ['work-working', 'Working', '3 files matched'], reads: ['work-reading', 'Reading reads.ts'], edits: ['work-editing', 'Editing edits.ts'],
 };
 
@@ -292,7 +292,7 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       const text = await excerpt.textContent();
       assert.ok(text?.trim() && after.includes(text));
       await execute(sink.write({ events: [...thinks.ask('check-weight', 6), ...packs.edit(join(root, edited), diff(edited), 6)] }));
-      await page.getByRole('status').filter({ hasText: '2 pending requests' }).waitFor({ state: 'attached' });
+      await page.getByRole('status').filter({ hasText: '2 requests need you' }).waitFor({ state: 'attached' });
       assert.equal(await inside('packs'), undefined, 'an edit that has not completed is not proven');
       await execute(sink.write({ events: packs.finishEdit(join(root, edited), diff(edited), 6, 7) }));
       assert.equal(await excerpt.textContent(), text);
@@ -317,9 +317,8 @@ test.skipIf(skip)(`each recorded activity plays at its thread’s last known fil
       await page.locator('.td-symbols').getByRole('button', { name: 'Street', exact: true }).click();
       assert.equal(await walk.getAttribute('data-road'), gate);
       await page.getByRole('button', { name: 'Requests', exact: true }).click();
-      const attention = page.getByRole('region', { name: 'Attention' });
-      const request = attention.getByRole('listitem').filter({ hasText: 'check-weight' });
-      await request.getByText('thinks', { exact: true }).waitFor();
+      const attention = page.getByRole('region', { name: 'Needs you' });
+      await attention.getByRole('listitem').getByRole('button', { name: 'Agent thinks', exact: true }).waitFor();
       await page.getByRole('button', { name: 'Close details', exact: true }).click();
       assert.equal(await walk.getAttribute('data-road'), gate);
 

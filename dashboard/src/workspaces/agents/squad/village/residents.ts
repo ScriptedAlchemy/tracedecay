@@ -1,6 +1,7 @@
 import { currentHomes, homeFor, type Home } from './history.ts';
 import type { RecordedActivity } from './activity.ts';
 import type { Actor, BranchTip, Operation } from '../model.ts';
+import { agentState } from '../agentState.ts';
 import { retainAssignments } from '../layout.ts';
 
 export interface Resident {
@@ -10,6 +11,9 @@ export interface Resident {
   readonly active: readonly Operation[];
   readonly recorded?: readonly RecordedActivity[];
   readonly requests: number;
+  /** When the request that has waited longest was made, and what it wants in a sentence. */
+  readonly asked?: string | undefined;
+  readonly wants?: string;
   readonly requestIds?: readonly string[];
   /** The latest message this thread delivered, by its receipt. */
   readonly message?: { readonly to: string; readonly at: number } | undefined;
@@ -170,7 +174,7 @@ export function neighborhoods(streets: readonly (readonly Resident[])[], matchId
       area: (rows[0]!.home ?? homeFor(rows[0]!.actor)).area,
     };
     areas.set(key, area);
-    const active = rows.filter(working).length;
+    const active = rows.filter(row => agentState(row) === 'working').length;
     const requests = rows.reduce((n, r) => n + r.requests, 0);
     const matches = matchIds ? rows.filter(row => matchIds.has(row.actor.id)).length : 0;
     area.rows.push(...rows);

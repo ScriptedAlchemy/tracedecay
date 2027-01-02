@@ -7,6 +7,7 @@ import * as Struct from 'effect/Struct';
 import type { FileObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { jsonDigest } from './core/digest.ts';
 
+export const claudeItem = Schema.is(Schema.Struct({ driver: Schema.Literal('claudeAgent') }));
 const { cases } = Schema.Union(OrchestrationV2TurnItemJson.members).pipe(Schema.toTaggedUnion('type'));
 const itemFields = ['type', 'id', 'threadId', 'runId', 'nodeId', 'status', 'startedAt', 'completedAt', 'updatedAt',
   'toolNonExecutionKind'] as const;
@@ -44,6 +45,17 @@ export function workspacePath(cwd: string, path: string) {
     return null;
   const normalized = local.split(sep).join('/');
   return nonWorkspacePrefix.test(normalized) ? null : normalized;
+}
+
+/** Claude's adapter writes these in place of a file name until the tool call names its file. */
+const placeholderName = (item: Pick<FileItem, 'type'> & { readonly nativeItemRef?: unknown }, fileName: string) =>
+  claudeItem(item.nativeItemRef) && /^(?:file|(?:edit|multi[ _-]?edit|notebook[ _-]?edit|write) result)$/i.test(fileName);
+
+/** Every path a record names, as T3 stored it. A placeholder names none. */
+export function namedPaths(item: FileItem): readonly string[] {
+  if (item.type === 'checkpoint') return item.files.map(file => file.path);
+  if (item.changes?.length) return item.changes.map(change => change.path);
+  return placeholderName(item, item.fileName) ? [] : [item.fileName];
 }
 
 const fileActions = new Set(['add', 'delete', 'update', 'modify', 'rename', 'copy']);
@@ -91,12 +103,7 @@ export function fileObservations(
         : [{ path: item.fileName, action: null, additions: item.additions, deletions: item.deletions }];
   const observations = new Map<string, FileObservation>();
   for (const entry of paths) {
-    // Claude's file-name fallback describes a tool result when the provider supplied no path.
-    const placeholder =
-      item.type === 'file_change' &&
-      item.nativeItemRef?.driver === 'claudeAgent' &&
-      !item.changes?.length &&
-      /^(?:edit|multi[ _-]?edit|notebook[ _-]?edit|write) result$/i.test(entry.path);
+    const placeholder = item.type === 'file_change' && !item.changes?.length && placeholderName(item, entry.path);
     const path = placeholder ? null : workspacePath(workspace.cwd, entry.path);
     if (path === null) {
       gaps.add('Some file observations had no safe workspace-relative path.');

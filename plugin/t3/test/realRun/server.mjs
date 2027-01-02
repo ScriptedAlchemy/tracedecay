@@ -50,6 +50,8 @@ export async function prepareServer({ folder, t3, companion, sha256 }) {
   await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'Synthetic files');
   await writeFile(join(profile, 'userdata/settings.json'), JSON.stringify({
     environmentName: 'Real run',
+    // The agent asks only where a test tells it to, and then T3 asks the person.
+    defaultRuntimeMode: 'approval-required',
     providerInstances: { scripted: { driver: 'acpRegistry', displayName: 'Scripted agent', enabled: true, config: {
       source: 'local', commandPath: process.execPath, commandArgs: [join(import.meta.dirname, 'agent.mjs'), agent] } } },
   }));
@@ -105,6 +107,8 @@ export async function prepareServer({ folder, t3, companion, sha256 }) {
         }
       }
     },
+    /** The thread's next turn. */
+    async send(/** @type {string} */ threadId, /** @type {string} */ message) { await cli('thread', 'send', threadId, message); },
     async pairingCode() {
       return /** @type {string} */ (JSON.parse(await cli('auth', 'pairing', 'create', '--ttl', '5m', '--label', 'Real run', '--json')).credential);
     },

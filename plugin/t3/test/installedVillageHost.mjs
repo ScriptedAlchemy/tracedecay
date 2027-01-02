@@ -79,6 +79,8 @@ export function editing(threadId, path) {
   return [...began, ...edit(threadId + '-edit', 1, path)];
 }
 
+/** What the reviewer's request says. Its card shows this and no identifier. */
+export const asks = 'Check the library changes';
 function activity(threadId, requestId) {
   const { runId, rootNodeId, start, next, event, node, item, edit, began } = turn(threadId, 'library');
   const delegate = (id, parentNodeId, title, status, at) => [
@@ -113,7 +115,7 @@ function activity(threadId, requestId) {
       ...item('test', 'tester', 3, 'running', next, { type: 'command_execution', input: 'node --test' }),
       ...delegate('reviewer', 'tester', 'Reviewer', 'waiting', next),
       ...approval('build', rootNodeId, 4, 'build-first', 'Check the build'),
-      ...approval('review', 'reviewer', 5, requestId, 'Check the library changes'),
+      ...approval('review', 'reviewer', 5, requestId, asks),
     ],
   };
 }

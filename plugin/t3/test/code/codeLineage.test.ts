@@ -122,6 +122,7 @@ test.skipIf(!process.env.T3_ROOT)('the lineage operation joins canonical T3 edit
   const wrongFile = 'src/other.ts';
   const childEvents = evidenceEvents(host, projectId, 'child', [
     { id: 'owned', body: bodyPatch() },
+    { id: 'absolute', body: bodyPatch(), changes: [{ operation: 'update', path: sourcePath }] },
     { id: 'older', body: bodyPatch('older2') },
     { id: 'unicode-record', body: bodyPatch('🧪'.repeat(4_500)), item: { title: '🧪'.repeat(4_500) } },
     { id: 'moved-lines', body: bodyPatch('saved', 2) },
@@ -177,7 +178,7 @@ test.skipIf(!process.env.T3_ROOT)('the lineage operation joins canonical T3 edit
     };
     assert.equal(result.sourceDigest, digest(source));
     assert.deepEqual(result.symbols.map(row => [row.name, row.startLine, row.endLine]), [['target', 1, 3]]);
-    assert.deepEqual(Object.keys(byId).sort(), ['child-delete', 'child-moved-lines', 'child-multi', 'child-older', 'child-owned', 'child-rename', 'child-unicode-record']);
+    assert.deepEqual(Object.keys(byId).sort(), ['child-absolute', 'child-delete', 'child-moved-lines', 'child-multi', 'child-older', 'child-owned', 'child-rename', 'child-unicode-record']);
     assert.deepEqual(edited('child-owned').owner, { threadId: 'child', rootNodeId: 'root-child', toolNodeId: 'tool-child-owned',
       providerThreadId: 'provider-child', providerTurnId: 'provider-turn-child' });
     assert.equal(edited('child-owned').run, null);
@@ -230,6 +231,8 @@ test.skipIf(!process.env.T3_ROOT)('the lineage operation joins canonical T3 edit
     assert.equal(formerlyMatched?.hunks[0]?.state, 'unknown');
     assert.deepEqual(formerlyMatched?.hunks[0]?.symbolChanges, []);
     assert.ok(unbound.coverage.gaps.includes('checkout-unverified'));
+    // A full path names its checkout by itself. T3 renames a thread during its first turn, which changes nothing here.
+    assert.equal(unbound.edits.find(row => row.itemId === 'child-absolute')?.hunks[0]?.state, 'matched');
 
     const failedGrant = yield* invoke({ filePath }, evidence, () => Effect.fail(new FeatureDomainReadError({ reason: 'unavailable' })))
       .pipe(Effect.flip);

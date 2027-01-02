@@ -20,24 +20,59 @@ export function useProjectTravel() {
   return useContext(Travel);
 }
 
+type ProjectList = ScreenViewProps['travel']['projects'];
+
+const sameProjects = (a: readonly Destination[], b: readonly Destination[]) => a.length === b.length && a.every((project, index) => {
+  const other = b[index]!;
+  return project.projectId === other.projectId && project.label === other.label && project.generation === other.generation;
+});
+
+/**
+ * T3's list, read once and again when T3 reports a change. A store may build a new array on every read, and T3's
+ * own does while a server is away. React would render that forever, so the world sees a new list only for new projects.
+ */
+function steadyList({ getSnapshot, subscribe }: ProjectList) {
+  let listed = getSnapshot();
+  const listeners = new Set<() => void>();
+  /** Reads the list again now, for a caller that cannot wait for T3 to report a change. */
+  const recheck = () => {
+    const next = getSnapshot();
+    if (sameProjects(listed, next)) return;
+    listed = next;
+    for (const listener of listeners) listener();
+  };
+  return {
+    recheck,
+    getSnapshot: () => listed,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      const stop = subscribe(recheck);
+      // What changed before anyone listened was never reported.
+      recheck();
+      return () => { listeners.delete(listener); stop(); };
+    },
+  };
+}
+
 /**
  * The projects that T3 lists. T3 fills a fresh list in a layout effect, so the first render that brings one
  * finds it empty. Until the update that follows, the last list stands, and no project seems withdrawn.
  * A fresh list also names every generation anew, so the world has to know that the two lists are of one place.
  */
-function useListedProjects({ getSnapshot, subscribe }: ScreenViewProps['travel']['projects']):
-  { readonly projects: readonly Destination[]; readonly settling: boolean } {
-  const listed = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const [held, hold] = useState({ getSnapshot, listed });
-  useLayoutEffect(() => hold({ getSnapshot, listed }), [getSnapshot, listed]);
-  const settling = held.getSnapshot !== getSnapshot;
-  return { projects: settling ? held.listed : listed, settling };
+function useListedProjects({ getSnapshot, subscribe }: ProjectList):
+  { readonly projects: readonly Destination[]; readonly settling: boolean; readonly recheck: () => void } {
+  const list = useMemo(() => steadyList({ getSnapshot, subscribe }), [getSnapshot, subscribe]);
+  const listed = useSyncExternalStore(list.subscribe, list.getSnapshot, list.getSnapshot);
+  const [held, hold] = useState({ list, listed });
+  useLayoutEffect(() => hold({ list, listed }), [list, listed]);
+  const settling = held.list !== list;
+  return { projects: settling ? held.listed : listed, settling, recheck: list.recheck };
 }
 
 export function ProjectNavigation({ environmentId, place: { projectId, stay, actions }, hand, travel: { projects: list, movingTo, go }, children }:
   Pick<ScreenViewProps, 'environmentId' | 'place' | 'hand' | 'travel'> & { children: ReactNode }) {
   const selector = useRef<HTMLSelectElement>(null);
-  const { projects, settling } = useListedProjects(list);
+  const { projects, settling, recheck } = useListedProjects(list);
   // A new generation renames the region, so a replaced root withdraws its streets and rooms.
   const read = list.readProject;
   const members = useProjectMembers(read && __TRACEDECAY_HAS_ENGINE__ ? read : undefined, environmentId, projectId, projects);
@@ -68,6 +103,8 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
   if (choice !== selectedId && choice !== projectId) choose(projectId);
   const attempt = useScopedRef<object | undefined>(visit, () => undefined);
   const pending = outcome === 'pending' || movingTo !== null;
+  // Where the user last asked to go. The world takes the walker there once T3 has moved it.
+  const [trip, setTrip] = useState<{ readonly to: string }>();
 
   async function depart(trip: () => Promise<WorkspaceActionResult>) {
     if (pending || attempt.current) return;
@@ -81,9 +118,18 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
   function openProject(destination: string) {
     if (!destination || destination === projectId) return;
     // Membership can change between the rendered choice and the click. T3 checks access again.
-    if (!list.getSnapshot().some(project => project.projectId === destination))
+    if (!list.getSnapshot().some(project => project.projectId === destination)) {
+      recheck();
       return setOutcome({ status: 'refused', reason: 'unavailable' });
-    void depart(() => go(destination));
+    }
+    const made = { to: destination };
+    setTrip(made);
+    void depart(async () => {
+      const result = await go(destination);
+      // A trip that T3 refused is not made later, when something else brings the world there.
+      if (result.status !== 'completed') setTrip(current => current === made ? undefined : current);
+      return result;
+    });
   }
 
   const message = projects.length === 0 ? 'Project navigation is unavailable.'
@@ -173,6 +219,7 @@ export function ProjectNavigation({ environmentId, place: { projectId, stay, act
       },
     }),
     visit: (id: string) => openProject(select(id).scope.projectId),
+    ...(trip?.to === projectId && { visited: trip }),
     picker: <button type="button" onClick={() => selector.current?.focus()}>Choose project</button>,
   } : undefined;
 

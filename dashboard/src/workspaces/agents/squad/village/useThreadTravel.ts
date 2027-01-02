@@ -7,7 +7,8 @@ import { residentThread } from './walkPeople.ts';
 import type { CoastalSurvey } from './CoastalWalk.tsx';
 import { fileAddress } from './coastalDistrict.ts';
 import { ownerOf } from './members.ts';
-import { locateStreet, observedDestination, surveyAuthority, type Course, type Journey, type RoomAddress } from './threadTravel.ts';
+import { locateStreet, surveyAuthority, type Course, type Journey, type RoomAddress } from './threadTravel.ts';
+import { observedDestination } from './workPlace.ts';
 
 type Visit = { actor: string; file: string | undefined; at: number | undefined };
 type Guidance = {
@@ -29,7 +30,7 @@ export const routeFailures = {
   missing: 'No file at this path in the checkout.',
   unverified: 'The file’s door could not be verified.',
   unsupported: 'These streets have no file lookup.',
-  resident: 'This resident has no known door.',
+  resident: 'This agent has no known door.',
   road: 'No footpath reaches this door yet.',
 } as const;
 export type RouteFailure = keyof typeof routeFailures;
@@ -230,7 +231,7 @@ export function useThreadTravel({ leg = 0, journey, destination, following, thre
   const phase = paused ? 'paused' : unknown ? 'unknown' : current?.phase ?? 'finding';
   const name = destination || (actor ? actorLabel(actor, names) : 'resident');
   return {
-    name, reason, phase, problem, explicit, failure: phase === 'blocked' ? current?.failure : undefined,
+    name, reason, phase, problem, explicit, agent: !destination, failure: phase === 'blocked' ? current?.failure : undefined,
     target: destination ? undefined : target, path,
     course: phase === 'walking' ? current?.course : undefined,
     destination: phase === 'walking' || phase === 'arrived' ? current?.course?.to : undefined,

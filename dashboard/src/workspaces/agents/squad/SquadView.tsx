@@ -2,8 +2,9 @@ import { checkoutLabel, workName, workStatus } from './village/work.ts';
 import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
-import { navigationNotice, actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import { navigationNotice, actorLabel, actorOmissions, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
 import './SquadView.css';
+import { agentState, agentWord, agentWork, needsYou, recordWord, requestWords, waitingRequests, type AgentState } from './agentState.ts';
 import { useScopedState } from './scopedState.ts';
 import { useThreadLeg } from './village/useThreadLeg.ts';
 import { MapDoors } from './village/MapDoors.tsx';
@@ -59,12 +60,8 @@ function indexDeliveries(actors: readonly Actor[], deliveries: Squad['deliveries
 const lastMessage = (sent: AgentDelivery | undefined) =>
   sent && { to: sent.recipient.id, at: Date.parse(sent.receipt.at) };
 
-function actorTone(agent: AgentOnBoard): string {
-  if (agent.requests > 0) return 'attention';
-  if (agent.actor.status === 'failed') return 'failure';
-  if (isActive(agent.actor.status) || agent.active.length > 0) return 'active';
-  return 'quiet';
-}
+const tones: Partial<Record<AgentState, string>> = { 'needs-you': 'attention', failed: 'failure', working: 'active' };
+const actorTone = (agent: AgentOnBoard) => tones[agentState(agent)] ?? 'quiet';
 
 function hasDelegationIssue({ link }: Actor): boolean {
   return link === 'missing_parent' || link === 'cycle';
@@ -77,15 +74,6 @@ function requestKey(owner: AttentionRequest['owner'], response?: AttentionReques
 
 function ownerKey(request: AttentionRequest): string {
   return requestKey(request.owner, request.response.type);
-}
-
-function dedupeRequests(requests: readonly AttentionRequest[]): AttentionRequest[] {
-  const byKey = new Map<string, AttentionRequest>();
-  for (const request of requests) {
-    const key = ownerKey(request);
-    if (!byKey.has(key)) byKey.set(key, request);
-  }
-  return [...byKey.values()];
 }
 
 function positionStyle({ x, y }: Point): CSSProperties {
@@ -157,7 +145,9 @@ function AgentMarker({ agent, selected, onSelect, label, rosterMatch }: {
   onSelect: SquadViewProps['onSelect'];
   label: string;
 }) {
-  const { actor, active } = agent;
+  const { actor, wants } = agent;
+  // Calls that wait for an answer are not progress.
+  const active = wants ? [] : agent.active;
   return (
     <div className="td-squad-marker" data-tone={actorTone(agent)} style={positionStyle(agent.position)}>
       <button
@@ -165,7 +155,7 @@ function AgentMarker({ agent, selected, onSelect, label, rosterMatch }: {
         className="td-squad-marker-button"
         data-roster-match={rosterMatch || undefined}
         aria-description={rosterMatch ? 'Roster match' : undefined}
-        aria-label={`${label}, ${actorStatus(actor)}${active.length ? `, ${active.length} active operations` : ''}`}
+        aria-label={[label, agentWord(agent), wants, active.length && `${active.length} active operations`].filter(Boolean).join(', ')}
         aria-pressed={selected}
         title={label}
         onClick={() => onSelect(actor.id)}
@@ -185,22 +175,25 @@ function AgentMarker({ agent, selected, onSelect, label, rosterMatch }: {
   );
 }
 
-function OperationList({ operations }: { operations: readonly Operation[] }) {
+function OperationList({ operations, stopped = false }: { operations: readonly Operation[]; stopped?: boolean }) {
   return (
     <ul className="td-squad-operations">
       {operations.map((operation) => (
         <li key={operation.id}>
-          <span><strong>{operation.label}</strong><small>{operation.kind}</small></span>
-          <span data-tone={isActive(operation.status) ? 'active' : 'quiet'}>{operation.status.replaceAll('_', ' ')}</span>
+          <span><strong>{operation.label}</strong></span>
+          <span data-tone={!stopped && isActive(operation.status) ? 'active' : 'quiet'}>{recordWord(stopped ? 'waiting' : operation.status)}</span>
         </li>
       ))}
     </ul>
   );
 }
 
-function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restoreFocus, returnButton, discriminators }: {
+/** Who asks, what they want, what it is about, and the way to answer. It shows no identifier and no kind code. */
+function RequestCard({ request, actor, thread, blocked, onOpenRequest, onSelect, restoreFocus, returnButton, discriminators }: {
   request: AttentionRequest;
   actor: Actor | undefined;
+  /** The thread that holds the request, when another agent asks through it. */
+  thread: Actor | undefined;
   blocked: boolean;
   onOpenRequest: SquadViewProps['onOpenRequest'];
   onSelect: SquadViewProps['onSelect'];
@@ -210,7 +203,7 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
 }) {
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string>();
-  const ownerId = useId();
+  const whoId = useId(), wantsId = useId();
   const attempt = useRef<object | null>(null);
   const card = useRef<HTMLLIElement>(null);
   useLayoutEffect(() => {
@@ -239,35 +232,24 @@ function RequestCard({ request, actor, blocked, onOpenRequest, onSelect, restore
     }
   }
 
-  const { response, implicated, owner } = request;
-  const capability = response.type === 'live' ? 'Live response' :
-    response.type === 'message' ? 'Message response' : 'Not resumable';
+  const { response } = request;
+  const { wants, about } = requestWords(request);
 
   return (
     <li className="td-squad-request" ref={card}>
       <div className="td-squad-request-heading">
-        <strong>{request.kind}</strong>
-        <span>{capability}</span>
+        <strong id={whoId}>{actor ? <button type="button" className="td-squad-link" onClick={() => onSelect(actor.id)}>{actorLabel(actor, discriminators)}</button>
+          : 'An agent outside this view'}</strong>
+        {thread && <span>In the thread “{actorLabel(thread, discriminators)}”</span>}
       </div>
-      <p>{request.reason ?? 'Reason unavailable'}</p>
-      <p className="td-squad-attribution">
-        {implicated
-          ? <>
-              {implicated.precision === 'exact' ? 'Exact actor match' : 'Ancestor match'} · {' '}
-              {actor ? <button type="button" className="td-squad-link" onClick={() => onSelect(actor.id)}>{actorLabel(actor, discriminators)}</button> : 'Actor unavailable'}
-            </>
-          : 'Actor attribution unavailable'}
-      </p>
-      <dl id={ownerId} className="td-squad-metadata">
-        <dt>Environment</dt><dd>{owner.environmentId}</dd>
-        <dt>Project</dt><dd>{owner.projectId}</dd>
-        <dt>Thread</dt><dd>{owner.threadId}</dd>
-        <dt>Request</dt><dd>{owner.requestId}</dd>
-      </dl>
+      <div id={wantsId}>
+        <p>{wants}</p>
+        {about && <p className="td-squad-attribution">{about}</p>}
+      </div>
       {response.type === 'not_resumable' && <p className="td-squad-muted">{response.reason}</p>}
       {blocked ? <p className="td-squad-muted">Opening is paused until the request is refreshed.</p> :
         onOpenRequest ? (
-          <button ref={returnButton} type="button" className="td-squad-control" aria-describedby={ownerId} aria-disabled={opening}
+          <button ref={returnButton} type="button" className="td-squad-control" aria-describedby={`${whoId} ${wantsId}`} aria-disabled={opening}
             onKeyDown={event => { if (event.key === 'Enter' && event.repeat) event.preventDefault(); }} onClick={openRequest}>
             {opening ? 'Opening…' : 'Open request'}
           </button>
@@ -298,9 +280,14 @@ function useRoster(scope: string, agents: readonly AgentOnBoard[], discriminator
   const [exceptionsOnly, setExceptionsOnly] = useScopedState(scope, () => false);
   const [page, setPage] = useScopedState(scope, () => 0);
   const filter = search.trim().toLowerCase();
-  const exceptions = useMemo(() => agents.filter(({ actor, requests }) =>
-    requests > 0 || actor.status === 'failed' || hasDelegationIssue(actor)), [agents]);
-  const candidates = exceptionsOnly ? exceptions : agents;
+  // Whoever needs you is on the first page.
+  const ordered = useMemo(() => {
+    const first = needsYou(agents);
+    return first.length ? [...first, ...agents.filter(row => !first.includes(row))] : agents;
+  }, [agents]);
+  const exceptions = useMemo(() => ordered.filter(row =>
+    ['needs-you', 'failed'].includes(agentState(row)) || hasDelegationIssue(row.actor)), [ordered]);
+  const candidates = exceptionsOnly ? exceptions : ordered;
   const matches = useMemo(() => !filter ? candidates : candidates.filter(({ actor }) => {
     const work = actor.work?.flatMap(item => [item.scope, workName(item), item.title]) ?? [];
     return [actorLabel(actor, discriminators), actor.provider, checkoutLabel(actor), ...work]
@@ -368,7 +355,7 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
             <button
               type="button"
               data-tone={actorTone(agent)}
-              aria-label={`${actorLabel(agent.actor, discriminators)}, ${agent.actor.provider}, ${actorStatus(agent.actor)}`}
+              aria-label={[actorLabel(agent.actor, discriminators), agent.actor.provider, agentWord(agent)].filter(Boolean).join(', ')}
               aria-pressed={agent.actor.id === selectedId}
               data-resident-id={agent.actor.id}
               onClick={() => onSelect(agent.actor.id)}
@@ -381,7 +368,7 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
                   {discriminators.has(agent.actor.id) && <> · {discriminators.get(agent.actor.id)}</>}
                 </small>
               </span>
-              <span className="td-squad-roster-status">{actorStatus(agent.actor)}</span>
+              <span className="td-squad-roster-status">{agentWord(agent)}</span>
             </button>
           </li>
         ))}
@@ -450,7 +437,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
     <section className="td-squad-card td-squad-inspector" aria-label="Selected agent">
       <header>
         <Portrait place={place} />
-        <div><h3 ref={headingRef} tabIndex={-1}>{actorLabel(actor, discriminators)}</h3><p>{actor.provider} · {actorStatus(actor)}</p></div>
+        <div><h3 ref={headingRef} tabIndex={-1}>{actorLabel(actor, discriminators)}</h3><p>{[actor.provider, agentWord(agent)].filter(Boolean).join(' · ')}</p></div>
         {follow && <button type="button" className="td-squad-control" onClick={follow}>Follow in world</button>}
         {locate && <button type="button" className="td-squad-control" onClick={locate}>Locate on map</button>}
       </header>
@@ -476,7 +463,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
         </>}
         {!coverage.stale && coverage.actors !== 'unavailable' && actor.compaction && <>
           <dt>Last recorded compaction</dt>
-          <dd>{actor.compaction.status} · {actor.compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={actor.compaction.updatedAt}>
+          <dd>{recordWord(actor.compaction.status)} · {actor.compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={actor.compaction.updatedAt}>
             {new Date(actor.compaction.updatedAt).toLocaleString()}
           </time></dd>
         </>}
@@ -487,7 +474,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
       <h4>Operations</h4>
       {coverage.operations === 'unavailable' && <p className="td-squad-muted">Operation observations are unavailable.</p>}
       {coverage.operations === 'partial' && <p className="td-squad-muted">Operation observations are partial.</p>}
-      {operations.length > 0 ? <OperationList operations={operations} /> :
+      {operations.length > 0 ? <OperationList operations={operations} stopped={agentState(agent) === 'needs-you'} /> :
         coverage.operations !== 'unavailable' && <p className="td-squad-muted">No operations observed for this agent.</p>}
     </section>
   );
@@ -631,21 +618,22 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const homes = useMemo(() => currentHomes(model.actors, snapshot), [model.actors, snapshot]);
   const planned = useMemo(() => assignDistricts(model.actors, districts, homes), [model.actors, districts, homes]);
   if (planned !== districts) setDistricts(planned);
-  const { agents, neighborhoods, byId, childrenByParent, unattributed } = useMemo(() => {
+  const { agents, neighborhoods, byId, childrenByParent, unattributed, askers } = useMemo(() => {
     const operations = groupByActor(model.operations, (operation) => operation.actorId);
-    const requests = groupByActor(model.requests, (request) => request.implicated?.actorId ?? null);
+    const { work } = agentWork(model);
+    const askers = new Map([...work].flatMap(([id, { requests }]) => requests.map(request => [request, id] as const)));
     const neighborhoods = streets(model.actors.map((actor) => {
-      const observed = operations.get(actor.id) ?? [];
+      const { active, requests } = work.get(actor.id)!;
       const tip = snapshot?.tips.find(row => row.checkoutId === actor.checkout?.id && row.name === actor.checkout?.branch);
       return {
         actor,
         home: homes.get(actor.id)!,
         ...(tip && snapshot && { tip: { value: tip, observed:snapshot.observedAt, baseline:snapshot.baseline } }),
-        operations: observed,
-        active: observed.filter((operation) => isActive(operation.status)),
-        requests: requests.get(actor.id)?.length ?? 0,
+        operations: operations.get(actor.id) ?? [],
+        active, requests: requests.length,
+        ...(requests[0] && { asked: requests[0].at, wants: requestWords(requests[0]).wants }),
         message: lastMessage(deliveryIndex.get(actor.id)?.find(row => row.sender === actor)),
-        requestIds: coverage.requests === 'unavailable' ? [] : (requests.get(actor.id) ?? []).map(ownerKey),
+        requestIds: coverage.requests === 'unavailable' ? [] : requests.map(ownerKey),
       };
     }), slots, planned);
     const byId = new Map(neighborhoods.flat().map((agent) => [agent.actor.id, agent]));
@@ -654,6 +642,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
       agents,
       neighborhoods,
       byId,
+      askers,
       childrenByParent: groupByActor(model.actors.filter((actor) => actor.link === 'linked'), (actor) => actor.parentId),
       unattributed: model.operations.filter((operation) => operation.actorId === null || !byId.has(operation.actorId)),
     };
@@ -666,7 +655,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const residentCount = matchIds ? `${roster.matches.length}/${loadedCount}` : loadedCount;
   const requestCount = coverage.requests === 'unavailable' ? '—'
     : model.requests.length + (coverage.requests === 'partial' ? '+' : '');
-  const requestDescription = requestsBlocked ? undefined : `${requestCount} pending ${requestCount === '1' ? 'request' : 'requests'}`;
+  const requestDescription = requestsBlocked ? undefined : !model.requests.length ? 'No requests need you'
+    : requestCount === '1' ? '1 request needs you' : `${requestCount} requests need you`;
   // Only build the flat sector layout when the 3D surface is unavailable.
   const deployed = useMemo(() => {
     if (villageAvailable) return [];
@@ -704,9 +694,10 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   }, [selectedId, drawer, villageAvailable, lostResident]);
   const parent = selected?.actor.parentId ? byId.get(selected.actor.parentId)?.actor : undefined;
   const deliveries = selected ? deliveryIndex.get(selected.actor.id) : undefined;
-  const selectedRequests = model.requests.filter(request => request.implicated?.actorId === selectedId);
+  const requestsOf = (id: string | null) => model.requests.filter(request => id !== null && askers.get(request) === id);
+  const selectedRequests = requestsOf(selectedId);
   const leading = requestActors
-    ? requestActors.flatMap(id => model.requests.filter(request => request.implicated?.actorId === id))
+    ? requestActors.flatMap(requestsOf)
     : selectedRequests;
   const shownRequests = drawer === 'agent' ? selectedRequests
     : villageAvailable && leading.length
@@ -730,9 +721,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     </details>
   );
 
-  function rosterButton(name: string) {
-    return (
-      <button type="button" className="td-squad-control" aria-label={name} ref={agentsControl}
+  const rosterButton = (
+      <button type="button" className="td-squad-control" aria-label="Agents" ref={agentsControl}
         aria-description={matchIds
           ? `${roster.matches.length} matching of ${agents.length} loaded · ${omissions}` : undefined}
         aria-expanded={drawer === 'agents'} aria-controls={drawer ? drawerId : undefined}
@@ -741,13 +731,12 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
           drawerControl.current = event.currentTarget;
           setDrawer(drawer === 'agents' ? null : 'agents');
         }}>
-        {name} <span aria-hidden="true">{residentCount}</span>
+        Agents <span aria-hidden="true">{residentCount}</span>
       </button>
-    );
-  }
+  );
   const drawerActions = (
     <>
-      {rosterButton(villageAvailable ? 'Residents' : 'Agents')}
+      {rosterButton}
       <button type="button" className="td-squad-control" aria-label="Requests" ref={requestsControl}
         aria-expanded={drawer === 'requests'} aria-controls={drawer ? drawerId : undefined}
         aria-description={requestDescription}
@@ -804,7 +793,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 rosterMatches={matchIds}
                 projectTravel={projectTravel}
                 controls={drawerActions}
-                agentsControl={rosterButton('Agents')}
+                agentsControl={rosterButton}
                 followRequest={followRequest}
                 onVisitResident={(id, trigger) => {
                   if (!byId.has(id) || coverage.stale || coverage.actors === 'unavailable') return;
@@ -834,8 +823,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 onShowRequests={(trigger, actorId, id, street) => {
                   const lead = actorId ?? selectedId;
                   const target = id
-                    ? model.requests.find(request => ownerKey(request) === id && request.implicated?.actorId === actorId)
-                    : model.requests.find(request => request.implicated?.actorId === lead) ??
+                    ? requestsOf(actorId ?? null).find(request => ownerKey(request) === id)
+                    : requestsOf(lead)[0] ??
                       (actorId === undefined && model.requests.length === 1 ? model.requests[0] : undefined);
                   if (id && (!target || requestsBlocked)) return;
                   drawerControl.current = trigger;
@@ -882,13 +871,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                   {folded && sectors.map((sector, index) => {
                     if (sector === opened || sector.agents.length === 0) return null;
                     const attention = sector.agents.reduce((count, agent) => count + agent.requests, 0);
-                    const active = sector.agents.filter((agent) => isActive(agent.actor.status) || agent.active.length > 0).length;
+                    const active = sector.agents.filter(agent => agentState(agent) === 'working').length;
                     const exceptions = sector.agents.filter(({ actor }) => actor.status === 'failed' || hasDelegationIssue(actor)).length;
                     const count = `${sector.agents.length} agents`;
                     const matches = matchIds && sector.agents.filter(row => matchIds.has(row.actor.id)).length;
                     const details = [
                       matches && matchLabel(matches),
-                      active && `${active} active`,
+                      active && `${active} working`,
                       attention && `${attention} ${attention === 1 ? 'request' : 'requests'}`,
                       exceptions && `${exceptions} unresolved or failed`,
                     ].filter(Boolean).join(' · ');
@@ -935,6 +924,35 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             <button type="button" className="td-squad-control" aria-label="Close details" onClick={closeDrawer}>Close <span aria-hidden="true">×</span></button>
           </div>
           {coverageInDrawer && observations}
+          {(drawer === 'requests' || drawer === 'agent' && shownRequests.length > 0) && <section className="td-squad-card td-squad-attention" aria-label="Needs you">
+            <h3 ref={attentionHeading} tabIndex={-1} onBlur={({ currentTarget }) => {
+              // Switching windows also blurs the heading, but leaves it the active element.
+              if (currentTarget !== currentTarget.ownerDocument.activeElement) setRequestTarget(undefined);
+            }}>Needs you</h3>
+            {shownRequests.length === 0 ? (
+              <p className="td-squad-muted">
+                {coverage.requests === 'unavailable' ? 'Requests cannot be read now.' : 'No requests need you.'}
+              </p>
+            ) : (
+              <ul>
+                {shownRequests.map((request) => (
+                  <RequestCard
+                    key={JSON.stringify([ownerKey(request), requestsBlocked, Boolean(onOpenRequest)])}
+                    request={request}
+                    actor={byId.get(askers.get(request) ?? '')?.actor}
+                    thread={model.actors.find(actor => actor.threadId === request.owner.threadId && actor.id !== askers.get(request))}
+                    blocked={requestsBlocked}
+                    onOpenRequest={onOpenRequest}
+                    onSelect={selectActor}
+                    restoreFocus={restoreRequestFocus}
+                    discriminators={discriminators}
+                    returnButton={requestTarget && (ownerKey(request) === requestTarget || requestKey(request.owner) === requestTarget)
+                      ? returnButton : null}
+                  />
+                ))}
+              </ul>
+            )}
+          </section>}
           {(drawer === 'agent' || drawer === 'requests' && selected) && (selected ? (
             <>
               <SelectedAgent
@@ -981,34 +999,6 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
               <OperationList operations={unattributed} />
             </details>
           )}
-          {(drawer === 'requests' || drawer === 'agent' && shownRequests.length > 0) && <section className="td-squad-card td-squad-attention" aria-label="Attention">
-            <h3 ref={attentionHeading} tabIndex={-1} onBlur={({ currentTarget }) => {
-              // Switching windows also blurs the heading, but leaves it the active element.
-              if (currentTarget !== currentTarget.ownerDocument.activeElement) setRequestTarget(undefined);
-            }}>Attention</h3>
-            {shownRequests.length === 0 ? (
-              <p className="td-squad-muted">
-                {coverage.requests === 'unavailable' ? 'Request observations are unavailable.' : 'No requests observed.'}
-              </p>
-            ) : (
-              <ul>
-                {shownRequests.map((request) => (
-                  <RequestCard
-                    key={JSON.stringify([ownerKey(request), requestsBlocked, Boolean(onOpenRequest)])}
-                    request={request}
-                    actor={request.implicated ? byId.get(request.implicated.actorId)?.actor : undefined}
-                    blocked={requestsBlocked}
-                    onOpenRequest={onOpenRequest}
-                    onSelect={selectActor}
-                    restoreFocus={restoreRequestFocus}
-                    discriminators={discriminators}
-                    returnButton={requestTarget && (ownerKey(request) === requestTarget || requestKey(request.owner) === requestTarget)
-                      ? returnButton : null}
-                  />
-                ))}
-              </ul>
-            )}
-          </section>}
           {(drawer === 'agents' || rosterOrigin !== null) && <Roster
             roster={roster}
             rosterRef={rosterPanel}
@@ -1033,7 +1023,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
 export function SquadView(props: SquadViewProps) {
   const { model } = props;
   const normalizedModel = useMemo(
-    () => ({ ...model, requests: dedupeRequests(model.requests) }),
+    () => ({ ...model, requests: waitingRequests(model.requests) }),
     [model],
   );
   const [history, setHistory] = useState<ReadonlyMap<string, ReadonlyMap<string, number>>>(() => new Map());

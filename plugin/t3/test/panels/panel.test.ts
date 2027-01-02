@@ -218,7 +218,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     const tools = page.locator('details.td-world-tools');
     await tools.waitFor({ state: 'visible' });
     assert.equal(await tools.evaluate((element: HTMLDetailsElement) => element.open), false, 'the game opens with Tools collapsed');
-    assert.equal(await button('Residents').getAttribute('aria-expanded'), 'false');
+    assert.equal(await button('Agents').getAttribute('aria-expanded'), 'false');
     assert.equal(await button('Requests').getAttribute('aria-expanded'), 'false');
     const town = page.locator('.td-town[data-ready=true]');
     await town.waitFor();
@@ -265,17 +265,17 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     await button('Back to live').click();
     await button('Resume animation').click();
     await button('Watch').click();
-    await page.getByText('Scout · Needs attention').waitFor();
+    await page.getByText('Scout · Needs you').waitFor();
     await page.keyboard.press('Tab');
     assert.equal(await button('Watch').getAttribute('aria-pressed'), 'false');
     await button('Pause animation').click();
     await explore.click();
     await button('Explore open issues').click();
-    await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
+    await page.locator('.td-town-caption').getByText(/No link in this project/).waitFor();
     await explore.click();
     await page.getByText(/Partial list · 2 open · 1 linked here/).waitFor();
     await visit.selectOption('issue-2');
-    await page.locator('.td-town-caption').getByText(/No link in this squad/).waitFor();
+    await page.locator('.td-town-caption').getByText(/No link in this project/).waitFor();
     await explore.click();
     await visit.selectOption('issue-3');
     await page.getByText('Open · In progress').waitFor();
@@ -356,7 +356,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
       }
       await button('Visit workshop').click();
       await page.waitForFunction(() => !!window.workshop);
-      await walk.getByText('Following src/lib.rs', { exact: true }).waitFor();
+      await walk.getByText('Looking for src/lib.rs', { exact: true }).waitFor();
       assert.equal(await walk.getAttribute('data-zone'), 'Market square');
       assert.equal(await walk.getAttribute('data-follow'), 'finding');
       assert.equal(await button('Inspect file').count(), 0);
@@ -654,12 +654,12 @@ describe.skipIf(!process.env.T3_ROOT)('Bramblewick replays recorded work from ca
     const moment = (minute: number) => playback.locator('time[datetime="' + DateTime.formatIso(at(minute)) + '"]');
     await button('Replay').click();
     await moment(1).waitFor();
-    await playback.getByRole('listitem').filter({ hasText: /Pump repair.*completed.*src\/pump\.rs/ }).waitFor();
+    await playback.getByRole('listitem').filter({ hasText: /Pump repair.*Done.*src\/pump\.rs/ }).waitFor();
 
     await button('Play').click();
     await moment(2).waitFor();
     await button('Pause').click();
-    await playback.getByRole('listitem').filter({ hasText: /Pump repair.*command.*completed/i }).waitFor();
+    await playback.getByRole('listitem').filter({ hasText: /Pump repair.*command.*Done/i }).waitFor();
     await page.evaluate(() => { window.splitNext = true; });
     await page.clock.fastForward(6000);
     const refreshing = page.getByText('Refreshing project evidence…');
@@ -673,11 +673,11 @@ describe.skipIf(!process.env.T3_ROOT)('Bramblewick replays recorded work from ca
     await moment(3).waitFor();
     assert.equal(await playback.getByRole('listitem').count(), 2);
     await playback.getByRole('listitem').filter({ hasText: /Millwright.*test.*failed.*101/i }).waitFor();
-    await playback.getByRole('listitem').filter({ hasText: /Millwright.*failed.*src\/valve\.rs/ }).waitFor();
+    await playback.getByRole('listitem').filter({ hasText: /Millwright.*Failed.*src\/valve\.rs/ }).waitFor();
     const visibleText = await page.locator('body').innerText();
     for (const hidden of privateText) assert.ok(!visibleText.includes(hidden), 'Private fixture detail is visible');
     await moment(4).waitFor();
-    assert.match(await playback.getByRole('listitem').innerText(), /Millwright.*completed[\s\S]*src\/pump\.rs/);
+    assert.match(await playback.getByRole('listitem').innerText(), /Millwright.*Done[\s\S]*src\/pump\.rs/);
     assert.doesNotMatch(await playback.innerText(), /test command|exit code|tests?\s+(?:passed|succeeded)|(?:passed|succeeded)\s+tests?/i);
     const slider = playback.getByRole('slider');
     await slider.press('Home');

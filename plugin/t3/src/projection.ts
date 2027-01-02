@@ -73,7 +73,7 @@ export function squadForProject(
   const filesByActor = new Map<string, Map<string, { file: FileObservation; source: Observation }>>();
   const refusalsByActor: typeof filesByActor = new Map();
   const toolsByActor = new Map<string, Map<string, { tool: ToolObservation; source: Observation }>>();
-  const incompleteHistory = new Set<string>();
+  const incompleteHistory = new Set<string>(), incompleteEdits = new Set<string>();
   const operations = new Map<string, Operation>();
   const requests: AttentionRequest[] = [];
   const reasons = new Set<string>();
@@ -82,6 +82,7 @@ export function squadForProject(
     for (const reason of thread.gaps) reasons.add(reason);
     for (const actor of thread.actors) {
       if (actor.historyIncomplete) incompleteHistory.add(actor.id);
+      if (actor.editsIncomplete) incompleteEdits.add(actor.id);
       const row = { actor, watermark: thread.watermark ?? -1, thread: thread.threadId,
         delegate: actor.id !== threadKey(thread.threadId) };
       const owner = threadOwners.get(actor.id);
@@ -149,7 +150,7 @@ export function squadForProject(
       ...(quiet && !current.status && { quiet }), ...(settled && { settled }),
       ...(lastRun && { lastRun }), ...(checkout && { checkout }), ...(work && { work }), ...(files && { files }),
       ...(refusals && { refusals }), ...(tools && { tools }),
-      ...(incompleteHistory.has(id) && { historyIncomplete: true }),
+      ...(incompleteHistory.has(id) && { historyIncomplete: true }), ...(incompleteEdits.has(id) && { editsIncomplete: true }),
       parentId: lineage.parentId, link: missing ? 'missing_parent' : lineage.link,
       status: current.status, startedAt: current.startedAt, endedAt: current.endedAt,
     });

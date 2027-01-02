@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { homeFor, houseNames } from './history.ts';
 import { checkoutLabel } from './work.ts';
+import { agentState } from '../agentState.ts';
 import { actorLabel } from '../model.ts';
 import { working, type Resident } from './residents.ts';
 import './StreetGuide.css';
@@ -40,7 +41,7 @@ function directory(streets: readonly Street[], discriminators: ReadonlyMap<strin
       };
       areas.set(key, area);
     }
-    const active = rows.filter(working).length;
+    const active = rows.filter(row => agentState(row) === 'working').length;
     const requests = rows.reduce((n, r) => n + r.requests, 0);
     area.size += rows.length;
     area.active += active;
@@ -111,7 +112,7 @@ export function StreetGuide({
             {areas.map((item) => (
               <option key={item.first} value={item.first}>
                 {item.name} · {item.size}
-                {item.active ? ' · ' + item.active + ' active' : ''}
+                {item.active ? ' · ' + item.active + ' working' : ''}
                 {item.requests ? ' · ! ' + item.requests : ''}
               </option>
             ))}
@@ -120,11 +121,11 @@ export function StreetGuide({
           <strong>{area.name}</strong>
         )}
         <span>
-          {area.size} residents · {area.active} {stale ? 'last active' : 'active'}
+          {area.size} agents · {area.active} {stale ? 'last working' : 'working'}
         </span>
         {active.length > 0 && (
           <button type="button" onClick={() => jump(active)}>
-            Next active
+            Next working
           </button>
         )}
         {pending.length > 0 && (
@@ -136,7 +137,7 @@ export function StreetGuide({
       <div className="td-streets-row">
         {local.slice(first, first + 8).map((page) => {
           const label =
-            'Street ' + (page.index + 1) + ', ' + page.active + ' active, ' + page.requests + ' requests';
+            'Street ' + (page.index + 1) + ', ' + page.active + ' working, ' + page.requests + ' requests';
           return (
             <button
               type="button"

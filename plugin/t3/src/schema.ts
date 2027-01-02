@@ -65,7 +65,7 @@ const fileObservation = Schema.Struct({
 const actor = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
   settled: Schema.optionalKey(Schema.Boolean), quiet: Schema.optionalKey(Schema.Boolean),
-  historyIncomplete: Schema.optionalKey(Schema.Literal(true)),
+  historyIncomplete: Schema.optionalKey(Schema.Literal(true)), editsIncomplete: Schema.optionalKey(Schema.Literal(true)),
   lastRun: Schema.optionalKey(Schema.Struct({
     status: Schema.Literals(['completed', 'failed', 'cancelled', 'interrupted']), at: Schema.String,
   })),
@@ -87,7 +87,9 @@ const actor = Schema.Struct({
 const operation = Schema.Struct({
   childThreadId: Schema.optionalKey(Schema.String),
   id: Schema.String, actorId: nullable, kind: Schema.String, label: Schema.String, status: Schema.String,
-  target: Schema.optionalKey(Schema.Struct({ path: Schema.String, checkoutId: Schema.String, at: Schema.String })),
+  target: Schema.optionalKey(Schema.Struct({
+    path: Schema.String, checkoutId: nullable, at: Schema.String, more: Schema.optionalKey(PositiveInt),
+  })),
 });
 const request = Schema.Struct({
   owner: Schema.Struct({
@@ -98,7 +100,12 @@ const request = Schema.Struct({
     // Saved when the actor belongs to another thread's row. If that thread leaves the project, the ancestor stands in.
     childThreadId: Schema.optionalKey(Schema.String), ancestorId: Schema.optionalKey(Schema.String),
   })),
-  kind: Schema.String, reason: nullable,
+  kind: Schema.String, reason: nullable, at: Schema.optionalKey(Schema.String),
+  target: Schema.optionalKey(Schema.Union([
+    Schema.Struct({ kind: Schema.Literal('file'), path: Schema.String, more: Schema.optionalKey(PositiveInt),
+      outside: Schema.optionalKey(Schema.Literal(true)) }),
+    Schema.Struct({ kind: Schema.Literal('command'), text: Schema.String }),
+  ])),
   response: Schema.Union([
     Schema.Struct({ type: Schema.Literals(['live', 'message']) }),
     Schema.Struct({ type: Schema.Literal('not_resumable'), reason: Schema.String }),
@@ -132,7 +139,7 @@ const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequ
 export type ReplayGap = typeof ReplayGap.Type;
 
 /** Raise this when saved rows need a rebuild. The worker's version would also delete its cache. */
-export const rowFormat = 3;
+export const rowFormat = 4;
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,

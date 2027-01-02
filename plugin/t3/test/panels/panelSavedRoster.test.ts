@@ -37,7 +37,7 @@ async function open(t: TestContext) {
     await page.waitForTimeout(1500);
     await page.screenshot({ path: join(process.env.TD_PANEL_SHOTS, name + '.png') });
   };
-  const residents = page.getByRole('button', { name: 'Residents', exact: true });
+  const residents = page.getByRole('button', { name: 'Agents', exact: true });
   return { page, errors, shot, count: (value: string) => residents.getByText(value, { exact: true }).waitFor() };
 }
 

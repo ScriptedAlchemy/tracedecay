@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import { OrchestrationV2ExecutionNodeJson, OrchestrationV2RunJson, OrchestrationV2TurnItemJson } from '@t3tools/contracts';
 import { FeatureEvidenceError, type FeatureEvidence, type FeatureEvidenceKind, type FeatureEvidencePage,
   type FeatureEvidenceWorkspace } from '@t3tools/plugin-api/feature-evidence';
@@ -195,13 +196,15 @@ export const readEdits = Effect.fn('TraceDecay.lineage.readEdits')(function* (
         const action: LineageEdit['action'] = change.operation === 'rename' || (change.operation === 'update' && previousPath !== null && previousPath !== path)
           ? 'rename' : change.operation === 'add' || change.operation === 'delete' ? change.operation
             : change.operation === 'update' || change.operation === 'modify' ? 'update' : 'unknown';
-        return [{ filePath: path, previousPath: previousPath === path ? null : previousPath, action }];
+        // A full path inside the selected root says which checkout it is in, wherever the thread has been since.
+        const located = isAbsolute(change.path) && (change.oldPath === undefined || isAbsolute(change.oldPath));
+        return [{ filePath: path, previousPath: previousPath === path ? null : previousPath, action, located }];
       });
       if (candidates.length !== 1) {
         if (candidates.length > 1) gaps.add('path-unverified');
         continue;
       }
-      const candidate = candidates[0]!;
+      const { located, ...candidate } = candidates[0]!;
       if (edits.length >= lineageMaxEdits) {
         gaps.add('result-limit');
         continue;
@@ -211,8 +214,7 @@ export const readEdits = Effect.fn('TraceDecay.lineage.readEdits')(function* (
         gaps.add('execution-unverified');
         continue;
       }
-      const isBound = yield* binding;
-      const bound = isBound?.(item) ?? false;
+      const bound = located || ((yield* binding)?.(item) ?? false);
       if (!bound) gaps.add('checkout-unverified');
       const oldPath = candidate.action === 'add' ? null : candidate.previousPath ?? candidate.filePath;
       const newPath = candidate.action === 'delete' ? null : candidate.filePath;

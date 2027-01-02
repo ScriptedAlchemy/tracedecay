@@ -322,7 +322,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       // Current-project tools must still work when the host withdraws project travel.
       await page.evaluate(() => window.projectNavigationCapability(false));
       await page.getByText('Project navigation is unavailable.').waitFor();
-      const attention = page.getByRole('region', { name: 'Attention' });
+      const attention = page.getByRole('region', { name: 'Needs you' });
       const selected = page.getByRole('region', { name: 'Selected agent' });
       const showAttention = async () => {
         await button('Requests').or(attention).first().waitFor();

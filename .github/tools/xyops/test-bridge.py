@@ -1153,7 +1153,7 @@ class JobScriptTests(unittest.TestCase):
                             processes=worker.Use):
             yield worker.clean
 
-    def start(self, script, body="read -r _", path=""):
+    def start(self, script, body="read -r _", path="", prelude=""):
         """Start a job script up to the point where it has made its folders, and then run `body`."""
         first, variables = self.openings[script]
         source = (self.scripts / script).read_text()
@@ -1171,7 +1171,7 @@ class JobScriptTests(unittest.TestCase):
         if not (self.folder / "worker.py").exists():
             self.worker_copy()
         opening = opening.replace("/usr/local/libexec/xyops-fleet-worker", str(self.folder / "worker.py")).replace("/usr/bin/python3", sys.executable)
-        text = f'set -euo pipefail\n{helpers if script != "mac-job.sh" else ""}{opening}for name in {variables}; do echo "${{!name}}"; done\n{body}'
+        text = f'set -euo pipefail\n{helpers if script != "mac-job.sh" else ""}{prelude}{opening}for name in {variables}; do echo "${{!name}}"; done\n{body}'
         job = subprocess.Popen(["bash", "-c", text.replace("/dev/shm", str(self.folder / "shm"))],
                                env={**os.environ, "PATH": f"{path}:{tools}:{os.environ['PATH']}", "TMPDIR": str(self.folder / "tmp"),
                                     "HOME": str(self.folder), "JOB_ID": "jabc123", "job_id": "jabc123"},
@@ -1214,6 +1214,24 @@ class JobScriptTests(unittest.TestCase):
                 self.assertIn(str(folders[0]), (output + errors).replace(str(self.folder), str(self.folder.resolve())))
                 left = [folder for folder in folders if folder.exists() and any(folder.iterdir())]
                 self.assertEqual([worker.marked(folder) for folder in left], [True] * len(left))
+
+    def test_folders_of_others_that_come_and_go_never_fail_a_job(self):
+        """/dev/shm and /tmp are shared. On 2027-01-02 a folder that vanished during a walk ended a job after three seconds."""
+        stop = self.folder / "stop"
+        for name in ("shm", "tmp"):
+            (self.folder / name).mkdir()
+        loop = f'while [ ! -e {stop} ]; do mkdir "$1" && rmdir "$1"; done'
+        loops = [subprocess.Popen(["sh", "-c", loop, "sh", self.folder / name / f"tmp{n}"]) for n in range(4) for name in ("shm", "tmp")]
+        try:
+            for script in self.openings:
+                for _ in range(15):
+                    job, folders = self.start(script, "", prelude="" if script == "mac-job.sh" else "clean_up_fleet\n")
+                    errors = job.communicate()[1]
+                    self.assertEqual((job.returncode, [folder.exists() for folder in folders]), (0, [False] * len(folders)), errors)
+        finally:
+            stop.touch()
+            for process in loops:
+                process.wait()
 
     def test_a_kill_while_a_script_removes_its_folders_leaves_them_to_the_next_clean_up(self):
         for script in self.openings:
