@@ -20,7 +20,7 @@ function travel(read: NonNullable<Parameters<typeof useSurvey>[0]>, enter: (page
     const survey = useSurvey(read, files);
     return useThreadTravel({
       destination: path, following: undefined, thread: undefined, followDigest: undefined, people: [], suspended: false,
-      work: undefined, owner: undefined, neighbors: [], survey, value: survey.value, travel: undefined,
+      standing: () => undefined, work: undefined, owner: undefined, neighbors: [], survey, value: survey.value, travel: undefined,
       names: new Map(), homes: undefined, find: async () => undefined,
       enter: (page, query) => {
         enter(page);

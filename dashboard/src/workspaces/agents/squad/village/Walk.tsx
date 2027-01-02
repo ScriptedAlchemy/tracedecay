@@ -9,7 +9,7 @@ import { operatorLabels } from './operatorVisit.ts';
 import type { Plot } from './useSurvey.ts';
 import type { Vessel } from './harbor.ts';
 import type { Look } from './springRoutes.ts';
-import { roadPosition, streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
+import { streetDoors, walkCourse, type Journey, type Street } from './threadTravel.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
 import { openable } from './coastalDistrict.ts';
 import { quayPlace } from './neighborhood.ts';
@@ -163,6 +163,8 @@ export function GuidedWalk({
   const resumable = useRef(new Set(carried));
   // Streets that load ahead restart the frame effect. The held stride goes on.
   const stride = useRef(0);
+  // Counts the releases that let a waiting journey begin.
+  const [released, letGo] = useState(0);
   const visible = useRef(true);
   const blurred = useRef(false);
   const buttonTap = useRef<{ id: number; x: number; y: number; button: HTMLButtonElement }>(undefined);
@@ -284,7 +286,10 @@ export function GuidedWalk({
     remember(road);
     const sameRoute = previous?.path === road.path;
     if (!sameRoute || !target.contains(doc.activeElement) || doc.hidden) pressed.clear();
-    if (!sameRoute || previous?.length !== road.length || course || unavailable) {
+    // A journey that begins while a key is down waits for its release. Only a new press interrupts it.
+    const yields = !!course && !waiting && driver !== region && pressed.size > 0;
+    const led = yields ? undefined : course;
+    if (!sameRoute || previous?.length !== road.length || led || unavailable) {
       if (bookmark.free) pressed.clear();
       delete bookmark.free;
     }
@@ -299,7 +304,6 @@ export function GuidedWalk({
     function paint(lift = 0, express = false) {
       bookmark.pose = pose;
       if (journey && !overview && !bookmark.free) {
-        if (!interruptedWalk.current) journey.remember(roadPosition(pose, road.site));
         target.dataset.distance = pose.distance.toFixed(4);
       }
       const angle = bookmark.free ? graphics.step(pose, phase, undefined, overview, bookmark.free)
@@ -402,6 +406,7 @@ export function GuidedWalk({
             !visible.current || !target.contains(doc.activeElement)) return;
         const door = passage.current?.(road.path);
         if (!door || !walking.current) return;
+        if (yields) interrupt.current();
         stop();
         void walking.current.enter(door.project, door.directory);
       }, 50);
@@ -416,6 +421,7 @@ export function GuidedWalk({
       stride.current = 0;
       pressed.clear();
       phase = 0;
+      if (yields) letGo(count => count + 1);
       if (target.isConnected) paint();
     }
     function suspend() {
@@ -612,12 +618,12 @@ export function GuidedWalk({
     };
     // This animation never needs focus. While the user types in T3 only
     // the automatic route can advance. Manual keys remain local to play.
-    if (course && !waiting) {
+    if (led && !waiting) {
       pressed.clear();
       pause(false);
-      if (motion.current?.course !== course) {
-        const sample = walkCourse(pose, roads, course);
-        motion.current = sample ? { course, sample, elapsed: 0 } : undefined;
+      if (motion.current?.course !== led) {
+        const sample = walkCourse(pose, roads, led);
+        motion.current = sample ? { course: led, sample, elapsed: 0 } : undefined;
       }
       const trip = motion.current;
       const reduced = win.matchMedia('(prefers-reduced-motion: reduce)');
@@ -689,7 +695,7 @@ export function GuidedWalk({
       target.removeEventListener('pointercancel', release);
       target.removeEventListener('lostpointercapture', release);
     };
-  }, [start, graphics, bookmark, course, waiting, journey, overview, unavailable, opening,
+  }, [start, graphics, bookmark, course, waiting, released, journey, overview, unavailable, opening,
     directoryAddress, directoryReader, directoryVerified]);
   useLayoutEffect(() => {
     if (overview) return;

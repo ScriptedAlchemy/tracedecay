@@ -38,12 +38,12 @@ const fixture = async () => {
   const { load, testkit, require } = serverImports();
   const NodeHttpServer = await import(pathToFileURL(require.resolve('@effect/platform-node/NodeHttpServer')).href);
   const [Environment, Projection, Sink, Threads, Evidence, Events, Runtime, State, Previews, Commits, Mcp, Registry,
-    Forwarding, Links, CheckoutIdentity, Repositories, Peekaboo] = await Promise.all([
+    Forwarding, Links, CheckoutIdentity, Repositories, NativeInput] = await Promise.all([
     'environment/ServerEnvironment', 'orchestration-v2/ProjectionStore', 'orchestration-v2/EventSink',
     'orchestration-v2/ThreadManagementService', 'plugins/FeatureEvidenceHost', 'persistence/OrchestrationEventStore',
     'plugins/FeatureRuntime', 'plugins/FeatureStateStore', 'plugins/FeaturePreviews', 'plugins/DomainCommit',
     'mcp/McpHttpServer', 'mcp/McpSessionRegistry', 'peer/PeerForwarding', 'peer/PeerLinks',
-    'plugins/FeatureCheckoutIdentity', 'plugins/FeatureProjectRepositories', 'plugins/PeekabooAccess',
+    'plugins/FeatureCheckoutIdentity', 'plugins/FeatureProjectRepositories', 'plugins/NativeInputAccess',
   ].map(load));
   const server = join(process.env.T3_ROOT, 'apps/server/src');
   const { descriptorOf, layerLinkingEnvironment, servePeer } = await import(
@@ -103,7 +103,7 @@ const fixture = async () => {
     ).pipe(
       Layer.provide(State.layer),
       Layer.provideMerge(Previews.layer),
-      Layer.provide(Peekaboo.layerTest(undefined)),
+      Layer.provide(NativeInput.layerTest(undefined)),
       Layer.provideMerge(evidence),
       Layer.provide(Layer.succeed(Environment.ServerEnvironmentIdentity, {
         getEnvironmentId: Effect.succeed(descriptor.environmentId),

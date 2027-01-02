@@ -1,7 +1,7 @@
 import { useAtomValue } from '@effect/atom-react';
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider, useLocation } from '@tanstack/react-router';
 import { sessionGrantsScope } from '@t3tools/contracts';
-import { createPanelRenderer, onSurface } from './hostSurface.mjs';
+import { createPanelRenderer, worldOf } from './hostSurface.mjs';
 import { FeatureClientProvider } from '@t3tools/plugin-api/feature-client';
 import * as Effect from 'effect/Effect';
 import * as Option from 'effect/Option';
@@ -65,8 +65,9 @@ window.startProjectNavigation = async ({ client, scope, child, release, catalog,
   const installation = await initializeFederatedFeaturePlugins(undefined,
     { format: 1, plugins: [{ enabled: true, release }] },
     () => loadHostRemote({ entry: '/remote/mf-manifest.json', expose: './ui' }));
-  const entry = installation.registry.getSnapshot().pages.find(page => page.id === 'tracedecay/workspace/squad');
-  if (!entry) throw new Error('The installed release did not register the project page');
+  const entry = installation.registry.getSnapshot().screenViews.find(view => view.id === 'tracedecay/workspace/bramblewick');
+  if (!entry) throw new Error('The installed release did not register its live view');
+  const World = worldOf({ views: { bramblewick: entry } });
   let route;
   let router;
   function ProjectRoute() {
@@ -75,10 +76,20 @@ window.startProjectNavigation = async ({ client, scope, child, release, catalog,
     const enabled = useAtomValue(capability);
     const { projectNavigation } = useProjectNavigation({ entry: enabled ? entry : undefined, scope,
       originIsCurrent: () => router.latestLocation.href === href });
-    return h(FeatureClientProvider, { client }, h(Suspense, null, h(onSurface(entry.Component), {
-      scope, ...(resultKey && { resultKey }), ...(projectNavigation && { projectNavigation }),
+    return h(FeatureClientProvider, { client }, h(Suspense, null, h(World, {
+      scope, ...(resultKey && { resultKey }), ...(projectNavigation && { projects: projectNavigation }),
+      async go(projectId) {
+        if (!projectNavigation?.getSnapshot().some(project => project.projectId === projectId)) return { status: 'refused', reason: 'unavailable' };
+        await router.navigate(pluginPageLink(entry, { environmentId: scope.environmentId, projectId }));
+        return { status: 'completed' };
+      },
       actions: {
-        openRuntimeRequest: owner => window.openExactApproval(owner, router.state.location.search),
+        async openRuntimeRequest(owner) {
+          const result = await window.openExactApproval(owner, router.state.location.search);
+          // On a narrow window the thread covers the world while the user answers.
+          outlet.style.display = 'none';
+          return result;
+        },
         openSource: location => window.openOwningFile(location, router.state.location.search),
       },
     })));
@@ -93,7 +104,7 @@ window.startProjectNavigation = async ({ client, scope, child, release, catalog,
   document.getElementById('root').append(outlet);
   const view = createPanelRenderer(outlet);
   const render = () => view.render(h(AppAtomRegistryProvider, null, h(RouterProvider, { router })));
-  window.showWorld = async () => { await render(); await router.navigate(pluginPageLink(entry, scope)); };
+  window.showWorld = async () => { outlet.style.display = 'flex'; await render(); await router.navigate(pluginPageLink(entry, scope)); };
   window.showSavedDecision = async resultKey => { await render(); await router.navigate(pluginPageLink(entry, child, resultKey)); };
   window.unmount = () => view.render(null);
   window.projectRoute = () => router.state.location.search;

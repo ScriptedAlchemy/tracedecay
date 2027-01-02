@@ -45,7 +45,7 @@ test('concurrent standalone refreshes keep the new contracts link readable', asy
 
 test('concurrent host preparations keep the new SDK link readable', async t => {
   const { root, plugin, link } = await fixture(
-    t, 'build.ts', 'bundleSquadVisual.ts', 'bundleWorker.ts', 'prepare-contracts.ts', 'sdk.ts',
+    t, 'build.ts', 'bundleWorker.ts', 'prepare-contracts.ts', 'sdk.ts',
   );
   const host = join(root, 'host');
   const modules = join(host, 'examples/plugin-thread-context/node_modules');

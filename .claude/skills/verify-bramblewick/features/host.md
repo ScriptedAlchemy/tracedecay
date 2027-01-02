@@ -6,11 +6,11 @@ Project selection, exact request ownership, source navigation and saved decision
 
 ## How to get to it (user POV)
 
-On the squad page choose Project and Visit project. In Attention select World Child, check Selected agent, then Open request on the precise-approval row. Inspect the request owner and return to the resident. Check the corresponding thread panel separately.
+In Bramblewick choose Project and Visit project, then Return. In Attention select World Child, check Selected agent, then Open request on the precise-approval row. Inspect the request owner and return to the resident. Then open a saved decision from search. It shows as a card in the same world.
 
 ## Driving it with Playwright
 
-Run `"$walk" world` against `plugin/t3/test/journeys/installedWorld.test.ts`. Compare project-navigation screenshots with navigation enabled and absent. Verify the environment, thread and request IDs, source location and Saved decision note in the fixture. On a real host observe the resulting destination as well as the originating action.
+Run `"$walk" world` against `plugin/t3/test/journeys/installedWorld.test.ts`. Compare project-navigation screenshots with projects listed and withheld. Verify the environment, thread and request IDs, source location and Saved decision note in the fixture. On a real host observe the resulting destination as well as the originating action.
 
 ## Gotchas
 

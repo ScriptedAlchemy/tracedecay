@@ -8,7 +8,7 @@ import { avenuePitch } from './avenue.ts';
 import { coastalRoute } from './coastalRoutes.ts';
 import type { Resident } from './residents.ts';
 import { landTable } from './landTable.testHelper.ts';
-import { beginVisit, crossing, crossingFor, passage, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
+import { crossing, journeys, locateStreet, observedDestination, roadPosition, streetDoors, walkCourse, walkPeak } from './threadTravel.ts';
 
 const file = { id: 'changed', path: 'pkg/index.ts', checkoutId: 'work', kind: 'file_change', status: 'completed',
   at: '2026-12-14T00:00:01Z' } as const;
@@ -134,25 +134,19 @@ it('walks both sides of a surveyed lane in physical order, then on to the next t
   expect(rejected.get(roads[0]!.path)?.next).toBe(roads[3]!.path);
 });
 
-it('carries geography only between threads and binds room addresses to a single view and panel', () => {
-  const token = {};
-  const a = beginVisit(token, 'env', 'app', 'first');
-  a.activate();
-  const site = districtPlaces([], root, 24)[0]!;
-  const pose = { path: site.key, side: 0, facing: 1 as const, distance: 2 };
-  a.journey.remember(roadPosition(pose, site));
+it('keeps the room last entered with each thread, and only the thread in hand can change its own', () => {
+  const begin = journeys();
+  const first = begin('app', 'first', false);
+  first.activate();
+  expect(first.journey).toMatchObject({ switched: false, projectChanged: false });
   const room = { checkoutId: 'work', head: 'tip', path: file.path, digest: 'version', definition: 'unique' };
-  a.journey.place(room);
-  const b = beginVisit(token, 'env', 'other', 'second');
-  b.activate();
-  expect(b.journey.projectChanged).toBe(true);
-  expect(b.journey.room).toBeUndefined();
-  expect(JSON.stringify(b.journey.origin)).not.toContain(file.path);
-  expect(b.journey.origin?.pose.distance).toBe(2);
-  a.journey.place(undefined);
-  expect(beginVisit(token, 'env', 'app', 'first').journey.room).toEqual(room);
-  expect(beginVisit(token, 'foreign', 'app', 'first').journey.room).toBeUndefined();
-  expect(beginVisit({}, 'env', 'app', 'first').journey.switched).toBe(false);
+  first.journey.place(room);
+  const second = begin('other', 'second', true);
+  second.activate();
+  expect(second.journey).toMatchObject({ switched: true, projectChanged: true });
+  expect(second.journey.room).toBeUndefined();
+  first.journey.place(undefined);
+  expect(begin('app', 'first', true).journey.room).toEqual(room);
 });
 
 it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
@@ -163,8 +157,11 @@ it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
     const bridge = crossing();
     const kit = streetKit();
     const close = vi.spyOn(kit, 'close');
-    bridge.park(renderer, kit);
-    expect(bridge.take(renderer.domElement)).toEqual({ renderer, kit });
+    const origin = { pose: { path: 'hall', distance: 1, side: 0, facing: 1 as const } };
+    bridge.park(renderer, kit, { origin, dispose() {} } as never);
+    expect(bridge.stance).toBe(origin);
+    expect(bridge.take(renderer.domElement)?.renderer).toBe(renderer);
+    expect(bridge.stance).toBeUndefined();
     expect(bridge.take(renderer.domElement)).toBeUndefined();
     vi.advanceTimersByTime(21000);
     expect(renderer.dispose).not.toHaveBeenCalled();
@@ -175,37 +172,6 @@ it('takes the cleared canvas once, expiring abandoned GPU resources', () => {
     expect(close).toHaveBeenCalledOnce();
     expect(renderer.forceContextLoss).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
-});
-
-it('hands one renderer between surfaces that share an identity, even when it arrives after the first render', () => {
-  const renderer = { domElement: {}, renderLists: { dispose() {} }, dispose: vi.fn(), forceContextLoss() {},
-    getContext: () => ({ isContextLost: () => false }) } as unknown as WebGLRenderer;
-  const identity = {}, token = {};
-  const stance = { pose: { path: 'hall', distance: 1, side: 0, facing: 1 as const } };
-  const coast = { origin: stance, dispose() {} } as never;
-  const panel = passage();
-  const visit = beginVisit(token, 'env', 'app', 'first', panel);
-  visit.activate();
-  expect(visit.journey.bridge).toBe(panel);
-  panel.share(crossingFor(identity));
-  panel.park(renderer, streetKit(), coast);
-  // Without the identity a surface sees neither the canvas nor where the walker stood.
-  expect(passage(crossingFor({})).canvas).toBeUndefined();
-  expect(beginVisit(token, 'env', 'app', 'first').journey.bridge?.canvas).toBeUndefined();
-  const page = passage();
-  expect(page.stance).toBeUndefined();
-  page.share(crossingFor(identity));
-  expect(page.canvas).toBe(renderer.domElement);
-  expect(page.stance).toBe(stance);
-  expect(page.take(renderer.domElement)?.renderer).toBe(renderer);
-  expect(crossingFor(identity).canvas).toBeUndefined();
-  // An older host names no identity. Its page keeps the canvas but starts from its own gate.
-  const own = passage(crossingFor(identity));
-  own.park(renderer, streetKit(), coast);
-  expect(own.canvas).toBe(renderer.domElement);
-  expect(own.stance).toBeUndefined();
-  own.release();
-  expect(renderer.dispose).toHaveBeenCalledOnce();
 });
 
 it('keeps every step of a gate’s road and of a hill where it was once the project’s names are gone', () => {

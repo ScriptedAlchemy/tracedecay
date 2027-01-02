@@ -354,7 +354,7 @@ const web = { id: repositoryId('web'), name: 'web' };
 type Read = PromiseWithResolvers<unknown> & { operation: string; input: { repository?: string }; signal: AbortSignal };
 type Listing = { current: (() => object) | undefined };
 // A T3 client double. Each read waits until the test answers it.
-function host(listing: Listing) {
+function host(listing: Listing, chosenBefore?: Parameters<typeof createRepositorySelection>[3]) {
   const reads: Read[] = [];
   let now = 0;
   const client = {
@@ -367,7 +367,7 @@ function host(listing: Listing) {
   };
   const selection = createRepositorySelection(
     // The selection only invokes reads.
-    client as Parameters<typeof createRepositorySelection>[0], scope, () => now);
+    client as Parameters<typeof createRepositorySelection>[0], scope, () => now, chosenBefore);
   const listings = () => reads.filter(read => read.operation === 'code-repositories').length;
   const last = () => reads.at(-1)!;
   const signal = new AbortController().signal;
@@ -390,6 +390,25 @@ test('an incomplete listing cannot revoke a selected repository', async () => {
   selection.refresh();
   await settled();
   assert.equal(selection.getSnapshot().withdrawn, 'repository');
+});
+
+test('a choice made for one thread stands for the next until T3 stops offering it', async () => {
+  const listing: Listing = { current: offered(api, web) };
+  const first = host(listing).selection;
+  first.refresh();
+  await settled();
+  first.choose(web.id);
+  const second = host(listing, first.getSnapshot());
+  assert.equal(second.selection.getSnapshot().selected, web.id);
+  const readers = second.selection.readers(web.id);
+  assert.equal(second.selection.isCurrent(readers), true);
+  void readers.readMap(root, second.signal).catch(() => {});
+  assert.equal(second.last().input.repository, web.id, 'the next thread reads the same repository for itself');
+  listing.current = offered(api);
+  second.selection.refresh();
+  await settled();
+  assert.equal(second.selection.getSnapshot().withdrawn, 'repository');
+  assert.equal(second.selection.isCurrent(readers), false);
 });
 
 test('direct and delegated repository lists reach the last authorized checkout', async () => {

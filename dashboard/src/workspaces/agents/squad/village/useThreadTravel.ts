@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef } from 'react';
+import { useScopedRef, useScopedState } from '../scopedState.ts';
 import type { MapQuery, ProjectWork, RepositorySurvey, ProjectTravel, TravelPlace } from '../model.ts';
 import { actorLabel } from '../model.ts';
 import type { Resident } from './residents.ts';
@@ -6,7 +7,7 @@ import { residentThread } from './walkPeople.ts';
 import type { CoastalSurvey } from './CoastalWalk.tsx';
 import { fileAddress } from './coastalDistrict.ts';
 import { ownerOf } from './members.ts';
-import { locateStreet, observedDestination, surveyAuthority, type Course, type RoomAddress } from './threadTravel.ts';
+import { locateStreet, observedDestination, surveyAuthority, type Course, type Journey, type RoomAddress } from './threadTravel.ts';
 
 type Visit = { actor: string; file: string | undefined; at: number | undefined };
 type Guidance = {
@@ -63,12 +64,17 @@ async function lookUp(path: string, root: RepositorySurvey, read: NonNullable<Pr
   }
 }
 type Input = {
+  /** Counts the threads handed to this world. Each one is a journey of its own. */
+  leg?: number;
+  journey?: Journey | undefined;
   destination?: string | undefined;
   following: string | undefined;
   thread: string | undefined;
   followDigest: string | undefined;
   people: readonly Resident[];
   suspended: boolean;
+  /** The door where the walker stands. */
+  standing: () => string | undefined;
   work: ProjectWork | undefined;
   owner: Resident | undefined;
   neighbors: readonly Resident[];
@@ -82,13 +88,12 @@ type Input = {
   find: (place: TravelPlace, path: string, signal: AbortSignal) => Promise<string | undefined>;
 };
 
-export function useThreadTravel({ destination, following, thread, followDigest, people, suspended, work, owner, neighbors, survey, value,
+export function useThreadTravel({ leg = 0, journey, destination, following, thread, followDigest, people, suspended, standing, work, owner, neighbors, survey, value,
   travel, names, homes, enter, find }: Input) {
   const explicit = following !== undefined;
   const reader = survey?.nearby?.reader;
-  const portable = !!value && !survey && value === work?.residentSurvey;
-  const withoutMap = explicit && !work?.readMap && !survey && !portable;
-  const journey = work?.journey;
+  const withoutMap = explicit && !work?.readMap && !survey;
+  const stay = String(leg);
   const signal = work?.operator;
   const lastWork = owner && observedDestination(owner, value?.head);
   // The tab displaced on arrival is a starting point. Newer observed work
@@ -96,17 +101,17 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   function displaced(): Visit | undefined {
     if (work?.followFile && owner) return { actor: owner.actor.id, file: work.followFile, at: lastWork?.at };
   }
-  const [visit, setVisit] = useState(displaced);
+  const [visit, setVisit] = useScopedState(stay, displaced);
   // Until the first roster arrives there is no resident to start from.
   const arriving = !!work?.arriving;
-  const [waiting, wait] = useState(arriving);
+  const [waiting, wait] = useScopedState(stay, () => arriving);
   if (waiting && !arriving) {
     wait(false);
     setVisit(displaced());
   }
-  const [paused, pause] = useState(false);
-  const [guidance, guide] = useState<Guidance>();
-  const [attempt, retry] = useState(0);
+  const [paused, pause] = useScopedState(stay, () => false);
+  const [guidance, guide] = useScopedState<Guidance | undefined>(stay, () => undefined);
+  const [attempt, retry] = useScopedState(stay, () => 0);
   // After manual movement even the same address needs a new course.
   function resume() {
     retry(n => n + 1);
@@ -122,7 +127,8 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
   useLayoutEffect(() => {
     if (destination || explicit || !journey || !owner || (!subagent && !file)) return;
     setVisit({ actor: subagent ?? owner.actor.id, file, at: lastWork?.at });
-    if (paused) resume();
+    // Whoever opens the file of the house they are in stays in its room.
+    if (paused && (!file || !value || standing() !== fileAddress(value.checkoutId, file))) resume();
   }, [journey, owner?.actor.id, subagent, file]);
 
   // A missing or archived resident must never redirect the player to the host.
@@ -152,7 +158,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
     explicit && value?.source ? 'Live checkout unavailable' : deniedLocation ?? 'Route unavailable';
   const targetId = JSON.stringify([following, followDigest, actor?.id, actor?.threadId, actor?.checkout?.id, actor?.checkout?.branch,
     path, destination, deniedLocation, path ? undefined : home, withoutMap && local, attempt]);
-  const initial = useRef(targetId);
+  const initial = useScopedRef(stay, () => targetId);
   if (waiting) initial.current = targetId;
   const automatic = !!(explicit || destination || journey?.switched || visit || initial.current !== targetId || attempt);
   // A refresh may replace the checkout or remove a working file without a new observation.
@@ -202,7 +208,6 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
     }
     if (!destination && (explicit || path) && (value.source || mismatch)) return blocked(mismatch ? 'changed' : 'unsupported');
     if (!path) return home ? go(home) : blocked('resident');
-    if (portable) return present ? go(fileAddress(value.checkoutId, path)) : blocked('missing');
     if (!reader || value.source === 'workspace') return blocked('unsupported');
     const controller = new AbortController();
     const { signal } = controller;
@@ -218,7 +223,7 @@ export function useThreadTravel({ destination, following, thread, followDigest, 
       go(fileAddress(value.checkoutId, path));
     }, () => { if (!signal.aborted) blocked('lookup'); });
     return () => controller.abort();
-  }, [id, pending, unknown, error, deniedLocation, reader, destination, hasSurvey, path, home, actor?.id, via, portable, present,
+  }, [id, pending, unknown, error, deniedLocation, reader, destination, hasSurvey, path, home, actor?.id, via, present,
     inner?.place.id, inner?.place.closed, inner?.path]);
 
   if (!enabled || !automatic) return;

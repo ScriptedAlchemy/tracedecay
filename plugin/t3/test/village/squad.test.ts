@@ -26,7 +26,7 @@ import { squadForProject, threadKey, unreadGap } from '../../src/projection.ts';
 import { stackGaps } from '../../src/stackGaps.ts';
 import { worker } from '../../src/release.ts';
 import { readSquad, ThreadSummary } from '../../src/schema.ts';
-import { readSquadScreen, squadPageModel, squadView } from '../../src/squadScreen.ts';
+import { readBramblewickScreen, screenView, squadPageModel } from '../../src/bramblewickScreen.ts';
 import { heldRoster, readPages } from '../../src/readPages.ts';
 import { askRoster, awaitRoster, demandFor, projectKey } from '../../src/rosterDemand.ts';
 import { featurePlugin, synchronize } from '../../src/server.ts';
@@ -1132,12 +1132,12 @@ function readSquadPage(store: Store, input: typeof readSquad.input.Type = {}, re
   return invokeRoster(store, readSquad, input, rosterProject, readRevision, beforeRead);
 }
 
-async function openSquad(store: Store, parameters: PluginScreenParameters = {}, scope: object = rosterProject, screenId = 'squad') {
+async function openList(store: Store, parameters: PluginScreenParameters = {}, scope: object = rosterProject, screenId = 'bramblewick') {
   const clock = manualClock();
-  const result = await invokeRoster(store, readSquadScreen, { screenId, parameters }, scope, undefined, undefined, clock);
+  const result = await invokeRoster(store, readBramblewickScreen, { screenId, parameters }, scope, undefined, undefined, clock);
   const encoded = Schema.decodeUnknownSync(PluginOperationJson)(result);
   assert.ok(Buffer.byteLength(JSON.stringify(encoded)) < 64 * 1024);
-  const view = Schema.decodeUnknownSync(readSquadScreen.output)(encoded);
+  const view = Schema.decodeUnknownSync(readBramblewickScreen.output)(encoded);
   assert.deepEqual(view, result, 'the host keeps every item and all of its presentation');
   const items = view.sections.flatMap(section => section.items);
   assert.ok(items.every(item => item.kind === 'text' || item.kind === 'link' || item.kind === 'submit'));
@@ -1149,10 +1149,10 @@ async function openSquad(store: Store, parameters: PluginScreenParameters = {}, 
     metrics: Object.fromEntries(items.flatMap(item => item.kind === 'text' ? item.presentation?.metrics ?? [] : [])
       .map(({ label, value }) => [label, value])),
     follow: (label: RegExp) => links.find(link => label.test(link.label))?.parameters,
-    next: submit('Next page'), refresh: submit('Refresh squad') ?? submit('Refresh agent'),
+    next: submit('Next page'), refresh: submit('Refresh') ?? submit('Refresh agent'),
   };
 }
-const squadScreenRecords = (ids: string[]) => ({
+const listedRecords = (ids: string[]) => ({
   thread: ids.map(id => appThread(id)),
   node: [executionNode('root', 'root_turn', null)],
   subagent: [subagentRecord(0, 'running', null)],
@@ -1161,10 +1161,10 @@ const squadScreenRecords = (ids: string[]) => ({
     createdAt: timestamp, resolvedAt: null }],
 });
 
-test('the portable Squad screen pages the project roster and refuses foreign or stale continuations', async () => {
+test('the native list pages the project roster and refuses foreign or stale continuations', async () => {
   const store = workerStore();
-  const open = (...input: [PluginScreenParameters?, object?, string?]) => openSquad(store, ...input);
-  const refused = Schema.is(readSquadScreen.error);
+  const open = (...input: [PluginScreenParameters?, object?, string?]) => openList(store, ...input);
+  const refused = Schema.is(readBramblewickScreen.error);
   await assert.rejects(open({}, { type: 'environment', environmentId: 'environment' }), refused);
   await assert.rejects(open({}, rosterProject, 'summaries'), refused);
   await assert.rejects(open({ cursor: 'not a cursor' }), refused);
@@ -1177,7 +1177,7 @@ test('the portable Squad screen pages the project roster and refuses foreign or 
     ...['', '-1', '1.5', '01', '1e3', '9'.repeat(400)].map(offset => ({ list: 'requests', offset })),
   ] as PluginScreenParameters[]) await assert.rejects(open(parameters), refused);
   const ids = ['lead', ...Array.from({ length: 31 }, (_, i) => 'other-' + i), 'reviewer', 'archived'];
-  const records = squadScreenRecords(ids);
+  const records = listedRecords(ids);
   let next: PluginScreenParameters | undefined, reviewer: PluginScreenParameters | undefined;
   await store.run(ids, undefined, { records, archived: ['archived'], onReady: async () => {
     const first = await open();
@@ -1221,22 +1221,25 @@ test('the portable Squad screen pages the project roster and refuses foreign or 
   } });
 });
 
-test('an agent opens from the portable Squad screen with its requests, team and activity', async () => {
+test('an agent opens from the native list with its requests, team and activity', async () => {
   const store = workerStore();
   // The screen's clock starts at the epoch.
-  const records = { ...squadScreenRecords(['lead']),
+  const records = { ...listedRecords(['lead']),
     subagent: [{ ...subagentRecord(0, 'running', null), startedAt: '1969-12-31T23:55:00.000Z' }],
     'turn-item': [fileItem('edit', 'child-0', { fileName: 'src/a.ts' })] };
   await store.run(['lead'], undefined, { records, onReady: async () => {
-    const all = await openSquad(store);
-    const child = await openSquad(store, all.follow(/^Review 0/));
+    const all = await openList(store);
+    const child = await openList(store, all.follow(/^Review 0/));
     assert.match(child.view.title!, /^Review 0/);
     assert.match(child.text, /Running · codex · started 5 min ago/);
     assert.equal(child.metrics.Requests, '1');
-    assert.match(JSON.stringify(child.view), /Answer it in the thread “lead”/);
+    assert.match(child.text, /It waits in the thread “lead”/);
+    // Both pages open the same request. A client that cannot open it stays where the row says what waits.
+    for (const row of [all, child].map(({ links }) => links.find(link => 'request' in link)))
+      assert.deepEqual(row && 'request' in row && row.request, { threadId: 'lead', requestId: 'approval', projectId: 'project' });
     assert.ok(child.refresh?.kind === 'submit');
-    assert.deepEqual((await openSquad(store, child.refresh.parameters)).view, child.view);
-    const lead = await openSquad(store, child.follow(/^lead$/));
+    assert.deepEqual((await openList(store, child.refresh.parameters)).view, child.view);
+    const lead = await openList(store, child.follow(/^lead$/));
     assert.equal(lead.view.title, 'lead');
     assert.equal(lead.metrics.Delegates, '1');
     assert.match(lead.text, /Working · codex/);
@@ -1244,27 +1247,27 @@ test('an agent opens from the portable Squad screen with its requests, team and 
   } });
 });
 
-test('a cold Squad screen waits once for the roster and then says that it is still being read', async () => {
+test('a cold list waits once for the roster and then says that it is still being read', async () => {
   const store = workerStore();
-  const cold = await openSquad(store);
+  const cold = await openList(store);
   assert.match(cold.text, /still reading/);
   assert.doesNotMatch(cold.text, /only part/);
   assert.ok(cold.refresh);
   assert.equal(cold.waitedMs, 6000);
 
-  let opened: ReturnType<typeof openSquad> | undefined;
-  await store.run(['lead'], undefined, { onWindow: async () => { opened ??= openSquad(store); await opened.catch(() => {}); } });
+  let opened: ReturnType<typeof openList> | undefined;
+  await store.run(['lead'], undefined, { onWindow: async () => { opened ??= openList(store); await opened.catch(() => {}); } });
   assert.match((await opened!).text, /still reading/);
 
   const none = workerStore();
   await none.run([], undefined, { onReady: async () => {
-    const empty = await openSquad(none);
+    const empty = await openList(none);
     assert.match(empty.text, /No agents in this project yet/);
     assert.equal(empty.waitedMs, 0);
   } });
 });
 
-test('a large Squad page stays inside one answer and says what it left out', () => {
+test('a large list page stays inside one answer and says what it left out', () => {
   const actors = Array.from({ length: 600 }, (_, i) => ({
     id: JSON.stringify(['thread', 'agent-' + i]), name: `Agent ${i} ` + '漢'.repeat(100), provider: 'codex', parentId: null,
     link: 'root' as const, status: i % 2 ? 'running' : 'completed', startedAt: timestamp, endedAt: null,
@@ -1275,9 +1278,9 @@ test('a large Squad page stays inside one answer and says what it left out', () 
     revision: 1, prefix: 'thread/', afterKey: 'thread/agent-599' };
   const page = { revision: 1, state: 'ready', next,
     threads: [{ type: 'thread', threadId: 'agent-0', revision: '1', watermark: 1, actors, operations: [], requests, gaps: [] }],
-  } as unknown as Parameters<typeof squadView>[1];
-  const view = squadView(squadPageModel('scope', page), page, { now: 0 });
-  Schema.decodeUnknownSync(readSquadScreen.output)(view);
+  } as unknown as Parameters<typeof screenView>[1];
+  const view = screenView(squadPageModel('scope', page), page, { now: 0 });
+  Schema.decodeUnknownSync(readBramblewickScreen.output)(view);
   assert.ok(Buffer.byteLength(JSON.stringify(view)) < 64 * 1024);
   const footers = view.sections.flatMap(({ title, footer }) => footer ? [[title, footer] as const] : []);
   assert.deepEqual(footers.map(([title]) => title), ['Pending requests', 'Working', 'Other agents']);
@@ -1285,7 +1288,7 @@ test('a large Squad page stays inside one answer and says what it left out', () 
   assert.ok(view.sections.at(-1)!.items.some(item => item.kind === 'submit' && item.label === 'Next page'));
 });
 
-test('every request and agent that one Squad answer cannot hold is reachable from it', () => {
+test('every request and agent that one list answer cannot hold is reachable from it', () => {
   const name = '漢'.repeat(200);
   const actors = ['lead', ...Array.from({ length: 299 }, (_, i) => 'agent-' + i)].map(id => ({
     id: threadKey(id), name, provider: 'codex', parentId: id === 'lead' ? null : threadKey('lead'),
@@ -1296,29 +1299,29 @@ test('every request and agent that one Squad answer cannot hold is reachable fro
     owner: { environmentId: 'environment', projectId: 'project', threadId: 'lead', requestId: 'request-' + i } }));
   const page = { revision: 1, state: 'ready', next: null,
     threads: [{ type: 'thread', threadId: 'lead', revision: '1', watermark: 1, actors, operations: [], requests, gaps: [] }],
-  } as unknown as Parameters<typeof squadView>[1];
+  } as unknown as Parameters<typeof screenView>[1];
   const show = ({ agent, after, list, offset }: PluginScreenParameters) => {
-    const view = squadView(squadPageModel('scope', page, after as string | undefined), page, { now: 0, after: after as string | undefined, agent: agent as string | undefined,
+    const view = screenView(squadPageModel('scope', page, after as string | undefined), page, { now: 0, after: after as string | undefined, agent: agent as string | undefined,
       only: list === undefined ? undefined : { list: list as 'requests', offset: Number(offset) } });
-    Schema.decodeUnknownSync(readSquadScreen.output)(view);
+    Schema.decodeUnknownSync(readBramblewickScreen.output)(view);
     assert.ok(Buffer.byteLength(JSON.stringify(view)) < 64 * 1024);
     return view;
   };
   const readAll = (place: PluginScreenParameters, title: string) => {
-    const rows: { text: string; parameters: PluginScreenParameters | undefined }[] = [];
+    const rows: { text: string; parameters: PluginScreenParameters | undefined; request: unknown }[] = [];
     let at: PluginScreenParameters | undefined = place, reads = 0;
     while (at) {
       assert.ok(++reads < 50, 'each continuation goes further');
       const items: readonly PluginScreenItem[] = show(at).sections.find(section => section.title === title)!.items;
       at = undefined;
       for (const item of items) {
-        if (item.kind === 'link' && item.parameters?.offset !== undefined) {
+        if (item.kind === 'link' && item.label.startsWith('Show more ') && item.parameters) {
           assert.match(item.label, /^Show more (pending requests|agents|delegates)$/);
           assert.equal(item.parameters.after, place.after);
           assert.equal(item.parameters.agent, place.agent);
           at = item.parameters;
         } else rows.push({ text: item.kind === 'text' ? item.text : item.kind === 'link' ? `${item.label} ${item.detail}` : '',
-          parameters: item.kind === 'link' ? item.parameters : undefined });
+          parameters: item.kind === 'link' ? item.parameters : undefined, request: 'request' in item ? item.request : undefined });
       }
     }
     return { rows, reads };
@@ -1328,6 +1331,7 @@ test('every request and agent that one Squad answer cannot hold is reachable fro
     const { rows, reads } = readAll(place, 'Pending requests');
     assert.ok(reads > 1);
     assert.deepEqual(rows.map(row => Number(/Request (\d+)\./.exec(row.text)?.[1])), expected);
+    assert.deepEqual(rows.map(row => row.request), requests.map(({ owner: { environmentId: _, ...request } }) => request), 'each row opens its own request');
   }
   for (const [place, title, ids] of [
     [{}, 'Agents', actors.map(actor => actor.id)],
@@ -1336,70 +1340,6 @@ test('every request and agent that one Squad answer cannot hold is reachable fro
     const { rows } = readAll(place, title);
     assert.deepEqual(rows.map(row => row.parameters?.agent).sort(), [...ids].sort());
     assert.equal(new Set(rows.map(row => row.text.split(' Completed')[0])).size, ids.length, 'clipped names stay distinct');
-  }
-});
-
-test('the Squad overview carries the real squad for the world and names what it left out', () => {
-  const sha256 = 'a'.repeat(64);
-  const at = (minute: number) => new Date(Date.parse(timestamp) + minute * 60_000).toISOString();
-  const page = (agents: number, events: number, wide = '') => ({ revision: 1, state: 'ready', next: null, threads: Array.from({ length: agents }, (_, i) => ({
-    type: 'thread', threadId: 'agent-' + i, revision: '1', watermark: 1, gaps: [],
-    actors: [{ id: threadKey('agent-' + i), name: `Agent ${i}${wide}`, provider: 'codex', parentId: i ? threadKey('agent-0') : null,
-      link: i ? 'linked' : 'root', status: i === agents - 1 ? 'running' : 'completed', startedAt: timestamp, endedAt: null,
-      files: Array.from({ length: events }, (_, n) => ({ id: 'edit-' + n, kind: 'file_change', path: `src/${n}.ts`, status: 'completed',
-        at: at(2 * Math.floor(n / 2)), checkoutId: null })),
-      tools: Array.from({ length: events }, (_, n) => ({ id: 'tool-' + n, kind: 'command', status: 'completed', at: at(2 * n + 1), checkoutId: null })),
-      work: [{ kind: 'issue', id: 'issue-' + i, scope: 'repo', key: '#' + i, title: null }] }],
-    operations: [], requests: i !== agents - 2 ? [] : [{ kind: 'command', reason: 'Run it', implicated: { actorId: threadKey('agent-' + i), precision: 'exact' },
-      response: { type: 'live' }, owner: { environmentId: 'environment', projectId: 'project', threadId: 'agent-' + i, requestId: 'request' } }],
-    deliveries: i || agents < 2 ? [] : [{ messageId: 'old', senderThreadId: 'agent-1', recipientThreadId: 'agent-0', at: timestamp }],
-  })) }) as unknown as Parameters<typeof squadView>[1];
-  const show = (value: ReturnType<typeof page>, options: Partial<Parameters<typeof squadView>[2]> = {}) => {
-    const view = squadView(squadPageModel('scope', value, options.after), value, { now: 0, canShowVisual: true, ...options });
-    assert.ok(Buffer.byteLength(JSON.stringify(view)) <= 64 * 1024);
-    assert.ok(view.sections.at(-1)!.items.some(item => item.kind === 'submit'));
-    assert.ok((view.visual?.data.length ?? 0) <= 32_768);
-    return { view, squad: view.visual && JSON.parse(view.visual.data) as ReturnType<typeof squadForProject> };
-  };
-  const small = page(3, 2), long = page(12, 200), crowd = page(400, 6, '漢"'.repeat(60));
-  assert.equal(show(small).squad, undefined, 'a release without the script has only its list');
-  Object.assign(globalThis, { __TRACEDECAY_SQUAD_VISUAL_SHA256__: sha256 });
-  try {
-    assert.equal(show(small, { canShowVisual: undefined }).squad, undefined);
-    const all = show(small);
-    assert.equal(all.view.visual?.sha256, sha256);
-    assert.deepEqual(all.squad, JSON.parse(JSON.stringify(squadForProject('scope', small.threads, false))));
-    assert.equal(show(small, { agent: threadKey('agent-0') }).squad, undefined);
-    assert.equal(show(small, { only: { list: 'others', offset: 0 } }).squad, undefined);
-    assert.equal(show(page(0, 0)).squad, undefined, 'an empty project keeps its explanation');
-
-    const { squad: worked } = show(long);
-    assert.equal(worked!.actors.length, 12);
-    assert.match(worked!.coverage.reasons.at(-1)!, /^Left out to fit this view: older activity\.$/);
-    assert.equal(worked!.coverage.actors, 'complete');
-    assert.equal(worked!.deliveries, undefined, 'a message older than the activity shown is not the latest news');
-    for (const { files = [], tools = [] } of worked!.actors) {
-      assert.equal(tools.at(-1)!.id, 'tool-199', 'the latest activity stays');
-      assert.ok(tools.length < 200);
-      const first = tools[0]!.at;
-      assert.deepEqual(files.map(({ id }) => id), long.threads[0]!.actors[0]!.files!.filter(file => file.at > first).map(({ id }) => id));
-    }
-
-    const { squad: some, view } = show(crowd);
-    const ids = new Set(some!.actors.map(({ id }) => id));
-    assert.ok(ids.size > 20 && ids.size < 400);
-    assert.ok(ids.has(threadKey('agent-399')) && ids.has(threadKey('agent-398')), 'working and waiting agents come first');
-    assert.equal(some!.requests.length, 1);
-    assert.equal(some!.coverage.actors, 'partial');
-    assert.equal(some!.coverage.omittedActors, 400 - ids.size);
-    assert.match(some!.coverage.reasons.at(-1)!, new RegExp(`^Left out to fit this view: ${400 - ids.size} agents, `));
-    for (const actor of some!.actors)
-      if (actor.parentId !== null) assert.equal(actor.link, ids.has(actor.parentId) ? 'linked' : 'missing_parent');
-    const items: readonly PluginScreenItem[] = view.sections.flatMap(section => section.items);
-    assert.ok(items.filter(item => item.kind === 'link' && item.parameters?.agent).length > 20, 'the list keeps its room');
-    assert.ok(items.some(item => item.kind === 'link' && item.label === 'Show more agents'));
-  } finally {
-    Reflect.deleteProperty(globalThis, '__TRACEDECAY_SQUAD_VISUAL_SHA256__');
   }
 });
 

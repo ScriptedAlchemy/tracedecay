@@ -363,18 +363,8 @@ it('keeps a held arrow moving on a refreshed road without switching to the overv
   fireEvent.keyUp(region, { key: 'ArrowUp' });
 });
 
-it('remembers only an anonymous lane for the journey and leaves the map shortcut local to play', () => {
-  const { bookmark, region, props, rerender } = mount();
-  const journey = { switched: false, projectChanged: false, remember: vi.fn(), place: vi.fn() };
-  rerender(<GuidedWalk {...props} village={{ ...props.village, journey }} />);
-  fireEvent.keyDown(region, { key: 'ArrowRight' });
-  fireEvent.keyDown(region, { key: 'ArrowUp' });
-  fireEvent.keyUp(region, { key: 'ArrowUp' });
-  expect(bookmark.pose!.distance).toBeGreaterThan(0);
-  const last = journey.remember.mock.lastCall![0];
-  expect(last.pose).toEqual({ ...bookmark.pose, path: 'departure' });
-  expect(last.lane).toMatchObject({ key: 'departure', x: sites[1]!.x, z: sites[1]!.z });
-  expect(last.lane.entry).toBeUndefined();
+it('leaves the map shortcut local to play', () => {
+  const { region, props } = mount();
   fireEvent.keyDown(region, { key: 'm', metaKey: true });
   expect(props.exit).not.toHaveBeenCalled();
   fireEvent.keyDown(region, { key: 'm' });

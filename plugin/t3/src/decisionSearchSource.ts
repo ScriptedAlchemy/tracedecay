@@ -4,9 +4,8 @@ import * as Schema from 'effect/Schema';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { Decision } from './impact.ts';
 
-const pageId = 'tracedecay/workspace/squad';
-/** Opens the page that explains why a search without a thread has no results. */
-export const decisionThreadKey = 'decision:thread-required';
+/** Results open in the live view of this screen, beside the thread that was searched. */
+const pageId = 'tracedecay/workspace/bramblewick';
 const maxResults = 10;
 const maxTitleLength = 200;
 const encoder = new TextEncoder();
@@ -51,12 +50,8 @@ export function boundedDecisionTitle(path: string, revision: number) {
 export const searchDecisions: PluginSearch = async (request: PluginSearchRequest) => {
   const query = request.query.trim();
   if (request.signal.aborted || !query || request.limit <= 0) return { results: [] };
-  if (request.scope.threadId === undefined) {
-    // T3 ranks every plugin row as an exact match, so a hint on other searches could take Enter from a command.
-    return { results: request.cursor === undefined && /\bdecis/i.test(query) ? [{
-      id: decisionThreadKey, title: 'Open a thread to search saved decisions', destination: { pageId, resultKey: decisionThreadKey },
-    }] : [] };
-  }
+  if (request.scope.threadId === undefined)
+    return { results: [], emptyMessage: 'Saved decisions are searched from a thread. Open a thread in this project, then search again.' };
   const limit = Math.min(request.limit, maxResults);
   let cursor;
   if (request.cursor !== undefined) {
@@ -65,12 +60,10 @@ export const searchDecisions: PluginSearch = async (request: PluginSearchRequest
   }
   const response = await request.invoke(readDecisions, { query, limit, page: true, ...(cursor && { cursor }) });
   if (request.signal.aborted || !response.ok || response.value.state !== 'ready') return { results: [] };
-  const results = response.value.decisions.slice(0, limit).map(decision => {
-    return {
-      id: stableDecisionKey(decision.path, decision.revision),
-      title: boundedDecisionTitle(decision.path, decision.revision),
-      destination: { pageId, resultKey: decisionResultKey(decision.path, decision.revision) },
-    };
-  });
+  const results = response.value.decisions.slice(0, limit).map(({ path, revision }) => ({
+    id: stableDecisionKey(path, revision),
+    title: boundedDecisionTitle(path, revision),
+    destination: { pageId, resultKey: decisionResultKey(path, revision) },
+  }));
   return { results, ...(response.value.next && { nextCursor: JSON.stringify(response.value.next) }) };
 };

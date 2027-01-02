@@ -482,14 +482,14 @@ async function checkRecoveryPanel(t: TestContext, host: Host, release: FeaturePl
         assert.deepEqual(scope, { type: 'project', environmentId: host.environmentId, projectId: b });
         return execute(runtime.invoke({
           pluginId, releaseId: release.releaseId, hostApiVersion: release.hostApiVersion,
-          generation: requireValue(runtime.catalog[0]).generation, scope, operationId: 'squad', operationVersion: '1',
+          generation: requireValue(runtime.catalog[0]).generation, scope, operationId: 'roster', operationVersion: '1',
           requestId: 'recovery-panel-' + ++request, input, deadlineMs: 30_000,
         }, host.principal).pipe(Effect.map(result => ({ ok: true, value: result.value }))));
       };
       try {
         await page.evaluate((scope: Scope) => window.mount({
           commandAvailability: () => ({ available: false }),
-          invoke: (_identity, operation, input, options) => operation.localId === 'squad'
+          invoke: (_identity, operation, input, options) => operation.localId === 'roster'
             ? window.readRosterPage(input, options.scope)
             : { ok: false, code: 'unavailable', retryable: false },
         }, { scope, actions: {} }), scope(host, b, adoptee));

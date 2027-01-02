@@ -27,7 +27,7 @@ export type Stride = {
 };
 /** `seed` keeps every building's trim. */
 export type Stance = Position & Stride & { seed?: number };
-// A page may retain its public coast alongside the cleared renderer and street kit.
+/** Where a world leaves its cleared scene, coast and walker while it is off its mount. */
 export function crossing() {
   let held: WorldGraphics | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -56,77 +56,36 @@ export function crossing() {
     release,
   };
 }
-type Crossing = ReturnType<typeof crossing>;
-
-const crossings = new WeakMap<object, Crossing>();
-/** The crossing that a host identity names. Such an identity keys a cleared renderer, never data. */
-export function crossingFor(identity: object) {
-  let named = crossings.get(identity);
-  if (!named) crossings.set(identity, named = crossing());
-  return named;
-}
-
-/**
- * One mount's way onto a crossing. The host can name the shared crossing after the first render,
- * so the mounted scene holds this and never the crossing itself.
- */
-export function passage(berth = crossing()) {
-  let shared = false;
-  return {
-    use(next: Crossing) { berth = next; },
-    /** From here on the host's panels and pages hand over one scene. */
-    share(next: Crossing) { berth = next; shared = true; },
-    get shared() { return shared; },
-    get canvas() { return berth.canvas; },
-    get stance() { return shared ? berth.stance : undefined; },
-    park: (...graphics: Parameters<Crossing['park']>) => berth.park(...graphics),
-    take: (canvas: HTMLCanvasElement) => berth.take(canvas),
-    release: () => berth.release(),
-  };
-}
-export type Passage = Pick<ReturnType<typeof passage>, 'canvas' | 'park' | 'take' | 'release'> &
-  Partial<Pick<ReturnType<typeof passage>, 'shared' | 'stance'>>;
+export type Crossing = ReturnType<typeof crossing>;
 
 export type Journey = {
-  bridge?: Passage;
+  /** The user took this thread in hand while the world was already mounted. */
   switched: boolean;
   projectChanged: boolean;
-  origin?: Position;
   room?: RoomAddress;
-  remember(position: Position): void;
   place(room: RoomAddress | undefined): void;
 };
 
-// Scope lifetimes remain independent. Only an anonymous point on the road
-// and previously chosen addresses survive, never a reader, scene or actor.
-type Session = {
-  environment: string; project: string; panel: string; position?: Position;
-  rooms: Map<string, RoomAddress>; bridge: Crossing;
-};
-const visits = new WeakMap<object, Session>();
-
-export function beginVisit(token: object, environment: string, project: string, panel: string, bridge = passage()) {
-  const old = visits.get(token);
-  const from = old?.environment === environment ? old : undefined;
-  const session: Session = { environment, project, panel, bridge: from?.bridge ?? crossing(), rooms: from?.rooms ?? new Map(),
-    ...(from?.position && { position: from.position }) };
-  if (!bridge.shared) bridge.use(session.bridge);
-  const room = session.rooms.get(panel);
-  const journey: Journey = {
-    bridge,
-    switched: !!from && from.panel !== panel,
-    projectChanged: !!from && from.project !== project,
-    ...(from?.position && { origin: from.position }),
-    ...(room && { room }),
-    remember(position) { session.position = position; },
-    place(address) {
-      if (visits.get(token) !== session) return;
-      session.rooms.delete(panel);
-      if (address) session.rooms.set(panel, address);
-      if (session.rooms.size > 32) session.rooms.delete(session.rooms.keys().next().value!);
-    },
+/** One world's journeys, one for each thread taken in hand. Only the room last entered with a thread is kept. */
+export function journeys() {
+  const rooms = new Map<string, RoomAddress>();
+  let current: { project: string } | undefined;
+  return (project: string, thread: string, switched: boolean) => {
+    const stay = { project };
+    const room = rooms.get(thread);
+    const journey: Journey = {
+      switched,
+      projectChanged: !!current && current.project !== project,
+      ...(room && { room }),
+      place(address) {
+        if (current !== stay) return;
+        rooms.delete(thread);
+        if (address) rooms.set(thread, address);
+        if (rooms.size > 32) rooms.delete(rooms.keys().next().value!);
+      },
+    };
+    return { journey, activate: () => { current = stay; } };
   };
-  return { journey, activate: () => { visits.set(token, session); } };
 }
 
 // Keep enough geography to walk back along a street that has just gone
@@ -183,18 +142,6 @@ export function observedDestination(resident: LocationResident, head?: string | 
   const evidence = locationEvidence(resident);
   if (!evidence) return;
   return destination((evidence.running.length ? evidence.running : evidence.finished).sort((a, b) => b.at - a.at), head);
-}
-
-/** The current door and one distinct departure door to verify together, even across directories. */
-export function recentDestinationPaths(resident: LocationResident) {
-  const evidence = locationEvidence(resident);
-  if (!evidence) return [];
-  const finished = evidence.finished.sort((a, b) => b.at - a.at);
-  const current = destination(evidence.running.length ? evidence.running.sort((a, b) => b.at - a.at) : finished);
-  if (!current?.path) return [];
-  const priorAt = finished.find(event => event.at <= current.at && event.path !== current.path)?.at;
-  const prior = priorAt === undefined ? undefined : destination(finished.filter(event => event.at === priorAt));
-  return prior?.path ? [current.path, prior.path] : [current.path];
 }
 
 // A path must identify one gate regardless of survey or road order.

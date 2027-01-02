@@ -12,7 +12,7 @@ type Client = {
     options: { scope: typeof scope; signal: AbortSignal }) => Promise<unknown>;
 };
 declare const window: Window & {
-  mount: (client: Client, props: { scope: Omit<typeof scope, 'threadId'> & { threadId: string | null }; data: typeof data },
+  mountContribution: (client: Client, props: { scope: Omit<typeof scope, 'threadId'> & { threadId: string | null }; data: typeof data },
     kind: 'view.contribution') => Promise<void>;
   calls: { query: Query; scope: typeof scope; operation: string }[];
   mode?: 'denied' | 'changed' | 'wait' | 'fresh';
@@ -71,7 +71,7 @@ test.skipIf(!process.env.T3_ROOT)('the emitted file action distinguishes native 
           return { ok: true, value };
         },
       };
-      window.show = (threadId, change = {}) => window.mount(client, {
+      window.show = (threadId, change = {}) => window.mountContribution(client, {
         scope: { ...scope, threadId }, data: { ...data, ...change },
       }, 'view.contribution');
       await window.show(scope.threadId);
@@ -154,7 +154,7 @@ test.skipIf(!process.env.T3_ROOT)('an edit outside the preview invalidates nativ
           return { ok: true, value: await window.nativeQuery(query) };
         },
       };
-      await window.mount(client, { scope, data }, 'view.contribution');
+      await window.mountContribution(client, { scope, data }, 'view.contribution');
     }, { scope, data });
     const details = page.locator('details');
     await page.getByText('Callers and tests', { exact: true }).click();

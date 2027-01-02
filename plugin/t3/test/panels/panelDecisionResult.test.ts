@@ -13,24 +13,26 @@ type Scope = { environmentId: string; projectId: string; threadId: string };
 declare const window: Window & {
   requests: { threadId: string; operation: string; input: Input }[];
   selectHit(threadId?: string): Promise<void>;
-  mount(client: unknown, props: unknown, kind: string): Promise<void>;
+  mount(client: unknown, state: unknown): Promise<void>;
+  dismissed?: boolean;
+  show(threadId: string): Promise<void>;
   reads: { operation: string; input: Input; scope: Scope }[];
   opened: unknown[];
   hit: Citation | null;
   hold?: boolean;
   signal: AbortSignal;
   finish(): void;
-  show(threadId: string): Promise<void>;
   refusal: string;
 };
 
-test.skipIf(!process.env.T3_ROOT)('the project page reopens a decision only in the selected thread and revision',
+test.skipIf(!process.env.T3_ROOT)('a found decision opens in the world only for the searching thread and revision',
   { timeout: 90000 }, async t => {
     const page: Page = await openPanel(t);
     const key = decisionResultKey('src/account.ts', 9);
     await page.evaluate(async resultKey => {
       const client = {
         invoke: async (_: unknown, operation: Operation, input: Input, options: InvokeOptions) => {
+          if (operation.localId !== 'decision-search') return { ok: false, code: 'unavailable', retryable: true };
           const { threadId } = options.scope;
           window.requests.push({ threadId, operation: operation.localId, input });
           if (threadId === 'denied') return { ok: false, code: 'forbidden', retryable: false };
@@ -43,7 +45,7 @@ test.skipIf(!process.env.T3_ROOT)('the project page reopens a decision only in t
       window.requests = [];
       window.selectHit = threadId => window.mount(client, {
         scope: { environmentId: 'env', projectId: 'project', threadId }, resultKey,
-      }, 'navigation.page');
+      });
       await window.selectHit('first');
     }, key);
     await page.getByText('Check invoice totals.').waitFor();
@@ -52,8 +54,9 @@ test.skipIf(!process.env.T3_ROOT)('the project page reopens a decision only in t
       await page.getByText(/decision is unavailable/).waitFor();
       assert.doesNotMatch(await page.locator('body').innerText(), /Check invoice totals|Different revision/);
     }
+    // Without a thread there is no result. A key that names no decision is never read.
     await page.evaluate(() => window.selectHit());
-    await page.getByText(/Open this decision from a thread/).waitFor();
+    await page.getByRole('region', { name: 'Saved decision' }).waitFor({ state: 'detached' });
     assert.deepEqual(await page.evaluate(() => window.requests), ['first', 'other', 'denied'].map(threadId => ({
       threadId, operation: 'decision-search', input: { path: 'src/account.ts', revision: 9, limit: 1 },
     })));
@@ -72,6 +75,7 @@ test.skipIf(!process.env.T3_ROOT)('search opens only the current citation in the
       window.hit = citation;
       const client = {
         async invoke(_: unknown, operation: Operation, input: Input, options: InvokeOptions & { scope: Scope }) {
+          if (operation.localId !== 'decision-search') return { ok: false, code: 'unavailable', retryable: true };
           window.reads.push({ operation: operation.localId, input, scope: options.scope });
           if (window.hold) {
             window.hold = false;
@@ -82,12 +86,13 @@ test.skipIf(!process.env.T3_ROOT)('search opens only the current citation in the
         },
       };
       window.show = threadId => window.mount(client, {
-        scope: { ...scope, threadId }, resultKey: key,
+        scope: { ...scope, threadId }, ...(!window.dismissed && { resultKey: key }),
+        closeResult() { window.dismissed = true; void window.show(threadId); },
         actions: { async openSource(location: unknown) {
           window.opened.push(location);
           return { status: 'refused', reason: window.refusal };
         } },
-      }, 'navigation.page');
+      });
       window.refusal = 'source-changed';
       await window.show(scope.threadId);
     }, { scope, citation, key });
@@ -107,9 +112,21 @@ test.skipIf(!process.env.T3_ROOT)('search opens only the current citation in the
     await page.getByText(/could not open this citation/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.opened), [exact, exact]);
 
+    // The click that brings the window back also reads the decision again. It still opens the file.
     await page.evaluate(() => { window.hold = true; });
     await open.click();
     await page.waitForFunction(() => window.finish);
+    const before = await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'));
+      return window.reads.length;
+    });
+    await page.waitForFunction(before => window.reads.length > before, before);
+    await page.evaluate(() => window.finish());
+    await page.waitForFunction(() => window.opened.length === 3);
+
+    await page.evaluate(() => { window.hold = true; });
+    await open.click();
+    await page.waitForFunction(() => !window.hold);
     await page.evaluate(() => window.show('other'));
     await page.waitForFunction(() => window.signal.aborted && window.reads.at(-1)?.scope.threadId === 'other');
     await page.evaluate(() => window.finish());
@@ -117,10 +134,13 @@ test.skipIf(!process.env.T3_ROOT)('search opens only the current citation in the
     await open.click();
     await page.getByText(/decision is unavailable/).waitFor();
     assert.equal(await page.getByText(citation.note).count(), 0);
-    assert.deepEqual(await page.evaluate(() => window.opened), [exact, exact]);
+    assert.deepEqual(await page.evaluate(() => window.opened), [exact, exact, exact]);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await open.waitFor();
     await page.evaluate(() => { window.hit = null; window.dispatchEvent(new Event('focus')); });
     await page.getByText(/decision is unavailable/).waitFor();
     assert.equal(await open.count(), 0);
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.getByRole('region', { name: 'Saved decision' }).waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.td-project-world').count(), 1, 'the world stays when its card closes');
   });

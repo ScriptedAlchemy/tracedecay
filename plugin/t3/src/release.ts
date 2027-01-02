@@ -21,7 +21,7 @@ import { discoverDelegationTool, readDelegationDiscovery } from './delegation/di
 import { readDelegation } from './delegation/expand.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { boatChecks, decisionDomain, decisions, readImpact } from './impact.ts';
-import { readSquadScreen, squadScreen } from './squadScreen.ts';
+import { bramblewickScreen, readBramblewickScreen } from './bramblewickScreen.ts';
 import { readSymbolSearchScreen, symbolSearchScreen } from './symbolSearchDefinition.ts';
 import { generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces } from './schema.ts';
 
@@ -93,13 +93,11 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readCodeSource, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
       searchMemory, threadSearchEvidence, threadReadEvidence, linkedWorkEvidence,
-      readSquadScreen, readSymbolSearchScreen, readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
+      readBramblewickScreen, readSymbolSearchScreen, readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
-    screens: [conversationSummariesScreen, squadScreen, symbolSearchScreen],
+    screens: [conversationSummariesScreen, bramblewickScreen, symbolSearchScreen],
     contributions: [
-      { kind: 'workspace.panel', localId: 'agents', title: 'TraceDecay Agents', order: 30 },
       { kind: 'view.contribution', surface: 'file.preview.actions', localId: 'file-relationships', order: 30 },
-      { kind: 'navigation.page', localId: 'squad', title: 'TraceDecay Squad', order: 30 },
       { kind: 'search.source', localId: 'decision-search', order: 40 },
     ],
     artifacts: {

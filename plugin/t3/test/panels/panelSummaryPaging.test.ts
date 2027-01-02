@@ -17,7 +17,7 @@ test.skipIf(!process.env.T3_ROOT)('summary pagination restarts the submitted sea
       availability: (_identity: unknown, operation: { localId: string }) => ({ available: operation.localId === 'project-summaries' }),
       commandAvailability: () => ({ available: false }),
       async invoke(_identity: unknown, operation: { localId: string }, input: Search) {
-        if (operation.localId === 'squad')
+        if (operation.localId === 'roster')
           return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [] } };
         if (operation.localId !== 'project-summaries') return { ok: false, code: 'unavailable', retryable: false };
         const { length } = window.searches;
@@ -30,7 +30,7 @@ test.skipIf(!process.env.T3_ROOT)('summary pagination restarts the submitted sea
     }, {
       scope: { environmentId: 'env', projectId: 'project', threadId: 'thread' },
       activity: { subscribe() { return () => {}; } },
-      actions: { openResource() { return { status: 'completed' }; } },
+      actions: { async openRuntimeRequest() { return { status: 'completed' }; } },
     });
   });
   await openTools(page);

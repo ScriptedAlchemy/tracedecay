@@ -56,7 +56,7 @@ import { addressWorktrees, worktreeBudgetMs } from './projectWorktrees.ts';
 import { FileCheckpointInput, MappedPage, MemberIdentity, type workerSurveyInput } from './core/survey.ts';
 import { Checkpoint, ThreadSummary, rowFormat, generationModels, identity, openIssues, openPullRequests, readSquad, projectRepositories, projectWorktrees, projectMembers, projectLand, projectSurvey, threadSurvey, Survey, FileAccessRefusal, projectGraph, threadGraph, RepositoryGraph, projectPlaces, threadPlaces, Places } from './schema.ts';
 import { heldAfter, rememberAnswer, rosterDifference } from './heldRosters.ts';
-import { agentListIds, readSquadScreen, refreshSquad, residentTargets, rosterListIds, squadPageModel, squadScreen, squadView, visualSha256 } from './squadScreen.ts';
+import { agentListIds, bramblewickScreen, readBramblewickScreen, refresh, rosterListIds, screenView, squadPageModel } from './bramblewickScreen.ts';
 import { projectSymbolSearchScreen } from './symbolSearchScreen.ts';
 import { askRoster, awaitRoster, demandFor, nowMs, projectKey, settleWants, untilAsked } from './rosterDemand.ts';
 import {
@@ -868,12 +868,12 @@ const decodeSquadParameters = Schema.decodeUnknownEffect(Schema.Union([
 // A first scan saves the threads it has read every five seconds. A saved roster usually catches up at once.
 const emptyRosterWaitMs = saveScanMs + 1000;
 const savedRosterWaitMs = 1000;
-const projectSquadScreen = implementFeatureOperation(readSquadScreen, Effect.fn('TraceDecay.squadScreen')(function* ({ screenId, parameters, canShowVisual }) {
+const projectBramblewickScreen = implementFeatureOperation(readBramblewickScreen, Effect.fn('TraceDecay.bramblewickScreen')(function* ({ screenId, parameters }) {
   const invocation = yield* FeatureServiceInvocation;
   const { scope } = invocation;
-  if (screenId !== squadScreen.localId || scope.type !== 'project')
-    return yield* Effect.fail({ message: 'Open Squad from a project.' });
-  const invalid = { message: 'Open Squad again to start at the first page.' };
+  if (screenId !== bramblewickScreen.localId || scope.type !== 'project')
+    return yield* Effect.fail({ message: 'Open Bramblewick from a project.' });
+  const invalid = { message: 'Open Bramblewick again to start at the first page.' };
   const input = yield* decodeSquadParameters(parameters).pipe(Effect.mapError(() => invalid));
   const cursor = 'cursor' in input ? input.cursor : undefined;
   if (cursor && (cursor.environmentId !== scope.environmentId || cursor.projectId !== scope.projectId ||
@@ -903,27 +903,11 @@ const projectSquadScreen = implementFeatureOperation(readSquadScreen, Effect.fn(
   }
   if (Result.isSuccess(result)) {
     const page = result.success;
-    let squad = squadPageModel(projectKey(scope), page, after);
-    let residentSurvey: typeof Survey.Type | undefined;
-    if (page.state === 'ready' && canShowVisual && visualSha256() && agent === undefined && !only) {
-      const targets = residentTargets(squad);
-      if (targets.length) {
-        const mapped = invocation.queryProjectRoot
-          ? yield* placedProject(invocation, {}, { directory: '', offset: 0, branches: false, residentTargets: targets })
-            .pipe(Effect.flatMap(readSurvey), Effect.result)
-          : undefined;
-        if (mapped && Result.isSuccess(mapped) && !mapped.success.source && !mapped.success.unkept && mapped.success.entries.length)
-          residentSurvey = mapped.success;
-        else squad = { ...squad, coverage: { ...squad.coverage,
-          reasons: [...squad.coverage.reasons, 'No verified file locations for recent work in this project checkout.'],
-        } };
-      }
-    }
-    return squadView(squad, page, { after, agent, only, canShowVisual, residentSurvey, now: yield* Clock.currentTimeMillis });
+    return screenView(squadPageModel(projectKey(scope), page, after), page, { after, agent, only, now: yield* Clock.currentTimeMillis });
   }
   if (result.failure.reason === 'conflict') return { sections: [{ items: [
     { kind: 'text' as const, text: 'The roster changed. Refresh to start at the first page.',
-      presentation: { icon: 'refresh' as const, status: 'warning' as const } }, refreshSquad,
+      presentation: { icon: 'refresh' as const, status: 'warning' as const } }, refresh,
   ] }] };
   return yield* Effect.fail({ message: 'The project roster is unavailable. Try again.' });
 }));
@@ -1252,7 +1236,7 @@ export const featurePlugin = {
     decisionFeedbackStorage, decisionReviewReceiptStorage, landStorage, mapStorage, factsStorage, projectSummaryStorage,
   ],
   projectWorkers: [{ declaration: worker, run: synchronize }, { declaration: landWorker, run: announceLand }],
-  activate: Effect.succeed([read, projectSquadScreen, projectSymbolSearchScreen, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
+  activate: Effect.succeed([read, projectBramblewickScreen, projectSymbolSearchScreen, impact, orchard, harborReader, listWorktrees, inspectBoat, listProjectRepositories, listProjectMembers, projectMap, landReader, checkoutMap, projectWorldGraph, checkoutWorldGraph, projectDirectory, checkoutDirectory,
     codeQuery, codeSource, codeRepositories, codeLineage, delegationDiscovery, expandDelegation, decisionSearch, threadActivity, peerActivity,
     decisionCurationReader, modelReviewReader, modelChoices, memorySearch,
     threadSearch, threadSummaries, linkedWork, projectSummaryScreen, projectSummarySettings, projectSummarySearch, projectSummaryReader, earlierTurns, skillReader]),

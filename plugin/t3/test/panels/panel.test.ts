@@ -44,7 +44,7 @@ type FixtureProps = {
   activity?: { subscribe: (refresh: () => void) => () => void };
   actions: {
     openSource?: (resource: { line?: number }) => Promise<{ status: string; reason?: string }>;
-    openResource?: () => never;
+    openRuntimeRequest?: () => never;
   };
 };
 
@@ -157,14 +157,14 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
             activity: {commentsShown:0,commentCount:2,commentsTruncated:true,reviewThreadsTruncated:true,commitCount:0,commits:[]},
             counts:[{count:1,status:'failure'}],attention:[{name:'Bridge tests',status:'failure'}],approvals:1,incomplete:true,
           }};
-          if (operation.localId === 'squad' && window.state === 'offline')
+          if (operation.localId === 'roster' && window.state === 'offline')
             return { ok: false, code: 'unavailable', retryable: true };
-          if (operation.localId === 'squad' && window.state === 'retrying')
+          if (operation.localId === 'roster' && window.state === 'retrying')
             return { ok: true, value: { revision: 1, state: 'retrying', next: null, threads: [] } };
           const rosterRevision = window.rosterRevision ?? 1;
-          if (operation.localId === 'squad' && input.knownRevision === rosterRevision)
+          if (operation.localId === 'roster' && input.knownRevision === rosterRevision)
             return { ok: true, value: { revision: rosterRevision, state: 'unchanged', next: null, threads: [] } };
-          if (operation.localId === 'squad') return { ok: true, value: {
+          if (operation.localId === 'roster') return { ok: true, value: {
             revision: rosterRevision, state: 'ready', next: null, threads: [{
               type: 'thread', threadId: 'thread', revision: 'opaque', watermark: 1, gaps: window.state === 'unread' ? [unread] : [], operations: [],
               compaction: { ...(rosterRevision > 1 && { provider: 'codex' }), status: 'interrupted', updatedAt: '2026-12-12T00:02:00.000Z' },
@@ -250,9 +250,9 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     const seen = await page.evaluate(() => window.reads);
     assert.ok(seen.filter(r => r.operation === 'open-pull-requests').length <= 1, 'the harbor list is read once in five minutes');
     const initial = seen.filter(r => !['checkout-map', 'open-pull-requests'].includes(r.operation));
-    assert.equal(initial[0]?.operation, 'squad');
+    assert.equal(initial[0]?.operation, 'roster');
     for (const read of initial.slice(1)) {
-      assert.equal(read.operation, 'squad');
+      assert.equal(read.operation, 'roster');
       assert.equal(read.input.knownRevision, 1);
     }
     assert.equal(await button('Watch').isDisabled(), true);
@@ -289,7 +289,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     assert.match(checkReport, /Check target unknown/);
     assert.match(checkReport, /Comments truncated/);
     assert.match(checkReport, /Review threads truncated/);
-    const providerReads = await page.evaluate(()=>window.reads.filter(r=>!['squad','checkout-map','open-pull-requests'].includes(r.operation)));
+    const providerReads = await page.evaluate(()=>window.reads.filter(r=>!['roster','checkout-map','open-pull-requests'].includes(r.operation)));
     assert.deepEqual(providerReads[0]?.scope, {type:'project',environmentId:'env',projectId:'project'});
     assert.equal(providerReads[1]?.scope?.threadId,'thread');
     assert.deepEqual(providerReads[1]?.input,{host:'github.com',repository:'demo/mill',number:1});
@@ -405,7 +405,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
         const bounds = await walk.evaluate(node => ({ content: node.scrollWidth, viewport: node.clientWidth }));
         assert.ok(bounds.content <= bounds.viewport, `Walk content ${bounds.content}px exceeds ${bounds.viewport}px`);
         // Scout is centered at this gate. Exercise the same button at the edges of the camera.
-        const insets = await walk.locator('[data-character="traveller"]').evaluate(label => {
+        const insets = await walk.getByRole('button', { name: /^Visit Scout · / }).first().evaluate(label => {
           const world = label.closest('.td-walk');
           if (!world) throw new Error('The resident is outside the walk');
           const street = world.getBoundingClientRect();
@@ -635,7 +635,7 @@ describe.skipIf(!process.env.T3_ROOT)('Bramblewick replays recorded work from ca
       await window.mount({
         commandAvailability: () => ({ available: false }),
         async invoke(identity, operation, input) {
-          if (operation.localId !== 'squad') return { ok: false, code: 'unavailable', retryable: false };
+          if (operation.localId !== 'roster') return { ok: false, code: 'unavailable', retryable: false };
           if (input.cursor) {
             await new Promise<void>(resolve => { window.finishPage = resolve; });
             return { ok: true, value: { ...roster.value, revision: revision + 1 } };
@@ -647,7 +647,7 @@ describe.skipIf(!process.env.T3_ROOT)('Bramblewick replays recorded work from ca
           return input.knownRevision === undefined ? roster
             : { ok: true, value: { revision: input.knownRevision, state: 'unchanged', next: null, threads: [] } };
         },
-      }, { scope, actions: { openResource() { throw new Error('Unexpected resource open'); } } });
+      }, { scope, actions: { openRuntimeRequest() { throw new Error('Unexpected resource open'); } } });
     }, { scope, roster: first });
     const button = (name: string) => page.getByRole('button', { name, exact: true });
     const playback = page.locator('.td-town-playback');
