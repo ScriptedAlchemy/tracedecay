@@ -112,9 +112,21 @@ test.skipIf(!process.env.T3_ROOT)('search opens only the current citation in the
     await page.getByText(/could not open this citation/).waitFor();
     assert.deepEqual(await page.evaluate(() => window.opened), [exact, exact]);
 
+    // The click that brings the window back also reads the decision again. It still opens the file.
     await page.evaluate(() => { window.hold = true; });
     await open.click();
     await page.waitForFunction(() => window.finish);
+    const before = await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'));
+      return window.reads.length;
+    });
+    await page.waitForFunction(before => window.reads.length > before, before);
+    await page.evaluate(() => window.finish());
+    await page.waitForFunction(() => window.opened.length === 3);
+
+    await page.evaluate(() => { window.hold = true; });
+    await open.click();
+    await page.waitForFunction(() => !window.hold);
     await page.evaluate(() => window.show('other'));
     await page.waitForFunction(() => window.signal.aborted && window.reads.at(-1)?.scope.threadId === 'other');
     await page.evaluate(() => window.finish());
@@ -122,7 +134,7 @@ test.skipIf(!process.env.T3_ROOT)('search opens only the current citation in the
     await open.click();
     await page.getByText(/decision is unavailable/).waitFor();
     assert.equal(await page.getByText(citation.note).count(), 0);
-    assert.deepEqual(await page.evaluate(() => window.opened), [exact, exact]);
+    assert.deepEqual(await page.evaluate(() => window.opened), [exact, exact, exact]);
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await open.waitFor();
     await page.evaluate(() => { window.hit = null; window.dispatchEvent(new Event('focus')); });

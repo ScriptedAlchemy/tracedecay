@@ -1,6 +1,6 @@
 import type { FeatureClient, FeatureScope } from '@t3tools/plugin-api/feature-client';
 import type { OpenWorkspaceSource, ScreenViewHand } from '@t3tools/plugin-api/ui';
-import { useEffect, useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { readDecisionResultKey } from './decisionSearchSource.ts';
 import { readDecisions } from './decisionSearchDefinition.ts';
 import { openImpactSource } from './impactSource.ts';
@@ -33,6 +33,7 @@ const isSame = (a: Hit, b: Hit) =>
 export function useSavedDecision(client: FeatureClient, scope: FeatureScope | undefined, result: Result): CitedDecision | undefined {
   const owner = scope && result && JSON.stringify([scope.environmentId, scope.projectId, scope.threadId, result.key]);
   const [refresh, setRefresh] = useState(0);
+  const shown = useRef<AbortSignal>(undefined);
   const [held, hold] = useState<Pick<CitedDecision, 'confirm'> & { client: FeatureClient; owner: string; hit: Hit | null }>();
   useEffect(() => {
     if (owner === undefined) return;
@@ -40,20 +41,26 @@ export function useSavedDecision(client: FeatureClient, scope: FeatureScope | un
     window.addEventListener('focus', recheck);
     return () => window.removeEventListener('focus', recheck);
   }, [owner]);
+  // Lasts as long as this decision is on show. A click can also give the window focus, and the read that
+  // follows must not cancel the one that the click waits for.
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    shown.current = controller.signal;
+    return () => controller.abort();
+  }, [client, owner]);
   useLayoutEffect(() => {
     if (!scope || !result || owner === undefined) return;
     const { key } = result;
     const controller = new AbortController();
-    const { signal } = controller;
     // An answer for another thread, or from before the latest read, changes and opens nothing.
-    async function read(expected?: Hit): Promise<Hit | null> {
+    async function read(signal: AbortSignal, expected?: Hit): Promise<Hit | null> {
       const row = await readSaved(client, scope!, key, signal).catch(() => null);
       if (signal.aborted) return null;
       const hit = row && expected && !isSame(row, expected) ? null : row;
-      hold({ client, owner: owner!, hit, confirm: () => read(hit ?? undefined) });
+      hold({ client, owner: owner!, hit, confirm: () => read(shown.current!, hit ?? undefined) });
       return hit;
     }
-    void read();
+    void read(controller.signal);
     return () => controller.abort();
   }, [client, owner, refresh]);
   if (!scope || !result || owner === undefined) return;
