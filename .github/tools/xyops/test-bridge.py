@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Test what the xyOps bridge starts and stops, with fake GitHub and xyOps answers."""
 
+import contextlib
+import getpass
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -1133,6 +1136,23 @@ class JobScriptTests(unittest.TestCase):
     openings = {"linux-ci.sh": ("scratch=$(mktemp", "scratch package_tmp"), "td-pr-checks.sh": ("W=$(mktemp", "W package_tmp"),
                 "t3-linux.sh": ("W=$(mktemp", "W sdk_tmp"), "mac-job.sh": ("work=$(mktemp", "work")}
 
+    def worker_copy(self, before=""):
+        """The worker, for a job script of this test and its folders, as Git and the MacBook would give it to the script."""
+        source = (self.scripts / "fleet-worker.py").read_text().replace('"xyops-ci"', f'"{getpass.getuser()}"')
+        for place, name in (("/tmp", "tmp"), ("/dev/shm", "shm")):
+            self.assertEqual(source.count(f'Path("{place}")'), 1)
+            source = source.replace(f'Path("{place}")', f"Path({str(self.folder / name)!r})")
+        (self.folder / "worker.py").write_text(source.replace("import base64\n", f"import base64\n{before}\n", 1))
+
+    @contextlib.contextmanager
+    def clean_up(self):
+        """The clean-up of the worker in the folders of this test."""
+        home = self.folder.resolve()
+        with patch.multiple(worker, HOME=home, ROOT=home / "fleet", WORKSPACES=home / "fleet" / "checkouts", SHARED=home / "fleet" / "shared",
+                            TEMPORARY=(home / "tmp", home / "shm"), BUDGET=float("inf"), MIN_FREE=0, TRIM_BELOW=0, say=lambda _: None,
+                            processes=worker.Use):
+            yield worker.clean
+
     def start(self, script, body="read -r _", path=""):
         """Start a job script up to the point where it has made its folders, and then run `body`."""
         first, variables = self.openings[script]
@@ -1143,11 +1163,19 @@ class JobScriptTests(unittest.TestCase):
         helpers = helpers[helpers.index("mark_folder()"):helpers.index("# Other TraceDecay jobs source")]
         for name in ("shm", "tmp", "pr-checks", "jobs"):
             (self.folder / name).mkdir(exist_ok=True)
+        tools = self.folder / "tools"
+        if not tools.exists():
+            tools.mkdir()
+            (tools / "git").write_text(f"#!/bin/sh\ncat {self.folder}/worker.py\n")
+            (tools / "git").chmod(0o755)
+        if not (self.folder / "worker.py").exists():
+            self.worker_copy()
+        opening = opening.replace("/usr/local/libexec/xyops-fleet-worker", str(self.folder / "worker.py")).replace("/usr/bin/python3", sys.executable)
         text = f'set -euo pipefail\n{helpers if script != "mac-job.sh" else ""}{opening}for name in {variables}; do echo "${{!name}}"; done\n{body}'
         job = subprocess.Popen(["bash", "-c", text.replace("/dev/shm", str(self.folder / "shm"))],
-                               env={**os.environ, "PATH": f"{path}:{os.environ['PATH']}", "TMPDIR": str(self.folder / "tmp"),
+                               env={**os.environ, "PATH": f"{path}:{tools}:{os.environ['PATH']}", "TMPDIR": str(self.folder / "tmp"),
                                     "HOME": str(self.folder), "JOB_ID": "jabc123", "job_id": "jabc123"},
-                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         self.addCleanup(job.communicate)
         return job, [Path(job.stdout.readline().strip()).resolve() for _ in variables.split()]
 
@@ -1176,20 +1204,35 @@ class JobScriptTests(unittest.TestCase):
                 self.assert_intact(outside)
 
     def test_no_error_in_the_clean_up_of_a_script_changes_its_result(self):
-        """A process that the job left can still delete and create files there, so each of these can fail."""
-        tools = self.folder / "bin"
-        tools.mkdir()
-        for name in ("find", "rm", "chmod", "sleep"):
-            (tools / name).write_text(f"#!/bin/sh\n{'exit 0' if name == 'sleep' else 'echo broken >&2; exit 1'}\n")
-            (tools / name).chmod(0o755)
+        """A process that the job left can still create files there, and Git or Python can fail."""
+        for before, script, code in itertools.product(("raise SystemExit(1)", "os.rmdir = None", "def ("), self.openings, (0, 3)):
+            with self.subTest(script, before=before):
+                self.worker_copy(f"import os\n{before}")
+                job, folders = self.start(script, f"exit {code}")
+                output, errors = job.communicate()
+                self.assertEqual(job.returncode, code, errors)
+                self.assertIn(str(folders[0]), (output + errors).replace(str(self.folder), str(self.folder.resolve())))
+                left = [folder for folder in folders if folder.exists() and any(folder.iterdir())]
+                self.assertEqual([worker.marked(folder) for folder in left], [True] * len(left))
+
+    def test_a_kill_while_a_script_removes_its_folders_leaves_them_to_the_next_clean_up(self):
         for script in self.openings:
-            for code in (0, 3):
-                with self.subTest(script):
-                    job, folders = self.start(script, f"exit {code}", tools)
-                    output, errors = job.communicate()
-                    self.assertEqual(job.returncode, code, errors)
-                    self.assertIn(str(folders[0]), (output + errors).replace(str(self.folder), str(self.folder.resolve())))
-                    self.assertTrue(worker.marked(folders[0]))  # So the next clean-up removes it.
+            for step in (1, 2, 3, 15, 25):  # xyOps kills the whole group after a grace period.
+                with self.subTest(script, step=step):
+                    self.worker_copy("import os as o\nreal, done = o.unlink, []\ndef unlink(*a, **k):\n    real(*a, **k); done.append(1)\n"
+                                     f"    if len(done) == {step}: o.killpg(0, 9)\no.unlink = unlink")
+                    job, folders = self.start(script)
+                    for folder in folders:
+                        for name in ("a", "src", "z"):  # Before and after the mark, in any order.
+                            (folder / name).mkdir()
+                            for n in range(10):
+                                (folder / name / str(n)).touch()
+                    job.communicate("\n")
+                    self.assertEqual(job.returncode, -9)
+                    self.assertTrue(any((folder / name).exists() for folder in folders for name in ("a", "src", "z")))
+                    with self.clean_up() as clean:
+                        clean()
+                    self.assertEqual([folder.exists() for folder in folders], [False] * len(folders))
 
     def base(self, before="", size=1, **options):
         """Lease a Bazel base as the Linux scripts do. Return its path, and what the script said."""
@@ -1227,11 +1270,11 @@ class JobScriptTests(unittest.TestCase):
     def test_the_clean_up_that_a_job_starts_holds_nothing_of_the_job(self):
         tools = self.folder / "bin"
         tools.mkdir()
-        for name, body in {"git": "echo script", "python3": f'cat >{self.folder}/script; echo "$data_clean|$1" >{self.folder}/started; sleep 5'}.items():
+        for name, body in {"git": "echo script", "python3": f'cat >{self.folder}/script; echo "$*" >{self.folder}/started; sleep 5'}.items():
             (tools / name).write_text(f"#!/bin/sh\n{body}\n")
             (tools / name).chmod(0o755)
         helpers = (self.scripts / "t3-linux.sh").read_text()
-        function = re.search(r"^clean_up_fleet\(\) \{\n.*?^\}\n", helpers, re.M | re.S).group()
+        function = "".join(re.findall(r"(?m)^(?:fleet_worker|clean_up_fleet)\(\) .*\n", helpers))
         script = f'exec 6<"$HOME" 7<"$HOME" 8>"$HOME/lock"; flock -n 8; {function}clean_up_fleet'
         began = time.time()
         subprocess.run(["bash", "-c", script], env={"PATH": f"{tools}:{os.environ['PATH']}", "HOME": str(self.folder)}, check=True, stdout=subprocess.PIPE)
@@ -1239,12 +1282,12 @@ class JobScriptTests(unittest.TestCase):
         worker.lock(self.folder / "lock", wait=False).close()
         while not (self.folder / "started").exists():
             time.sleep(0.01)
-        self.assertEqual([(self.folder / name).read_text() for name in ("script", "started")], ["script\n", "|-\n"])
+        self.assertEqual([(self.folder / name).read_text() for name in ("script", "started")], ["script\n", "- clean\n"])
 
     def test_a_mac_job_uses_only_caches_that_are_ready(self):
         source = (self.scripts / "mac-job.sh").read_text()
         caches = source[source.index('caches="npm pnpm"'):source.index("\ndone\n") + 6]
-        mark = re.search(r"^mark_folder\(\) .*$", source, re.M).group()
+        mark = re.search(r"^mark_folder\(\) \(\n.*?^\)$", source, re.M | re.S).group()
         root, work = self.folder / "cache", self.folder / "work"
         root.mkdir()
 
@@ -1255,7 +1298,14 @@ class JobScriptTests(unittest.TestCase):
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
             return Path(result.stdout.splitlines()[-1])
 
-        (root / "npm").mkdir()  # A stop right after making it leaves this.
+        root = root.resolve()
+        for left in ((), (worker.READY,), (worker.READY, worker.OWNER)):  # By a stop while making it.
+            (root / "npm").mkdir()
+            for name in left:
+                (root / "npm" / name).touch()
+            self.assertEqual(start("t3code"), root)
+            self.assertTrue(worker.marked(root / "npm") and worker.is_ready(root / "npm"))
+            shutil.rmtree(root / "npm")
         self.assertEqual(start("t3code"), root)
         self.assertEqual(sorted(path.name for path in root.iterdir()), ["npm", "pnpm"])
         os.utime(root / "npm", (1, 1))

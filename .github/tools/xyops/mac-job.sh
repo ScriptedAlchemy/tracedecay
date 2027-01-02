@@ -27,35 +27,37 @@ umask 077
 mkdir -p "$HOME/jobs"
 work=$(mktemp -d "$HOME/jobs/$job_id.XXXXXXXX")
 exec 7<"$work" # The fleet's clean-up leaves a folder that a process has open. See mark_folder in t3-linux.sh.
-mark_folder() { echo 'xyOps fleet folder, see .github/tools/xyops/README.md' >"$1/.xyops-fleet"; }
+mark_folder() (
+  cd -P -- "$1" # That keeps the folder in use until the mark is whole.
+  printf '%s\n' 'xyOps fleet folder, see .github/tools/xyops/README.md' "$PWD" >.xyops-fleet
+)
 mark_folder "$work"
+account=$HOME
 # Cancelling stops only this shell, so stop the job's processes too. One that
 # still outlives the job must not change the job's result.
 cleanup() {
-  local code=$? try
+  local code=$?
   cd /
   if pkill -TERM -f "$work"; then
     sleep 2
     pkill -KILL -f "$work" || true
   fi
-  for try in 1 2 3; do
-    # Bazel leaves read-only folders. Other folders can link the same files, so the modes of files stay.
-    find -P "$work" -type d \( ! -perm -u+rx -exec chmod u+rwx {} \; -o ! -perm -u+w -exec chmod u+rwx {} + \) 2>/dev/null || true
-    rm -rf -- "$work" && exit "$code"
-    sleep 5
-  done
-  echo "Could not delete $work" >&2
+  # The worker's own function takes the mark last, so the next clean-up finishes a removal that was killed.
+  HOME=$account /usr/bin/python3 -I /usr/local/libexec/xyops-fleet-worker remove "$work" ||
+    echo "The next clean-up of the fleet removes what is left of $work" >&2
   exit "$code"
 }
 trap cleanup EXIT
 mkdir -p "$work"/{home,tmp,xdg}
 export XYOPS_CACHE="$HOME/cache/$repo"
 mkdir -p "$XYOPS_CACHE"
-# The fleet's clean-up limits these caches. It deletes none while there is a folder in `jobs`, so this comes after that.
+# The fleet's clean-up limits these caches. It gives up none while a job has a folder in `jobs` open, so this comes after that.
 caches="npm pnpm"
 [[ $repo != tracedecay ]] || caches="$caches electron bazelisk bazel-disk bazel-repo playwright"
 for cache in $caches; do
-  rmdir "$XYOPS_CACHE/$cache" 2>/dev/null || true # Someone was stopped right after making it, or right before removing it.
+  # Someone was stopped while making it, or right before removing it.
+  [[ -s $XYOPS_CACHE/$cache/.xyops-fleet ]] || rm -f "$XYOPS_CACHE/$cache"/.xyops-{fleet,ready}
+  rmdir "$XYOPS_CACHE/$cache" 2>/dev/null || true
   if mkdir "$XYOPS_CACHE/$cache" 2>/dev/null; then
     touch "$XYOPS_CACHE/$cache/.xyops-ready" # An empty cache is complete.
     mark_folder "$XYOPS_CACHE/$cache"

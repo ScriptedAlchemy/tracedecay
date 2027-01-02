@@ -22,23 +22,18 @@ fetch_bazelisk() {
   chmod 755 "$W/temp/bazelisk"; mv "$W/temp/bazelisk" "$TOOLS/bin/bazel"
 }
 
-# A folder that holds this mark belongs to the fleet. fleet-worker.py deletes it once no process uses it, unless it is
-# also marked as ready. So open a new folder before you mark it. A running job keeps it open.
-mark_folder() { echo 'xyOps fleet folder, see .github/tools/xyops/README.md' >"$1/.xyops-fleet"; }
-# Remove folders that this job made. A process that it left can still use them, and that must not fail the job.
-remove_own() {
-  local folder
-  for folder; do
-    # Bazel leaves read-only folders. Other folders can link the same files, so the modes of files stay.
-    find -P "$folder" -type d \( ! -perm -u+rx -exec chmod u+rwx {} \; -o ! -perm -u+w -exec chmod u+rwx {} + \) 2>/dev/null || true
-    rm -rf -- "$folder" || echo "The next clean-up of the fleet removes the rest of $folder"
-  done
-}
-# Delete what killed jobs left and what no job wants any more. This job does not wait for it.
-clean_up_fleet() {
-  { git -C "$HOME/cache/git/tracedecay.git" show refs/heads/master:.github/tools/xyops/fleet-worker.py |
-    data_clean='' nice python3 -; } </dev/null >/dev/null 2>&1 6<&- 7<&- 8>&- & # It must hold nothing of this job.
-}
+# A folder that holds this mark, with its own path, belongs to the fleet. fleet-worker.py deletes it once no process uses
+# it, unless it is also marked as ready. So open a new folder before you mark it. A running job keeps it open.
+mark_folder() (
+  cd -P -- "$1" # That keeps the folder in use until the mark is whole.
+  printf '%s\n' 'xyOps fleet folder, see .github/tools/xyops/README.md' "$PWD" >.xyops-fleet
+)
+fleet_worker() { git -C "$HOME/cache/git/tracedecay.git" show refs/heads/master:.github/tools/xyops/fleet-worker.py | python3 - "$@"; }
+# Remove folders that this job made, with the worker's own function. It takes the mark last, so the next clean-up finishes
+# a removal that was killed. A process that the job left can still use them, and that must not fail the job.
+remove_own() { fleet_worker remove "$@" || echo "The next clean-up of the fleet removes what is left of $*"; }
+# Delete what killed jobs left and what no job wants any more. This job does not wait for it, and it holds nothing of the job.
+clean_up_fleet() { fleet_worker clean </dev/null >/dev/null 2>&1 6<&- 7<&- 8>&- & }
 # Lease a warm Bazel output base, so a job does not clone and extract every external
 # repository again. Each base serves one job at a time and starts over weekly or when
 # the disk runs low. A job that finds none free uses an empty one. Fd 8 is the lease;
@@ -51,7 +46,7 @@ warm_bazel_base() {
     if flock -n 8; then
       base=
       for ready in "$bases/$pool-$n".*/.xyops-ready; do
-        [[ -f $ready ]] || continue
+        [[ -f $ready && -s ${ready%ready}fleet ]] || continue
         if [[ -n $(find "$ready" -mtime +6) ]] || (($(df --output=avail -BG "$bases" | tail -1 | tr -dc 0-9) < 100)); then
           rm -f -- "$ready" # No job uses this base again, and the clean-up deletes it.
         else

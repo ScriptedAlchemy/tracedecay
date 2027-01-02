@@ -45,12 +45,16 @@ HOME, ROOT = fleet_root()
 WORKSPACES = ROOT / "checkouts"  # Not `workspaces`, where jobs of older scripts still look.
 SHARED = ROOT / "shared"  # Package stores and downloads.
 PROC = Path("/proc")
-TEMPORARY = (Path("/tmp").resolve(), Path("/dev/shm"))  # A job's own folder is in the first.
-# The fleet deletes only a folder that holds this file with this text. Whatever makes the folder writes it: this
-# script, t3-linux.sh for the jobs on ubuntu-main, and mac-job.sh.
+TEMPORARY = (Path("/tmp").resolve(), Path("/dev/shm").resolve())  # A job's own folder is in the first.
+# The fleet deletes only a folder that holds this file with this line and the folder's own path. So a copy, or a folder
+# that someone moved, is not the fleet's. Whatever makes the folder writes the file: this script, t3-linux.sh for the
+# jobs on ubuntu-main, and mac-job.sh.
 OWNER, MARK = ".xyops-fleet", "xyOps fleet folder, see .github/tools/xyops/README.md"
 # Jobs use a folder only while it holds this file too. It comes last, once the folder is complete, and goes first.
 READY = ".xyops-ready"
+# The one exception: T3 Code's linux.sh makes these in `~/jobs` and writes no mark, and a cancelled job leaves its folder.
+# Once one is three hours old and no process uses it, a clean-up marks it itself.
+T3_CODE_JOB = re.compile(r"t3code-[\w-]+\.\w{6}")
 # What this machine keeps. A workspace takes about 7 GiB and a package store 12. The MacBook has 279 GiB.
 SMALL = sys.platform == "darwin"
 GIB = 2**30
@@ -250,15 +254,35 @@ def ours(folder):
         return False
 
 
+def mark_text(folder):
+    return f"{MARK}\n{folder}\n"
+
+
+def mark(folder):
+    (folder / OWNER).unlink(missing_ok=True)  # Whatever is there.
+    (folder / OWNER).write_text(mark_text(folder))
+
+
+def proves(text, folder, names):
+    """Whether the text of a mark makes a folder the fleet's. `names` are the files in it.
+
+    A kill, or a full disk, can come between making the file and writing it. Nothing else is in the folder then.
+    """
+    return text == mark_text(folder) or not text and {*names} <= {OWNER, READY}
+
+
 def marked(folder):
     try:
-        return ours(folder) and read_text(folder / OWNER).strip() == MARK
+        return ours(folder) and proves(read_text(folder / OWNER), folder, os.listdir(folder))
     except (OSError, ValueError):
         return False
 
 
 def is_ready(folder):
-    return (folder / READY).is_file()
+    try:
+        return (folder / READY).is_file() and (folder / OWNER).stat().st_size > 0
+    except OSError:
+        return False
 
 
 def fleet_folders(*where):
@@ -274,7 +298,7 @@ def create(place, name):
     """Make a folder of the fleet. The caller holds workspace.lock, or a clean-up could take it at once."""
     folder = Path(tempfile.mkdtemp(prefix=name + "-", dir=place))
     try:
-        (folder / OWNER).write_text(MARK + "\n")
+        mark(folder)
     except OSError:  # Nobody would ever delete a folder without the mark.
         (folder / OWNER).unlink(missing_ok=True)
         folder.rmdir()
@@ -297,7 +321,7 @@ def opened(folder):
             files.append(open_folder(name, files[-1]))
         owner = os.open(OWNER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=files[-1])
         files.append(owner)
-        if os.read(owner, 200).decode(errors="replace").strip() != MARK:
+        if not proves(os.read(owner, 8192).decode(errors="replace"), folder, os.listdir(files[-2])):
             raise PermissionError(f"{folder} does not carry the fleet's mark")
         yield files[-3], files[-2]
     finally:
@@ -319,9 +343,9 @@ def retire(folder):
     with opened(folder) as (_, inside):
         if not take_marker(inside):
             return True
-        # mac-job.sh takes no lock. It makes its folder in `jobs` before it looks for this marker, and this
-        # looks for that folder after the marker has gone. So at least one of them sees the other.
-        if folder.parent in pull_request_caches() and not pull_requests_idle():
+        # mac-job.sh takes no lock. It opens its folder in `jobs` before it looks for this marker, and this
+        # looks for that process after the marker has gone. So at least one of them sees the other.
+        if folder.parent in pull_request_caches() and not pull_requests_idle(processes()):
             os.close(os.open(READY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=inside))
             return False
         return True
@@ -435,7 +459,8 @@ def folder_size(path):
 # What uses a folder, in one sense for all of them: a process works in it, or has a file, a mapped file or a socket in
 # it. Each job holds its folders open until it ends, so this covers a job between two commands. Each job also takes
 # the `lock` in its workspace, which keeps other jobs out. Jobs choose their folders, and a clean-up chooses what goes,
-# only while they hold workspace.lock. Nothing done under it may wait without a time limit.
+# only while they hold workspace.lock. Looking at all processes takes seconds on a busy machine, so that comes before the
+# lock. What a job took meanwhile shows in the lock that it has on each of its folders.
 
 
 class Use:
@@ -525,12 +550,41 @@ def answers(path, name):
                           stderr=subprocess.DEVNULL, timeout=30).returncode != 3
 
 
-def pull_requests_idle():
-    """Whether no pull request job runs on a Mac. Each makes its folder in `jobs` first, and removes it at the end."""
+def hold(folder):
+    """Open and lock a folder for a job. The caller has workspace.lock."""
+    file = os.open(folder, os.O_RDONLY)
+    fcntl.flock(file, fcntl.LOCK_SH)
+    return file
+
+
+def taken(folder, since):
+    """Whether a job holds a folder, or one has changed it since then. The caller has workspace.lock."""
     try:
-        return not os.listdir(HOME / "jobs")
-    except FileNotFoundError:
+        file = open_folder(folder)
+    except OSError:
         return True
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return os.fstat(file).st_ctime > since
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(file)
+
+
+def pull_requests_idle(use):
+    """Whether no pull request job runs on a Mac. Each holds its folder in `jobs` open. What a killed one left is no job."""
+    return not in_use(HOME / "jobs", use)
+
+
+def old_t3_code_jobs():
+    found = []
+    for folder in real_folders(HOME / "jobs"):
+        with contextlib.suppress(OSError):  # Its job has just removed it.
+            if (T3_CODE_JOB.fullmatch(folder.name) and ours(folder) and not marked(folder)
+                    and time.time() - folder.stat().st_mtime > 3 * 3600):
+                found.append(folder)
+    return found
 
 
 def pull_closed(slot, closed):
@@ -552,7 +606,7 @@ def unwanted(idle, sizes, closed):
     yield from (folder for folder in [*slots, *shared] if time.time() - folder.stat().st_mtime > MAX_AGE)
     if used > BUDGET or free_space() < TRIM_BELOW:
         yield from slots
-    caches = [folder for folder in idle if folder in sizes and folder.parent.parent == HOME / "cache"] if pull_requests_idle() else []
+    caches = [folder for folder in idle if folder in sizes and folder.parent.parent == HOME / "cache"]
     yield from (cache for cache in caches if sizes[cache] > (BAZEL_CAP if cache.name == "bazel-disk" else CACHE_CAP))
     if used > BUDGET or free_space() < MIN_FREE:
         yield from (folder for folder in idle if folder in [*shared, *caches])
@@ -589,14 +643,23 @@ def take_sizes(counted):
 
 def choose(sizes, closed, problems):
     """Return folders that no job can use any more, and who uses what. There are none if all that is left should stay."""
+    since = time.time()
+    # First, because job scripts open a folder and then mark it.
+    folders, others = [folder for folder in fleet_folders() if folder not in problems], old_t3_code_jobs()
+    use = processes()
+    if SMALL and not pull_requests_idle(use):  # Such a job can have begun before a stopped clean-up took a cache's marker.
+        folders = [folder for folder in folders if folder.parent not in pull_request_caches()]
+    for folder in others:
+        if not in_use(folder, use):
+            with contextlib.suppress(OSError):
+                mark(folder)
+                folders.append(folder)
+    idle = [folder for folder in folders if not in_use(folder, use)]
     with lock(ROOT / "workspace.lock"):
-        folders = fleet_folders()  # First, because job scripts open a folder and then mark it.
-        use = processes()
-        idle = [folder for folder in folders if folder not in problems and not in_use(folder, use)]
-        garbage = [folder for folder in idle if not is_ready(folder)]
+        garbage = [folder for folder in idle if not is_ready(folder) and (folder in others or not taken(folder, since))]
         for folder in () if garbage else unwanted(idle, sizes, closed):
             try:
-                if retire(folder):
+                if not taken(folder, since) and retire(folder):
                     return [folder], use
             except OSError as error:  # The next clean-up tries again.
                 problems[folder] = error
@@ -654,6 +717,8 @@ def clean_in_background():
         # xyOps waits until the job's output closes. The next summary shows this file.
         try:
             log = open_regular(ROOT / "cleanup.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+            if os.fstat(log).st_size > 2**20:  # mini-linux has no schedule that empties it.
+                os.ftruncate(log, 0)
         except OSError:
             log = os.open(os.devnull, os.O_WRONLY)
         for stream, file in enumerate((os.open(os.devnull, os.O_RDONLY), log, log)):
@@ -674,14 +739,17 @@ def clean_on_request(closed):
 
     def report(when, used=""):
         slots, use = fleet_folders(WORKSPACES), processes()
+        strangers = Counter(str(folder.parent) for folder in unmarked() if not in_use(folder, use))
         going = [folder for folder in fleet_folders() if not is_ready(folder) and not in_use(folder, use)]
         say(f"{time.strftime('%F %T')} {when}: {len(slots)} workspaces, in use: "
-            f"{' '.join(slot.name[-8:] for slot in slots if in_use(slot, use)) or 'none'}; {len(going)} folders to delete, "
-            f"{sum(ROOT in folder.parents for folder in unmarked())} without the fleet's mark, {free_space() / GIB:.1f} GiB free{used}")
+            f"{' '.join(slot.name[-8:] for slot in slots if in_use(slot, use)) or 'none'}; {len(going)} folders to delete; "
+            f"without the fleet's mark: {', '.join(f'{n} in {place}' for place, n in strangers.items()) or 'none'}; "
+            f"{free_space() / GIB:.1f} GiB free{used}")
 
     with contextlib.suppress(OSError):
         problems = read_text(ROOT / "cleanup.log")[-5000:]
-        os.truncate(ROOT / "cleanup.log", 0)
+        if closed is None:  # bridge.py brings a list, and nobody reads its job's log. So the schedule says it again.
+            os.truncate(ROOT / "cleanup.log", 0)
         if problems:
             say(f"The clean-ups after jobs since the last summary said:\n{problems.rstrip()}")
     report("before")
@@ -701,6 +769,7 @@ def mark_old_folders(request):
     """Mark what older versions of the fleet made, once and by hand. See fleet-clean-up-runbook.md.
 
     Without a request this only lists the folders. A request is such a list, with `delete` or `keep` for each `?`.
+    `unmark` takes a cache of pull request jobs out of the fleet's hands again, for a launcher that knows no marks.
     """
     make_folders()
     found = unmarked()
@@ -711,20 +780,45 @@ def mark_old_folders(request):
                 used = time.strftime("%F", time.localtime(folder.stat().st_mtime))
                 say(f"? {folder}  # {(alone + sum(others)) / GIB:.1f} GiB, last used {used}")
         return
-    wanted = [line.split("  # ")[0].split(" ", 1) for line in request.splitlines() if line.startswith(("delete ", "keep "))]
+    wanted = [line.split("  # ")[0].split(" ", 1) for line in request.splitlines() if line.startswith(("delete ", "keep ", "unmark "))]
     use = processes()
     if in_use(ROOT / "workspaces", use):
         raise WorkerError("a job of the old script still runs, and it does not name everything that it uses. Nothing was marked")
     for answer, folder in wanted:
         folder = Path(folder)
-        if folder not in found or in_use(folder, use):
-            say(f"skipped {folder}: " + ("a process uses it" if folder in found else "not in the list"))
-            continue
-        if answer == "keep":
-            (folder / READY).touch()
-        (folder / OWNER).write_text(MARK + "\n")
-        say(f"{answer} {folder}")
+        cache = SMALL and folder.parent in pull_request_caches()
+        if not (cache and is_ready(folder) and marked(folder) if answer == "unmark" else folder in found):
+            say(f"skipped {folder}: not in the list")
+        elif in_use(folder, use):
+            say(f"skipped {folder}: a process uses it")
+        elif cache and not pull_requests_idle(use):
+            say(f"skipped {folder}: a pull request job runs")
+        elif answer == "unmark":
+            with lock(ROOT / "cleanup.lock"):  # Or a clean-up could have begun to delete it.
+                if is_ready(folder):
+                    (folder / OWNER).unlink()
+                    (folder / READY).unlink()
+                    say(f"unmark {folder}")
+        else:
+            if answer == "keep":
+                (folder / READY).touch()
+            mark(folder)
+            say(f"{answer} {folder}")
     clean_on_request("")
+
+
+def remove(folders):
+    """Delete the folders of a job script that ends. What is left keeps its mark, and the next clean-up goes on."""
+    failed = False
+    for folder in map(Path, folders):
+        try:
+            delete(folder.resolve())
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            failed = True
+            say(f"The next clean-up of the fleet removes the rest of {folder}: {error}")
+    return failed
 
 
 def make_folders():
@@ -757,7 +851,8 @@ def require_space():
 
 
 @contextlib.contextmanager
-def workspace(repo, clean_first):
+def workspace(repo, clean_first, others=lambda slot: ()):
+    """Hold a workspace for a job, and with it the folders that `others` chooses. All of it takes the lock once."""
     make_folders()
     require_space()
     use = processes()  # Before the lock, because this takes seconds on a busy machine.
@@ -779,12 +874,16 @@ def workspace(repo, clean_first):
         if not lease:
             slot = create(WORKSPACES, repo)
             lease = lock(slot / "lock")
+        folders = slot, *others(slot)
+        files = [hold(folder) for folder in folders]
     try:
         with lease:
             os.utime(slot)
             try:
-                yield slot
+                yield folders if len(folders) > 1 else slot
             finally:
+                for file in files:
+                    os.close(file)
                 with best_effort("leaving the workspace"):
                     os.utime(slot)
                     # Bazel and other servers outlive their command. Their paths name the workspace.
@@ -792,18 +891,6 @@ def workspace(repo, clean_first):
     finally:
         with best_effort("starting the clean-up"):
             clean_in_background()
-
-
-@contextlib.contextmanager
-def held(choose_folder):
-    """Hold a folder open for a job. A clean-up leaves every folder that a process has open."""
-    with lock(ROOT / "workspace.lock"):
-        folder = choose_folder()
-        file = os.open(folder, os.O_RDONLY)
-    try:
-        yield folder
-    finally:
-        os.close(file)
 
 
 def shared(name):
@@ -1138,9 +1225,11 @@ def execute():
     if os.path.exists(ADMIT):
         subprocess.run([ADMIT], check=False)
     # A new store each week bounds its size. Packages are linked from it, so an install writes no file again.
-    with workspace(manifest["repo"], manifest["clean"]) as slot, \
-            held(lambda: shared("store-" + time.strftime("%G-%V"))) as store, held(lambda: shared("downloads")) as downloads, \
-            held(lambda: create(TEMPORARY[0], "xyops-" + slot.name[-8:])) as job_dir:  # Short, because socket paths have a limit.
+    def others(slot):
+        return (shared("store-" + time.strftime("%G-%V")), shared("downloads"),
+                create(TEMPORARY[0], "xyops-" + slot.name[-8:]))  # Short, because socket paths have a limit.
+
+    with workspace(manifest["repo"], manifest["clean"], others) as (slot, store, downloads, job_dir):
         record_branch(slot, manifest["branch"])
         src = slot / "src"
         home = slot / "home"
@@ -1189,12 +1278,19 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
+        script = sys.argv[1:2]  # A job script asks for its own folders or for a clean-up, and has no input to send.
         if getpass.getuser() == JOB_ACCOUNT:
-            stop_when_input_closes()
+            if not script:
+                stop_when_input_closes()
         elif os.path.exists(SWITCH_ACCOUNT):
             sys.exit(run_as_job_account())
         elif sys.platform == "darwin":  # Whoever this is, their files are not the fleet's.
             raise WorkerError(f"this Mac has no {JOB_ACCOUNT} account for fleet jobs")
+        if script == ["remove"]:
+            sys.exit(remove(sys.argv[2:]))
+        if script == ["clean"]:
+            make_folders()
+            sys.exit(clean_in_background())
         if "data_mark" in os.environ:
             sys.exit(mark_old_folders(os.environ["data_mark"]))
         if "data_clean" in os.environ:

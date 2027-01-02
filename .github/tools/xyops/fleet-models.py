@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bounded models of how fleet jobs and clean-ups share one machine, run on fleet-worker.py itself.
 
-Each actor is a thread that runs the worker's own workspace(), held(), shared(), share_packs() or clean(), and through
+Each actor is a thread that runs the worker's own workspace(), shared(), share_packs() or clean(), and through
 them retire() and delete(), on real folders in a temporary folder. An actor stops before each step that others can
 observe, and the model chooses who goes next, so it reaches every order of those steps. It may also kill one actor at any
 step, as SIGKILL would, or let one step of a clean-up fail. What a killed actor held is free again, and none of its
@@ -60,7 +60,7 @@ class Folder(type(Path())):
 
     def stat(self, **options):
         found = super().stat(**options)
-        return types.SimpleNamespace(st_mode=found.st_mode, st_uid=found.st_uid, st_dev=1, st_ino=1, st_mtime_ns=0,
+        return types.SimpleNamespace(st_mode=found.st_mode, st_uid=found.st_uid, st_dev=1, st_ino=1, st_mtime_ns=0, st_size=found.st_size,
                                      st_mtime=self.times.get(str(self), 0))
 
 
@@ -69,6 +69,7 @@ class Actor:
         self.run, self.name, self.work = run, name, work
         self.turn, self.paused = threading.Lock(), threading.Lock()
         self.step, self.waits_for, self.locks, self.opened = "start", None, {}, {}
+        self.lost: set = set()
         self.uses: dict = {}  # Each folder that it works with, and the files that must stay there.
         self.saw: list = []
         self.is_new = self.passed = self.done = self.killed = self.fails = False
@@ -110,7 +111,9 @@ class Actor:
 
     def kill(self):
         self.locks.clear()
-        self.opened.clear()
+        for file in self.opened:  # Its locks on these go too.
+            os.close(file)
+        self.lost, self.opened = set(self.opened), {}
         self.killed, self.uses = True, {}
         self.advance()
 
@@ -147,17 +150,15 @@ class System:
 
     def open(self, path, flags, *mode, **options):
         file = os.open(path, flags, *mode, **options)
-        if isinstance(path, Path) and path.is_dir():  # held() does this for its job.
+        if isinstance(path, Path) and path.is_dir() and not flags & os.O_DIRECTORY:  # hold() does this for its job.
             self.run.by_thread.actor.opened[file] = path
         return file
 
     def close(self, file):
-        self.run.by_thread.actor.opened.pop(file, None)
-        os.close(file)
-
-    def listdir(self, path):
-        self.run.by_thread.actor.pause(f"list {path.name}")
-        return os.listdir(path)
+        actor = self.run.by_thread.actor
+        if file not in actor.lost:
+            actor.opened.pop(file, None)
+            os.close(file)
 
     def link(self, source, target):
         self.run.by_thread.actor.pause("link a pack")
@@ -193,7 +194,7 @@ class Run:
         self.actors: list[Actor] = []
         self.by_thread = threading.local()
         Folder.times = {}
-        home = self.home = Folder(tempfile.mkdtemp(dir="/dev/shm" if os.path.isdir("/dev/shm") else None)).resolve()
+        home = self.home = Folder(tempfile.mkdtemp()).resolve()  # In the TMPDIR of the job, and never beside those of others.
         root = home / "fleet"
         vars(worker).update(
             HOME=home, ROOT=root, WORKSPACES=root / "checkouts", SHARED=root / "shared", TEMPORARY=(home / "tmp",), Path=Folder,
@@ -202,8 +203,8 @@ class Run:
             whole=lambda _listed, src, _env: FILES <= set(os.listdir(src / PACKS.relative_to("src"))),
             shortage=str, say=lambda _: None, print=lambda *_, **__: None, os=System(self),
             subprocess=types.SimpleNamespace(run=lambda *_, **__: None, TimeoutExpired=TimeoutError),
-            tempfile=types.SimpleNamespace(mkdtemp=self.mkdtemp), time=types.SimpleNamespace(time=lambda: 100),
-            WARM_WORKSPACES=1, GIB=1, MAX_AGE=10**9, SMALL=True, CACHE_CAP=0, **model.limits)
+            tempfile=types.SimpleNamespace(mkdtemp=self.mkdtemp), time=types.SimpleNamespace(time=lambda: 2**50),
+            WARM_WORKSPACES=1, GIB=1, MAX_AGE=float("inf"), SMALL=True, CACHE_CAP=0, **model.limits)
         for place in (worker.WORKSPACES, worker.SHARED, home / "tmp", home / "jobs", home / "cache" / "repo"):
             place.mkdir(parents=True)
         for at, (place, name, ready) in enumerate(model.folders):
@@ -211,6 +212,8 @@ class Run:
             Folder.times[str(home / place / name)] = at
         for name, work in model.actors.items():
             self.start(name, lambda actor, work=work: work(self, actor))
+        for name in model.begun:
+            self.move(("step", name))
 
     def start(self, name: str, work) -> None:
         def begin(actor):
@@ -224,7 +227,7 @@ class Run:
         (folder / PACKS).mkdir(parents=True)
         for name in (*(PACKS / name for name in FILES), "lock", "snapshots"):
             (folder / name).touch()
-        (folder / self.worker.OWNER).write_text(self.worker.MARK)
+        self.worker.mark(folder)
         if ready:
             (folder / self.worker.READY).touch()
 
@@ -298,8 +301,8 @@ class Run:
         """What execute() does."""
         worker = self.worker
         try:
-            with worker.workspace(repo, clean_first) as slot, \
-                    worker.held(lambda: worker.shared("store")) if store else contextlib.nullcontext() as shared:
+            with worker.workspace(repo, clean_first, lambda _: [worker.shared("store")] if store else []) as held:
+                slot, shared = held if store else (held, None)
                 is_new = actor.is_new
                 if shared:
                     self.use(actor, shared, shared.name.endswith(f"{actor.name:_<8}"))
@@ -321,21 +324,22 @@ class Run:
         folder.mkdir()
         file = self.worker.os.open(folder, os.O_RDONLY)
         actor.pause("mark the folder")
-        (folder / self.worker.OWNER).write_text(self.worker.MARK)
+        self.worker.mark(folder)
         self.use(actor, folder, True)
         actor.pause("run the command")
         actor.uses = {}
         self.worker.os.close(file)
 
-    def mac_job(self, actor: Actor) -> None:
-        """What mac-job.sh does: it makes its folder in `jobs` and then looks whether the cache is ready."""
+    def mac_job(self, actor: Actor, began: bool = False) -> None:
+        """What mac-job.sh does: it opens its folder in `jobs` and then looks whether the cache is ready."""
         work, cache = self.home / "jobs" / "j1", self.home / "cache" / "repo" / "npm"
         work.mkdir()
-        actor.pause("look at the cache")
-        if self.worker.is_ready(cache):
-            self.use(actor, cache, False)
+        file = self.worker.os.open(work, os.O_RDONLY)
+        if began or actor.pause("look at the cache") or self.worker.is_ready(cache):
+            self.use(actor, cache, began)
         actor.pause("run the command")
         actor.uses = {}
+        self.worker.os.close(file)
         work.rmdir()
 
     # What the model does.
@@ -461,6 +465,7 @@ def schedule(run: Run, _actor: Actor) -> None:
 class Model:
     folders, actors, limits = (), {}, ROOMY
     disk, may_refuse, kills, failures = 99, False, 0, 0
+    begun = ()  # Actors that run before the others begin.
     leaves = False  # Whether an actor ends without a clean-up of its own.
 
 
@@ -513,6 +518,13 @@ class PullRequestJob(Model):
     actors, kills = {"script": Run.mac_job, "schedule": schedule}, 1
 
 
+class StoppedCacheCleanUp(Model):
+    """A clean-up was killed between taking the marker of a cache and seeing that a job had just begun to use it."""
+
+    folders, leaves, begun = ((CACHE, "npm", False),), True, ("script",)
+    actors = {"script": lambda run, actor: run.mac_job(actor, began=True), "schedule": schedule}
+
+
 class BrokenCleanUp(Model):
     """One step after a job's command, or one step of a clean-up, fails."""
 
@@ -521,14 +533,14 @@ class BrokenCleanUp(Model):
 
 
 MODELS = {"twoJobs": TwoJobs(), "killedActor": KilledActor(), "unfinishedDeletions": UnfinishedDeletions(), "fullDisk": FullDisk(), "sharedPacks": SharedPacks(),
-          "jobScript": JobScript(), "pullRequestJob": PullRequestJob(), "brokenCleanUp": BrokenCleanUp()}
+          "jobScript": JobScript(), "pullRequestJob": PullRequestJob(), "stoppedCacheCleanUp": StoppedCacheCleanUp(),
+          "brokenCleanUp": BrokenCleanUp()}
 
-CHOOSE = '    with lock(ROOT / "workspace.lock"):\n        folders = fleet_folders()  #'
 FAULTS = [
-    ("twoJobs", "a clean-up takes folders that are in use",
-     " and not in_use(folder, use)]\n        garbage", "]\n        garbage", "aFolderInUseIsNeverDeleted"),
-    ("twoJobs", "a clean-up chooses without the lock under which jobs choose",
-     CHOOSE, CHOOSE.replace('lock(ROOT / "workspace.lock")', "contextlib.nullcontext()"), "aFolderInUseIsNeverDeleted"),
+    ("sharedPacks", "a clean-up chooses without the lock under which jobs choose",
+     '    with lock(ROOT / "workspace.lock"):\n        garbage', "    with contextlib.nullcontext():\n        garbage", "aFolderInUseIsNeverDeleted"),
+    ("jobScript", "a clean-up takes folders that a process uses",
+     "    idle = [folder for folder in folders if not in_use(folder, use)]\n", "    idle = folders\n", "aFolderInUseIsNeverDeleted"),
     ("twoJobs", "a clean-up gives up while another one runs",
      '    with lock(ROOT / "cleanup.lock"):\n',
      '    cleaner = lock(ROOT / "cleanup.lock", wait=False)\n    if not cleaner:\n        return 0\n    with cleaner:\n',
@@ -541,7 +553,7 @@ FAULTS = [
     ("killedActor", "a deletion leaves the marker for the end",
      "        os.unlink(READY, dir_fd=inside)\n", "        pass\n", "aFolderWithoutItsMarkerIsNeverUsed"),
     ("unfinishedDeletions", "a clean-up leaves what an earlier one did not finish",
-     "garbage = [folder for folder in idle if not is_ready(folder)]", "garbage = []", "aFolderWithoutItsMarkerGoes"),
+     "garbage = [folder for folder in idle if not is_ready(folder) and (folder in others or not taken(folder, since))]", "garbage = []", "aFolderWithoutItsMarkerGoes"),
     ("killedActor", "a deletion removes the fleet's mark first",
      "elif folder != top or entry.name != OWNER:", "else:", "aFolderWithoutItsMarkerGoes"),
     ("brokenCleanUp", "a clean-up ignores the budget",
@@ -552,10 +564,14 @@ FAULTS = [
      '    with lock(ROOT / "workspace.lock"):  # No clean-up chooses', "    with contextlib.nullcontext():  # No clean-up chooses",
      "everyActorFinishes"),
     ("jobScript", "a clean-up looks at the processes before it lists the folders",
-     "        folders = fleet_folders()  # First, because job scripts open a folder and then mark it.\n        use = processes()\n",
-     "        use = processes()\n        folders = fleet_folders()\n", "aFolderInUseIsNeverDeleted"),
+     "    folders, others = [folder for folder in fleet_folders() if folder not in problems], old_t3_code_jobs()\n    use = processes()\n",
+     "    use = processes()\n    folders, others = [folder for folder in fleet_folders() if folder not in problems], old_t3_code_jobs()\n", "aFolderInUseIsNeverDeleted"),
     ("pullRequestJob", "a clean-up does not look for a job again after it has taken the marker",
-     "        if folder.parent in pull_request_caches() and not pull_requests_idle():\n", "        if False:\n", "aFolderInUseIsNeverDeleted"),
+     "        if folder.parent in pull_request_caches() and not pull_requests_idle(processes()):\n", "        if False:\n", "aFolderInUseIsNeverDeleted"),
+    ("stoppedCacheCleanUp", "a clean-up finishes a cache whose job began before its marker went",
+     "    if SMALL and not pull_requests_idle(use):", "    if False:", "aFolderInUseIsNeverDeleted"),
+    ("twoJobs", "a clean-up gives up a workspace that a job took after the look at all processes",
+     "if not taken(folder, since) and retire(folder):", "if retire(folder):", "aFolderInUseIsNeverDeleted"),
     ("brokenCleanUp", "an error after the command of a job reaches its result",
      '        say(f"fleet worker: {step} failed: {error!r}")\n', "        raise\n", "aCleanUpErrorNeverFailsAJob"),
     ("brokenCleanUp", "a folder that cannot go stops the clean-up",
@@ -588,7 +604,7 @@ def check(name: str) -> tuple[bool, str]:
 
 def main() -> int:
     names, passed = sys.argv[1:] or list(MODELS), True
-    with concurrent.futures.ProcessPoolExecutor(min(4, len(names))) as pool:
+    with concurrent.futures.ProcessPoolExecutor(min(8, len(names))) as pool:
         for good, text in pool.map(check, names):
             print(text, flush=True)
             passed &= good
