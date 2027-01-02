@@ -49,9 +49,15 @@ const decision = { path: 'src/quay.ts', revision: 7, note: 'Build the quay befor
 const decisions = ({ query }) => ({ state: 'ready', projectRevision: 7, coverage: 'complete', more: false, scanned: 1, next: null,
   mode: query ? 'ranked' : 'list', decisions: [{ ...decision, ...(query && { scoreMillionths: 900_000, decay: 1 }) }] });
 
+/** What a row says, without the key that T3 shows at its end. */
+const label = element => {
+  const row = element.cloneNode(true);
+  for (const shortcut of row.querySelectorAll('kbd')) shortcut.remove();
+  return row.textContent.trim();
+};
 /** Every control under `root` that a user reads as a way into the world. */
 const named = root => [...root.querySelectorAll('button, a, [role=menuitem], [role=option]')]
-  .filter(element => element.checkVisibility() && element.textContent?.trim() === title);
+  .filter(element => element.checkVisibility() && label(element) === title);
 const sidebar = () => document.querySelector('[data-sidebar="sidebar"]');
 const chatIs = state => rs.waitFor(() =>
   expect(document.querySelector('[data-chat-column]')?.inert).toBe(state === 'covered'));
@@ -190,7 +196,12 @@ it('keeps one canvas while the user docks, fills, switches threads, visits, retu
   await act(() => useRightPanelStore.getState().open(scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(first.id)), 'files'));
   await button('Add panel surface').click();
   await rs.waitFor(() => expect(named(document.querySelector('[role=menu]'))).toHaveLength(1));
-  await pressKeys('{Escape}');
+  // B already opens the browser, so the entry shows the next letter of its name, and that key opens the world.
+  expect(named(document.querySelector('[role=menu]'))[0].querySelector('kbd')?.textContent).toBe('R');
+  await pressKeys('r');
+  await rs.waitFor(() => expect(world.checkVisibility()).toBe(true));
+  await chatIs('beside');
+  oneScene();
   openCommandPalette({ query: title });
   await rs.waitFor(() => expect(named(document.querySelector('[role=dialog]'))).toHaveLength(1));
 });
