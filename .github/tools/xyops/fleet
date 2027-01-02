@@ -42,6 +42,7 @@ TARGETS = {  # xyOps selects the eligible worker with the lowest CPU usage.
 # xyOps only revisits queued work when job.amount is positive. Use its
 # unlimited rate sentinel so server telemetry controls running work.
 UNBOUNDED = 9_999_999
+MAC_MIN_FREE = 40 * 2**30  # MIN_FREE of fleet-worker.py on the MacBook
 MAX_QUEUED = 50
 MAX_PACK = 256 * 1024 * 1024
 MAX_COMMITS = 500
@@ -239,6 +240,11 @@ class Snapshot:
 
 
 def targets(selector, servers):
+    if selector == "any":
+        # The MacBook may have to refuse a job for lack of space, and this one can run elsewhere.
+        monitors = servers.get(MACBOOK, {}).get("info", {}).get("monitors", {})
+        if monitors.get("mac_data_free", MAC_MIN_FREE) < MAC_MIN_FREE:
+            return TARGETS["linux"]
     if selector in TARGETS:
         return TARGETS[selector]
     if selector == MACBOOK_IP and MACBOOK in servers:

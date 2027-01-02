@@ -8,6 +8,7 @@ jobs, and posts each result as a commit status. See README.md.
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import os
@@ -433,6 +434,59 @@ def reclaim_mac_workspaces() -> None:
     if remove:
         for name in mac_workspaces(remove):
             print(f"Removed finished Mac CI workspace {name}", flush=True)
+
+
+# ubuntu-main, the MacBook and mini-linux. Each keeps warm workspaces.
+FLEET_WORKERS = ("smy69iw2hnk8rmmo", "smy69j4d5ozw958h", "smy6tmeqgb9ncsr2")
+Closed = dict[str, dict[str, float]]
+told: dict[str, tuple[Closed, str]] = {}  # What each fleet worker last heard, and the job that told it.
+
+
+def closed_branches() -> Closed:
+    """When the pull request of each branch last closed, unless another is open, by fleet's name for the repository."""
+    closed = {}
+    for repository in REPOSITORIES:
+        in_use = {pull["head"]["ref"] for pull in open_pulls(repository)}
+        branches: dict[str, float] = {}
+        for pull in github(repository, "pulls?state=closed&sort=updated&direction=desc&per_page=100"):
+            branch = pull["head"]["ref"]
+            if (pull["head"]["repo"] or {}).get("full_name") == repository and branch not in in_use:
+                at = calendar.timegm(time.strptime(pull["closed_at"], "%Y-%m-%dT%H:%M:%SZ"))
+                branches[branch] = max(at, branches.get(branch, 0))
+        closed[hashlib.sha256(repository.lower().encode()).hexdigest()] = branches
+    return closed
+
+
+def tell_fleet_worker(server: str, closed: Closed) -> None:
+    """Send the closed branches, so that fleet-worker.py removes their workspaces. It keeps the
+    list for those still in use. Send it again if the job that carried it did not pass."""
+    heard, job_id = told.get(server, ({}, ""))
+    if job_id:
+        try:
+            job = xyops(f"get_job/v1?id={job_id}")["job"]
+        except Missing:
+            job = {"final": True, "code": "abort"}
+        if not job.get("final"):
+            return
+        if job.get("code") != 0:
+            heard = {}
+        told[server] = (heard, "")
+    if all(branches.items() <= heard.get(repository, {}).items() for repository, branches in closed.items()):
+        return
+    job_id = xyops("run_event/v1", {"id": "fleetrun", "targets": [server], "label": "fleet clean-up",
+                                    "input": {"data": {"clean": json.dumps(closed)}}})["id"]
+    told[server] = (closed, job_id)
+
+
+def reclaim_fleet_workspaces() -> None:
+    closed = closed_branches()
+    for server in FLEET_WORKERS:
+        attempt(tell_fleet_worker, server, closed)
+
+
+def reclaim_workspaces() -> None:
+    attempt(reclaim_mac_workspaces)
+    attempt(reclaim_fleet_workspaces)
 
 
 def usual_seconds(event: str) -> int:
@@ -883,7 +937,7 @@ def main() -> None:
         # A cancelled job can miss its EXIT trap. Reclaim its disk even when no
         # new job can start, without blocking status updates on a large checkout.
         if time.monotonic() >= next_cleanup and (cleanup is None or not cleanup.is_alive()):
-            cleanup = threading.Thread(target=attempt, args=(reclaim_mac_workspaces,), daemon=True)
+            cleanup = threading.Thread(target=reclaim_workspaces, daemon=True)
             cleanup.start()
             next_cleanup = time.monotonic() + 300
         try:

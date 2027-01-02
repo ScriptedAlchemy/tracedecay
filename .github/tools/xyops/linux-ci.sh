@@ -7,6 +7,9 @@ exec </dev/null
 
 cache=$HOME/cache
 tools=$HOME/tools
+# A killed job cannot clean up. Remove what it left behind.
+find "${TMPDIR:-/tmp}" -maxdepth 1 -user "$(id -un)" -name 'tdlinuxci.*' -mmin +720 \
+  -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tdlinuxci.XXXXXXXX")
 scripts_pid=
 # The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
@@ -213,6 +216,7 @@ repository_scripts() {
   python3 .github/tools/xyops/test-bridge.py
   python3 .github/tools/xyops/bridge-models.py
   python3 .github/tools/xyops/test-fleet.py
+  python3 .github/tools/xyops/fleet-models.py
   node --test scripts/publish-npm-packages.test.mjs scripts/companion-publication.test.mjs
   if [[ $EVENT_NAME == pull_request ]]; then
     for test in release_drift_check release_safety install_script release_pr_integrity dashboard_bundle_check; do

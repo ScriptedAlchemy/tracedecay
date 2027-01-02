@@ -18,6 +18,8 @@ JOB_TEMP=$PWD
 C=$HOME/cache TOOLS=$HOME/tools
 G=$C/git/tracedecay.git
 mkdir -p "$HOME/pr-checks" "$TOOLS/bin"
+# A killed job cannot clean up. Remove what it left behind.
+find "$HOME/pr-checks" -mindepth 1 -maxdepth 1 -mmin +720 -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
 W=$(mktemp -d "$HOME/pr-checks/$JOB_ID.XXXXXX")
 # The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
 # the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.

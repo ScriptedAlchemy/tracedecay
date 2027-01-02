@@ -160,6 +160,7 @@ jobs:
           python3 .github/tools/xyops/test-bridge.py
           python3 .github/tools/xyops/bridge-models.py
           python3 .github/tools/xyops/test-fleet.py
+          python3 .github/tools/xyops/fleet-models.py
 
       # Packager unit tests. They do not need a release binary, so they run
       # once here instead of once per release matrix target.

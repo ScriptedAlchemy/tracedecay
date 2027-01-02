@@ -887,6 +887,72 @@ class MacWorkspaceTests(unittest.TestCase):
             self.assertEqual(mac_workspaces.workspaces(root, names), [])
 
 
+class FleetWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.closed, self.open, self.jobs, self.sent = {}, {}, {}, []
+        for name, value in {"told": {}, "github": self.github, "xyops": self.xyops, "open_pulls": self.open_pulls,
+                            "FLEET_WORKERS": ("linux", "mac"), "print": lambda *_, **__: None}.items():
+            patcher = patch.object(bridge, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def github(self, repository, path):
+        self.assertTrue(path.startswith("pulls?state=closed&"))
+        return self.closed.get(repository, [])
+
+    def open_pulls(self, repository):
+        return self.open.get(repository, [])
+
+    def xyops(self, call, body=None):
+        if call == "run_event/v1":
+            job = f"j{len(self.sent) + 1}"
+            self.sent.append((body["id"], body["targets"], json.loads(body["input"]["data"]["clean"])))
+            self.jobs[job] = {"final": False}
+            return {"id": job}
+        job = call.split("=")[1]
+        if job not in self.jobs:
+            raise bridge.Missing(call)
+        return {"job": self.jobs[job]}
+
+    def finish(self, **result):
+        for job in self.jobs.values():
+            job.update({"final": True, "code": 0, **result})
+
+    def pull(self, branch, *, closed_at=None, repository=TRACEDECAY):
+        return {"head": {"ref": branch, "repo": {"full_name": repository}}, "closed_at": closed_at}
+
+    def test_each_worker_hears_once_which_branches_have_closed(self):
+        self.closed[TRACEDECAY] = [
+            self.pull("merged", closed_at="1970-01-01T00:01:00Z"), self.pull("merged", closed_at="1970-01-01T00:00:30Z"),
+            self.pull("reopened", closed_at="1970-01-01T00:01:00Z"),
+            self.pull("fork", closed_at="1970-01-01T00:01:00Z", repository="other/tracedecay"),
+        ]
+        self.open[TRACEDECAY] = [self.pull("reopened")]
+        bridge.reclaim_fleet_workspaces()
+        name = bridge.hashlib.sha256(b"scriptedalchemy/tracedecay").hexdigest()  # As `repository` in fleet.
+        self.assertEqual([(event, targets) for event, targets, _ in self.sent], [("fleetrun", ["linux"]), ("fleetrun", ["mac"])])
+        self.assertEqual(self.sent[0][2][name], {"merged": 60})
+        bridge.reclaim_fleet_workspaces()  # The jobs still run.
+        self.finish()
+        bridge.reclaim_fleet_workspaces()
+        self.assertEqual(len(self.sent), 2)
+        self.closed[TRACEDECAY].pop()
+        self.closed[TRACEDECAY].append(self.pull("next", closed_at="1970-01-01T00:02:00Z"))
+        bridge.reclaim_fleet_workspaces()
+        self.assertEqual(len(self.sent), 4)
+        self.assertEqual(self.sent[2][2][name], {"merged": 60, "next": 120})
+
+    def test_a_worker_hears_again_if_the_job_failed_or_was_lost(self):
+        self.closed[TRACEDECAY] = [self.pull("merged", closed_at="1970-01-01T00:01:00Z")]
+        bridge.reclaim_fleet_workspaces()
+        self.finish(code="abort")
+        bridge.reclaim_fleet_workspaces()
+        self.assertEqual(len(self.sent), 4)
+        self.jobs.clear()
+        bridge.reclaim_fleet_workspaces()
+        self.assertEqual(len(self.sent), 6)
+
+
 class GitHubTests(unittest.TestCase):
     def test_unchanged_response_reuses_cached_result(self):
         endpoint = f"repos/{TRACEDECAY}/commits/master"

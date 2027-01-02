@@ -7,6 +7,7 @@ shared runner slots. The dashboard is on the tailnet only.
 | --- | --- | --- |
 | `bridge.py` | Mac Studio | Starts and stops jobs, and posts results on GitHub |
 | `mac-workspaces.py` | MacBook Pro | Reclaims job folders left behind after cancellation |
+| `fleet-worker.py` | Every fleet worker | Runs one `fleet` command, and cleans up the machine |
 | `event.sh` | ubuntu-main | The script of the xyOps event `t3linux` |
 | `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` and shared cache helpers |
 | `pr-event.sh` | ubuntu-main | Event source for each path-filtered TraceDecay PR check |
@@ -198,14 +199,16 @@ waiting on I/O without showing how much time they lose.
 info.monitors.cpu_usage < 100 && info.memory.available >= 38654705664 && info.monitors.ci_headroom >= 30064771072 && info.monitors.ci_pressure < 20
 ```
 
-For `fleetrun`, check free space on the Mac data volume before dispatch.
 Use a Mac text monitor plugin called `mac_data_free` running
 `df -k /System/Volumes/Data | awk 'END {printf "%.0f\n", $4 * 1024}'`
-with a bytes monitor reading `commands.mac_data_free`. Only the dedicated
+with a bytes monitor reading `commands.mac_data_free`. While it is below 40 GiB,
+the client sends portable commands to Linux. Never put free space into the
+expression of `fleetrun`. Jobs then wait for room that only a job would make,
+and nobody learns why. The worker makes room or refuses the job. Only the dedicated
 WSL worker is exempt from the two Linux worker checks. Set the expression to
 
 ```js
-info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20)) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 42949672960)
+info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20))
 ```
 
 The client groups waiting commands by target set
@@ -369,21 +372,54 @@ completes what an install leaves out:
 The workspaces of a machine share `~/.cache/xyops-fleet/downloads`, so `--clean` does not fetch
 these again: Playwright browsers, Electron, electron-builder's tools, Cargo's registry and the npm
 downloads of commands. Playwright removes browsers that no workspace needs. Nothing removes the
-others. Delete the folder while no job runs if it grows too large.
+others until the disk runs low.
 
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
 `--clean`. The worker creates extra workspaces when all are busy. As each job
-ends, the worker stops the processes it left behind and removes the oldest idle
-workspaces, down to 2 on a Mac and 12 on Linux. It also drops workspaces idle
-for seven days, and every idle one if less than 80 GiB is free. It refuses a job
-below 20 GiB and never evicts a running job. Deletion runs in the background, so
-no job waits for it.
+ends, the worker stops the processes it left behind.
 
 All workspaces on a machine share one pnpm store, `pnpm-stores/YEAR-WEEK`. Without
 it each new workspace wrote every package again, up to 13 GB. The worker starts a
 new store each week and keeps the previous one.
+
+**Clean-up.** The worker cleans up in the background after each job, and on a schedule. A job
+that finds too little free space cleans up first and then starts, or ends with the numbers.
+
+| Limit | MacBook | Linux |
+| --- | ---: | ---: |
+| Warm workspaces for each repository | 1 | 4 |
+| All fleet data, on the MacBook with the caches in `~/cache` | 50 GiB | 200 GiB |
+| Each cache of a pull request job in `~/cache` | 8 GiB | |
+| Free space below which idle workspaces go | 60 GiB | 80 GiB |
+| Free space below which no job starts | 40 GiB | 20 GiB |
+
+These go in this order. The clean-up checks the limits again after each one:
+
+1. Files of killed jobs, and workspaces that a stopped clean-up had begun to delete
+2. Workspaces that only one branch has used, once its pull request has merged or closed
+3. Workspaces idle for seven days, and those beyond the warm limit, oldest first
+4. Over the budget or short of free space: idle workspaces, least recently used first
+5. Package stores before last week's, and caches over their own limit
+6. Over the budget or below the space a job needs: newer stores, the downloads, and on the MacBook the
+   caches and iOS evidence of pull request jobs, least recently used first
+
+A running job holds a lock in its workspace, its store and the downloads, so these stay. The caches in
+`~/cache` stay while any pull request job has a folder in `~/jobs`. Only one
+clean-up works at a time and the others wait for it. They must not skip their turn: on 2027-01-01
+several jobs ended while one clean-up ran. Each left its work to that one, which had already listed
+what to delete. 29 GB stayed on the MacBook, and no job could start there to remove it.
+
+On the MacBook each account deletes its own files and needs no administrator: `xyops-ci` the fleet's, and
+the account of the xyOps worker its T3 rollout backups except the newest two. Both also delete what they
+left in their own folders under `/var/folders` and did not change for a day, because `mktemp` on macOS
+writes there and ignores `TMPDIR`. The files of other accounts are never touched. The T3 runner in
+`~/t3-mac-runner` deletes its own job folder after each job.
+
+`bridge.py` checks every five minutes which pull requests have closed and sends new ones to all
+workers as a `fleetrun` job with the data field `clean`. A worker keeps the list, so that a
+workspace in use goes when its job ends.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
 `/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Use
@@ -432,7 +468,32 @@ source. Update both together if you change the manifest, the `fleet-ready` and `
 lines, or what `prepare` in the client expects of a workspace: its `src`, `home` and `setup`
 entries and the index `.git/fleet-index`.
 
+The schedule runs its own copy of the worker. Replace it whenever you update the event. On the MacBook,
+as the account of the xyOps worker:
+
+```sh
+install -d ~/.local/share/xyops-fleet
+install -m 755 fleet-worker.py ~/.local/share/xyops-fleet/fleet-worker.py
+install -m 644 com.scriptedalchemy.xyops-fleet-clean.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.scriptedalchemy.xyops-fleet-clean.plist  # Once.
+cat ~/Library/Logs/xyops-fleet-clean.log  # The last run.
+```
+
+On ubuntu-main, as an administrator:
+
+```sh
+sudo install -d -o xyops-worker -g xyops-worker /var/lib/xyops-worker/.local/share/xyops-fleet
+sudo install -o xyops-worker -m 755 fleet-worker.py /var/lib/xyops-worker/.local/share/xyops-fleet/
+sudo install -m 644 xyops-fleet-clean.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now xyops-fleet-clean.timer
+journalctl -u xyops-fleet-clean -n 5
+```
+
+mini-linux has no scheduler. It cleans up after each job and when the bridge writes to it. To clean a
+worker by hand, run `fleetrun` on it with the input data `{"clean": ""}`.
+
 The event targets the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the CPU and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
-`python3 .github/tools/xyops/test-fleet.py`.
+`python3 .github/tools/xyops/test-fleet.py` and the models with
+`python3 .github/tools/xyops/fleet-models.py`.

@@ -21,15 +21,22 @@ import tempfile
 import threading
 import time
 import urllib.request
+import uuid
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path.home() / ".cache" / "xyops-fleet"
 WORKSPACES = ROOT / "workspaces"
-WORKSPACE_CACHE_SIZE = 2 if sys.platform == "darwin" else 12  # One can take 13 GB, and the Macs are small.
+# What this machine keeps. A workspace takes about 7 GiB and a package store 12. The MacBook has 279 GiB.
+SMALL = sys.platform == "darwin"
+GIB = 2**30
+WARM_WORKSPACES = 1 if SMALL else 4  # For each repository, including those in use.
 MAX_AGE = 7 * 86400
-MIN_FREE = 20 * 2**30
-# Evict well before MIN_FREE. xyOps sends no job to a Mac below that, so no job could clean it up.
-TRIM_BELOW = 80 * 2**30
+BUDGET = (50 if SMALL else 200) * GIB  # For everything in ROOT and job_caches().
+CACHE_CAP = 8 * GIB  # For each of job_caches().
+MIN_FREE = (40 if SMALL else 20) * GIB  # No job starts below this.
+TRIM_BELOW = (60 if SMALL else 80) * GIB  # Idle workspaces go below this, so that running jobs have room to grow.
+KEPT_BACKUPS = 2
 MAX_PACK = 256 * 2**20
 MAX_KNOWN = 15000  # The list of known objects must fit in a 1 MiB log tail.
 KEPT_SNAPSHOTS = 20
@@ -128,11 +135,11 @@ def git(src, env, *args, **kwargs):
     return checked(["git", "-C", str(src), *args], env, **kwargs)
 
 
-def lock(path, wait=True):
+def lock(path, wait=True, shared=False):
     """Return the locked file, which releases the lock when closed, or None if it is taken."""
     file = path.open("a")
     try:
-        fcntl.flock(file, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        fcntl.flock(file, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait else fcntl.LOCK_NB))
     except BlockingIOError:
         file.close()
         return None
@@ -148,67 +155,253 @@ def discard(path):
         shutil.rmtree(path)
 
 
-def low_space(minimum):
-    return shutil.disk_usage(WORKSPACES).free < minimum
+def delete(path):
+    # Bazel leaves read-only directories, which need a second try.
+    if subprocess.run(["rm", "-rf", str(path)], stderr=subprocess.DEVNULL).returncode:
+        subprocess.run(["chmod", "-R", "u+rwX", str(path)], stderr=subprocess.DEVNULL)
+        subprocess.run(["rm", "-rf", str(path)], stderr=subprocess.DEVNULL)
 
 
-def package_store():
-    """Return the pnpm store that all workspaces share, so an install links files instead of writing them.
+def replace_file(path, text):
+    temporary = path.with_suffix(".new")
+    temporary.write_text(text)
+    temporary.replace(path)
 
-    A new store each week bounds its size. The last one stays for jobs that began before the change.
-    """
-    stores = ROOT / "pnpm-stores"
-    current = stores / time.strftime("%G-%V")
-    current.mkdir(parents=True, exist_ok=True)
-    for old in sorted(stores.iterdir())[:-2]:
-        with contextlib.suppress(OSError):  # Another job may have moved it.
-            old.rename(ROOT / "retired" / f"store-{old.name}")
-    return current
+
+def read_json(path):
+    """Return the object in a file that this script wrote, or an empty one."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def free_space():
+    return shutil.disk_usage(ROOT).free
+
+
+def folder_size(path):
+    done = subprocess.run(["du", "-skx", str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    return int((done.stdout.split() or [0])[0]) * 1024  # A running job can remove files meanwhile.
+
+
+def package_stores():
+    return sorted((ROOT / "pnpm-stores").iterdir())
 
 
 def by_age():
     return sorted(WORKSPACES.iterdir(), key=lambda p: p.stat().st_mtime)
 
 
-def retire(keep, spare=None):
-    """Move idle workspaces out of the cache, oldest first. The caller holds workspace.lock."""
-    retired = ROOT / "retired"
-    retired.mkdir(exist_ok=True)
+# A job holds the `lock` in each folder that it uses, and takes it only while it holds
+# workspace.lock. A clean-up that holds workspace.lock can therefore trust what it sees.
+
+
+def busy(folder):
+    lease = lock(folder / "lock", wait=False)
+    if lease:
+        lease.close()
+    return lease is None
+
+
+def retire(folder):
+    """Move a folder out of every job's reach, unless one uses it. The caller holds workspace.lock."""
+    try:
+        if busy(folder):
+            return False
+        # WSL1 cannot rename a directory with an open lease file, or one in which a stopped
+        # job's process has a file open. Leave that folder for a later run.
+        folder.rename(ROOT / "retired" / f"{folder.name}.{uuid.uuid4().hex[:8]}")
+    except OSError:
+        return False
+    return True
+
+
+def job_caches():
+    """Return the caches of a Mac's pull request jobs, which run in the same account. See mac-job.sh."""
+    folder = ROOT.parent.parent / "cache"
+    if not SMALL or not folder.is_dir():
+        return []
+    found = [path for path in folder.glob("*/*") if path.is_dir() and path.name != "ios-evidence"]
+    return [*found, *folder.glob("*/ios-evidence/*")]
+
+
+def job_caches_idle():
+    """Each job makes its folder in `jobs` before it uses a cache, and removes it at the end."""
+    jobs = ROOT.parent.parent / "jobs"
+    return not jobs.is_dir() or not any(jobs.iterdir())
+
+
+def pull_closed(slot, closed):
+    """Whether only one branch ever used this workspace, and its pull request has closed since the last job began."""
+    branches = slot / "branches"
+    try:
+        names, began = branches.read_text().splitlines(), branches.stat().st_mtime
+    except OSError:
+        return False
+    return len(names) == 1 and began < closed.get(slot.name[:-9], {}).get(names[0], 0)
+
+
+def unwanted(sizes):
+    """Yield what should go, the least useful first. The caller holds workspace.lock and stops after one."""
+    used = sum(sizes.values())
     slots = by_age()
-    remaining = len(slots)
-    for old in slots:
-        expired = time.time() - old.stat().st_mtime > MAX_AGE
-        if old == spare or not (expired or low_space(TRIM_BELOW) or remaining > keep):
-            continue
-        idle = lock(old / "lock", wait=False)
-        if idle:
-            # WSL1 cannot rename a directory with an open lease file.
-            # The global lock still prevents anyone acquiring this slot.
-            idle.close()
-            # It also refuses while a stopped job's process has a file open.
-            # Leave that workspace for a later run. This job does not need it.
-            with contextlib.suppress(OSError):
-                old.rename(retired / old.name)
-                remaining -= 1
+    running = {slot.name[-8:] for slot in slots if busy(slot)}
+    yield from (left for left in (ROOT / "tmp").iterdir() if left.name not in running)  # By killed jobs.
+    closed = read_json(ROOT / "closed.json")
+    warm = Counter(slot.name[:-9] for slot in slots)
+    for slot in slots:
+        if (pull_closed(slot, closed) or time.time() - slot.stat().st_mtime > MAX_AGE
+                or warm[slot.name[:-9]] > WARM_WORKSPACES):
+            yield slot
+    if used > BUDGET or free_space() < TRIM_BELOW:
+        yield from slots
+    stores = package_stores()
+    yield from stores[:-2]
+    caches = job_caches() if job_caches_idle() else []
+    yield from (cache for cache in caches if sizes.get(cache, 0) > CACHE_CAP)
+    if used > BUDGET or free_space() < MIN_FREE:
+        downloads = [ROOT / "downloads"] if (ROOT / "downloads").is_dir() else []
+        yield from sorted([*stores, *downloads, *caches], key=lambda p: p.stat().st_mtime)
 
 
-def delete_retired():
-    """Delete in the background, because a large checkout takes minutes and no job should wait."""
-    cleaner = lock(ROOT / "cleanup.lock", wait=False)
-    if cleaner:
-        with cleaner:
-            # The child keeps the lock. If it is stopped, the next job continues its work.
-            # Bazel leaves read-only directories, which need a second try.
-            return subprocess.Popen(
-                ["nice", "sh", "-c", 'for old in "$1"/*; do rm -rf "$old" || '
-                 '{ chmod -R u+rwX "$old"; rm -rf "$old"; }; done', "cleanup", str(ROOT / "retired")],
-                pass_fds=[cleaner.fileno()], start_new_session=True,
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def measure():
+    """Return the size of each folder. Counting takes long, so a workspace is counted again only after
+    a job used it, and everything else once an hour."""
+    quarter = int(time.time()) // 900
+    with lock(ROOT / "workspace.lock"):
+        stamps = {slot: quarter if busy(slot) else slot.stat().st_mtime_ns for slot in by_age()}
+    shared = [*package_stores(), *(ROOT / name for name in ("downloads", "tools", "tmp")), *job_caches()]
+    stamps.update({folder: quarter // 4 for folder in shared if folder.is_dir()})
+    known, sizes = read_json(ROOT / "sizes.json"), {}
+    for folder, stamp in stamps.items():
+        name, stamp = str(folder), [folder.stat().st_ino, stamp]
+        recorded = known.get(name)
+        sizes[name] = recorded if recorded and recorded[0] == stamp else [stamp, folder_size(folder)]
+    replace_file(ROOT / "sizes.json", json.dumps(sizes))
+    return {Path(name): size for name, (_, size) in sizes.items()}
+
+
+def account_folders():
+    """Return this account's own temporary and cache folders on a Mac. mktemp uses the first and ignores TMPDIR."""
+    if sys.platform != "darwin":
+        return []
+    return [Path(subprocess.check_output(["getconf", name], text=True).strip())
+            for name in ("DARWIN_USER_TEMP_DIR", "DARWIN_USER_CACHE_DIR")]
+
+
+def prune_temporary_files():
+    """Delete what this account left in its own temporary folders and has not changed for a day."""
+    def has(path, *test):
+        return bool(subprocess.run(["find", str(path), *test, "-print", "-quit"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout)
+
+    for folder in account_folders():
+        for path in folder.iterdir():
+            with contextlib.suppress(OSError):  # macOS guards some entries of its services.
+                # Its services also expect their empty folders to stay.
+                if (path.lstat().st_uid == os.getuid() and not path.name.startswith("com.apple.")
+                        and has(path, "-type", "f") and not has(path, "-mtime", "-1")):
+                    delete(path)
+
+
+def clean():
+    """Bring this machine back within its limits and return the size of what is left.
+
+    Each step starts from what is on the disk, so the next run finishes one that was killed.
+    """
+    make_folders()
+    # Wait for a running clean-up. It may already have passed what the caller leaves
+    # behind, and no later job comes to a machine whose disk is full.
+    with lock(ROOT / "cleanup.lock"):
+        prune_temporary_files()
+        while True:
+            for folder in (ROOT / "retired").iterdir():
+                delete(folder)
+            sizes = measure()
+            with lock(ROOT / "workspace.lock"):
+                if not any(map(retire, unwanted(sizes))):
+                    return sum(sizes.values())
+
+
+def clean_in_background():
+    """Deleting a large checkout takes minutes, and no job should wait for it."""
+    if os.fork():
+        return
+    try:
+        os.setsid()
+        for file in map(int, os.listdir("/dev/fd")):  # An inherited lease would outlast its job.
+            if file > 2:
+                with contextlib.suppress(OSError):
+                    os.close(file)
+        null = os.open(os.devnull, os.O_RDWR)
+        for stream in range(3):  # xyOps waits until the job's output closes.
+            os.dup2(null, stream)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        os.nice(10)
+        clean()
+    finally:
+        os._exit(0)
+
+
+def clean_on_request(closed):
+    """Clean up for the schedule, or for bridge.py, which sends when each branch's pull request closed."""
+    make_folders()
+    if closed:
+        closed = {repo: {branch: float(at) for branch, at in branches.items()}
+                  for repo, branches in json.loads(closed).items()}
+        with lock(ROOT / "workspace.lock"):
+            replace_file(ROOT / "closed.json", json.dumps(closed))
+
+    def report(when, used=""):
+        workspaces, retired = (len(os.listdir(ROOT / name)) for name in ("workspaces", "retired"))
+        print(f"{time.strftime('%F %T')} {when}: {workspaces} workspaces, {retired} retired, "
+              f"{free_space() / GIB:.1f} GiB free{used}", flush=True)
+
+    report("before")
+    used = clean()
+    report("after", f", {used / GIB:.1f} GiB of fleet data")
+    if free_space() < MIN_FREE:
+        print(shortage(used), flush=True)
+
+
+def prune_backups(folder):
+    """Keep only the newest T3 rollout backups. They belong to the login account, which the jobs cannot reach."""
+    if folder.is_dir():
+        for old in sorted(folder.iterdir(), key=lambda p: p.lstat().st_mtime)[:-KEPT_BACKUPS]:
+            delete(old)
+
+
+def make_folders():
+    for name in ("workspaces", "retired", "tmp", "pnpm-stores"):
+        (ROOT / name).mkdir(parents=True, exist_ok=True)
+
+
+def shortage(used):
+    """Say what keeps jobs from starting, after a clean-up."""
+    swap = ""
+    if sys.platform == "darwin":  # Swap files share the disk, and no listing of folders shows them.
+        total = subprocess.check_output(["/usr/sbin/sysctl", "-n", "vm.swapusage"], text=True).split()[2]
+        swap = f" Swap files take {float(total.rstrip('M')) / 1024:.1f} GiB."
+    return (f"this machine has {free_space() / GIB:.1f} GiB free and a job needs {MIN_FREE // GIB}. After cleaning "
+            f"up, fleet data takes {used / GIB:.1f} GiB, so running jobs or other files fill the disk.{swap}")
+
+
+def require_space():
+    """Make room for a job, or refuse it with the numbers."""
+    if free_space() >= MIN_FREE:
+        return
+    print(f"fleet worker: {free_space() / GIB:.1f} GiB free, and a job needs {MIN_FREE // GIB}. "
+          "Removing what no job uses", flush=True)
+    used = clean()
+    if free_space() < MIN_FREE:
+        raise WorkerError(shortage(used))
 
 
 @contextlib.contextmanager
-def workspace(repo, clean):
-    WORKSPACES.mkdir(parents=True, exist_ok=True)
+def workspace(repo, clean_first):
+    make_folders()
+    require_space()
     with lock(ROOT / "workspace.lock"):
         lease = None
         for slot in reversed(by_age()):
@@ -216,19 +409,14 @@ def workspace(repo, clean):
                 lease = lock(slot / "lock", wait=False)
                 if lease:
                     break
-        # Keep the warm cache small, but never reject a dispatch because
-        # every existing checkout is leased. Each job trims the burst as it ends.
-        retire(WORKSPACE_CACHE_SIZE if lease else WORKSPACE_CACHE_SIZE - 1, slot if lease else None)
+        # Never reject a job because every warm workspace is in use. The clean-up trims the burst.
         if not lease:
             slot = Path(tempfile.mkdtemp(prefix=repo + "-", dir=WORKSPACES))
             lease = lock(slot / "lock")
-    delete_retired()
     try:
         with lease:
-            if low_space(MIN_FREE):
-                raise WorkerError(f"worker has less than {MIN_FREE // 2**30} GiB free")
             os.utime(slot)
-            if clean:
+            if clean_first:
                 for path in slot.iterdir():
                     if path.is_dir():
                         discard(path)
@@ -241,9 +429,35 @@ def workspace(repo, clean):
                 # Bazel and other servers outlive their command. Their paths name the workspace.
                 subprocess.run(["pkill", "-f", slot.name], check=False)
     finally:
-        with lock(ROOT / "workspace.lock"):
-            retire(WORKSPACE_CACHE_SIZE)
-        delete_retired()
+        clean_in_background()
+
+
+@contextlib.contextmanager
+def shared_folders():
+    """Hold the package store and the downloads for a job, and return the store.
+
+    All workspaces share the store, so an install links files instead of writing them. A new
+    store each week bounds its size. The last one stays for jobs that began before the change.
+    """
+    with lock(ROOT / "workspace.lock"):
+        store = ROOT / "pnpm-stores" / time.strftime("%G-%V")
+        leases = []
+        for folder in (store, ROOT / "downloads"):
+            folder.mkdir(exist_ok=True)
+            leases.append(lock(folder / "lock", shared=True))
+            os.utime(folder)
+    try:
+        yield store
+    finally:
+        for lease in leases:
+            lease.close()
+
+
+def record_branch(slot, branch):
+    """Remember which branches used a workspace, and with the file's time when the last job began."""
+    branches = slot / "branches"
+    known = set(branches.read_text().splitlines()) if branches.is_file() else set()
+    branches.write_text("".join(name + "\n" for name in sorted({*known, branch})))
 
 
 @contextlib.contextmanager
@@ -358,7 +572,7 @@ def toolchain(src, cwd, env, system, arch):
 def run_as_job_account():
     """Run this script in the job account. That job stops when its input closes, even if we are killed."""
     job = {"script": Path(__file__).read_text(),
-           "env": {name: os.environ[name] for name in ("data_fleet", "JOB_BASE_URL")}}
+           "env": {name: os.environ[name] for name in ("data_fleet", "JOB_BASE_URL", "data_clean") if name in os.environ}}
     # The job account cannot traverse the worker’s private working directory.
     with subprocess.Popen(["sudo", "-n", "-H", "-u", JOB_ACCOUNT, SWITCH_ACCOUNT],
                           cwd="/", stdin=subprocess.PIPE) as process:
@@ -538,7 +752,9 @@ def execute():
     os.umask(0o077)
     if os.path.exists(ADMIT):
         subprocess.run([ADMIT], check=False)
-    with workspace(manifest["repo"], manifest["clean"]) as slot, temporary_folder(slot) as job_dir:
+    with workspace(manifest["repo"], manifest["clean"]) as slot, shared_folders() as store, \
+            temporary_folder(slot) as job_dir:
+        record_branch(slot, manifest["branch"])
         src = slot / "src"
         home = slot / "home"
         snapshots = slot / "snapshots"
@@ -548,7 +764,7 @@ def execute():
             "TMPDIR": str(job_dir), "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
             "BAZELISK_HOME": str(home / "bazelisk"),
-            "pnpm_config_store_dir": str(package_store()),  # pnpm 11 and later ignore npm_config_ names.
+            "pnpm_config_store_dir": str(store),  # pnpm 11 and later ignore npm_config_ names.
             "PYTHONUNBUFFERED": "1",
         }
         reused = (src / ".git").is_dir()
@@ -585,7 +801,12 @@ if __name__ == "__main__":
         if getpass.getuser() == JOB_ACCOUNT:
             stop_when_input_closes()
         elif os.path.exists(SWITCH_ACCOUNT):
+            # The job account cleans up its own files. These belong to the account of the xyOps worker.
+            prune_backups(Path.home() / ".t3" / "operational-backups")
+            prune_temporary_files()
             sys.exit(run_as_job_account())
+        if "data_clean" in os.environ:
+            sys.exit(clean_on_request(os.environ["data_clean"]))
         sys.exit(execute())
     except Stopped:
         sys.exit(130)
