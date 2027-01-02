@@ -186,9 +186,10 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     await hello.waitFor({ timeout: 5_000 }).then(() => hello.click(), () => {});
     const visit = async (path: string) => {
       const find = walk.getByRole('textbox', { name: 'Project file path' });
-      // Beside a chat the walk keeps its search in the menu. A person opens that first.
+      // Beside a chat the walk keeps its search in the menu. A person opens that first, and it stays open.
       const search = walk.getByText('Find file', { exact: true });
-      if (!await find.isVisible() && !await search.isVisible()) await walk.getByRole('button', { name: 'More', exact: true }).click();
+      const more = walk.getByRole('button', { name: 'More', exact: true });
+      if (await more.isVisible() && await more.getAttribute('aria-expanded') !== 'true') await more.click();
       if (!await find.isVisible()) await search.click();
       await find.fill(path);
       await walk.getByRole('button', { name: 'Walk to file' }).click();

@@ -846,7 +846,7 @@ test.skipIf(Boolean(skip))('project navigation that goes away mid-view leaves th
       await panel.render({ scope: origin, projects: unsteady(() => []).list });
     assert.equal(panel.container.querySelector('.td-project-world'), world);
     assert.equal(panel.picker().disabled, true);
-    assert.match(panel.container.textContent, /Project navigation is unavailable/);
+    assert.match(panel.container.textContent, /Other projects can’t be listed right now/);
     await panel.render({ scope: origin, ...host.travel });
     assert.equal(panel.container.querySelector('.td-project-world'), world);
     assert.deepEqual([...panel.picker().options].map(option => option.value), ['alpha', 'beta']);

@@ -984,7 +984,7 @@ it('turns the map to whoever has waited longest, when it opens and when a reques
   expect(scene.visit).toHaveBeenCalledOnce();
   click('Needs you: Juniper');
   expect(scene.update.mock.lastCall?.[1]).toBe('Juniper');
-  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Juniper · codex' }));
+  expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Juniper · Codex' }));
   expect(screen.getByText('Needs you · Wants to edit readPages.ts')).toBeTruthy();
   click('Needs you: Basil');
   expect(scene.update.mock.lastCall?.[1]).toBe('Basil');
@@ -1012,7 +1012,7 @@ it('finds the agent that needs you from a walk, without walking to it', async ()
   const control = within(walk).getByRole('button', { name: 'Needs you: Basil' });
   expect(control.getAttribute('aria-description')).toBe('Wants to edit readPages.ts');
   fireEvent.click(control);
-  expect(screen.getByText('Village overview')).toBeTruthy();
+  expect(screen.getByText('Map', { selector: '.td-town-title span' })).toBeTruthy();
   expect(scene.update.mock.lastCall?.[1]).toBe('Basil');
   expect(screen.getByText('Needs you · Wants to edit readPages.ts')).toBeTruthy();
 });
