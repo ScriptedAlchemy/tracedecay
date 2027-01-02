@@ -11,6 +11,8 @@ names the rule that must then fail. A rule that survives its fault proves
 nothing. Run `python3 .github/tools/xyops/bridge-models.py`.
 """
 
+from __future__ import annotations
+
 import copy
 import json
 import sys

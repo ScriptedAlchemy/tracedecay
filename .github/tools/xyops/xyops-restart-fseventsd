@@ -1,0 +1,30 @@
+#!/bin/bash
+# A root-owned LaunchDaemon and sudo target. Restarts a leaking fseventsd on the MacBook. See README.md.
+# On 2027-01-01 it had grown to 86 GB, and 60 GiB of swap files filled the disk. macOS starts it again.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+[[ $(id -u) == 0 && $# == 0 ]] || exit 2
+limit=16384  # MiB. The xyOps alert mac_swap_high uses the same limit.
+swap=$(sysctl -n vm.swapusage | awk '{ printf "%d", $6 }')
+size=$(top -l 1 -pid "$(pgrep -x fseventsd)" -stats mem | tail -1 |
+  awk '{ printf "%d", $1 * ($1 ~ /G/ ? 1024 : $1 ~ /M/ ? 1 : 0) }')
+((swap > limit && size > limit / 2)) || exit 0
+# The scheduled clean-up uses the same launcher every five minutes, as this program does. It is not a job.
+scheduled_clean_up() {
+  local pid=$1 found
+  while found=$(ps -ww -o ppid=,command= -p "$pid" 2>/dev/null) && [[ -n $found ]]; do
+    [[ $found != *"/.local/share/xyops-fleet/fleet-worker.py"* ]] || return 0
+    pid=$(awk '{ print $1 }' <<<"$found")
+    ((pid > 1)) || break
+  done
+  return 1
+}
+# Every xyOps job of the MacBook runs through one of these launchers, and every GitHub job in a Runner.Worker.
+while read -r pid; do
+  if ! scheduled_clean_up "$pid"; then
+    echo "$(date '+%F %T') swap ${swap} MiB, fseventsd ${size} MiB: waiting for the running job"
+    exit 0
+  fi
+done < <(pgrep -f '/usr/local/libexec/xyops-mac-(fleet|job)|/Runner\.Worker')
+echo "$(date '+%F %T') swap ${swap} MiB, fseventsd ${size} MiB: restarting fseventsd"
+killall fseventsd

@@ -6,7 +6,7 @@ shared runner slots. The dashboard is on the tailnet only.
 | File | Runs on | Purpose |
 | --- | --- | --- |
 | `bridge.py` | Mac Studio | Starts and stops jobs, and posts results on GitHub |
-| `mac-workspaces.py` | MacBook Pro | Reclaims job folders left behind after cancellation |
+| `fleet-worker.py` | Every fleet worker | Runs one `fleet` command, and cleans up the machine |
 | `event.sh` | ubuntu-main | The script of the xyOps event `t3linux` |
 | `t3-linux.sh` | ubuntu-main | The **Linux tests** of `td-remote-t3-bazel.yml` and shared cache helpers |
 | `pr-event.sh` | ubuntu-main | Event source for each path-filtered TraceDecay PR check |
@@ -54,10 +54,10 @@ job script and its helpers from master before it checks out the PR.
 ## Operate it
 
 The LaunchAgent `com.scriptedalchemy.xyops-bridge` runs the bridge from
-`~/.config/xyops`. Install both files there and restart the agent after a change.
+`~/.config/xyops`. Install it there and restart the agent after a change.
 
 ```sh
-cp .github/tools/xyops/{bridge,mac-workspaces}.py ~/.config/xyops/
+cp .github/tools/xyops/bridge.py ~/.config/xyops/
 launchctl kickstart -k gui/$(id -u)/com.scriptedalchemy.xyops-bridge
 tail ~/.config/xyops/bridge.log
 ```
@@ -70,13 +70,8 @@ the plist, run `launchctl bootout` and `launchctl bootstrap`. `kickstart` keeps 
 
 ## macOS CI
 
-If a cancellation interrupts the exit trap, the workspace can fill the disk
-and prevent the next job from starting. Every five minutes the bridge uses the
-MacBook's isolated fleet launcher over SSH to check `/Users/xyops-ci/jobs`.
-It gives the exit trap two minutes after xyOps confirms a Mac job has finished.
-It skips unknown jobs, links and directories still named by a worker process.
-Only the exact scratch directory seen during the check is eligible. The
-shared caches and iOS evidence live outside this directory.
+If a cancellation interrupts the exit trap of a job, the [clean-up](#clean-up) of the fleet removes its folder in
+`/Users/xyops-ci/jobs` once no process uses it.
 
 `t3mobile` runs T3 Code's mobile static analysis. Fork CI consumes its status
 for the owner's affected PRs and main. Configure the event with the MacBook
@@ -91,6 +86,8 @@ through sudo as the standard, login-disabled `xyops-ci` account. Give that
 account a private home and its own primary group. Keep credentials in the
 operator account. Install SwiftLint, ktlint, and detekt in Homebrew for the
 mobile job. The launcher uses an empty environment and an isolated job home.
+Install [fleet-worker.py](fleet-worker.py) beside it as `/usr/local/libexec/xyops-fleet-worker`. The launcher removes its folder with that, and
+both must write and read the same mark, so update them together.
 The job script comes from T3 Code's main branch, independently of the
 commit selected for testing.
 
@@ -207,14 +204,44 @@ waiting on I/O without showing how much time they lose.
 info.monitors.cpu_usage < 100 && info.memory.available >= 38654705664 && info.monitors.ci_headroom >= 30064771072 && info.monitors.ci_pressure < 20
 ```
 
-For `fleetrun`, check free space on the Mac data volume before dispatch.
 Use a Mac text monitor plugin called `mac_data_free` running
 `df -k /System/Volumes/Data | awk 'END {printf "%.0f\n", $4 * 1024}'`
-with a bytes monitor reading `commands.mac_data_free`. Only the dedicated
+with a bytes monitor reading `commands.mac_data_free`. While it is below 40 GiB,
+the client sends portable commands to Linux. Never put free space into the
+expression of `fleetrun`. Jobs then wait for room that only a job would make,
+and nobody learns why. The worker makes room or refuses the job. Only the dedicated
 WSL worker is exempt from the two Linux worker checks. Set the expression to
 
 ```js
-info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20)) && (info.platform != 'darwin' || info.monitors.mac_data_free >= 42949672960)
+info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.platform != 'linux' || id == 'smy6tmeqgb9ncsr2' || (info.monitors.ci_headroom >= 8589934592 && info.monitors.ci_pressure < 20))
+```
+
+**Swap on the Macs.** macOS keeps swap files on `/System/Volumes/VM`, which shares its space with the
+data volume. On 2027-01-01 `fseventsd` on the MacBook had grown to 86 GB, and 60 GiB of swap filled the
+disk. No listing of folders shows this. [create-mac-swap-alert.py](create-mac-swap-alert.py) creates what
+follows. Create the monitor plugin `mac_memory` for the Mac group with
+`/bin/sh`, JSON output and [mac-memory.sh](mac-memory.sh), and four bytes monitors:
+
+| Monitor | Source |
+| --- | --- |
+| `mac_swap_used` | `commands.mac_memory.swap` |
+| `mac_fseventsd_size` | `commands.mac_memory.footprint` |
+| `mac_fseventsd_resident` | `commands.mac_memory.resident` |
+| `mac_fseventsd_virtual` | `commands.mac_memory.virtual` |
+
+Only the footprint shows a leak. Resident size leaves out compressed memory, and virtual size is over
+400 GB in a healthy process. Then create the alert `mac_swap_high` for the Mac group with two samples,
+`limit_jobs` on, the channel `sev1` as the action for a new alert, and this expression, which is half of the memory:
+
+```js
+monitors.mac_swap_used > 17179869184
+```
+
+While it is active no new job starts on that Mac. `fleet` sends portable commands to Linux and refuses
+`--on mac` with the numbers. Let the message say what to run:
+
+```text
+{{bytes(monitors.mac_swap_used)}} of swap in use, and fseventsd takes {{bytes(monitors.mac_fseventsd_size)}}. No new job starts here. While no job runs, run: sudo /usr/local/libexec/xyops-restart-fseventsd. If that does not help, restart the machine.
 ```
 
 The client groups waiting commands by target set
@@ -370,29 +397,94 @@ completes what an install leaves out:
   headless Chromium or the Electron program. It does so once after each install. `--no-setup`
   skips it. A failed download prints a line and the command still runs. The next job tries again.
 - Checked-out files get modes 644 and 755, and the umask is 022.
-- `TMPDIR` is a new folder in `/tmp` for each job, such as `/tmp/fleet-k3x9a_2b-q7d0mz1c`. The
-  worker's own is inside `.cache`, and packagers skip folders whose names start with a dot. The
-  folder goes when the command ends. If the job is stopped first, the next job in that workspace
-  removes it, or any job a day later.
+- `TMPDIR` is a new folder in `/tmp` for each job, such as `/tmp/xyops-k3x9a_2b-q7d0mz1c`. It is not inside `.cache`, because
+  packagers skip folders whose names start with a dot. The clean-up removes it once no process uses it.
 
-The workspaces of a machine share `~/.cache/xyops-fleet/downloads`, so `--clean` does not fetch
+The workspaces of a machine share one `~/.cache/xyops-fleet/shared/downloads-*`, so `--clean` does not fetch
 these again: Playwright browsers, Electron, electron-builder's tools, Cargo's registry and the npm
 downloads of commands. Playwright removes browsers that no workspace needs. Nothing removes the
-others. Delete the folder while no job runs if it grows too large.
+others until the disk runs low or nobody has used the folder for seven days.
 
 **Workspaces.** Clones and worktrees with the same `origin` share warm workspaces,
 one job at a time each. Every run resets tracked and untracked files and keeps
 ignored ones such as `node_modules`. If a reused workspace may be the problem, use
-`--clean`. The worker creates extra workspaces when all are busy. As each job
-ends, the worker stops the processes it left behind and removes the oldest idle
-workspaces, down to 2 on a Mac and 12 on Linux. It also drops workspaces idle
-for seven days, and every idle one if less than 80 GiB is free. It refuses a job
-below 20 GiB and never evicts a running job. Deletion runs in the background, so
-no job waits for it.
+`--clean`. It gives up the warm workspace and starts a new one. The worker also creates one when all are in use. A new workspace
+links the Git packs of the newest ready one, once Git has found every file of every commit in them. With 7,500 commits that
+takes about ten seconds on a busy MacBook, and only new workspaces pay it. If Git fails in a workspace, no later job uses it. As
+each job ends, the worker stops the processes it left behind.
 
-All workspaces on a machine share one pnpm store, `pnpm-stores/YEAR-WEEK`. Without
-it each new workspace wrote every package again, up to 13 GB. The worker starts a
-new store each week and keeps the previous one.
+All workspaces on a machine share one pnpm store, `shared/store-YEAR-WEEK-*`. Without
+it each new workspace wrote every package again, up to 13 GB. The worker starts a new store each week.
+
+### Clean-up
+
+The worker cleans up in the background after each job, and on a schedule. A job
+that finds too little free space cleans up first and then starts, or ends with the numbers. Four rules decide what goes:
+
+- **Only what carries the fleet's mark.** Whatever makes a folder for the fleet writes the file `.xyops-fleet` into it, with the folder's own
+  path. A copy or a folder that someone moved has another path, so it is not the fleet's. Nothing is deleted because of its name, place or
+  age alone, with one exception below.
+- **Only ready folders are used.** The file `.xyops-ready` comes last, once a folder is complete. For a workspace that is
+  after Git has compared it with your checkout. It goes first when a folder is deleted. So a folder without it is garbage, however the last
+  clean-up ended, and the next one goes on. An empty mark means that a kill
+  or a full disk came while it was written. Nobody uses such a folder, and it goes if nothing but these two files is in it. A mark that cannot be
+  read proves nothing. A kill right after a folder was made, or right before it goes, leaves an empty one without a mark. The summary counts it.
+- **Nothing in use goes.** A folder is in use if a process of this account works in it or has a file, a mapped file or a socket
+  in it. Jobs hold their folders open until they end. What a killed one left in `~/jobs` is no running job. If the system cannot answer for one process, everything stays until the next run.
+- **No clean-up fails a job.** An error after a job's command is a line in its output, or in the next summary of the schedule.
+
+| Limit | MacBook | Linux |
+| --- | ---: | ---: |
+| Idle warm workspaces for each repository | 1 | 4 |
+| All fleet data, on the MacBook with the caches in `~/cache` | 50 GiB | 200 GiB |
+| Each cache of a pull request job in `~/cache` | 8 GiB | |
+| Its `bazel-disk` | 16 GiB | |
+| Free space below which idle workspaces go | 60 GiB | 80 GiB |
+| Free space below which no job starts | 40 GiB | 20 GiB |
+
+These go in this order. The clean-up checks the limits again after each one:
+
+1. Marked folders that are not ready, such as those of finished and killed jobs
+2. Workspaces that only one branch has used, once its pull request has merged or closed, and those beyond the warm limit, oldest first
+3. Workspaces, stores and downloads that nobody has used for seven days
+4. Over the budget or short of free space: idle workspaces, least recently used first
+5. Caches over their own limit
+6. Over the budget or below the space a job needs: stores, the downloads and caches, least recently used first
+
+Only one clean-up works at a time, and after jobs that end at most one more waits for it. That one must not skip its turn: on
+2027-01-01 several jobs ended while one clean-up ran. Each left its work to that one, which had already listed
+what to delete. 29 GB stayed on the MacBook, and no job could start there to remove it. A job script that starts on ubuntu-main
+begins no clean-up beside a running one. Whatever is wrong with one folder, the clean-up reports it and goes on with the rest.
+
+**What it may delete.** Folders that carry the fleet's mark, directly in one of these places. `~` is the home folder of the account that runs the
+jobs: `xyops-ci` on the MacBook, `xyops-worker` on ubuntu-main and `builder` on mini-linux.
+
+| Place | Folders | Made by |
+| --- | --- | --- |
+| `~/.cache/xyops-fleet/checkouts`, `~/.cache/xyops-fleet/shared` | Workspaces, package stores, downloads | `fleet-worker.py` |
+| `/tmp`, `/dev/shm` | Temporary folders of jobs | `fleet-worker.py` and the job scripts |
+| `~/jobs`, `~/pr-checks` | Folders of jobs | `mac-job.sh`, `t3-linux.sh`, `td-pr-checks.sh` |
+| `~/jobs/t3code-JOB.XXXXXX` | **The exception, without a mark:** folders of T3 Code's jobs on ubuntu-main that are over three hours old and that no process uses. `JOB` must look like an ID of xyOps, `j` and 15 small letters or digits. If a clean-up is killed while it deletes one, the rest waits three hours again | T3 Code's `linux.sh`, which writes none |
+| `~/cache/bazel-bases` | Bazel bases that a job script has given up | `t3-linux.sh` |
+| `~/cache/tracedecay`, `~/cache/t3code` on the MacBook | The caches that `mac-job.sh` names, while no pull request job runs | `mac-job.sh` |
+| `~/.cache/xyops-fleet` | What older versions left, if someone marked it by hand | |
+
+`places()` in the worker is this list. The worker finds its home folder once, and stops if `HOME` is unset or the fleet's folder leads to the home folder
+or above it. `delete()` is the only function that deletes folders. It opens each folder on the way from `/` and follows no link, and it enters no other volume.
+The login account of a Mac is refused. A job script removes only the folders that it made itself, with the same
+`delete()`, which takes the mark last. So the next clean-up finishes what a cancelled job began. It waits for that a minute at most. The summary counts the unmarked folders that nobody uses in each of these places. T3 Code's iOS evidence and client builds in
+`~/cache/t3code` have no mark, and T3 Code's own script limits them.
+
+**What counts.** Each file counts once, however many workspaces link it from the package store. On APFS
+pnpm clones packages instead. `du` counts every clone in full, so the worker asks APFS for the clone ID and
+counts clones with the same ID once. A clone that has changed counts in full, because APFS does not say how
+much it still shares. For clones the worker can therefore count too much, and never too little.
+
+The clean-up writes no file before it is done, so it also works on a disk without a free byte.
+
+`bridge.py` checks every five minutes which pull requests have closed and sends new ones to all
+workers as a `fleetrun` job with the data field `clean`. A worker keeps the list, so that a
+workspace in use goes when its job ends.
 
 **Accounts.** The MacBook Pro requires the root-owned launcher
 `/usr/local/libexec/xyops-mac-fleet` and runs jobs as `xyops-ci`. Use
@@ -412,6 +504,23 @@ sudo install -o root -g wheel -m 755 xyops-mac-fleet /usr/local/libexec/xyops-ma
 ```
 
 Install the program last, because fleet switches accounts as soon as it exists.
+
+Only an administrator can restart `fseventsd`. [xyops-restart-fseventsd](xyops-restart-fseventsd) does so
+if more than 16 GiB of swap is in use, `fseventsd` is larger than 8 GiB, and no xyOps or GitHub job runs.
+The scheduled clean-up is not such a job.
+Install it with its LaunchDaemon, which tries every five minutes. The sudoers entry lets the account of the xyOps
+worker, `Apple` here, run the same check by hand:
+
+```sh
+sudo install -o root -g wheel -m 755 xyops-restart-fseventsd /usr/local/libexec/xyops-restart-fseventsd
+echo 'Apple ALL=(root) NOPASSWD: /usr/local/libexec/xyops-restart-fseventsd ""' > xyops_fseventsd
+visudo -cf xyops_fseventsd && sudo install -o root -g wheel -m 440 xyops_fseventsd /etc/sudoers.d/xyops_fseventsd
+sudo install -o root -g wheel -m 644 com.scriptedalchemy.xyops-restart-fseventsd.plist /Library/LaunchDaemons/
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.scriptedalchemy.xyops-restart-fseventsd.plist
+```
+
+Do not put `.fseventsd/no_log` on the data volume. It applies to a whole volume, not to a folder, and it
+only stops the stored history that Spotlight and Time Machine use.
 
 Jobs get Rust if their account has `~/.cargo/bin/cargo`. The `xyops-ci` account cannot log in,
 so install it as an administrator and name both folders:
@@ -434,14 +543,43 @@ The client needs Python 3.9 or later and the bridge's run-and-stop key. Install 
 
 The worker is the script of the xyOps event `fleetrun`, a manual Shell Script event with log
 timestamps off. To update it, paste [fleet-worker.py](fleet-worker.py) there as an
-administrator. The bridge's key cannot edit events.
+administrator, or run [set-fleetrun-event.py](set-fleetrun-event.py) with an API key that may edit events. It
+changes nothing if someone else has saved the event meanwhile. The bridge's key cannot edit events. The [runbook](fleet-clean-up-runbook.md) says how to roll out the clean-up and how to go back.
 
 A change to the environment above needs only a new client, because every job brings its client's
-source. Update both together if you change the manifest, the `fleet-ready` and `fleet-output`
+source. Update both together if you change `FLEET_DOWNLOADS`, the manifest, the `fleet-ready` and `fleet-output`
 lines, or what `prepare` in the client expects of a workspace: its `src`, `home` and `setup`
 entries and the index `.git/fleet-index`.
+
+The schedule runs its own copy of the worker. Replace it whenever you update the event. On the MacBook,
+as the account of the xyOps worker:
+
+```sh
+install -d ~/.local/share/xyops-fleet
+install -m 755 fleet-worker.py ~/.local/share/xyops-fleet/fleet-worker.py
+install -m 644 com.scriptedalchemy.xyops-fleet-clean.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.scriptedalchemy.xyops-fleet-clean.plist  # Once.
+cat ~/Library/Logs/xyops-fleet-clean.log  # The last run.
+```
+
+This LaunchAgent runs only while that account is logged in, and so does the xyOps worker. After a restart
+neither works until someone logs in.
+
+On ubuntu-main, as an administrator:
+
+```sh
+sudo install -d -o xyops-worker -g xyops-worker /var/lib/xyops-worker/.local/share/xyops-fleet
+sudo install -o xyops-worker -m 755 fleet-worker.py /var/lib/xyops-worker/.local/share/xyops-fleet/
+sudo install -m 644 xyops-fleet-clean.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now xyops-fleet-clean.timer
+journalctl -u xyops-fleet-clean -n 5
+```
+
+mini-linux has no scheduler. It cleans up after each job and when the bridge writes to it. To clean a
+worker by hand, run `fleetrun` on it with the input data `{"clean": ""}`.
 
 The event targets the Linux builders group and the MacBook Pro, with
 the algorithm `monitor:cpu_usage` and the CPU and memory checks above. Its limits match those in `fleet`. The worker
 script also refuses Macs that it does not know. Run the tests with
-`python3 .github/tools/xyops/test-fleet.py`.
+`python3 .github/tools/xyops/test-fleet.py` and the models with
+`python3 .github/tools/xyops/fleet-models.py`.

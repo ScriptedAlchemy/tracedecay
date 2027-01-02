@@ -8,10 +8,10 @@ jobs, and posts each result as a commit status. See README.md.
 
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 import threading
@@ -412,37 +412,52 @@ releasing: set[str] = set()
 durations: dict[str, tuple[float, int]] = {}
 
 
-def mac_workspaces(remove: list[str]) -> list[str]:
-    """Use the same isolated account as mac-job.sh, without sending the bridge key."""
-    script = Path(__file__).with_name("mac-workspaces.py").read_text()
-    request = {"script": script, "env": {"REMOVE_WORKSPACES": json.dumps(remove)}}
-    result = subprocess.run(
-        [*MACBOOK, "sudo -nH -u xyops-ci /usr/local/libexec/xyops-mac-fleet"],
-        input=json.dumps(request) + "\n", capture_output=True, text=True,
-        timeout=300 if remove else 20, check=True,
-    )
-    return json.loads(result.stdout)
+# ubuntu-main, the MacBook and mini-linux. Each keeps warm workspaces.
+FLEET_WORKERS = ("smy69iw2hnk8rmmo", "smy69j4d5ozw958h", "smy6tmeqgb9ncsr2")
+Closed = dict[str, dict[str, float]]
+told: dict[str, tuple[Closed, str]] = {}  # What each fleet worker last heard, and the job that told it.
 
 
-def reclaim_mac_workspaces() -> None:
-    # A stop request can precede actual termination. Only the conductor's final
-    # result counts, even for jobs the bridge has already replaced or forgotten.
-    remove = []
-    for name in mac_workspaces([]):
-        if not re.fullmatch(r"j[A-Za-z0-9]+\.[A-Za-z0-9]{8}", name):
-            continue
-        job_id = name.split(".")[0]
+def closed_branches() -> Closed:
+    """When the pull request of each branch last closed, unless another is open, by fleet's name for the repository."""
+    closed = {}
+    for repository in REPOSITORIES:
+        in_use = {pull["head"]["ref"] for pull in open_pulls(repository)}
+        branches: dict[str, float] = {}
+        for pull in github(repository, "pulls?state=closed&sort=updated&direction=desc&per_page=100"):
+            branch = pull["head"]["ref"]
+            if (pull["head"]["repo"] or {}).get("full_name") == repository and branch not in in_use:
+                at = calendar.timegm(time.strptime(pull["closed_at"], "%Y-%m-%dT%H:%M:%SZ"))
+                branches[branch] = max(at, branches.get(branch, 0))
+        closed[hashlib.sha256(repository.lower().encode()).hexdigest()] = branches
+    return closed
+
+
+def tell_fleet_worker(server: str, closed: Closed) -> None:
+    """Send the closed branches, so that fleet-worker.py removes their workspaces. It keeps the
+    list for those still in use. Send it again if the job that carried it did not pass."""
+    heard, job_id = told.get(server, ({}, ""))
+    if job_id:
         try:
             job = xyops(f"get_job/v1?id={job_id}")["job"]
         except Missing:
-            continue
-        if (job.get("id") == job_id and job.get("event") in MAC_EVENTS
-                and job.get("final") is True and job.get("state") == "complete"
-                and job.get("completed") and time.time() - job["completed"] >= 120):
-            remove.append(name)
-    if remove:
-        for name in mac_workspaces(remove):
-            print(f"Removed finished Mac CI workspace {name}", flush=True)
+            job = {"final": True, "code": "abort"}
+        if not job.get("final"):
+            return
+        if job.get("code") != 0:
+            heard = {}
+        told[server] = (heard, "")
+    if all(branches.items() <= heard.get(repository, {}).items() for repository, branches in closed.items()):
+        return
+    job_id = xyops("run_event/v1", {"id": "fleetrun", "targets": [server], "label": "fleet clean-up",
+                                    "input": {"data": {"clean": json.dumps(closed)}}})["id"]
+    told[server] = (closed, job_id)
+
+
+def reclaim_fleet_workspaces() -> None:
+    closed = closed_branches()
+    for server in FLEET_WORKERS:
+        attempt(tell_fleet_worker, server, closed)
 
 
 def usual_seconds(event: str) -> int:
@@ -921,10 +936,9 @@ def main() -> None:
     cleanup = None
     next_cleanup = 0.0
     while True:
-        # A cancelled job can miss its EXIT trap. Reclaim its disk even when no
-        # new job can start, without blocking status updates on a large checkout.
+        # In a thread, because a slow answer must not hold up the statuses.
         if time.monotonic() >= next_cleanup and (cleanup is None or not cleanup.is_alive()):
-            cleanup = threading.Thread(target=attempt, args=(reclaim_mac_workspaces,), daemon=True)
+            cleanup = threading.Thread(target=attempt, args=(reclaim_fleet_workspaces,), daemon=True)
             cleanup.start()
             next_cleanup = time.monotonic() + 300
         try:

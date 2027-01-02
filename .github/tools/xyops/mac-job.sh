@@ -26,27 +26,49 @@ head_ref=${5:-}
 umask 077
 mkdir -p "$HOME/jobs"
 work=$(mktemp -d "$HOME/jobs/$job_id.XXXXXXXX")
+exec 7<"$work" # The fleet's clean-up leaves a folder that a process has open. See mark_folder in t3-linux.sh.
+mark_folder() (
+  cd -P -- "$1" || exit # That keeps the folder in use until the mark is whole.
+  printf '%s\n' 'xyOps fleet folder, see .github/tools/xyops/README.md' "$PWD" >.xyops-fleet
+)
+mark_folder "$work"
+account=$HOME
 # Cancelling stops only this shell, so stop the job's processes too. One that
 # still outlives the job must not change the job's result.
 cleanup() {
-  local code=$? try
   cd /
   if pkill -TERM -f "$work"; then
     sleep 2
     pkill -KILL -f "$work" || true
   fi
-  for try in 1 2 3; do
-    chmod -R u+rwX "$work" 2>/dev/null || true
-    rm -rf -- "$work" && exit "$code"
-    sleep 5
-  done
-  echo "Could not delete $work" >&2
-  exit "$code"
+  # The worker's own function takes the mark last, so the next clean-up finishes a removal that was killed.
+  # No job waits for it longer than a minute.
+  HOME=$account /usr/bin/perl -e 'alarm 60; exec @ARGV' /usr/bin/python3 -I /usr/local/libexec/xyops-fleet-worker remove "$work" ||
+    echo "The next clean-up of the fleet removes what is left of $work" >&2
 }
 trap cleanup EXIT
 mkdir -p "$work"/{home,tmp,xdg}
 export XYOPS_CACHE="$HOME/cache/$repo"
 mkdir -p "$XYOPS_CACHE"
+# The fleet's clean-up limits these caches. It gives up none while a job has a folder in `jobs` open, so this comes after that.
+caches="npm pnpm"
+[[ $repo != tracedecay ]] || caches="$caches electron bazelisk bazel-disk bazel-repo playwright"
+for cache in $caches; do
+  # Someone was stopped while making it. With an empty mark it is the clean-up's, which can be deleting it right now.
+  [[ -e $XYOPS_CACHE/$cache/.xyops-fleet ]] || rm -f "$XYOPS_CACHE/$cache/.xyops-ready"
+  rmdir "$XYOPS_CACHE/$cache" 2>/dev/null || true
+  if mkdir "$XYOPS_CACHE/$cache" 2>/dev/null; then
+    # An empty cache is complete. Another job that starts now can remove it or its marker. Then this one goes without.
+    { touch "$XYOPS_CACHE/$cache/.xyops-ready" && mark_folder "$XYOPS_CACHE/$cache"; } 2>/dev/null || true
+  fi
+  if [[ ! -f $XYOPS_CACHE/$cache/.xyops-ready || ! -s $XYOPS_CACHE/$cache/.xyops-fleet ]]; then
+    echo "$XYOPS_CACHE/$cache is not marked as ready, so this job starts without caches"
+    XYOPS_CACHE=$work/cache
+    mkdir "$XYOPS_CACHE"
+    break
+  fi
+  touch "$XYOPS_CACHE/$cache" # The least recently used goes first.
+done
 export HOME="$work/home" TMPDIR="$work/tmp" XDG_RUNTIME_DIR="$work/xdg"
 export RUNNER_TEMP="$TMPDIR" RUNNER_OS=macOS RUNNER_ARCH=ARM64
 export GITHUB_WORKSPACE="$work/src" GITHUB_RUN_ID="$job_id"

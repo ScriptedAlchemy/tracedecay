@@ -18,14 +18,18 @@ JOB_TEMP=$PWD
 C=$HOME/cache TOOLS=$HOME/tools
 G=$C/git/tracedecay.git
 mkdir -p "$HOME/pr-checks" "$TOOLS/bin"
+# The event refreshes this mirror and resolves both scripts from one master commit.
+source "$2"
+clean_up_fleet
 W=$(mktemp -d "$HOME/pr-checks/$JOB_ID.XXXXXX")
+exec 7<"$W"
+mark_folder "$W"
 # The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
 # the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
-# A killed job cannot clean up. Remove what it left there.
-# /dev/shm is shared: another job's folder can vanish while find walks it, and that must not fail this job.
-find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} + 2>/dev/null || true
 package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
-cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W" "$package_tmp"; }
+exec 6<"$package_tmp"
+mark_folder "$package_tmp"
+cleanup() { cd /; remove_own "$W" "$package_tmp"; }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -33,8 +37,6 @@ export RUNNER_TEMP=$W/temp TMPDIR=$W/temp/tmp RUNNER_OS=Linux RUNNER_ARCH=X64
 export npm_config_cache=$C/npm BAZELISK_HOME=$C/bazelisk
 export PLAYWRIGHT_BROWSERS_PATH=$HOME/.cache/ms-playwright
 mkdir -p "$TMPDIR"
-# The event refreshes this mirror and resolves both scripts from one master commit.
-source "$2"
 if [[ $ref == master ]]; then
   ref=$(git -C "$G" rev-parse 'refs/heads/master^{commit}')
 else
@@ -59,35 +61,6 @@ node_tools() {
   pnpm_version=$(node -p 'require("./package.json").packageManager.split("@")[1].split("+")[0]')
   (fetch_pnpm "$pnpm_version")
   export PATH="$TOOLS/pnpm-$pnpm_version/node_modules/.bin:$PATH"
-}
-
-# Lease a warm Bazel output base, so a job does not clone and extract every external
-# repository again. Each base serves one job at a time and starts over weekly or when
-# the disk runs low. A job that finds none free uses an empty one. Fd 8 is the lease;
-# Bazel's server must not inherit it, or a killed job would keep its base.
-warm_bazel_base() {
-  local pool=$1 size=$2 fallback=$3 bases=$HOME/cache/bazel-bases n base free
-  mkdir -p "$bases"
-  for ((n = 1; n <= size; n++)); do
-    base=$bases/$pool-$n
-    exec 8>"$base.lock"
-    if flock -n 8; then
-      free=$(df --output=avail -BG "$bases" | tail -1 | tr -dc 0-9)
-      if [[ -n $(find "$base.created" -mtime +6 2>/dev/null) ]] || ((free < 100)); then
-        chmod -R u+w "$base" 2>/dev/null || true
-        rm -rf -- "$base" "$base.created"
-      fi
-      [[ -e $base.created ]] || touch "$base.created"
-      # Bazel keeps crate paths of the last checkout here, and that checkout is gone.
-      rm -f -- "$base/MODULE.bazel.lock"
-      echo "Bazel output base: $pool-$n"
-      BAZEL_BASE=$base
-      return
-    fi
-    exec 8>&-
-  done
-  echo "Bazel output base: new, every $pool base is in use"
-  BAZEL_BASE=$fallback
 }
 
 prepare_bazel() {

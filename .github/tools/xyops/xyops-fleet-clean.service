@@ -1,0 +1,13 @@
+# Cleans up the fleet folder of ubuntu-main. See README.md.
+[Unit]
+Description=Clean up the fleet's workspaces
+
+[Service]
+Type=oneshot
+User=xyops-worker
+Environment=data_clean=
+ExecStart=/usr/bin/python3 /var/lib/xyops-worker/.local/share/xyops-fleet/fleet-worker.py
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+InaccessiblePaths=/home /root

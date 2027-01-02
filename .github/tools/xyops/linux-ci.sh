@@ -8,14 +8,21 @@ exec </dev/null
 job_folder=$PWD
 cache=$HOME/cache
 tools=$HOME/tools
+if [[ ${1:-} == --current-worktree ]]; then
+  source "$(dirname "${BASH_SOURCE[0]}")/t3-linux.sh"
+else
+  source <(git -C "$cache/git/tracedecay.git" show refs/heads/master:.github/tools/xyops/t3-linux.sh)
+  clean_up_fleet
+fi
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tdlinuxci.XXXXXXXX")
+exec 7<"$scratch"
+mark_folder "$scratch"
 scripts_pid=
 # The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
 # the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
-# A killed job cannot clean up. Remove what it left there.
-# /dev/shm is shared: another job's folder can vanish while find walks it, and that must not fail this job.
-find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} + 2>/dev/null || true
 package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
+exec 6<"$package_tmp"
+mark_folder "$package_tmp"
 cleanup() {
   if [[ -n $scripts_pid ]]; then
     pkill -P "$scripts_pid" || true
@@ -24,8 +31,7 @@ cleanup() {
   if [[ -n ${BAZEL_OUTPUT_BASE:-} ]]; then
     bazel --output_base="$BAZEL_OUTPUT_BASE" shutdown >/dev/null 2>&1 8>&- || true
   fi
-  chmod -R u+w "$scratch"
-  rm -rf -- "$scratch" "$package_tmp"
+  remove_own "$scratch" "$package_tmp"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -125,35 +131,6 @@ export PATH=$scratch/bin:$PATH
 mkdir -p /tmp/zig-cache
 test -w /tmp/zig-cache
 
-# Lease a warm Bazel output base, so a job does not clone and extract every external
-# repository again. Each base serves one job at a time and starts over weekly or when
-# the disk runs low. A job that finds none free uses an empty one. Fd 8 is the lease;
-# Bazel's server must not inherit it, or a killed job would keep its base.
-warm_bazel_base() {
-  local pool=$1 size=$2 fallback=$3 bases=$HOME/cache/bazel-bases n base free
-  mkdir -p "$bases"
-  for ((n = 1; n <= size; n++)); do
-    base=$bases/$pool-$n
-    exec 8>"$base.lock"
-    if flock -n 8; then
-      free=$(df --output=avail -BG "$bases" | tail -1 | tr -dc 0-9)
-      if [[ -n $(find "$base.created" -mtime +6 2>/dev/null) ]] || ((free < 100)); then
-        chmod -R u+w "$base" 2>/dev/null || true
-        rm -rf -- "$base" "$base.created"
-      fi
-      [[ -e $base.created ]] || touch "$base.created"
-      # Bazel keeps crate paths of the last checkout here, and that checkout is gone.
-      rm -f -- "$base/MODULE.bazel.lock"
-      echo "Bazel output base: $pool-$n"
-      BAZEL_BASE=$base
-      return
-    fi
-    exec 8>&-
-  done
-  echo "Bazel output base: new, every $pool base is in use"
-  BAZEL_BASE=$fallback
-}
-
 # Pull requests never share a base with master, whose jobs publish to the shared cache.
 if [[ $EVENT_NAME == pull_request ]]; then
   warm_bazel_base ci-pull 3 "$scratch/bazel-output"
@@ -217,6 +194,8 @@ repository_scripts() {
   python3 .github/tools/xyops/test-bridge.py
   python3 .github/tools/xyops/bridge-models.py
   python3 .github/tools/xyops/test-fleet.py
+  # Master's copy of this script also tests pull requests whose base does not have this file yet.
+  [[ ! -f .github/tools/xyops/fleet-models.py ]] || python3 .github/tools/xyops/fleet-models.py
   node --test scripts/publish-npm-packages.test.mjs scripts/companion-publication.test.mjs
   if [[ $EVENT_NAME == pull_request ]]; then
     for test in release_drift_check release_safety install_script release_pr_integrity dashboard_bundle_check; do

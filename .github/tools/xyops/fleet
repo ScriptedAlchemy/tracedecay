@@ -9,20 +9,17 @@ from __future__ import annotations
 
 import argparse
 import base64
-import contextlib
 import gzip
 import hashlib
 import io
 import json
 import os
 import re
-import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,11 +39,12 @@ TARGETS = {  # xyOps selects the eligible worker with the lowest CPU usage.
 # xyOps only revisits queued work when job.amount is positive. Use its
 # unlimited rate sentinel so server telemetry controls running work.
 UNBOUNDED = 9_999_999
+MAC_MIN_FREE = 40 * 2**30  # MIN_FREE of fleet-worker.py on the MacBook
+MAC_MAX_SWAP = 16 * 2**30  # Above this the xyOps alert mac_swap_high stops new jobs there.
 MAX_QUEUED = 50
 MAX_PACK = 256 * 1024 * 1024
 MAX_COMMITS = 500
 PREPARE = "--prepare-workspace"
-TEMPORARY = Path("/tmp")
 # What packages leave to their user, because package managers do not run these scripts.
 PACKAGE_DOWNLOADS = (
     ("browsers", "playwright-core", "cli.js", ["install", "--only-shell", "chromium"]),
@@ -239,6 +237,14 @@ class Snapshot:
 
 
 def targets(selector, servers):
+    monitors = servers.get(MACBOOK, {}).get("info", {}).get("monitors", {})
+    swap = monitors.get("mac_swap_used", 0)
+    if selector == "any" and (swap > MAC_MAX_SWAP or monitors.get("mac_data_free", MAC_MIN_FREE) < MAC_MIN_FREE):
+        return TARGETS["linux"]  # The MacBook would refuse this job, and it can run elsewhere.
+    if selector in ("mac", MACBOOK_IP) and swap > MAC_MAX_SWAP:
+        raise FleetError(f"the MacBook has {swap / 2**30:.1f} GiB of swap in use and takes no job above "
+                         f"{MAC_MAX_SWAP // 2**30}. Run `sudo /usr/local/libexec/xyops-restart-fseventsd` there "
+                         "while no job runs. If that does not help, restart the machine")
     if selector in TARGETS:
         return TARGETS[selector]
     if selector == MACBOOK_IP and MACBOOK in servers:
@@ -319,7 +325,7 @@ class XyOps:
 
 def machine_tools(root, env):
     """Give a workspace what the machine has. Its own home is empty, and --clean would fetch it all again."""
-    shared = root / "downloads"
+    shared = Path(env.get("FLEET_DOWNLOADS", root / "downloads"))
     env.update({
         "PLAYWRIGHT_BROWSERS_PATH": str(shared / "browsers"),
         "electron_config_cache": str(shared / "electron"),
@@ -349,22 +355,6 @@ def package_downloads(src, env):
     return complete
 
 
-def temporary_folder(slot):
-    """Make a folder in /tmp for this job. The worker's is inside .cache, and packagers skip dot folders.
-
-    Every job gets a new name. Another job may still be removing an old folder of this workspace.
-    """
-    tmp = TEMPORARY.resolve()
-    prefix = f"fleet-{slot.name[-8:]}-"  # Short, because socket paths have a limit.
-    for old in tmp.glob("fleet-????????-????????"):  # A stopped job leaves its folder. Jobs end within an hour.
-        with contextlib.suppress(OSError):
-            found = old.lstat()  # Unpacking an archive can set a folder's mtime, but nothing sets its ctime.
-            if old.name.startswith(prefix) or (found.st_uid == os.getuid() and time.time() - found.st_ctime > 86400):
-                subprocess.run(["chmod", "-R", "u+rwX", str(old)], stderr=subprocess.DEVNULL)
-                shutil.rmtree(old)
-    return tempfile.mkdtemp(prefix=prefix, dir=tmp)
-
-
 def open_modes(src, env):
     """Give files the normal modes that tests and packagers expect. The worker writes them for its user alone."""
     indexes = [{**env, "GIT_INDEX_FILE": str(src / ".git" / name)} for name in ("fleet-index", "index")]
@@ -388,7 +378,6 @@ def prepare(command, with_setup):
     src = slot / "src"
     machine_tools(slot.parent.parent, env)
     open_modes(src, env)
-    env["TMPDIR"] = temporary_folder(slot)
     # The worker writes `setup` after each install, and an install can remove what was fetched before it.
     fetched = slot / "fetched"
     install_time, fetch_time = (path.stat().st_mtime_ns if path.is_file() else 0 for path in (slot / "setup", fetched))
@@ -396,7 +385,7 @@ def prepare(command, with_setup):
         fetched.touch()
     sys.stdout.flush()
     # Like a terminal, a shell also starts scripts without a #! line, such as pnpm's.
-    os.execvpe("sh", ["sh", "-c", '"$@"; code=$?; rm -rf "$TMPDIR" 2>/dev/null; exit $code', "fleet", *command], env)
+    os.execvpe("sh", ["sh", "-c", 'exec "$@"', "fleet", *command], env)
 
 
 def prepared(command, setup):

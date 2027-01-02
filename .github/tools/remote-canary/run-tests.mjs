@@ -29,8 +29,21 @@ if (!Number.isInteger(requestedJobs) || requestedJobs < 1) throw new Error('TEST
 // its own processes. Use the hosted Linux limit to keep host deadlines intact.
 const sharedLinux = process.env.T3_CLEAN === '1' && process.platform === 'linux';
 const jobs = sharedLinux ? Math.min(requestedJobs, 5) : requestedJobs;
-// Keep disposable Git checkouts and SQLite journals off the shared disk.
-const scratch = mkdtempSync(join(sharedLinux ? '/dev/shm' : tmpdir(), 'td-tests-'));
+// Keep disposable Git checkouts and SQLite journals off the shared disk. A job passes its own folder in memory,
+// which the fleet deletes with whatever a killed run leaves in it.
+const scratch = mkdtempSync(join(sharedLinux ? process.env.TD_SDK_TMPDIR || '/dev/shm' : tmpdir(), 'td-tests-'));
+const children = new Set();
+for (const name of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  process.on(name, (_, number) => {
+    for (const child of children) child.kill(); // Node's test runner passes SIGTERM on, but not SIGHUP.
+    try {
+      rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
+    } catch (error) {
+      console.error(`${scratch} stays: ${error.message}`); // A test's own process can still write there.
+    }
+    process.exit(128 + number);
+  });
+}
 const results = [];
 // One run at a time streams its output. Several would mix theirs, so each is printed when it ends.
 const output = jobs === 1 ? 'inherit' : 'pipe';
@@ -45,10 +58,12 @@ async function run({ name, file, env }, index) {
     env: { ...process.env, ...(sharedLinux && { TMPDIR: scratch }), ...env, ...(rstest && { CI: 'true' }) },
     stdio: ['ignore', output, output],
   });
+  children.add(child);
   const printed = [];
   child.stdout?.on('data', data => printed.push(data));
   child.stderr?.on('data', data => printed.push(data));
   const [code, signal] = await once(child, 'close');
+  children.delete(child);
   let report = '';
   if (!rstest && code === 0) report = readFileSync(tap, 'utf8');
   const lines = report.split('\n');
