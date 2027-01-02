@@ -1,3 +1,4 @@
+load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
@@ -72,4 +73,24 @@ genrule(
     outs = ["tracedecay_engine_node.node"],
     cmd = "cp $< $@",
     cmd_bat = 'copy /Y /B "$<" "$@"',
+)
+
+_ADDON_TESTS = glob(["tests/*.cjs"])
+
+js_test(
+    name = "addon_test",
+    args = ["$(rootpath %s)" % file for file in _ADDON_TESTS[1:]],
+    data = [
+        "tests/support/graph.cjs",
+        "tests/support/resources.cjs",
+        ":addon",
+        "//tests:fixtures",
+    ] + _ADDON_TESTS[1:],
+    entry_point = _ADDON_TESTS[0],
+    env = {"TRACEDECAY_ENGINE_ADDON": "$(rootpath :addon)"},
+    no_copy_to_bin = ["//tests:fixtures"],
+    # Several files start workers under a deadline. Keep their startups separate.
+    node_options = ["--test", "--test-concurrency=1"],
+    # The patched readdir looks for files of subdirectories in the top one.
+    patch_node_fs = False,
 )

@@ -59,7 +59,7 @@ checkout() {
 }
 if [[ ${1:-} == --current-worktree ]]; then
   # fleet sends a shallow snapshot. Fetch history from the published candidate
-  # branch for the commit policy and search-quality fixtures.
+  # branch for the commit policy.
   if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
     git fetch --quiet --unshallow https://github.com/ScriptedAlchemy/tracedecay.git "${TD_CI_VALIDATION_REF:?}"
   fi
@@ -199,11 +199,14 @@ step() {
 repository_scripts() {
   scripts/lint-ci-commits.sh
   node plugin/t3/tla/checkModels.mjs
+  node scripts/check-tool-schemas.mjs
+  node --test tests/tool_schema_check_test.mjs
   scripts/check-release-pr-integrity.sh HEAD HEAD
   local test
   for test in lint-commit-range commit-msg-hook checkout-bytes worktree-gc bazel-workspace-status \
     build-mcpb package-release-archive plan-release-recovery \
-    check-release-artifacts generate-release-inventory release-draft npm-release-packages check-dev-skill-mirrors; do
+    check-release-artifacts generate-release-inventory release-draft npm-release-packages check-dev-skill-mirrors \
+    render-codex-hook-inputs; do
     python3 "scripts/test-$test.py"
   done
   bash tests/pr_run_cleanup_test.sh
@@ -217,6 +220,8 @@ repository_scripts() {
     done
   fi
   python3 scripts/check-dev-skill-mirrors.py check
+  bash .codex/skills/introspecting-tracedecay-usage/scripts/project-analytics.test.sh
+  bash .codex/skills/self-improving-from-usage-logs/scripts/friction-scan.test.sh
 }
 
 repository_bazel() {
@@ -271,7 +276,7 @@ stock_hosts() {
   echo "47eb8813c42fd0e45d2e90b41b9972b851d5cc396be0c19b1ef001539ce2e8a2  $archive" | sha256sum -c -
   mkdir "$rust_cli"
   tar -xzf "$archive" -C "$rust_cli"
-  TD_STANDALONE_TARBALL=$package TD_RUST_CLI=$rust_cli/tracedecay node --test plugin/pi/index.test.ts scripts/test-stock-pi.test.mjs
+  TD_STANDALONE_TARBALL=$package TD_RUST_CLI=$rust_cli/tracedecay node --test plugin/pi/index.test.ts plugin/opencode/tracedecay.test.ts scripts/test-stock-pi.test.mjs
 }
 
 dashboard() {

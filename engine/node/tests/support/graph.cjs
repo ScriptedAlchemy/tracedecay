@@ -10,7 +10,8 @@ assert.ok(process.env.TRACEDECAY_ENGINE_ADDON, 'Set TRACEDECAY_ENGINE_ADDON to t
 const addon = resolve(process.env.TRACEDECAY_ENGINE_ADDON);
 const native = require(addon);
 
-const FIXTURES = join(__dirname, '../../../../tests/fixtures');
+// From the working directory: Bazel runs a copy of this file beside no fixtures.
+const FIXTURES = resolve('tests/fixtures');
 
 const digest = source => 'sha256:' + createHash('sha256').update(source).digest('hex');
 const retain = ({ path, source }) => ({ path, digest: digest(source) });
@@ -19,7 +20,7 @@ const files = rows => Object.entries(rows).map(([path, source]) => ({ path, sour
 /** Every file below a fixture directory, in the byte order of paths. */
 function fixture(name) {
   const root = join(FIXTURES, name);
-  return readdirSync(root, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+  return readdirSync(root, { recursive: true, withFileTypes: true }).filter(entry => !entry.isDirectory())
     .map(entry => join(entry.parentPath, entry.name))
     .map(path => ({ path: path.slice(root.length + 1).replaceAll('\\', '/'), source: readFileSync(path, 'utf8') }))
     .sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));

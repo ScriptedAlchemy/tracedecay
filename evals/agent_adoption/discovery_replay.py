@@ -27,12 +27,24 @@ def catalog_by_name(tools):
     return indexed
 
 
-def required_options(schema):
-    """Top-level required fields, including each advertised union alternative."""
-    return [
-        sorted(set(schema.get("required", ())) | set(branch.get("required", ())))
-        for branch in schema.get("anyOf", [{}])
-    ]
+def required_options(schema, operation=None):
+    """Required fields of each request shape, or only of the shapes that one operation accepts."""
+    required = set(schema.get("required", ()))
+    operations = schema.get("properties", {}).get("operation")
+    if operations is None:
+        return [sorted(required)]
+    # The catalog describes each operation as `name: required, fields [optional, fields] or another shape`.
+    _, _, listed = operations["description"].partition(" in brackets. ")
+    shapes = {}
+    for entry in listed.removesuffix(".").split("; "):
+        name, _, fields = entry.partition(": ")
+        shapes[name] = [sorted(required | set(filter(None, shape.partition("[")[0].strip().split(", "))))
+                        for shape in fields.split(" or ")]
+    if list(shapes) != operations["enum"]:
+        raise ValueError(f"The catalog does not describe the fields of each operation: {operations}")
+    if operation and operation not in shapes:
+        raise ValueError(f"The catalog does not offer the operation {operation}")
+    return shapes[operation] if operation else [option for options in shapes.values() for option in options]
 
 
 def replay(scenarios, catalog, visible):
@@ -225,14 +237,8 @@ def current_replay(active, supported, visible, calls):
             }
             if name in catalog and not full_schema:
                 schema = catalog[name]["inputSchema"]
-                branches = schema.get("anyOf", [schema])
-                operation = arguments.get("operation")
-                rows[case_id]["required_fields_without_full_schema"] = [
-                    sorted(set(schema.get("required", ())) | set(branch.get("required", ())))
-                    for branch in branches
-                    if operation is None or operation in branch.get("properties", {}).get("operation", {}).get("enum", ())
-                    or operation == branch.get("properties", {}).get("operation", {}).get("const")
-                ]
+                rows[case_id]["required_fields_without_full_schema"] = required_options(
+                    schema, arguments.get("operation"))
     return rows
 
 

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { CodeEngine } = require(process.env.TRACEDECAY_ENGINE_ADDON);
+const { native: { CodeEngine } } = require('./support/graph.cjs');
 
 function opened(t) {
   const engine = new CodeEngine('program.project', 'program.worktree');

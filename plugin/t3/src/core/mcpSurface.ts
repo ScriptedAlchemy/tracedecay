@@ -4,7 +4,6 @@ import * as Layer from 'effect/Layer';
 import * as Logger from 'effect/Logger';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
-import { isOptional } from 'effect/SchemaAST';
 import * as Sink from 'effect/Sink';
 import * as Stdio from 'effect/Stdio';
 import * as Stream from 'effect/Stream';
@@ -24,6 +23,7 @@ import { checkoutIdentity } from './standaloneIdentity.ts';
 import { standaloneCommand, standaloneServerInfo } from './standaloneServerInfo.ts';
 import { FrameReadError, FrameWriteError, readFrames, replyFor, writeFrames } from './stdioFrames.ts';
 import { maxSurveyPage, standaloneSurveyInput } from './survey.ts';
+import { explainOperation, requestSchema } from './toolSchema.ts';
 
 // The answer's form belongs to this surface. The query that the reader gets has no such field.
 const projectCodeInput = projectCodeQuerySchema({ format: Schema.optionalKey(Schema.Literals(['text', 'json'])) });
@@ -54,20 +54,15 @@ const toolkit = Toolkit.make(
   }),
   Tool.make('tracedecay_survey', {
     description: 'List, search or locate checkout paths and report changes. Start at offset 0. ' +
-      'To continue, copy next into the same request and omit locate.',
+      'To continue, copy next into the same request and omit locate. ' +
+      'Locate finds the page that holds one path. It needs offset 0 and branches false, without search or filesOnly.',
     parameters: standaloneSurveyInput,
   }),
 );
 
 const strict = { onExcessProperty: 'error' } as const;
 const tools = Object.values(toolkit.tools).map(tool => {
-  const { schema, definitions } = Schema.toJsonSchemaDocument(tool.parametersSchema, strict);
-  // ProjectCodeQuery is a union of structs. MCP also requires the object type
-  // at the document root, outside the per-operation alternatives.
-  const inputSchema = Schema.decodeUnknownSync(ToolJson)({
-    type: 'object', ...schema,
-    ...(Object.keys(definitions).length > 0 && { $defs: definitions }),
-  });
+  const inputSchema = Schema.decodeUnknownSync(ToolJson)(requestSchema(tool.parametersSchema));
   return new McpTool({
     name: tool.name, description: Tool.getDescription(tool), inputSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
@@ -136,21 +131,6 @@ function recoveryFor(reason: string, evidence?: Record<string, unknown>) {
   }
 }
 
-// A failed union decode also reports errors from unrelated operations.
-function projectInputError(input: unknown) {
-  const args = record(input);
-  if (args?.operation === 'symbols' && args.name === undefined && args.filePath === undefined)
-    return 'The symbols operation requires name or filePath.';
-  for (const branch of projectCodeInput.members) {
-    if (!Schema.is(branch.fields.operation)(args?.operation)) continue;
-    if (args?.operation === 'symbols' && args.name === undefined && 'filePath' in branch.fields &&
-        isOptional(branch.fields.filePath.ast)) continue;
-    const decoded = Schema.decodeUnknownResult(branch, strict)(input);
-    if (Result.isFailure(decoded)) return decoded.failure.message;
-  }
-  return 'Choose an operation listed in the tracedecay_project_code input schema.';
-}
-
 /** Programs may parse code answers, so they are JSON unless whoever registered the server for a model asks for text. */
 export function makeMcpSurface({ checkoutPath, queries, answers = 'json' }: { checkoutPath: string; queries: Queries; answers?: AnswerFormat }) {
   const errorResult = (input: unknown, reason: string, evidence?: Record<string, unknown>) => toolResult({
@@ -184,14 +164,16 @@ export function makeMcpSurface({ checkoutPath, queries, answers = 'json' }: { ch
   const handlers = new Map<string, (input: unknown) => Effect.Effect<CallToolResult>>([
     [toolkit.tools.tracedecay_code_source.name, handler(SourceLookupQuery, queries.source)],
     [toolkit.tools.tracedecay_project_code.name, handler(projectCodeInput, ({ format: _format, ...query }) => queries.projectCode(query),
-      projectInputError, projectCodeResult(answers))],
+      input => explainOperation(projectCodeInput.members, input), projectCodeResult(answers))],
     [toolkit.tools.tracedecay_file_impact.name, handler(ImpactQuery, queries.fileImpact)],
     [toolkit.tools.tracedecay_survey.name, handler(standaloneSurveyInput, input =>
       // Each page is a call for the agent and repeats the branches, so a page is as long as it can be.
       queries.survey(input.branches ? input : { limit: maxSurveyPage, ...input }))],
   ]);
-  if (queries.history) handlers.set(toolkit.tools.tracedecay_history.name, handler(conversationReadRequest, queries.history));
-  if (queries.decisions) handlers.set(toolkit.tools.tracedecay_decisions.name, handler(decisionReadRequest, queries.decisions));
+  if (queries.history) handlers.set(toolkit.tools.tracedecay_history.name, handler(conversationReadRequest, queries.history,
+    input => explainOperation(conversationReadRequest.members, input)));
+  if (queries.decisions) handlers.set(toolkit.tools.tracedecay_decisions.name, handler(decisionReadRequest, queries.decisions,
+    input => explainOperation(decisionReadRequest.members, input)));
   return {
     tools: tools.filter(tool => handlers.has(tool.name)),
     call: (name: string, input: unknown) => handlers.get(name)?.(input) ??
