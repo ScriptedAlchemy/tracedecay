@@ -6,13 +6,13 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { availableParallelism, loadavg, totalmem, uptime } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import * as Effect from 'effect/Effect';
-import { fixtureHost, serverImports } from '../fixtureHost.mjs';
-import { openPanel } from '../openPanel.mjs';
-import { navigationHost } from '../projectNavigationHost.mjs';
+import { fixtureHost, serverImports } from '../test/fixtureHost.mjs';
+import { openPanel } from '../test/openPanel.mjs';
+import { navigationHost } from '../test/projectNavigationHost.mjs';
 
 // Real: the installed web remote and its WebGL world, T3's plugin runtime,
 // project workers and storage, the native engine and Git. T3's page shell is
-// reduced to its project list, as in installedWorldWalk.test.mjs.
+// reduced to its project list, as in test/journeys/installedWorldWalk.test.ts.
 export function machine() {
   const processes = execFileSync('ps', ['-A', '-o', 'pid=,pcpu=,comm='], { encoding: 'utf8' })
     .trim().split('\n').map(line => line.trim().split(/\s+/))
@@ -83,7 +83,7 @@ function watch() {
  */
 export async function openWorld({ projects, viewport = { width: 1200, height: 800 }, video }, use) {
   const store = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
-  assert.ok(store && process.env.T3_ROOT, 'Install the plugin first: worldTour.mjs install.');
+  assert.ok(store && process.env.T3_ROOT, 'Install the plugin first: cli.mjs install.');
   const { environment } = JSON.parse(await readFile(join(store, 'selection.json'), 'utf8'));
   const { release } = JSON.parse(environment.T3CODE_FEATURE_PLUGINS).plugins.find(row => row.release.pluginId === 'tracedecay/workspace');
   const { pluginId, releaseId, hostApiVersion } = release;
@@ -110,7 +110,7 @@ export async function openWorld({ projects, viewport = { width: 1200, height: 80
           Effect.catch(error => Effect.succeed({ ok: false, code: error.code ?? 'unavailable', retryable: !!error.retryable }))));
       return yield* Effect.promise(async () => {
         let serve;
-        const first = await openPanel(t, { remote, share: fn => { serve = fn; }, configureHost: navigationHost(join(import.meta.dirname, '..', 'projectTravelWeb.mjs')),
+        const first = await openPanel(t, { remote, share: fn => { serve = fn; }, configureHost: navigationHost(join(import.meta.dirname, '../test/projectTravelWeb.mjs')),
           pageOptions: { viewport, ...(video && { recordVideo: { dir: video, size: viewport } }) } });
         const browser = first.context().browser(), url = first.url();
         // Places are settled in the order projects are first counted. Fix that order.

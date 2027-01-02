@@ -237,7 +237,7 @@ Run the [hosted evidence test](test/evidence/hostedEvidenceReads.test.ts) agains
 the pinned T3 host and the built remotes. Use the same test with
 `T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE` and `TD_QUALIFY_SHA256` set to exercise
 the verified package. The [build guide](README.md#build-and-check-a-development-release)
-covers both setups. Set `TD_HOSTED_EVIDENCE_SIZE` to `short`, `long`, or `paged`.
+covers both setups. The thread holds more messages and tools than one page.
 The test writes synthetic events through T3, then reports evidence responses
 and confirmed cache writes before the worker returns to `awaitChange`.
 Response bytes are the UTF-8 size of the JSON values at the host API boundary.

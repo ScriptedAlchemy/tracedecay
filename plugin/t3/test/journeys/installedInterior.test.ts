@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { rs, test } from '@rstest/core';
+import { test } from '@rstest/core';
 import { pathToFileURL } from 'node:url';
 import type { FeatureOperationDeclaration, PluginOperationInput, PluginOperationResult } from '@t3tools/contracts';
 import type { FeaturePluginIdentity } from '@t3tools/plugin-api/feature';
@@ -19,7 +19,7 @@ import { indexRecording } from '../../../../dashboard/src/workspaces/agents/squa
 import { nativeAddon } from '../engineResources.mjs';
 import { hostCode } from '../hostCodeFixture.mjs';
 import { openPanel } from '../openPanel.mjs';
-import { villageFrames } from '../villageFrames.mjs';
+import { countDraws, drawn, villageFrames } from '../villageFrames.mjs';
 
 type ProgramFile = Program['files'][number];
 type Definition = ProgramFile['definitions'][number];
@@ -219,8 +219,8 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         return { ok: true, value };
       };
       await page.exposeFunction('readFeature', readFeature);
+      await countDraws(page);
       await page.evaluate(() => {
-        window.__THREE_DEVTOOLS__ = new EventTarget();
         window.__THREE_DEVTOOLS__.addEventListener('observe', event => {
           const scene = (event as CustomEvent<Scene>).detail;
           if (!scene.isScene) return;
@@ -289,20 +289,12 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       // renderer keeps its last frame on screen meanwhile. Read the figure only
       // once this gate's street is presented and nothing has moved it since.
       async function walkerAtGate() {
-        const gate = await street.getAttribute('data-road');
-        let pose: number[] | undefined, last: number[] | undefined;
-        await rs.waitFor(async () => {
-          last = pose;
-          pose = await page.evaluate(gate => {
-            const { actor, canvas, pose } = window.drawnWalker ?? {};
-            if (!canvas?.isConnected || canvas.dataset.scene !== 'street' || canvas.dataset.gate !== gate) return;
-            actor!.updateWorldMatrix(true, false);
-            return actor!.matrixWorld.elements.every((value, i) => value === pose![i]) ? pose : undefined;
-          }, gate);
-          assert.ok(pose && last);
-          assert.deepEqual(pose, last);
-        }, { interval: 200, timeout: 8000 });
-        return pose;
+        return drawn(page, gate => {
+          const { actor, canvas, pose } = window.drawnWalker ?? {};
+          if (!canvas?.isConnected || canvas.dataset.scene !== 'street' || canvas.dataset.gate !== gate) return;
+          actor!.updateWorldMatrix(true, false);
+          return actor!.matrixWorld.elements.every((value, i) => value === pose![i]) ? pose : undefined;
+        }, await street.getAttribute('data-road'));
       }
       const mountedMachines = () => page.evaluate(() => window.mountedMachines);
       async function parcels() {

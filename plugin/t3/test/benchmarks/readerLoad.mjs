@@ -9,8 +9,8 @@ import { chmod, copyFile, cp, mkdtemp, readFile, realpath, rm, writeFile } from 
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { bundleWorker } from '../bundleWorker.ts';
-import { nativeAddon } from './engineResources.mjs';
+import { bundleWorker } from '../../bundleWorker.ts';
+import { nativeAddon } from '../engineResources.mjs';
 
 const repository = process.env.TD_LOAD_REPOSITORY;
 const target = JSON.parse(process.env.TD_LOAD_TARGET ?? 'null');
@@ -116,7 +116,7 @@ try {
   assert.equal(git(root, 'status', '--porcelain'), '', 'The repository must be a clean disposable clone');
   git(root, 'worktree', 'add', '-q', '--detach', linked);
   report('subject', {
-    revision: git(resolve(import.meta.dirname, '../../..'), 'rev-parse', 'HEAD').trim(),
+    revision: git(resolve(import.meta.dirname, '../../../..'), 'rev-parse', 'HEAD').trim(),
     addonSha256: createHash('sha256').update(await readFile(nativeAddon)).digest('hex'),
     repositoryHead: git(root, 'rev-parse', 'HEAD').trim(),
     trackedFiles: git(root, 'ls-files', '-z').split('\0').length - 1,

@@ -87,8 +87,9 @@ const unavailable = () => new FeatureDomainReadError({ reason: 'unavailable' });
 const incompatible = () => new FeatureDomainReadError({ reason: 'incompatible' });
 
 export const peerActivity = implementFeatureOperation(comparePeerActivity, Effect.fn('TraceDecay.peerActivity')(function* ({ environmentId, threadId }) {
-  const { readPeer, scope } = yield* FeatureInvocation;
-  if (!readPeer || environmentId === scope.environmentId) return yield* unavailable();
+  const { readPeer } = yield* FeatureInvocation;
+  // T3 itself refuses a read of its own environment.
+  if (!readPeer) return yield* unavailable();
 
   const local = yield* readThreadActivity();
   // T3 checks the selected link before forwarding and again before releasing the result.

@@ -33,26 +33,28 @@ test('an incompatible SDK never falls back to the development checkout', async t
   }
 });
 
-// It copies 20,000 small files, so a machine busy with other suites can take it past its two minutes.
-// One more try for a timeout only: a wrong result still fails at once, and the report says it was retried.
-const busyMachine = { count: 1, condition: /timed out/ };
+// The export writes 20,000 small files one by one. On a busy disk that alone has taken three minutes.
+const scratch = process.env.TD_SDK_TMPDIR ?? (process.platform === 'linux' ? '/dev/shm' : tmpdir());
 
-test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages and installs both remotes after the SDK moves', { timeout: 120000, retry: busyMachine }, async t => {
-  const directory = await realpath(await mkdtemp(join(process.env.TD_SDK_TMPDIR ?? tmpdir(), 'td-sdk-')));
-  // A timeout stops the running command. Remove its files only after it has stopped writing.
-  let writing: Promise<unknown> | undefined;
+test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages and installs both remotes after the SDK moves', { timeout: 120000 }, async t => {
+  const directory = await realpath(await mkdtemp(join(scratch, 'td-sdk-')));
+  // A timeout stops the running commands. Remove their files only after they have stopped writing.
+  const writing: Promise<unknown>[] = [];
   t.onTestFinished(async () => {
-    await Promise.allSettled([writing]);
+    await Promise.allSettled(writing);
     await rm(directory, { recursive: true, force: true });
   });
   const node = (args: string[], options = {}) => {
     const result = run(process.execPath, args, { ...options, signal: t.signal });
-    writing = new Promise(resolve => result.child.once('close', resolve));
+    writing.push(new Promise(resolve => result.child.once('close', resolve)));
     return result;
   };
   const sdk = join(directory, 'relocated');
   assert.ok(host, 'T3_ROOT is required');
   const exporter = join(await realpath(host), 'scripts/export-feature-sdk.ts');
+  const cwd = join(directory, 'consumer');
+  const copying = copyPluginSource(cwd);
+  writing.push(copying);
   await node([exporter, join(directory, 'export')]);
   await rename(join(directory, 'export'), sdk);
   const descriptor = join(sdk, 'feature-sdk.json');
@@ -64,9 +66,6 @@ test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages 
     await assert.rejects(featureSdk(sdk), /Feature SDK requires .* Build machine reports/);
   }
   await writeFile(descriptor, text);
-  const cwd = join(directory, 'consumer');
-  const copying = copyPluginSource(cwd);
-  writing = copying;
   const plugin = await copying;
   const addon = await realpath(nativeAddon);
   const pin = createHash('sha256').update(await readFile(addon)).digest('hex');
@@ -74,18 +73,26 @@ test.skipIf(!process.env.TD_TEST_SDK_EXPORT)('a clean consumer builds, packages 
     cwd, env: { PATH: process.env.PATH, HOME: directory, TMPDIR: directory },
   });
   await invoke('build.ts', sdk, '--engine', '--addon', addon, '--addon-sha256', pin);
-  const { stdout } = await invoke('package.ts', sdk, 'release');
-  const manifest = JSON.parse(stdout);
-  await invoke('distribution.ts', 'install', sdk, 'installed', manifest.sha256, 'release');
+
+  // This folder sorts before the consumer's and the first one after it, so a path that orders the output shows.
+  const moved = join(directory, 'another location', 'renamed SDK');
+  await mkdir(join(directory, 'another location'));
+  await rename(sdk, moved);
+  // Link the moved packages once. Both lines of work below import them.
+  await invoke('build.ts', moved, '--prepare');
+  const installing = (async () => {
+    const manifest = JSON.parse((await invoke('package.ts', moved, 'release')).stdout);
+    await invoke('distribution.ts', 'install', moved, 'installed', manifest.sha256, 'release');
+    return manifest;
+  })();
+  const rebuilding = (async () => {
+    await invoke('build.ts', moved, '--engine', '--addon', addon, '--addon-sha256', pin, '--dist', 'rebuilt');
+    return JSON.parse((await invoke('package.ts', moved, 'second-release', '--dist', 'rebuilt')).stdout);
+  })();
+  const [manifest, rebuilt] = await Promise.all([installing, rebuilding]);
   const lock = JSON.parse(await readFile(join(cwd, 'installed/plugin-artifacts/lock.json'), 'utf8'));
   assert.deepEqual(lock, manifest.lock);
   const web = JSON.parse(await readFile(join(cwd, 'installed/public', manifest.web), 'utf8'));
   assert.ok(web.exposes.some((entry: { path: string }) => entry.path === './ui'));
-
-  const moved = join(directory, 'another location', 'renamed SDK');
-  await mkdir(join(directory, 'another location'));
-  await rename(sdk, moved);
-  await invoke('build.ts', moved, '--engine', '--addon', addon, '--addon-sha256', pin, '--dist', 'rebuilt');
-  const rebuilt = await invoke('package.ts', moved, 'second-release', '--dist', 'rebuilt');
-  assert.equal(JSON.parse(rebuilt.stdout).sha256, manifest.sha256);
+  assert.equal(rebuilt.sha256, manifest.sha256);
 });

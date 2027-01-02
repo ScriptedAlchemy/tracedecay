@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { villageFrames } from './villageFrames.mjs';
+import { drawn, villageFrames } from './villageFrames.mjs';
 
 const square = 'Market square';
 
@@ -17,7 +17,8 @@ export function villageControls(page, touch) {
   };
 }
 
-export async function walkVillage(t, page, { target, touch, advance, checkSource, requestId }) {
+/** `answered` resolves when the host has answered every read of the checkout that the page made. */
+export async function walkVillage(t, page, { target, touch, advance, checkSource, requestId, answered }) {
   const activate = villageControls(page, touch);
   const choose = locator => touch ? locator.tap() : locator.click();
   const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
@@ -265,14 +266,14 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   const hall = touch ? walk.locator('[data-interior="civic"]') : walk;
   // Going up walks to the enclosing folder's gate. This project has no files at its root, which shares the first gate inside it.
   const parentGate = JSON.stringify(['path', checkout, 'app']);
-  // Going up surveys the parent street with Git. That read has twenty seconds of its own.
+  // Going up surveys the parent street with Git. T3 bounds those reads, so their time is not the walk's.
   await activate(button('Parent folder', hall));
-  const upward = Date.now();
+  await answered();
   await page.waitForFunction(key => {
     const stopped = document.querySelector('.td-walk[data-zone="Gate"]:not([data-follow="walking"])');
-    return stopped?.dataset.road === key && document.querySelector('.td-town canvas')?.dataset.gate === key;
-  }, parentGate, { timeout: 20000 });
-  console.log('Waited for the parent street', Date.now() - upward, 'ms');
+    return stopped?.dataset.road === key;
+  }, parentGate);
+  await drawn(page, key => document.querySelector('.td-town canvas')?.dataset.gate === key, parentGate);
   assert.ok(await walk.evaluate(node => node === document.activeElement));
   await capture('08-folder-return');
   await hold('ArrowDown', square);
@@ -283,10 +284,15 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   async function tapAfterLook(control) {
     const point = await walk.evaluate(node => {
       const { x, y, width, height } = node.getBoundingClientRect();
-      const start = { x: x + width * .36, y: y + height * .35, id: 1 };
-      const hit = document.elementFromPoint(start.x, start.y);
       // Names follow the people on the street, so one can hang wherever a thumb starts to look around.
-      if (hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]')) return start;
+      const street = (x, y) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]');
+      };
+      // The browser gives a touch beside a control to that control, so a whole thumb has to fit.
+      const thumb = [-24, 0, 24];
+      return [.35, .45, .55].map(part => ({ x: x + width * .36, y: y + height * part, id: 1 }))
+        .find(at => thumb.every(dx => thumb.every(dy => street(at.x + dx, at.y + dy))));
     });
     assert.ok(point, 'the drag starts on the street or on a name over it');
     const before = await bearing();

@@ -22,13 +22,12 @@ const outsider = 'outside';
 const secret = 'synthetic-private-evidence';
 const stamp = (index: number) => DateTime.makeUnsafe(Date.UTC(2026, 11, 10, 12, 0, 0, index));
 const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-const dataset = process.env.TD_HOSTED_EVIDENCE_SIZE ?? 'long';
 const mode = process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE ? 'installed' : 'source';
-const peerActivity = process.env.TD_HOSTED_EVIDENCE_PEER_ACTIVITY === '1';
 const withoutRevision = <Value extends object>({ recordRevision: _revision, ...value }: Value & { recordRevision?: unknown }) => value;
 const recordIds = (rows: Sample[]) =>
   rows.filter(row => (row.request as Query | undefined)?.kind === 'turn-item').flatMap(row => row.bodies ?? []);
-const sizes: Record<string, [messages: number, tools: number, burst: number]> = { short: [12, 8, 3], long: [80, 64, 16], paged: [220, 180, 48] };
+// More messages and tools than one page of a hundred holds.
+const messages = 220, tools = 180, burst = 48;
 
 type Evidence = typeof FeatureProjectEvidence.Service;
 type Writer = typeof FeatureProjectStorageWriter.Service;
@@ -227,8 +226,6 @@ const totals = (samples: Sample[]) => ({
 
 test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to changed membership and waits after publication',
   { timeout: 90_000 }, async t => {
-    assert.ok(Object.hasOwn(sizes, dataset), 'Choose short, long, or paged evidence.');
-    const [messages, tools, burst] = found(sizes[dataset]);
     const samples: Sample[] = [];
     const state: State = { listeners: new Set() };
     const host = await currentFixtureHost(t, project, undefined, observeWorker(samples, state));
@@ -290,7 +287,7 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       }));
       const busyRow = (roster: Roster) => found(roster.threads.find(row => row.threadId === busy));
       const report = (name: string, rows: Sample[], timing: object = {}) => console.log('hosted evidence ' + JSON.stringify({
-        name, dataset, mode, peerActivity, ...totals(rows), ...timing,
+        name, mode, ...totals(rows), ...timing,
       }));
       const finishedHeaders = () => Effect.gen(function* () {
         const { revision } = yield* evidence.readWorkspace;
@@ -327,7 +324,8 @@ test.skipIf(!process.env.T3_ROOT)('the hosted worker bounds thread reads to chan
       const beforeTools = yield* finishedHeaders();
       assert.equal(beforeTools.tokens.length, Math.min(tools, 100), 'The header page is full.');
       assert.ok(beforeTools.tokens.every(Boolean), 'The host must give every finished tool a record revision.');
-      const withPeerActivity = (events: ReturnType<typeof message>[] | ReturnType<typeof timeline.tool>, id: string) => peerActivity ? [...events, message(outsider, id)] : events;
+      // The other project writes at the same moment. Its worker alone may read that.
+      const withPeerActivity = (events: ReturnType<typeof message>[] | ReturnType<typeof timeline.tool>, id: string) => [...events, message(outsider, id)];
       const append = yield* stage('append', withPeerActivity([message(busy, 'a-append', peer)], 'peer-append'));
       assert.notEqual(append.cursor, initial);
       assert.deepEqual(totals(append.rows).threadReads, [busy]);

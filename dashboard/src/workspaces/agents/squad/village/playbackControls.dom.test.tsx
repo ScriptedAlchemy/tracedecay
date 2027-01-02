@@ -96,11 +96,11 @@ function position(value: number, description: string) {
   expect(slider().getAttribute('aria-valuetext')).toBe(description);
 }
 
-it.each([320, 1280])('keeps the playback controls reachable in order at a %ipx viewport', async (width) => {
-  vi.stubGlobal('innerWidth', width);
+// jsdom has no layout. panelTouchLayout.test.ts in the plugin checks these controls at phone widths in a browser.
+it('keeps the playback controls reachable in order from the keyboard', async () => {
   const { props } = fixture();
   const user = userEvent.setup();
-  const { container } = render(<div style={{ width }}><Village {...props} /></div>);
+  const { container } = render(<Village {...props} />);
   await ready();
   button('Watch').focus();
   await user.tab();
