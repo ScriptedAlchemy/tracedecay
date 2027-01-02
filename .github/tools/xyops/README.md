@@ -213,7 +213,8 @@ info.monitors.cpu_usage < 100 && info.memory.available >= 8589934592 && (info.pl
 
 **Swap on the Macs.** macOS keeps swap files on `/System/Volumes/VM`, which shares its space with the
 data volume. On 2027-01-01 `fseventsd` on the MacBook had grown to 86 GB, and 60 GiB of swap filled the
-disk. No listing of folders shows this. Create the monitor plugin `mac_memory` for the Mac group with
+disk. No listing of folders shows this. [create-mac-swap-alert.py](create-mac-swap-alert.py) creates what
+follows. Create the monitor plugin `mac_memory` for the Mac group with
 `/bin/sh`, JSON output and [mac-memory.sh](mac-memory.sh), and four bytes monitors:
 
 | Monitor | Source |
@@ -432,8 +433,8 @@ These go in this order. The clean-up checks the limits again after each one:
 6. Over the budget or below the space a job needs: newer stores, the downloads, and on the MacBook the
    caches and iOS evidence of pull request jobs, least recently used first
 
-A running job holds a lock in its workspace, its store and the downloads, so these stay. The caches in
-`~/cache` stay while any pull request job has a folder in `~/jobs`. Only one
+A running job holds a lock in its workspace, so that stays. Package stores and the downloads stay while
+any workspace is in use, and the caches in `~/cache` while any pull request job has a folder in `~/jobs`. Only one
 clean-up works at a time and the others wait for it. They must not skip their turn: on 2027-01-01
 several jobs ended while one clean-up ran. Each left its work to that one, which had already listed
 what to delete. 29 GB stayed on the MacBook, and no job could start there to remove it.
@@ -504,7 +505,8 @@ The client needs Python 3.9 or later and the bridge's run-and-stop key. Install 
 
 The worker is the script of the xyOps event `fleetrun`, a manual Shell Script event with log
 timestamps off. To update it, paste [fleet-worker.py](fleet-worker.py) there as an
-administrator. The bridge's key cannot edit events.
+administrator, or run [set-fleetrun-event.py](set-fleetrun-event.py) with an API key that may edit events. The
+bridge's key cannot. The [runbook](fleet-clean-up-runbook.md) says how to roll out the clean-up and how to go back.
 
 A change to the environment above needs only a new client, because every job brings its client's
 source. Update both together if you change the manifest, the `fleet-ready` and `fleet-output`
