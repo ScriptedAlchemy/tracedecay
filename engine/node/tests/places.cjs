@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { CodeEngine } = require(process.env.TRACEDECAY_ENGINE_ADDON);
+const { native: { CodeEngine } } = require('./support/graph.cjs');
 
 const files = [
   { path: 'src/lib.rs', source: 'pub struct Rows;\n\nimpl Rows {\n    pub fn close(&self) -> u8 { helper() }\n}\n\nfn helper() -> u8 { 1 }\n' },
