@@ -432,6 +432,38 @@ class FleetTests(TestCase):
         worker.clean()
         self.assertEqual(self.left(left, other), [False, True])
 
+    def test_nothing_that_a_job_names_like_a_fleet_file_stops_a_clean_up(self):
+        def replace(path, make):
+            path.unlink()
+            make(path)
+
+        worker.make_folders()
+        for make in (os.mkfifo, os.mkdir, Path.touch, lambda path: path.symlink_to(self.root / "target")):
+            left = worker.ROOT / "tmp" / "left0000"
+            left.mkdir()
+            make(left / "lock")
+            slot, branches = self.warm("repo"), self.warm("other", branches=["topic"], used=-worker.MAX_AGE)
+            newer = self.warm("repo", used=1)
+            replace(slot / "lock", make)
+            replace(branches / "branches", make)
+            os.utime(branches, (1, 1))
+            done = Thread(target=worker.clean, daemon=True)
+            done.start()
+            done.join(20)
+            self.assertFalse(done.is_alive(), make)
+            self.assertEqual(self.left(left, slot, branches, newer), [False, False, False, True])
+            self.assertFalse((self.root / "target").exists())
+            worker.delete(newer)
+
+    def test_a_job_that_lost_its_lock_file_keeps_its_workspace(self):
+        with worker.workspace("repo", False) as slot:
+            (slot / "lock").unlink()
+            with self.process_in(slot):  # As its command does.
+                with worker.workspace("repo", False) as other:
+                    self.assertNotEqual(other, slot)
+                worker.clean()
+                self.assertTrue(slot.exists())
+
     def test_a_job_gets_an_empty_folder_while_a_process_still_uses_the_last_one(self):
         with worker.workspace("repo", False) as slot:
             left = worker.ROOT / "tmp" / slot.name[-8:]

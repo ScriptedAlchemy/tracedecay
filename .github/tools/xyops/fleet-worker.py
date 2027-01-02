@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import fcntl
 import getpass
 import hashlib
@@ -15,6 +16,7 @@ import pwd
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -135,9 +137,23 @@ def git(src, env, *args, **kwargs):
     return checked(["git", "-C", str(src), *args], env, **kwargs)
 
 
-def lock(path, wait=True):
+def open_regular(path, flags):
+    """Open a regular file. Jobs can put a pipe, a link or a folder in its place. That raises OSError and never blocks."""
+    file = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    if not stat.S_ISREG(os.fstat(file).st_mode):
+        os.close(file)
+        raise OSError(errno.EINVAL, "not a regular file", str(path))
+    return file
+
+
+def read_text(path):
+    with open(open_regular(path, os.O_RDONLY)) as file:
+        return file.read()
+
+
+def lock(path, wait=True, create=True):
     """Return the locked file, which releases the lock when closed, or None if it is taken."""
-    file = path.open("a")
+    file = open(open_regular(path, os.O_RDWR | (os.O_CREAT if create else 0)), "r+")
     try:
         fcntl.flock(file, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
     except BlockingIOError:
@@ -171,7 +187,7 @@ def replace_file(path, text):
 def read_json(path):
     """Return the object in a file that this script wrote, or an empty one."""
     try:
-        return json.loads(path.read_text())
+        return json.loads(read_text(path))
     except (OSError, ValueError):
         return {}
 
@@ -196,10 +212,15 @@ def by_age():
 # A job holds the `lock` in its workspace until it ends, and takes it only while it holds
 # workspace.lock. A clean-up that holds workspace.lock can therefore trust what it sees. The package
 # store and the downloads belong to all jobs, so they go only while no workspace is in use.
+# No job starts while workspace.lock is held, so nothing done under it may wait without a time limit.
 
 
-def busy(folder):
-    lease = lock(folder / "lock", wait=False)
+def busy(slot):
+    """Whether a job uses a workspace. It creates nothing, because the disk can be full."""
+    try:
+        lease = lock(slot / "lock", wait=False, create=False)
+    except OSError:  # Its job removed or replaced the lock, or a kill came before there was one.
+        return held(slot, open_files())
     if lease:
         lease.close()
     return lease is None
@@ -235,7 +256,7 @@ def held(folder, files):
 def retire(folder):
     """Move a folder out of every job's reach, unless one uses it. The caller holds workspace.lock."""
     try:
-        if busy(folder):
+        if folder.parent == WORKSPACES and busy(folder):
             return False
         # WSL1 cannot rename a directory with an open lease file, or one in which a stopped
         # job's process has a file open. Leave that folder for a later run.
@@ -264,7 +285,7 @@ def pull_closed(slot, closed):
     """Whether only one branch ever used this workspace, and its pull request has closed since the last job began."""
     branches = slot / "branches"
     try:
-        names, began = branches.read_text().splitlines(), branches.stat().st_mtime
+        names, began = read_text(branches).splitlines(), branches.stat().st_mtime
     except OSError:
         return False
     return len(names) == 1 and began < closed.get(slot.name[:-9], {}).get(names[0], 0)
@@ -408,7 +429,8 @@ def workspace(repo, clean_first):
         lease = None
         for slot in reversed(by_age()):
             if slot.name.startswith(repo + "-"):
-                lease = lock(slot / "lock", wait=False)
+                with contextlib.suppress(OSError):  # Without its lock file nobody can use it. The clean-up removes it.
+                    lease = lock(slot / "lock", wait=False, create=False)
                 if lease:
                     break
         # Never reject a job because every warm workspace is in use. The clean-up trims the burst.
