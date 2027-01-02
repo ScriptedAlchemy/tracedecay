@@ -3,7 +3,7 @@ import { defineFeatureScreenOperation, type PluginScreenItem, type PluginScreenP
 import * as Struct from 'effect/Struct';
 import { agentState, agentWork, askingAgent, needsYou, recordWord, requestWords, stateWords, type AgentState } from '../../../dashboard/src/workspaces/agents/squad/agentState.ts';
 import {
-  actorLabel, sessionDiscriminators,
+  actorLabel, providerName, sessionDiscriminators,
   type Actor, type AttentionRequest, type FileObservation, type LinkedWork, type Operation, type Squad, type ToolObservation,
 } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { runOutcomes, squadForProject, threadKey } from './projection.ts';
@@ -167,7 +167,7 @@ export function screenView(squad: Squad, page: Page, { after, agent, only, now }
     const { active, requests: [asked] } = work.get(actor.id)!;
     const parent = actor.parentId !== null && labels.get(actor.parentId);
     return open(actor.id, labels.get(actor.id)!, join(
-      stateWords[stateOf(actor)], asked ? requestWords(asked).wants : clip(active[0]?.label ?? '', 60), actor.provider,
+      stateWords[stateOf(actor)], asked ? requestWords(asked).wants : clip(active[0]?.label ?? '', 60), providerName(actor.provider),
       parent ? `Delegated by ${clipName(parent, 60)}` : actor.parentId !== null && 'Delegate', actor.checkout?.branch,
     ), {
       icon: actor.parentId === null ? 'person' : 'branch',
@@ -207,7 +207,7 @@ export function screenView(squad: Squad, page: Page, { after, agent, only, now }
       title: labels.get(actor.id)!,
       sections: [
         ...noteSections,
-        ...(only ? [] : [{ items: [text(clip(join(stateWords[stateOf(actor)], actor.provider,
+        ...(only ? [] : [{ items: [text(clip(join(stateWords[stateOf(actor)], providerName(actor.provider),
           ended ? `ended ${ended}` : started && `started ${started}`)), {
           icon: 'person', status: toneOf(actor),
           metrics: [

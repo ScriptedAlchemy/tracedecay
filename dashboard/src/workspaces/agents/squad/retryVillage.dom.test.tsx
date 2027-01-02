@@ -41,15 +41,15 @@ describe('Retry village', () => {
       let el = await walk();
       await waitFor(() => expect(names(el)).toContain('main.ts'));
       if (how === 'a folder entered on foot') {
-        fireEvent.change(within(el).getByRole('combobox', { name: 'Village footpath' }), { target: { value: JSON.stringify(['path', 'project', 'lib']) } });
+        fireEvent.change(within(el).getByRole('combobox', { name: 'Choose a road' }), { target: { value: JSON.stringify(['path', 'project', 'lib']) } });
         fireEvent.click(within(el).getByRole('button', { name: 'Go to gate' }));
         fireEvent.click(within(el).getByRole('button', { name: 'Enter folder' }));
         await waitFor(() => expect(names(el)).toContain('lib/left.ts'));
       }
       fireEvent(container.querySelector('canvas')!, new Event('webglcontextlost'));
-      await screen.findByText(/3D is unavailable/);
+      await screen.findByText(/3D isn’t available/);
       if (how === 'a folder opened under File doors') {
-        fireEvent.click(screen.getByRole('button', { name: 'File doors' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Files' }));
         fireEvent.click(await screen.findByRole('button', { name: 'Folder · lib' }));
         await screen.findByText('lib/left.ts');
       }
@@ -57,7 +57,7 @@ describe('Retry village', () => {
       if (!screen.queryByRole('group', { name: 'Walk Bramblewick' })) fireEvent.click(screen.getByRole('button', { name: 'Walk Bramblewick' }));
       el = await walk();
       await waitFor(() => expect(names(el)).toContain('main.ts'));
-      expect(within(el).queryByRole('button', { name: 'Retry directory' })).toBeNull();
+      expect(within(el).queryByRole('button', { name: 'Try again' })).toBeNull();
     });
   }
 });

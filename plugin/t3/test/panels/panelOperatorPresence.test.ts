@@ -161,9 +161,9 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   const drawing = await canvas.elementHandle();
   assert.ok(drawing);
   await page.evaluate(() => window.presenceEvidence('updating'));
-  await page.getByText('Refreshing project evidence…').waitFor();
+  await page.getByText('Reading the latest activity…').waitFor();
   assert.equal(await marker.count(), 1, 'a refresh keeps the operator');
-  assert.equal(await page.getByText('Showing stale observations').count(), 0);
+  assert.equal(await page.getByText('Showing older activity').count(), 0);
   assert.equal(await drawing.evaluate(node => node.isConnected && node.dataset.operator), 'focused',
     'a refresh keeps the drawn world');
   // The same update is still unfinished a minute later.
@@ -174,7 +174,7 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   });
   await marker.waitFor({ state: 'detached' });
   await page.evaluate(() => window.presenceEvidence('complete'));
-  await page.getByText('Refreshing project evidence…').waitFor({ state: 'hidden' });
+  await page.getByText('Reading the latest activity…').waitFor({ state: 'hidden' });
   await composer.click();
   await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
 
@@ -194,7 +194,7 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   await page.getByText('You’re here · Orchard resident 31', { exact: true }).waitFor();
 
   await page.evaluate(() => window.presenceEvidence('denied'));
-  await page.getByText('Project evidence is unavailable for this project.').waitFor();
+  await page.getByText('T3 did not allow this project to be read.').waitFor();
   assert.equal(await marker.count(), 0);
   assert.deepEqual(errors, []);
 }, 120_000);

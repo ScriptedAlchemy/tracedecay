@@ -200,7 +200,7 @@ test.skipIf(Boolean(skip))('a withdrawn link leaves a notice, the keyboard and t
       };
       try {
         await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
-        const footpath = walk.getByRole('combobox', { name: 'Village footpath' });
+        const footpath = walk.getByRole('combobox', { name: 'Choose a road' });
         const road = footpath.getByRole('option', { name: 'main.ts', exact: true });
         await road.waitFor({ state: 'attached' });
         const door = await road.getAttribute('value');

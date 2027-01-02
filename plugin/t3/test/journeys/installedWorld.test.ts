@@ -258,7 +258,9 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
           assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width + 1);
           assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= viewport.height + 1);
           const controls = await page.locator('.td-project-navigation-controls').boundingBox();
-          assert.ok(controls && controls.y + controls.height <= bounds.y + 1);
+          // The project's row stands above the world, or shares the one row of a thread's tools without covering them.
+          const tools = await page.locator('.td-world-toolbar > :is(button, details)').first().boundingBox().catch(() => null);
+          assert.ok(controls && (controls.y + controls.height <= bounds.y + 1 || (tools && controls.x + controls.width <= tools.x + 1)));
           assert.equal(await travel.evaluate(element => element.scrollWidth <= element.clientWidth), true);
           if (process.env.TD_MAP_SHOTS) await page.screenshot({
             path: join(process.env.TD_MAP_SHOTS, `project-navigation-${viewport.width}-${capable ? 'enabled' : 'empty'}.png`),
@@ -321,7 +323,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       assert.deepEqual(opened as readonly unknown[], []);
       // Current-project tools must still work when the host withdraws project travel.
       await page.evaluate(() => window.projectNavigationCapability(false));
-      await page.getByText('Project navigation is unavailable.').waitFor();
+      await page.getByText('Other projects can’t be listed right now.').waitFor();
       const attention = page.getByRole('region', { name: 'Needs you' });
       const selected = page.getByRole('region', { name: 'Selected agent' });
       const showAttention = async () => {
@@ -332,7 +334,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       // Header utilities and observation details must leave the walking controls reachable.
       for (const width of [1280, 1024, 600, 546, 320, 390]) {
         await page.setViewportSize({ width, height: 844 });
-        await button('Loom').click({ trial: true });
+        await button('Timeline').click({ trial: true });
         await button('Requests').click({ trial: true });
       }
       // A second edit of the same file and two requests arrive after the return.

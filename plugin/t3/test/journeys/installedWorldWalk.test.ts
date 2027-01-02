@@ -375,7 +375,7 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         const start = page.getByRole('button', { name: 'Walk Bramblewick' });
         if (mode === 'touch') await start.tap();
         else await start.click();
-        const footpath = walk.getByRole('combobox', { name: 'Village footpath' });
+        const footpath = walk.getByRole('combobox', { name: 'Choose a road' });
         const arrow = { up: '↑', down: '↓', left: '←', right: '→' };
         const names = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
         const cdp = mode === 'touch' && await page.context().newCDPSession(page);
@@ -404,7 +404,7 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
         const place = async (key: string | null) => page.waitForFunction(key => window.standing(key), key).then(handle => handle.jsonValue());
 
         // Choose the first file road from the square, with the arrow keys the player has.
-        await page.waitForFunction(() => [...document.querySelectorAll<HTMLOptionElement>('[aria-label="Village footpath"] option')]
+        await page.waitForFunction(() => [...document.querySelectorAll<HTMLOptionElement>('[aria-label="Choose a road"] option')]
           .some(option => option.value.startsWith('["path"')), undefined, { timeout: 60_000 });
         // The walk is disabled until its coast stands. Keys pressed before that are dropped.
         await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
@@ -500,7 +500,7 @@ for (const mode of [process.env.TOUCH ? 'touch' : 'keyboard']) {
           if (!projects[0]!.plain) assert.ok(target[0]! > 40, 'the file stands on a side avenue');
           await page.waitForTimeout(3000);
           if (projects[0]!.plain) {
-            await walk.getByRole('region', { name: 'Doorstep' }).getByText('Checking connections…').waitFor({ state: 'hidden', timeout: 60_000 });
+            await walk.getByRole('region', { name: 'Doorstep' }).getByText('Reading links…').waitFor({ state: 'hidden', timeout: 60_000 });
             console.log('Doorstep: ' + await walk.getByRole('region', { name: 'Doorstep' }).innerText());
           }
           await shot('side-avenue-door');

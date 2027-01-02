@@ -197,7 +197,7 @@ test.skipIf(Boolean(skip))('the installed map stays on its ground when the panel
         if (checkoutId) await page.waitForFunction(key =>
           document.querySelector<HTMLElement>('.td-walk[data-zone="Gate"]:not([data-follow="walking"])')?.dataset.road === key,
         JSON.stringify(['path', checkoutId, visited]));
-        else await page.waitForFunction(() => [...document.querySelectorAll<HTMLOptionElement>('[aria-label="Village footpath"] option')]
+        else await page.waitForFunction(() => [...document.querySelectorAll<HTMLOptionElement>('[aria-label="Choose a road"] option')]
           .some(option => option.value.startsWith('["path"')));
         // The walk is disabled until its coast stands. Keys pressed before that are dropped.
         await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
@@ -284,8 +284,8 @@ test.skipIf(Boolean(skip))('the installed map stays on its ground when the panel
         await page.waitForFunction(old => old.getContext('webgl2')!.isContextLost(), old, { timeout: 40_000 });
         // The same door must remain reachable on the flat map, even with no residents.
         await canvas.dispatchEvent('webglcontextlost');
-        await page.getByRole('button', { name: 'File doors' }).click();
-        const files = page.getByRole('region', { name: 'File doors' });
+        await page.getByRole('button', { name: 'Files' }).click();
+        const files = page.getByRole('region', { name: 'Files' });
         await files.waitFor({ timeout: 30_000 });
         await shot('flat-root');
         await files.getByRole('button', { name: 'Folder · ridge' }).click({ timeout: 15_000 });

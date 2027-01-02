@@ -125,7 +125,7 @@ export function promenade(parent: T.Group, seed: number, paved: T.Material) {
       rail.rotation.y = -0.108;
     }
   }
-  hallStairs(parent, tint);
+  hallStairs(parent, tint, paved);
 }
 
 const quayEnd = 6.16;
@@ -187,7 +187,7 @@ function stairFlight(parent: T.Group, tint: () => string, { first, count }: Pick
   }
 }
 
-export function hallStairs(parent: T.Group, tint: () => string) {
+export function hallStairs(parent: T.Group, tint: () => string, paved: T.Material) {
   stairFlight(parent, tint, stairs);
   for (const side of [-1, 1]) {
     const sign = group(parent, side * 2.45, 0, -12.65);
@@ -205,6 +205,15 @@ export function hallStairs(parent: T.Group, tint: () => string) {
   // Leave the glasshouse bay open. The hall's east wing rests on the rear course.
   shape(parent, new T.BoxGeometry(12, terrace, 10), '#9b8974', -2.6, terrace / 2, -19.68).layers.enable(walkableLayer);
   box(parent, '#9b8974', 4.05, terrace / 2, -21.68, 1.3, terrace, 6).layers.enable(walkableLayer);
+  // The hall's forecourt is paved like the square below and the summit above, not left as bare stone.
+  for (const [width, depth, x, z] of [[12, 10, -2.6, -19.68], [1.3, 6, 4.05, -21.68]] as const) {
+    const top = new T.PlaneGeometry(width, depth);
+    const uv = top.attributes.uv!;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * width / 20, uv.getY(i) * depth / 32);
+    const paving = shape(parent, top, paved, x, terrace + .002, z);
+    paving.rotation.x = -Math.PI / 2;
+    paving.layers.enable(walkableLayer);
+  }
   for (let i = 0; i < 6; i++) for (let j = -10; j <= 3; j++) {
     const x = j * 0.774 + (i % 2 ? 0.39 : 0);
     stone(parent, tint(), x, 0.143 + i * 0.286, -14.83, 0.769, 0.284, 0.38);

@@ -501,7 +501,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
       const settled = claim(project, { directory, offset }, survey, occupied);
       if (!settled.land.get(project.id)?.length) return tell(project.label + ' has no place on the map yet. Try again shortly.');
       const next = regionStreet(project, survey.checkoutId, survey.entries, settled, occupied, false, survey, offset);
-      if (!next.length) return tell(survey.partial ? 'No surveyed doors in this partial survey.' : 'No surveyed doors here.');
+      if (!next.length) return tell(survey.partial ? 'No surveyed doors in this partial survey.' : 'No files here.');
       const others = held.current.filter(street => street !== known).flatMap(street => street.sites);
       if (others.some(site => site.region?.project.id !== project.id && next.some(door => door.key === site.key))) {
         tell(project.label + ' shares a checkout with another project.');
@@ -558,7 +558,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     return <section className="td-coast-card td-gate-card" aria-label="Project street">
       <strong>{site.label}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
-        {!entry.folder && street.survey.partial && ' · Partial survey'}</small>
+        {!entry.folder && street.survey.partial && ' · Not all read yet'}</small>
       <EntranceCard site={site} partial={street.survey.partial} listed={street.survey.source === 'workspace'} closed={closed}
         reachable={key => directories.has(key)} go={go} />
       {site.profile && <small>{buildingDescription(site.profile)}</small>}

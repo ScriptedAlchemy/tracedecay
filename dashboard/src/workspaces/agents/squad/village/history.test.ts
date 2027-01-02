@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { assignDistricts } from './residents.ts';
+import { profileStyle, type BuildingProfile } from './buildingProfile.ts';
 import { currentHomes, fileWorkshop, homeFor, neighbors, observations } from './history.ts';
 import type { Actor, FileObservation } from '../model.ts';
 
@@ -31,11 +32,11 @@ it('builds only on distinct completed paths and areas, in observation order', ()
   expect(homeFor(actor(history)).stage).toBe(0);
   history.push(x, x, { ...x, id: 'b' });
   expect(observations(actor(history))).toHaveLength(4);
-  expect(homeFor(actor(history))).toMatchObject({ stage: 1, style: 'glasshouse', area: 'apps/web' });
+  expect(homeFor(actor(history))).toMatchObject({ stage: 1, style: 'cottage', area: 'apps/web' });
   history.push(file('apps/web/view.css'));
   expect(homeFor(actor(history)).stage).toBe(2);
   history.unshift({ ...file('apps/server/query.ts'), at: '2026-12-10T11:00:00Z' });
-  expect(homeFor(actor(history))).toMatchObject({ stage: 3, style: 'glasshouse' });
+  expect(homeFor(actor(history))).toMatchObject({ stage: 3, style: 'cottage' });
 });
 it('shows overlap only for recorded changes in the same known checkout', () => {
   const path = 'src/lib.rs';
@@ -64,7 +65,7 @@ it('moves a shared home through a refactor, keeping old observations and a reuse
   const fresh = actor([{ ...before, id: 'new', action: 'add', at: '2026-12-12T10:00:00Z' }], 'newcomer');
   const other = { ...actor([before], 'other'), checkout: { ...owner.checkout!, branch: 'other' } };
   const homes = currentHomes([refactor, fresh, other, owner]);
-  expect(homes.get(owner.id)).toMatchObject({ area: 'packages/docs', style: 'library', stage: 1 });
+  expect(homes.get(owner.id)).toMatchObject({ area: 'packages/docs', style: 'cottage', stage: 1 });
   expect(homes.get('refactor')?.paths).toEqual(new Set([moved.path]));
   expect(homes.get('other')?.area).toBe('packages/web');
   expect(homes.get('newcomer')?.area).toBe('packages/web');
@@ -113,6 +114,21 @@ it('gives each file its own workshop even in mixed-language streets', () => {
       'crates/graph/src/lib.rs',
       'crates/graph/Cargo.toml',
     ].map(fileWorkshop),
-  ).toEqual(['library', 'glasshouse', 'observatory', 'mill', 'forge', 'cottage']);
+  ).toEqual(['library', 'glasshouse', 'observatory', 'mill', 'forge', 'library']);
   expect(fileWorkshop('tests/api/main.rs')).toBe('observatory');
+});
+
+it('gives every agent a cottage and no file one, so a home is never taken for a file', () => {
+  const paths = ['Cargo.toml', 'LICENSE', 'Makefile', '.gitignore', 'a/b/c', 'notes', 'src/x.ts', 'docs/guide.md', 'x.rs', 'ui/app.tsx',
+    'tests/a.test.ts', 'data.bin', ''];
+  for (const path of paths) expect(fileWorkshop(path), path).not.toBe('cottage');
+  // Whatever an agent edits first, and before it has edited anything.
+  for (const path of paths.filter(Boolean)) expect(homeFor(actor([file(path)])).style, path).toBe('cottage');
+  expect(homeFor(actor([])).style).toBe('cottage');
+  // A building shaped by what its file declares is no cottage either, even when it declares nothing.
+  const nothing = { types: 0, classes: 0, methods: 0, functions: 0, fields: 0, loops: 0, branches: 0, awaits: 0, imports: 0, writes: 0, calls: 0 };
+  for (let shape = 0; shape < 12; shape++) {
+    expect(profileStyle({ ...nothing, shape } as BuildingProfile)).not.toBe('cottage');
+    expect(profileStyle({ ...nothing, loops: shape, imports: 3, shape } as BuildingProfile)).not.toBe('cottage');
+  }
 });

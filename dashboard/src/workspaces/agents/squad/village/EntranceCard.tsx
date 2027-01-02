@@ -28,7 +28,7 @@ export function EntranceCard({ site, partial, listed, closed, reachable, go }: {
   return <>
     <small>{kind === 'signpost' ? begins.length ? 'The folder’s own street' : 'The project’s own street' : 'Entrance to a neighbourhood · ' + roleNames[folderRole(entry)]}</small>
     {glimpse ? <small>Its street hasn’t been read yet.</small>
-      : <small>{[...facts, !entry.changed && 'No changes', partial && 'Partial survey'].filter(Boolean).join(' · ')}</small>}
+      : <small>{[...facts, !entry.changed && 'No changes', partial && 'Not all read yet'].filter(Boolean).join(' · ')}</small>}
     {outer.length > 0 && <small>Also begins here: {outer.join(' · ')}</small>}
     {near.length > 0 && <details>
       <summary>{ways.length + further} {ways.length + further === 1 ? 'subfolder' : 'subfolders'} from here</summary>

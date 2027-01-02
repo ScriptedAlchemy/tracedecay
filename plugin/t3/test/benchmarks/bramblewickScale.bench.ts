@@ -349,13 +349,13 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
     const search = roster.getByRole('searchbox', { name: 'Find an agent' });
     const rows = roster.getByRole('listitem');
     await search.fill('Resident ' + size);
-    const counts = 'Showing 1 of 1 matching · ' + (size - 1) + ' filtered out · ' + size + ' observed · 0 omitted';
+    const counts = '1 of 1 matching · ' + (size - 1) + ' filtered out';
     await roster.getByText(counts, { exact: true }).waitFor();
     assert.equal(await rows.count(), 1);
     assert.equal(await rows.getByRole('button').getAttribute('data-resident-id'), fixture.request.implicated.actorId);
     result.filteredCounts = counts;
     await search.clear();
-    await roster.getByText(new RegExp('of ' + size + ' observed · 0 omitted$')).waitFor();
+    await roster.getByText(new RegExp('of ' + size + '$')).waitFor();
     assert.ok(await rows.count() > 1);
     await activate(page, cdp, button('Close details'), result);
     assert.equal((await requests.textContent())!.trim(), 'Requests ' + initial);

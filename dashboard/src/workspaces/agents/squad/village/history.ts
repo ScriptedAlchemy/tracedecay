@@ -20,24 +20,26 @@ export function areaOf(path: string) {
       : parts[0]!;
 }
 
-export function workshop(path: string, seed: number): HomeStyle {
+function workshop(path: string): HomeStyle {
   if (/(^|[./_-])(tests?|spec|e2e|__tests__|bench|testing)([./_-]|$)/i.test(path)) return 'observatory';
   if (/\.(tsx|jsx|vue|svelte|css|scss|html|svg)$|(^|\/)(web|ui|dashboard|components)\//i.test(path))
     return 'glasshouse';
   if (/\.(mdx?|rst|txt)$|(^|\/)(docs|contracts|types)\//i.test(path)) return 'library';
   if (/\.(rs|cpp|c|h|zig|cc|java|go|swift)$|(^|\/)(native|crates|build|engine)\//i.test(path)) return 'forge';
   if (/\.(ts|js|py|sql|rb|php|mjs)$|(^|\/)(server|api|worker)\//i.test(path)) return 'mill';
-  return path ? 'cottage' : (Object.keys(houseNames) as HomeStyle[])[((seed ^ (seed >>> 15)) >>> 0) % 6]!;
+  // A file of no other kind keeps its papers in the library. Never a cottage: that is where an agent lives,
+  // so nobody takes someone's home for a file.
+  return 'library';
 }
 
 // Folders use their predominant language. A file gets its own role even
 // under a broad prefix like dashboard/ or crates/.
 export function fileWorkshop(path: string): HomeStyle {
   const name = path.split('/').at(-1)!;
-  if (/^(readme|changelog|licen[cs]e|authors|contributing)(\.|$)|\.d\.[cm]?ts$/i.test(name)) return 'library';
-  if (/\.(jsonc?|toml|ya?ml|lock|ini|csv|xml|bazel)$/i.test(name)) return 'cottage';
-  if (workshop(path, 0) === 'observatory') return 'observatory';
-  return workshop(name, 0);
+  if (/^(readme|changelog|licen[cs]e|authors|contributing)(\.|$)|\.d\.[cm]?ts$|\.(jsonc?|toml|ya?ml|lock|ini|csv|xml|bazel)$/i.test(name))
+    return 'library';
+  if (workshop(path) === 'observatory') return 'observatory';
+  return workshop(name);
 }
 
 export function observations(actor: Actor, acrossCheckouts = false) {
@@ -78,7 +80,8 @@ function summarize(actor: Actor, history: readonly FileObservation[]) {
   const stage = areas.size > 1 ? 3 : paths.size > 1 ? 2 : paths.size ? 1 : 0;
   return {
     seed,
-    style: workshop(first ?? '', seed),
+    // Always a cottage, whatever the agent works on. Its file's building stands elsewhere, in another shape.
+    style: 'cottage',
     stage,
     paths,
     areas,

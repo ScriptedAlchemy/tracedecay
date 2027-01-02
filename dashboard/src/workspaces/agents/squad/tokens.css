@@ -1,0 +1,152 @@
+/*
+ * Everything Bramblewick lays over its world reads like T3's own screens. These are the only values its
+ * stylesheets may use for type, control heights and corners, and scripts/check-overlay-style.mjs refuses any other.
+ * Colours are T3's theme variables by role. Without a host, as in the standalone dashboard, a dark palette stands in.
+ * Lettering drawn into the village itself (signs, gate boards) is the world and keeps its own hand.
+ * .td-relationships is the one panel T3 shows outside the world, beside a file, so it is a root of its own.
+ */
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) {
+  --td-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+  --td-font-mono: var(--font-mono, ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace);
+
+  /* Body 14. Lists, metadata and map pins 12. Counts and legends 11. 16 only for the title of a section or an item. */
+  --td-text-11: 0.6875rem;
+  --td-text-12: 0.75rem;
+  --td-text-14: 0.875rem;
+  --td-text-16: 1rem;
+  --td-weight-400: 400;
+  --td-weight-500: 500;
+  --td-weight-600: 600;
+
+  /* Buttons are 32 high, 28 in a toolbar and 24 inside a card. A finger gets a capsule 44 high. */
+  --td-control-24: 1.5rem;
+  --td-control-28: 1.75rem;
+  --td-control-32: 2rem;
+  --td-touch: 2.75rem;
+
+  /* 6 for badges and small controls, 8 for controls and cards, 12 for the frame of the world. */
+  --td-radius-6: 0.375rem;
+  --td-radius-8: 0.5rem;
+  --td-radius-frame: 0.75rem;
+  --td-radius-capsule: 9999px;
+  --td-radius-dot: 50%;
+
+  --td-surface: var(--background, #0d0e11);
+  --td-ink: var(--contrast-foreground, var(--foreground, #f1f3f7));
+  --td-ink-muted: var(--contrast-muted-foreground, var(--muted-foreground, #a3a3a3));
+  --td-card: var(--popover, #17181b);
+  --td-card-ink: var(--contrast-popover-foreground, var(--popover-foreground, #f1f3f7));
+  --td-line: var(--contrast-border, var(--border, #ffffff1f));
+  --td-subtle: var(--muted, #ffffff0a);
+  --td-control: var(--toolbar-control, var(--popover, #1c1d21));
+  --td-control-ink: var(--contrast-toolbar-control-foreground, var(--toolbar-control-foreground, var(--foreground, #f1f3f7)));
+  --td-control-hover: var(--toolbar-control-hover, var(--accent, #ffffff14));
+  --td-control-line: var(--contrast-input, var(--input, #ffffff2e));
+  --td-focus: var(--contrast-ring, var(--ring, #5b8cff));
+  /* The primary colour is for actions and selection, never for a status. */
+  --td-primary: var(--primary, #4f7cf7);
+  --td-primary-ink: var(--primary-foreground, #ffffff);
+  /* Needs you is warning. Working is info. Done is success. Waiting is muted. Failed is destructive. */
+  --td-warning: var(--warning, #f59e0b);
+  --td-warning-ink: var(--warning-foreground, #fbbf24);
+  --td-warning-surface: var(--warning-surface, #f59e0b29);
+  --td-info: var(--info, #3b82f6);
+  --td-info-ink: var(--info-foreground, #60a5fa);
+  --td-success: var(--success, #10b981);
+  --td-success-ink: var(--success-foreground, #34d399);
+  --td-danger: var(--destructive, #ef4444);
+  --td-danger-ink: var(--destructive-foreground, var(--error-foreground, #f87171));
+  --td-shadow: 0 1px 2px rgb(0 0 0 / 12%), 0 6px 20px rgb(0 0 0 / 16%);
+}
+
+/*
+ * One control. Every button, field and disclosure over the world starts here, so a component only says where it
+ * differs. `:where` keeps this as weak as a browser default.
+ */
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships)
+  :where(button, select, input:not([type='range'], [type='checkbox'], [type='radio']), textarea) {
+  box-sizing: border-box;
+  min-height: var(--td-control-28);
+  margin: 0;
+  padding: 0 0.5rem;
+  border: 1px solid var(--td-control-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-control);
+  color: var(--td-control-ink);
+  font: var(--td-weight-500) var(--td-text-12)/1.3333 var(--td-font);
+  letter-spacing: normal;
+  text-shadow: none;
+}
+
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) :where(button, select, summary) {
+  cursor: pointer;
+}
+
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships)
+  :where(button, select):where(:hover:not(:disabled, [aria-disabled='true'])) {
+  background: var(--td-control-hover);
+}
+
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships)
+  :where(button, select, input, textarea, summary, [tabindex]):where(:focus-visible) {
+  outline: 2px solid var(--td-focus);
+  outline-offset: 1px;
+}
+
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships)
+  :where(button, select, input, textarea):where(:disabled, [aria-disabled='true']) {
+  cursor: default;
+  opacity: 0.6;
+}
+
+/* A line that opens what is under it is as tall as a small control. */
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) :where(summary) {
+  box-sizing: border-box;
+  min-height: var(--td-control-24);
+  align-content: center;
+}
+
+/* Selection and a control that is switched on take the primary colour. */
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships)
+  :where(button):where([aria-pressed='true'], [aria-current]:not([aria-current='false'])) {
+  border-color: var(--td-primary);
+  background: color-mix(in srgb, var(--td-primary) 14%, var(--td-control));
+}
+
+/* Bold reads as semibold here, as it does in T3. Code takes T3's code face. */
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) :where(strong, b, h1, h2, h3, h4, th, dt) {
+  font-weight: var(--td-weight-600);
+}
+
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) :where(code, kbd, pre, samp) {
+  font-family: var(--td-font-mono);
+}
+
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) :where(em, i, cite, address) {
+  font-style: normal;
+}
+
+:where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) :where(small) {
+  font-size: var(--td-text-11);
+}
+
+/* A finger needs 44 px, and T3 gives it a capsule. The host reports touch only as a coarse pointer. */
+@media (pointer: coarse) {
+  :where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships)
+    :where(button, select, summary, input:not([type='range'], [type='checkbox'], [type='radio'])) {
+    /* No component may make a finger's target smaller. */
+    min-height: var(--td-touch) !important;
+    min-width: var(--td-touch);
+    border-radius: var(--td-radius-capsule);
+  }
+
+  :where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) :where(button, select) {
+    padding-inline: 0.875rem;
+  }
+}
+
+@media (forced-colors: active) {
+  :where(.td-project-navigation-shell, .td-project-world, .td-squad, .td-town, .td-loom, .td-local-replay, .td-relationships) {
+    --td-focus: Highlight;
+  }
+}

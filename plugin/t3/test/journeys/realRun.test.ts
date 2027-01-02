@@ -181,9 +181,16 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     // In the world it stands at that file's gate, and not at another one.
     await button('Walk Bramblewick').click();
     await page.locator('.td-walk:not([aria-disabled="true"])').waitFor();
+    // A first visitor reads the one line about moving, and puts it away.
+    const hello = page.getByRole('note').getByRole('button', { name: 'Got it' });
+    await hello.waitFor({ timeout: 5_000 }).then(() => hello.click(), () => {});
     const visit = async (path: string) => {
       const find = walk.getByRole('textbox', { name: 'Project file path' });
-      if (!await find.isVisible()) await walk.getByText('Find file', { exact: true }).click();
+      // Beside a chat the walk keeps its search in the menu. A person opens that first, and it stays open.
+      const search = walk.getByText('Find file', { exact: true });
+      const more = walk.getByRole('button', { name: 'More', exact: true });
+      if (await more.isVisible() && await more.getAttribute('aria-expanded') !== 'true') await more.click();
+      if (!await find.isVisible()) await search.click();
       await find.fill(path);
       await walk.getByRole('button', { name: 'Walk to file' }).click();
       await page!.waitForFunction(path => {

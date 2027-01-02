@@ -110,7 +110,7 @@ it('repaints a retained door when an offscreen neighbor shares its basename and 
 it('puts every shipped Blender entrance on both sides of the actual walk and shares meshes across visits', async () => {
   const sources = [
     ['worker.ts', 'mill'], ['lib.rs', 'forge'], ['guide.md', 'library'],
-    ['project.toml', 'cottage'], ['worker.test.ts', 'observatory'], ['app.tsx', 'glasshouse'],
+    ['project.toml', 'library'], ['worker.test.ts', 'observatory'], ['app.tsx', 'glasshouse'],
   ] as const;
   const entries = sources.flatMap(([path]) => [path, 'pkg/' + path]).map(path => ({
     path, folder: false, files: 1, extension: '', changed: 0,

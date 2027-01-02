@@ -66,7 +66,7 @@ export function Doorstep({
         </span>
       )}
       {history.length === 0 ? (
-        <span>No file observations available.</span>
+        <span>No file activity yet.</span>
       ) : (
         <>
           <div className="td-town-scrub">

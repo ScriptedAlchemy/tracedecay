@@ -267,10 +267,10 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
         await room.and(page.locator(`[data-interior="${kind}"][data-model="${state}"]`)).waitFor();
       }
       async function enter(path: string) {
-        const roads = street.getByRole('combobox', { name: 'Village footpath' });
+        const roads = street.getByRole('combobox', { name: 'Choose a road' });
         await roads.selectOption({ label: path });
         await button('Go to gate').click();
-        await street.getByText('Checking connections…').waitFor({ state: 'detached' });
+        await street.getByText('Reading links…').waitFor({ state: 'detached' });
         await button('Enter building').waitFor();
         const [kind, , address] = JSON.parse((await street.getAttribute('data-road'))!);
         assert.deepEqual([kind, address], ['path', path]);

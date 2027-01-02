@@ -59,6 +59,7 @@ export function mountWorld(
   const kit = transfer?.kit ?? streetKit();
   let w = 0, h = 0, ratio = 1, last = 0, yieldUntil = 0;
   let frame: number | undefined;
+  let frameShown: (() => void) | undefined;
   let visible = false, closed = false, changed = true, lost = false, suspended = false, displayed = false;
   const overviewInterval = 1000 / 14;
   const map = coastalMap(canvas, show, select, visitWork, walk, wake);
@@ -113,6 +114,7 @@ export function mountWorld(
         neutral = false;
         displayed = true;
         canvas.style.removeProperty('visibility');
+        frameShown?.();
         if (changed) schedule();
         return;
       }
@@ -163,6 +165,8 @@ export function mountWorld(
       wake();
       return;
     }
+    // Drawn straight onto the canvas, so it can be copied before the browser takes the buffer.
+    if (!software) frameShown?.();
     // Check completion promptly so time spent idle isn't counted as GPU work.
     if (graphics.trackSubmission(software)) schedule();
   }
@@ -243,6 +247,8 @@ export function mountWorld(
     hideFrame();
   }
   return {
+    /** Called once a frame is on the canvas, while its pixels can still be read. */
+    onFrame(listener: (() => void) | undefined) { frameShown = listener; },
     update: map.update,
     presence: map.presence,
     viewpoint: map.viewpoint,

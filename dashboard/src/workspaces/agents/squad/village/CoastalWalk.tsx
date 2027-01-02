@@ -206,9 +206,10 @@ function shortName(label: string) {
   return <><span>{start}</span>{ending && <span className="td-town-gate-ending">{ending}</span>}</>;
 }
 
+
 export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outing, returnGate, overview, mapTags, resume, pullRequestVisit, replay,
   people, actorsAvailable, partialRoster, partialLinks, requestCount, partialRequests, ownerId, travellerId, exit, visit, inspect, selectedId, arrive,
-  agentsControl, requests, requestsControl, visitBoat, discriminators, openPullRequests, survey, projectWork, projectTravel, scope: owned, unavailable }: {
+  agentsControl, needsControl, requests, requestsControl, visitBoat, discriminators, openPullRequests, survey, projectWork, projectTravel, scope: owned, unavailable }: {
   /** Counts the threads handed to this world. */
   leg?: number;
   town: RefObject<HTMLDivElement | null>;
@@ -219,6 +220,8 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   unavailable: () => void;
   outing: CoastalOuting | null;
   agentsControl?: ReactNode;
+  /** The control that takes a person to the agent that needs them. */
+  needsControl?: ReactNode;
   requestsControl?: Ref<HTMLButtonElement> | undefined;
   overview: boolean;
   mapTags: readonly Tag[];
@@ -1030,21 +1033,21 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
         {plot && <CandidateReview review={review} path={plot.path} inspect={inspectPath} />}
         {showGraph && outsideSample
           ? <small>Outside this street’s graph sample.</small>
-          : showGraph && (graphPending ? <small>Checking connections…</small>
+          : showGraph && (graphPending ? <small>Reading links…</small>
           : graph?.coverage.noCode && map.state !== 'stale' ? <small>{own ? 'No supported code here, so this folder has no code links.' : 'No supported code on this street, so its doors have no code links.'}</small>
           : !map.generation || !graph ? <>
-              <small>{map.state === 'stale' ? 'Graph changed. Links hidden until refreshed.' : 'Graph unavailable. You can still explore.'}</small>
+              <small>{map.state === 'stale' ? 'The code changed. Links are hidden until they are read again.' : 'Links between files can’t be read right now. You can still walk.'}</small>
               {survey && <button type="button" disabled={survey.busy || rechecking} onClick={event => {
                 event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
                 survey.refresh();
-              }}>Retry connections</button>}
+              }}>Read links again</button>}
             </>
           : <details>
-              <summary>{connections?.length ? 'Graph coverage' : own ? 'No verified link to the folders beside it' : 'No verified link in this view'}</summary>
+              <summary>{connections?.length ? 'About these links' : own ? 'No imports found between this folder and its neighbours' : 'No imports found here'}</summary>
               {!!connections?.length && <small>Blue lanterns show linked doorsteps in this sample, up to four.</small>}
               {connections?.some(route => route.importers.size) && <small>Gold arrows in the paving point toward the imported code. Imports can include types.</small>}
               {unresolved && <div>
-                <strong>Unresolved references here</strong>
+                <strong>Names used here that could not be traced</strong>
                 {[...unresolved].map(([file, count]) => <div key={file}>
                   <small>{file} · {count}</small>
                   {inspectPath && <button type="button" onClick={() => inspectPath(file)}>Inspect file {file}</button>}
@@ -1079,7 +1082,8 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
           }
           const remember = (origin?: string) => plot && followLink(key, route, plot.path, { generation: map.generation, sample }, origin);
           return <details key={route.id} {...linkControls}>
-            <summary>
+            {/* A row that names both ends of a link, as tall as its words. */}
+            <summary data-look="row">
               {direction && <strong className="td-coast-import">{direction} </strong>}
               <span>{other} · Code link</span>
             </summary>
@@ -1183,19 +1187,19 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
       {!streamed && offset > 0 && <button type="button" onClick={() => travel({ directory,
         offset: Math.max(0, Math.min(offset - surveySize, lastStreetOffset)) })}>Previous street</button>}
       {!streamed && offset + surveySize < value.total && <button type="button" onClick={() => travel({ directory, offset: offset + surveySize })}>Next street</button>}
-      {!entries.length && <small role="status">{offset ? 'This street is no longer available.' : 'No surveyed doors here.'}</small>}
+      {!entries.length && <small role="status">{offset ? 'This street is no longer available.' : 'No files here.'}</small>}
       {!!entries.length && value.total > surveySize && <small>{offset + 1}–{offset + entries.length} of {value.total}</small>}
       {graphPending && <small>Reading links…</small>}
-      {streetReady === false && <small role="alert">Building models unavailable. Gates still work.</small>}
+      {streetReady === false && <small role="alert">The buildings could not be drawn. You can still walk to each file.</small>}
       {workspace ? <small>{value.source === 'workspace' && value.fileLimit ? `Workspace · First ${value.fileLimit.toLocaleString('en-US')} files only` : 'Workspace · Visible entries only'}</small> : value.source === 'indexed' ? (
         <details className="td-street-search td-street-coverage">
-          <summary>Indexed files · {value.omitted ? value.omitted + ' omitted' : 'Partial directory'}</summary>
+          <summary>{value.omitted ? value.omitted + ' files not shown' : 'Some files not shown'}</summary>
           <div>
-            <small>Only indexed files appear on these streets.</small>
+            <small>Only files that TraceDecay has read appear on these streets.</small>
             {map.state !== 'stale' && graph?.coverage.limitations.map(reason => <small key={reason}>{reason}</small>)}
           </div>
         </details>
-      ) : value.partial && <small>Partial directory</small>}
+      ) : value.partial && <small>Some files not shown</small>}
     </nav>
   );
   const interrupted = survey?.interrupted;
@@ -1211,12 +1215,12 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
   const directoryStatus = value ? region.settled ? undefined
     : <small>{region.landFailed ? 'This project’s place on the map could not be read. Retrying shortly.' : 'Finding this project’s place on the map…'}</small> : survey?.busy ? <small>Reading directory…</small>
     : surveyed && expected && !matching
-      ? <small>{previousCheckout ? 'The survey describes a different checkout or branch.'
+      ? <small>{previousCheckout ? 'These streets were read from another checkout or branch.'
         : 'This thread’s checkout has changed. Reopen the thread to refresh its streets.'}</small>
     : survey?.error ? (
       <nav className="td-coast-pages" aria-label="Repository streets">
         {missedGate && <small role="status">The previous file gate could not be verified.</small>}
-        <small>Directory unavailable</small>
+        <small>This folder can’t be read right now.</small>
         {survey.denied ? <small>T3 does not allow this view to read project files. Check this connection’s file access, then retry.</small>
           : projectWork?.findWorktree && (
             <details className="td-street-search td-street-coverage">
@@ -1227,7 +1231,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
         <button type="button" onClick={event => {
           event.currentTarget.closest<HTMLElement>('.td-walk')?.focus({ preventScroll: true });
           survey.refresh();
-        }}>Retry directory</button>
+        }}>Try again</button>
       </nav>
     ) : undefined;
   function enterRegion(key: string) {
@@ -1362,7 +1366,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
         : site?.project ? <span>{plot.label}</span>
         : <>{shortName(plot.label)}{facts.length > 0 && <small>{facts.join(' · ')}</small>}</>;
       const rejoin = location.bookmark.free ? 'Back to road, then walk to ' + name : undefined;
-      return <button type="button" className="td-town-work td-town-gate" key={tag.key}
+      return <button type="button" className="td-town-work td-town-gate" data-look="pin" key={tag.key}
         style={{ left: tag.x, top: tag.y }} aria-label={rejoin ?? 'Walk to ' + name} title={rejoin ?? name}
         data-file={plot.entry && !plot.gateway ? '' : undefined}
         data-folder={plot.gateway ? '' : undefined}
@@ -1393,8 +1397,11 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
               ordinal: offset + index, parcel: entry.parcel, directoryRevision: value.directoryRevision,
             } }) });
         } : undefined,
-      requests: <>{agentsControl}
+      agents: agentsControl,
+      // The agent that needs someone comes first, then every request. Both stay in view on the street.
+      requests: <>{needsControl}
         {requests && <button type="button" ref={requestsControl} aria-label="Requests" onClick={event => requests(event.currentTarget)}
+          data-attention={!!requestCount}
           aria-description={requestCount === undefined ? undefined
             : requestCount === 1 && !partialRequests ? '1 request needs you' : `${requestCount}${partialRequests ? '+' : ''} requests need you`}>
           Requests{!!requestCount && <b aria-hidden="true">{requestCount}{partialRequests && '+'}</b>}

@@ -59,7 +59,7 @@ function Choices({ matches, go, missing }: { matches: Matches | undefined; go: (
   return <>
     {matches.near && missing}
     {matches.near && matches.paths.length > 0 && <small>Nearest files</small>}
-    {matches.paths.map(path => <button type="button" key={path} onClick={() => go(path)}>{path}</button>)}
+    {matches.paths.map(path => <button type="button" className="td-file-choice" key={path} onClick={() => go(path)}>{path}</button>)}
   </>;
 }
 

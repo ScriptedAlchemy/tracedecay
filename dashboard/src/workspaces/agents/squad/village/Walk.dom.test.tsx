@@ -70,7 +70,7 @@ afterEach(() => {
 
 it('releases the scene on unmount even when no footpaths were available', () => {
   const { region, bookmark, graphics, frames, unmount } = mount(() => []);
-  expect(region.dataset.zone).toBe('No footpaths available');
+  expect(region.dataset.zone).toBe('Nowhere to walk yet');
   expect(bookmark.pose).toBeUndefined();
   fireEvent.keyDown(region, { key: 'ArrowUp' });
   expect(frames.size).toBe(0);
@@ -220,7 +220,7 @@ it('clears the viewpoint handler when refreshed streets become unavailable', () 
   const rendered = graphics.step.mock.calls.length;
   fireEvent.click(screen.getByRole('button', { name: 'Harbor' }));
   fireEvent.keyDown(region, { key: 'ArrowUp' });
-  expect(region.dataset.zone).toBe('No footpaths available');
+  expect(region.dataset.zone).toBe('Nowhere to walk yet');
   expect(bookmark.look).toBeUndefined();
   expect(bookmark.pose).toBeUndefined();
   expect(graphics.step).toHaveBeenCalledTimes(rendered);
@@ -320,7 +320,7 @@ it('uses arrow keys to choose a road, walks to its gate and preserves the step t
   );
   expect(bookmark.pose).toEqual(saved);
   rerender(<><GuidedWalk {...props} inspectable={false} /><input /></>);
-  expect(screen.getByRole('status').textContent).toContain('Inspect files in a thread workspace');
+  expect(screen.getByRole('status').textContent).toContain('Open a thread of this project to look inside this file.');
   expect(screen.queryByRole('button', { name: 'Inspect file' })).toBeNull();
   fireEvent.keyDown(region, { key: 'Enter' });
   expect(visit).toHaveBeenCalledTimes(1);
@@ -850,7 +850,7 @@ it('clears a lost foothold on exit, recovery or arrival and drops free input whi
   const panel = (unavailable = false) => <GuidedWalk {...props} graphics={graphics} unavailable={unavailable} />;
   rerender(panel());
   const toggle = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
-  const blocked = () => screen.queryByText('Footing unavailable here.');
+  const blocked = () => screen.queryByText('You can’t walk here.');
   const loseGround = () => {
     explore.mockReturnValueOnce(undefined);
     fireEvent.keyDown(region, { key: 'ArrowUp' });

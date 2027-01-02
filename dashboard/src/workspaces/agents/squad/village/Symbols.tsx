@@ -738,7 +738,7 @@ export function Symbols({ journey, resume: threadRoom, arrival, arrived, travel,
           {house?.definitions.some(item => item.blocks.some(body => body.operations.length)) &&
             <small>Pick a sign or machine. Brass pipes show resolved calls. Steel pipes show possible calls.</small>}
           {house && !!matches.length && <RoomFloors count={matches.length} start={start} setFloor={setFloor} />}
-          <ul>{(house ? matches.slice(start, start + bays) : matches.slice(0, limit)).map(item => <li key={item.id}>
+          <ul data-look="row">{(house ? matches.slice(start, start + bays) : matches.slice(0, limit)).map(item => <li key={item.id}>
             <button type="button" aria-label={item.name + ' ' + item.detail} onClick={() => enter(item.id)}>
               {item.name} <small>{local ? item.detail.slice(filePath!.length + 3) : item.detail}</small>
             </button>

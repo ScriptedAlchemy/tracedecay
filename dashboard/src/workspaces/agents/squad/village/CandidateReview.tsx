@@ -27,7 +27,7 @@ export function ReviewToggle({ review }: { review: Review }) {
 function ReviewScope({ graph }: { graph: RepositoryGraph }) {
   const { filesIndexed, filesListed, limitations } = graph.coverage;
   return <>
-    <small>Partial sample · {filesIndexed} of {filesListed} listed files indexed.</small>
+    <small>Partial sample · TraceDecay has read {filesIndexed} of {filesListed} files.</small>
     {limitations.map(note => <small key={note}>{note}</small>)}
     {graph.unused?.limited && <small>Some review results were withheld.</small>}
   </>;

@@ -148,12 +148,14 @@ check_village() {
   step install-dashboard-chromium dashboard/node_modules/.bin/playwright install --only-shell chromium
   step install-t3-chromium "$T3_ROOT/apps/web/node_modules/.bin/playwright" install --only-shell chromium
   bash .github/tools/remote-canary/node-test.sh \
-    TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts
+    TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts \
+    TOUCH=@plugin/t3/test/journeys/installedLook.test.ts TOUCH=1@plugin/t3/test/journeys/installedLook.test.ts
 }
 # Both read the completed build and write separate temporary artifacts.
 # Finish both before starting the packaged graphics and travel checks.
 export TD_BUILD_DIST="$GITHUB_WORKSPACE/plugin/t3/dist"
 export TD_MAP_SHOTS="$RUNNER_TEMP/village"
+export TD_LOOK_DIR="$RUNNER_TEMP/village/look"
 run_pair check_package check_village
 export TRACEDECAY_WALK_EVIDENCE="$RUNNER_TEMP/world-walk"
 bash .github/tools/remote-canary/pack.sh "$RUNNER_TEMP/canary"

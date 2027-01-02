@@ -189,9 +189,12 @@ jobs:
         env:
           TD_BUILD_DIST: ${{ github.workspace }}/plugin/t3/dist
           TD_MAP_SHOTS: ${{ runner.temp }}/village
+          # Pictures of every control, card and notice, with the type, heights and corners measured in each.
+          TD_LOOK_DIR: ${{ runner.temp }}/village/look
         run: |
           bash .github/tools/remote-canary/node-test.sh \
-            TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts
+            TOUCH=@plugin/t3/test/journeys/installedVillage.test.ts TOUCH=1@plugin/t3/test/journeys/installedVillage.test.ts \
+            TOUCH=@plugin/t3/test/journeys/installedLook.test.ts TOUCH=1@plugin/t3/test/journeys/installedLook.test.ts
 
       - name: Retain installed keyboard and touch views
         if: ${{ !cancelled() && steps.village.outcome != 'skipped' }}

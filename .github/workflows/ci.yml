@@ -123,6 +123,12 @@ jobs:
       - name: Test the tool schema check
         run: node --test tests/tool_schema_check_test.mjs
 
+      # Bramblewick's controls, cards and notices keep to T3's type, control heights and corners.
+      - name: Check that what lies over Bramblewick's world reads like T3
+        run: |
+          node scripts/check-overlay-style.mjs
+          node --test tests/overlay_style_check_test.mjs
+
       - name: Reject tracked ignored files
         run: scripts/check-release-pr-integrity.sh HEAD HEAD
 
