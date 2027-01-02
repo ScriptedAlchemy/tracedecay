@@ -8,7 +8,7 @@ import * as Fiber from 'effect/Fiber';
 import * as Schema from 'effect/Schema';
 import * as Scope from 'effect/Scope';
 import { McpSchema } from 'effect/ai';
-import { FeatureDomainReadError, FeatureInvocation } from '@t3tools/plugin-api/feature-server';
+import { FeatureDomainReadError, FeatureInvocation, type FeaturePeerFailure } from '@t3tools/plugin-api/feature-server';
 import { FeatureEvidence, FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { comparePeerActivity, peerActivity } from '../../src/peerActivity.ts';
 import { currentFixtureHost } from '../fixtureHost.mjs';
@@ -23,7 +23,7 @@ type Fixture = {
   receiveActivity(peerOperation: unknown): Effect.Effect<Result, unknown>;
   incoming(tool?: string, input?: object, overrides?: object): Effect.Effect<Result, unknown>;
   activity: string; here: string; shell: Record<string, unknown>; otherThread: { id: string };
-  state: { caller: Record<string, unknown>; linked: boolean; pairing: string; localSession: boolean; remoteSession: boolean };
+  state: { caller: Record<string, unknown>; linked: boolean; expired: boolean; pairing: string; localSession: boolean; remoteSession: boolean };
   requests: { environmentId: string; tool: string; arguments: Arguments }[];
   remoteReads: string[];
   started: Deferred.Deferred<void>; resume: Deferred.Deferred<void>; interrupted: Deferred.Deferred<void>;
@@ -54,6 +54,14 @@ const expectFailure = (result: Result, code: string) => {
   assert.equal(failure.code, code);
   assert.equal(Object.hasOwn(failure, 'value'), false);
   assert.doesNotMatch(JSON.stringify(result), /synthetic private text/);
+};
+
+/** The caller learns why the linked environment has no answer, where T3 knows. */
+const expectPeerFailure = (result: Result, peerFailure: FeaturePeerFailure) => {
+  expectFailure(result, 'plugin-error');
+  const { pluginError } = decode(result);
+  assert.equal(pluginError.peerFailure, peerFailure);
+  assert.ok(pluginError.message);
 };
 
 betweenRuntimes('compares metadata for the requested peer despite matching project and thread IDs', fixture => Effect.gen(function* () {
@@ -168,14 +176,31 @@ betweenRuntimes('requires the caller thread and selected link without falling ba
   assert.deepEqual<Fixture['requests']>(fixture.requests, []);
 
   fixture.state.linked = true;
-  expectFailure(yield* fixture.run({ ...target, threadId: 'missing-thread' }), 'unavailable');
+  fixture.state.expired = true;
+  expectPeerFailure(yield* fixture.run(), 'expired');
+  assert.deepEqual<Fixture['requests']>(fixture.requests, []);
+
+  fixture.state.expired = false;
+  expectPeerFailure(yield* fixture.run({ ...target, threadId: 'missing-thread' }), 'thread-not-found');
   assert.equal(fixture.requests[0]?.arguments.threadId, 'missing-thread');
   assert.deepEqual(decode(yield* fixture.run()).value, { local, peer });
 }));
 
-const refusedPeers: [name: string, options: Options][] = [
-  ['a denied peer', { denied: true }],
-  ['a disconnected peer', { offline: true }],
+const refusals: [cause: string, options: Options, peerFailure: FeaturePeerFailure][] = [
+  ['the peer denies the read', { denied: true }, 'refused'],
+  ['the peer disconnects', { offline: true }, 'unreachable'],
+  ['another activity operation has the same tool name', { operationId: 'different-activity' }, 'other-version'],
+  ['the activity operation has another version', { version: '2' }, 'other-version'],
+  ['the peer runs another plugin release', { releaseId: 'tracedecay-other' }, 'other-version'],
+  ['the pairing changes after the handshake', { resolvedPairing: 'fixture:replacement' }, 'refused'],
+];
+for (const [cause, options, peerFailure] of refusals) betweenRuntimes('says why there is no answer and executes no read when ' + cause, fixture => Effect.gen(function* () {
+  expectPeerFailure(yield* fixture.run(), peerFailure);
+  assert.equal(fixture.requests.length, 1);
+  assert.deepEqual(fixture.remoteReads, []);
+}), options);
+
+const malformedPeers: [name: string, options: Options][] = [
   ['extra fields in the peer activity object', { malformed: { ...peer, transcript: 'synthetic private text' } }],
   ['extra fields in the peer counts object', { malformed: { ...peer, counts: { ...peer.counts, secret: 'synthetic' } } }],
   ['a negative run count', { malformed: { ...peer, counts: { ...peer.counts, runs: -1 } } }],
@@ -183,42 +208,33 @@ const refusedPeers: [name: string, options: Options][] = [
   ['a missing coverage bound', { malformed: { revision: peer.revision, counts: peer.counts } }],
   ['an out-of-bounds peer count', { malformed: { ...peer, counts: { ...peer.counts, messages: 101 } } }],
 ];
-for (const [name, options] of refusedPeers) betweenRuntimes(
+for (const [name, options] of malformedPeers) betweenRuntimes(
   'returns unavailable for ' + name,
   fixture => Effect.gen(function* () {
     expectFailure(yield* fixture.run(), 'unavailable');
     assert.equal(fixture.requests.length, 1);
-    assert.deepEqual(fixture.remoteReads, options.malformed ? [target.environmentId] : []);
+    assert.deepEqual(fixture.remoteReads, [target.environmentId]);
   }),
   options,
 );
 
-const mismatches: [mismatch: string, options: Options][] = [
-  ['activity operation under the same tool name', { operationId: 'different-activity' }],
-  ['activity operation version', { version: '2' }],
-  ['plugin release', { releaseId: 'tracedecay-other' }],
-  ['pairing after the handshake', { resolvedPairing: 'fixture:replacement' }],
-];
-for (const [mismatch, options] of mismatches) betweenRuntimes('refuses a different ' + mismatch + ' before executing the read', fixture => Effect.gen(function* () {
-  expectFailure(yield* fixture.run(), 'unavailable');
-  assert.equal(fixture.requests.length, 1);
-  assert.deepEqual(fixture.remoteReads, []);
-}), options);
-
-const revocations: [event: string, revoke: (fixture: Fixture) => void][] = [
+const revocations: [event: string, revoke: (fixture: Fixture) => void, peerFailure?: FeaturePeerFailure][] = [
   ['the caller run changes', fixture => { fixture.state.caller = { ...fixture.shell, activeRunId: 'fixture:replacement-run' }; }],
   ['the caller changes projects', fixture => { fixture.state.caller = { ...fixture.shell, projectId: 'other-project' }; }],
   ['the peer is paired again', fixture => { fixture.state.pairing = 'fixture:replacement'; }],
-  ['the receiving session is revoked', fixture => { fixture.state.remoteSession = false; }],
+  ['the receiving session is revoked', fixture => { fixture.state.remoteSession = false; }, 'refused'],
   ['the peer is unlinked', fixture => { fixture.state.linked = false; }],
+  ['the link expires', fixture => { fixture.state.expired = true; }, 'expired'],
 ];
-for (const [event, revoke] of revocations) betweenRuntimes('discards a result when ' + event + ' during the peer read', fixture => Effect.gen(function* () {
+for (const [event, revoke, peerFailure] of revocations) betweenRuntimes('discards a result when ' + event + ' during the peer read', fixture => Effect.gen(function* () {
   const pending = yield* Effect.forkChild(fixture.run());
   yield* Deferred.await(fixture.started);
   assert.deepEqual(fixture.remoteReads, [target.environmentId]);
   revoke(fixture);
   yield* Deferred.succeed(fixture.resume, undefined);
-  expectFailure(yield* Fiber.join(pending), 'unavailable');
+  const result = yield* Fiber.join(pending);
+  if (peerFailure) expectPeerFailure(result, peerFailure);
+  else expectFailure(result, 'unavailable');
 }), { pause: true });
 
 betweenRuntimes('revoking the caller session withholds both the late reply and later reads', fixture => Effect.gen(function* () {

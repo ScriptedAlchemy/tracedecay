@@ -4,6 +4,7 @@ import { FeatureEvidenceError } from '@t3tools/plugin-api/feature-evidence';
 import { FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
 import { featureHostCompatibility } from '@t3tools/plugin-api/feature-sharing';
 import * as Context from 'effect/Context';
+import * as DateTime from 'effect/DateTime';
 import * as Digest from 'effect/crypto/Digest';
 import * as SecureRandom from 'effect/crypto/SecureRandom';
 import * as Deferred from 'effect/Deferred';
@@ -41,11 +42,11 @@ export const decode = result => JSON.parse(textOf(result));
 
 // Load the host once, outside the timeout for each peer operation.
 const [Environment, Projection, Project, Threads, Evidence, Runtime, State, Mcp, Invocation, Access,
-  Forwarding, Links, PeerClient, Sqlite] = process.env.T3_ROOT ? await Promise.all([
+  Forwarding, Links, PeerClient, ToolFailures, Sqlite] = process.env.T3_ROOT ? await Promise.all([
   'environment/ServerEnvironment', 'orchestration-v2/ProjectionStore', 'orchestration-v2/ProjectStore',
   'orchestration-v2/ThreadManagementService', 'plugins/FeatureEvidenceHost', 'plugins/FeatureRuntime',
   'plugins/FeatureStateStore', 'mcp/McpHttpServer', 'mcp/McpInvocationContext', 'mcp/McpToolAccess.testkit',
-  'peer/PeerForwarding', 'peer/PeerLinks', 'peer/PeerMcpClient', 'persistence/Sqlite',
+  'peer/PeerForwarding', 'peer/PeerLinks', 'peer/PeerMcpClient', 'mcp/ToolFailures', 'persistence/Sqlite',
 ].map(serverImports().load)) : [];
 
 export function peerFixture(options = {}) {
@@ -54,7 +55,7 @@ export function peerFixture(options = {}) {
     const sqliteLayer = yield* Sqlite.SqliteClientLayer;
     const shell = { ...Access.liveThreadShell(threadId), ...(options.origin && { projectId: options.origin.projectId }) };
     const otherThread = Access.liveThreadShell('thread:other');
-    const state = { caller: shell, linked: true, pairing: 'fixture:pairing', localSession: true, remoteSession: true };
+    const state = { caller: shell, linked: true, expired: false, pairing: 'fixture:pairing', localSession: true, remoteSession: true };
     const localScope = { ...caller, environmentId: here, isSessionCurrent: Effect.sync(() => state.localSession) };
     const remoteScope = { ...linkedCaller, isSessionCurrent: Effect.sync(() => state.remoteSession) };
     const requests = [];
@@ -66,11 +67,20 @@ export function peerFixture(options = {}) {
       Effect.andThen(Deferred.await(resume)),
       Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
     );
-    const remoteFailure = new OrchestratorMcpFailure({ code: 'capability_denied', message: 'Fixture denied.' });
+    // T3's peer client hands a remote refusal on in these two forms, and the host reads the cause from them.
+    const decodeRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(
+      Schema.Struct({ code: OrchestratorMcpFailure.fields.code, message: Schema.String })));
+    const refusal = text => Option.match(decodeRefusal(text), {
+      onNone: () => ToolFailures.orchestrationFailure('peer_refusal', text),
+      onSome: refused => ToolFailures.atStage(new OrchestratorMcpFailure(refused), 'peer_refusal'),
+    });
     const links = Layer.mock(Links.PeerLinks)({
       disabled: options.disableOrigin ? 'Denied by policy' : undefined,
-      names: Effect.die('A targeted comparison must not enumerate linked environments'),
-      currentPairing: id => Effect.sync(() => state.linked && id === there ? state.pairing : undefined),
+      list: Effect.die('A targeted comparison must not enumerate linked environments'),
+      get: id => Effect.sync(() => state.linked && id === there
+        ? Option.some({ expiresAt: DateTime.makeUnsafe(state.expired ? '2020-01-01T00:00:00Z' : '2100-01-01T00:00:00Z') })
+        : Option.none()),
+      currentPairing: id => Effect.sync(() => state.linked && !state.expired && id === there ? state.pairing : undefined),
     });
     const threads = Layer.mock(Threads.ThreadManagementService)({
       getThreadShell: id => Effect.sync(() => id === threadId ? state.caller : null),
@@ -167,19 +177,19 @@ export function peerFixture(options = {}) {
     const client = Layer.succeed(PeerClient.PeerMcpClient, {
       call: input => Effect.gen(function* () {
         requests.push({ environmentId: input.environmentId, tool: input.tool, arguments: input.arguments });
-        if (options.offline) return yield* new OrchestratorMcpFailure({
-          code: 'orchestration_error', message: 'Fixture disconnected.',
-        });
+        if (options.offline) return yield* PeerClient.PeerTransportFailure.from({ kind: 'replyLost' });
         assert.equal(input.sender, undefined);
         assert.equal(input.environmentId, there);
-        if (!(yield* input.admit(options.resolvedPairing ?? state.pairing))) return yield* remoteFailure;
+        if (!(yield* input.admit(options.resolvedPairing ?? state.pairing))) return yield* new OrchestratorMcpFailure({
+          code: 'capability_denied', message: 'The linked read is no longer authorized.',
+        });
         const scope = options.denied ? { ...remoteScope, capabilities: new Set() } : remoteScope;
         const result = yield* call(remoteServer, scope, input.tool, input.arguments)
-          .pipe(Effect.mapError(() => remoteFailure));
-        if (result.isError) return yield* remoteFailure;
+          .pipe(Effect.mapError(({ message }) => new OrchestratorMcpFailure({ code: 'invalid_request', message })));
+        if (result.isError) return yield* refusal(textOf(result));
         if (options.malformed) assert.deepEqual(result.structuredContent.value, options.malformed);
         return yield* Schema.decodeEffect(input.success)(result.structuredContent)
-          .pipe(Effect.mapError(() => remoteFailure));
+          .pipe(Effect.mapError(() => ToolFailures.orchestrationFailure('peer_response', 'The answer did not match.')));
       }),
     });
     const environment = Layer.succeed(Environment.ServerEnvironment, {
