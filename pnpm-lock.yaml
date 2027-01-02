@@ -256,8 +256,8 @@ importers:
         specifier: ^8.0.0
         version: 8.0.0
       pngjs:
-        specifier: ^7.0.0
-        version: 7.0.0
+        specifier: ^8.0.0
+        version: 8.0.0
       tsx:
         specifier: ^4.19.2
         version: 4.23.18
@@ -1405,6 +1405,10 @@ packages:
   pngjs@7.0.0:
     resolution: {integrity: sha512-LKWqWJRhstyYo9pGvgor/ivk2w94eSjE3RGVuzLGlr3NmD8bf7RcYGze1mNdEHRP6TRP6rMuDHk5t44hnTRyow==}
     engines: {node: '>=14.19.0'}
+
+  pngjs@8.0.0:
+    resolution: {integrity: sha512-/oxoJjG8TXfSgm6wXDWLGEwhGNvi0lKZk1fQ9K/8WskrXlFyUmMy1Zv0bO+9QPLbOMaiNZBJuepgFAdAYM4s4g==}
+    engines: {node: '>=22.0.0'}
 
   postcss@8.5.30:
     resolution: {integrity: sha512-zkd+e9S1AQHhmaBKye9zlFHWjOwVgqXl1q3ECYy8561K7qxR2cREf/STLskulBFd78k6AOFeA+ff1TtEzk9bAA==}
@@ -2554,6 +2558,8 @@ snapshots:
       playwright-core: 1.66.1
 
   pngjs@7.0.0: {}
+
+  pngjs@8.0.0: {}
 
   postcss@8.5.30:
     dependencies:
