@@ -477,7 +477,7 @@ export default function CoastalWalk({ leg = 0, town, world, bridge, stance, outi
     leg, journey,
     destination, following, thread: request?.thread, followDigest: request?.followDigest,
     // No footpath reaches a door until its project has a place on the map.
-    suspended: overview || !region.settled, work: projectWork, neighbors, survey, value: streetPlan,
+    suspended: overview || !region.settled, standing: () => location.bookmark.pose?.path, work: projectWork, neighbors, survey, value: streetPlan,
     // Retained rows can still be inspected, but cannot supply a new destination.
     people: actorsAvailable ? people : [], owner: actorsAvailable ? owner : undefined,
     travel: projectTravel, names: discriminators, homes: housing.doors, find: region.find,

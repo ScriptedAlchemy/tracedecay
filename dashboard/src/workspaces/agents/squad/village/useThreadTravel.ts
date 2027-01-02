@@ -73,6 +73,8 @@ type Input = {
   followDigest: string | undefined;
   people: readonly Resident[];
   suspended: boolean;
+  /** The door where the walker stands. */
+  standing: () => string | undefined;
   work: ProjectWork | undefined;
   owner: Resident | undefined;
   neighbors: readonly Resident[];
@@ -86,7 +88,7 @@ type Input = {
   find: (place: TravelPlace, path: string, signal: AbortSignal) => Promise<string | undefined>;
 };
 
-export function useThreadTravel({ leg = 0, journey, destination, following, thread, followDigest, people, suspended, work, owner, neighbors, survey, value,
+export function useThreadTravel({ leg = 0, journey, destination, following, thread, followDigest, people, suspended, standing, work, owner, neighbors, survey, value,
   travel, names, homes, enter, find }: Input) {
   const explicit = following !== undefined;
   const reader = survey?.nearby?.reader;
@@ -126,7 +128,8 @@ export function useThreadTravel({ leg = 0, journey, destination, following, thre
   useLayoutEffect(() => {
     if (destination || explicit || !journey || !owner || (!subagent && !file)) return;
     setVisit({ actor: subagent ?? owner.actor.id, file, at: lastWork?.at });
-    if (paused) resume();
+    // Whoever opens the file of the house they are in stays in its room.
+    if (paused && (!file || !value || standing() !== fileAddress(value.checkoutId, file))) resume();
   }, [journey, owner?.actor.id, subagent, file]);
 
   // A missing or archived resident must never redirect the player to the host.

@@ -19,7 +19,7 @@ function search(destination: string, places = travel(), value = home) {
   const read = vi.fn(), find = vi.fn(async () => 'door' as string | undefined);
   const survey = { value, nearby: { reader: { read }, adopt() {} }, refresh() {} } as unknown as CoastalSurvey;
   const hook = renderHook(() => useThreadTravel({ destination, following: undefined, thread: undefined, followDigest: undefined, people: [],
-    suspended: false, work: { readMap: read }, owner: undefined, neighbors: [], survey, value, travel: places, names: new Map(), homes: undefined,
+    suspended: false, standing: () => undefined, work: { readMap: read }, owner: undefined, neighbors: [], survey, value, travel: places, names: new Map(), homes: undefined,
     enter() {}, find }));
   return { ...hook, read, find };
 }

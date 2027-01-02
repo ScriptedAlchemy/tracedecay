@@ -3010,6 +3010,22 @@ it('walks from the last known door to a newer observation, then to an explicitly
   expect(map.mock.calls.flatMap(([query]) => query.locate ?? [])).toEqual(['readme.md', 'src/focus.ts', 'child/tools.ts']);
 });
 
+it('stays put when the user opens the file where they stand, and walks to another one', async () => {
+  const work = followWork(async ({ locate }) => projectMap([{ ...entry(locate ?? 'lib/active.ts'), ordinal: 0 }]));
+  const reading = (path: string) => squad({ ...work, operator: { actorId: active.id, state: 'file' as const, path } }, { ...live, actors: [active] });
+  const view = render(squad(work, { ...live, actors: [active] }));
+  const walk = await standingWalk();
+  await waitFor(() => { runFrames(2); expect(walk.dataset.follow).toBe('arrived'); });
+  walkTo(walk, 'ArrowDown');
+  walkTo(walk, 'ArrowUp');
+  expect(walk.dataset).toMatchObject({ zone: 'Gate', follow: 'paused' });
+  view.rerender(reading('lib/active.ts'));
+  await act(async () => {});
+  expect(walk.dataset.follow).toBe('paused');
+  view.rerender(reading('lib/next.ts'));
+  await waitFor(() => expect(walk.dataset.follow).toBe('walking'));
+});
+
 /** Feeds the world as the plugin does: one visit and one set of readers for each thread, over one session. */
 function threadsInHand(read: (actor: Actor, query: MapQuery) => RepositorySurvey) {
   const session = {}, bridge = passage();
