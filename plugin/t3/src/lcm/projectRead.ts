@@ -150,7 +150,7 @@ export const projectSummarySearch = implementFeatureOperation(searchProjectSumma
       .sort((a, b) => b.candidate.fts - a.candidate.fts).map(({ decision }) => decision);
 
   const generation = settings.stopped
-    ? { state: 'stopped' as const, ...settings.stopped }
+    ? { state: 'stopped' as const, ...settings.stopped, instanceId: settings.modelSelection.instanceId }
     : { state: 'enabled' as const };
   const answer = { state: 'ready' as const, enabled: true, generation, coverage: complete ? 'complete' as const : 'partial' as const };
   const offset = cursor?.offset ?? 0;

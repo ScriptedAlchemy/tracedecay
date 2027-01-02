@@ -18,14 +18,21 @@ const isHourlyLimit = Schema.is(HourlyLimit);
 const modelName = ({ instanceId, model }: Choice) => `${instanceId} / ${model}`;
 const modelKey = ({ instanceId, model, revision }: Choice) => jsonDigest([instanceId, model, revision]);
 
-const stops: Record<typeof StopReason.Type, string> = {
-  'model-missing': 'The selected model was unavailable or its account or settings had changed.',
-  'model-failed': 'The model reported an error. It may be offline or out of quota.',
-  'model-use-off': 'T3 had disabled background model calls. Check Model use in T3 Settings before retrying.',
-  'daily-limit': 'TraceDecay reached T3’s daily limit. Check Model use in T3 Settings before retrying.',
-  'too-slow': 'The model took too long three times in a row.',
-  'bad-answers': 'The model returned three unusable answers. Try a different model.',
-};
+function stopMessage(reason: typeof StopReason.Type, choice: Choice) {
+  const { instanceId, model } = choice;
+  switch (reason) {
+    case 'provider-unverified': return `An older version could not verify ${modelName(choice)}. Review settings to retry.`;
+    case 'provider-unavailable': return `Provider ${instanceId} is unavailable. Check that it is enabled and connected, then retry.`;
+    case 'provider-changed': return `The account or configuration for ${modelName(choice)} changed. Select it again before retrying.`;
+    case 'model-not-listed': return `Provider ${instanceId} no longer lists ${model}. Choose a listed model before retrying.`;
+    case 'request-refused': return `The request to ${modelName(choice)} failed or the provider refused the request. Check the provider and its quota before retrying.`;
+    case 'model-failed': return `The request to ${modelName(choice)} did not complete. Check the provider and retry.`;
+    case 'model-use-off': return 'T3 had disabled background model calls. Check Model use in T3 Settings before retrying.';
+    case 'daily-limit': return 'TraceDecay reached T3’s daily limit. Check Model use in T3 Settings before retrying.';
+    case 'too-slow': return `${modelName(choice)} took too long three times in a row.`;
+    case 'bad-answers': return `${modelName(choice)} returned three unusable answers. Try a different model.`;
+  }
+}
 
 const text = (value: string, tone?: 'danger' | 'muted') =>
   ({ kind: 'text', text: value, ...(tone && { tone }) }) as const;
@@ -35,10 +42,13 @@ const command = (label: string, commandId: string, parameters: PluginScreenParam
 function status({ settings, models, saved, sentLastHour, skipped, medianMs, calls }: Report): PluginScreenItem[] {
   const items: PluginScreenItem[] = [];
   if (!settings?.enabled) items.push(text(settings ? 'Summaries are paused.' : 'Summaries are off.'));
-  else if (settings.stopped) items.push(text(`Summaries stopped. ${stops[settings.stopped.reason]}`, 'danger'));
+  else if (settings.stopped) items.push(text(`Summaries stopped. ${stopMessage(settings.stopped.reason, settings.modelSelection)}`, 'danger'));
   else items.push(text(`Summaries are enabled with ${modelName(settings.modelSelection)}.`));
-  if (settings?.enabled && models && !models.some(choice => sameProviderChoice(choice, settings.modelSelection))) {
-    items.push(text('The saved model is no longer available for this project or its configuration changed. Choose a model again.', 'danger'));
+  if (settings?.enabled && !settings.stopped && models && !models.some(choice => sameProviderChoice(choice, settings.modelSelection))) {
+    const { instanceId, model } = settings.modelSelection;
+    const listed = models.some(choice => choice.instanceId === instanceId && choice.model === model);
+    items.push(text(listed ? `The account or configuration for ${modelName(settings.modelSelection)} changed. Choose a model again.`
+      : `T3 is not currently offering ${modelName(settings.modelSelection)} for summary requests.`, 'danger'));
   }
   items.push(text(`Saved summaries: ${saved}. Requests in the last hour: ${sentLastHour}. Skipped turns: ${skipped}.`));
   if (medianMs !== null) items.push(text(`Median request time: ${(medianMs / 1000).toFixed(1)} seconds over ${calls} measured requests.`));

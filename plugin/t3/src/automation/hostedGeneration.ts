@@ -31,7 +31,7 @@ export type HostedGenerationResult<A> =
   | { readonly state: 'refused'; readonly reason: GenerationRefusal; readonly code: string; readonly claimed?: true }
   // `code` is T3's reason for ending a request that may have been sent. With `notSent`, T3 is certain that it was not.
   | { readonly state: 'uncertain'; readonly code?: string; readonly notSent?: true }
-  | { readonly state: 'unavailable' }
+  | { readonly state: 'unavailable'; readonly code: string; readonly retryable: boolean }
   | { readonly state: 'invalid-output' }
   | { readonly state: 'stale'; readonly dispatched: boolean };
 
@@ -64,7 +64,7 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
   );
   if (input.receipt.state === 'completed') return input.accepts(input.receipt.output)
     ? yield* present(input.receipt.output) : { state: 'invalid-output' };
-  if (input.route === 'provider' && !generation.provider) return { state: 'unavailable' };
+  if (input.route === 'provider' && !generation.provider) return { state: 'unavailable', code: 'unavailable', retryable: false };
 
   const admitted = yield* current.pipe(
     Effect.as(true),
@@ -98,10 +98,10 @@ export const runHostedAutomationGeneration = Effect.fn('TraceDecay.runHostedAuto
     if (!dispatch.reservation.success) return { state: 'uncertain' };
   }
   if (Result.isFailure(returned)) {
-    const { code, notSent } = returned.failure;
+    const { code, notSent, retryable } = returned.failure;
     if (code === 'invalid-output') return { state: 'invalid-output' };
     if (!dispatch.passed && ['invalid-input', 'unsupported', 'unavailable'].includes(code))
-      return { state: 'unavailable' };
+      return { state: 'unavailable', code, retryable };
     if (!dispatch.passed && code === 'stale') return { state: 'stale', dispatched: false };
     // The host runs the check before every send. Without a reservation there was no send. With one,
     // even a refusal can follow an earlier send of the same request, so it stays uncertain.

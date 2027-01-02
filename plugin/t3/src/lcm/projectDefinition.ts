@@ -5,6 +5,7 @@ import type { FeatureFinalizationDeclaration } from '@t3tools/plugin-api/feature
 import type { FeatureProjectCollectionDeclaration } from '@t3tools/plugin-api/feature-project-storage';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
 import * as Schema from 'effect/Schema';
+import * as SchemaTransformation from 'effect/SchemaTransformation';
 import { ProviderChoice } from '../generationModel.ts';
 import { strictStruct } from '../strictStruct.ts';
 
@@ -41,9 +42,17 @@ export const maxEarlierTurns = 8;
 
 /** Why summaries stopped by themselves. Only the user starts them again. */
 export const StopReason = Schema.Literals([
-  'model-missing', 'model-failed', 'model-use-off', 'daily-limit', 'too-slow', 'bad-answers',
+  'provider-unverified', 'provider-unavailable', 'provider-changed', 'model-not-listed', 'request-refused',
+  'model-failed', 'model-use-off', 'daily-limit', 'too-slow', 'bad-answers',
 ]);
-const stopped = Schema.Struct({ reason: StopReason, at: Schema.String });
+// The previous stop did not record whether discovery failed or the model was absent.
+const savedStopReason = Schema.Union([StopReason, Schema.Literal('model-missing')]).pipe(
+  Schema.decodeTo(StopReason, SchemaTransformation.transform({
+    decode: reason => reason === 'model-missing' ? 'provider-unverified' : reason,
+    encode: reason => reason,
+  })),
+);
+const stopped = Schema.Struct({ reason: savedStopReason, at: Schema.String });
 /** Absent until the user first turns summaries on, so nothing runs after an install or update. */
 export const ProjectSummarySettings = Schema.Struct({
   enabled: Schema.Boolean, modelSelection: ProviderChoice, hourlyLimit: HourlyLimit,
@@ -240,7 +249,7 @@ export const searchProjectSummaries = defineFeatureOperation({
       /** The project can still read saved summaries when generation has stopped. */
       generation: Schema.Union([
         Schema.Struct({ state: Schema.Literals(['off', 'paused', 'enabled']) }),
-        Schema.Struct({ state: Schema.Literal('stopped'), ...stopped.fields }),
+        Schema.Struct({ state: Schema.Literal('stopped'), reason: StopReason, at: stopped.fields.at, instanceId: ProviderChoice.fields.instanceId }),
       ]),
       summaries: Schema.Array(Schema.Struct({ ...listed, excerpt: Schema.String, truncated: Schema.Boolean })).check(Schema.isMaxLength(maxListed)),
       /** Matches left out because a message changed or its thread is archived, deleted or cannot be read. */
