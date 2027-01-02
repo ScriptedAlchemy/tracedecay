@@ -139,7 +139,7 @@ const ReplayGap = Schema.Struct({ afterSequence: sequence, throughSequence: sequ
 export type ReplayGap = typeof ReplayGap.Type;
 
 /** Raise this when saved rows need a rebuild. The worker's version would also delete its cache. */
-export const rowFormat = 4;
+export const rowFormat = 5;
 export const Checkpoint = Schema.Struct({
   type: Schema.Literal('checkpoint'),
   cache: Schema.String,
