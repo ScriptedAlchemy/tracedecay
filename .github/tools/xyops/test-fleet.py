@@ -10,6 +10,7 @@ from threading import Thread
 from unittest import TestCase, main, skipUnless
 from unittest.mock import Mock, patch
 import base64
+import errno
 import importlib.machinery
 import importlib.util
 import json
@@ -348,6 +349,25 @@ class FleetTests(TestCase):
         self.assertEqual(os.waitpid(child, 0)[1], 0)
         self.assertEqual(self.left(older, newer, closed), [False, True, False])
         self.assertEqual(list(worker.ROOT.glob("*.new")), [])
+
+    def test_a_folder_that_the_disk_has_no_space_to_move_shrinks_until_it_can(self):
+        outside = self.outside("login")
+        old, new = self.warm("repo"), self.warm("repo", used=1)
+        (old / "link").symlink_to(outside)
+        (old / "file").symlink_to(outside / "keep" / "file")
+        (worker.ROOT / "tmp" / "link0000").symlink_to(outside)
+        os.utime(old, (time.time() - 2000,) * 2)
+        original = Path.rename
+
+        def full(path, target):
+            if path.is_symlink() or (path / "content").exists():
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return original(path, target)
+
+        with patch.object(Path, "rename", full):
+            worker.clean()
+        self.assertEqual(self.left(old, new), [False, True])
+        self.assert_intact(outside)
 
     @skipUnless(sys.platform == "darwin", "needs hdiutil")
     def test_a_job_starts_on_a_disk_without_a_free_byte(self):

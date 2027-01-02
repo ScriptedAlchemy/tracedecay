@@ -10,6 +10,7 @@ import errno
 import fcntl
 import getpass
 import hashlib
+import itertools
 import json
 import os
 import platform
@@ -334,18 +335,37 @@ def held(folder, files):
     return files is None or any(file == path or file.startswith(path + "/") for file in files)
 
 
+def spare_files(folder):
+    """Delete the files of a folder one by one, for a disk so full that APFS cannot even rename a folder."""
+    if real_folder(folder):
+        until = time.monotonic() + 30
+        files = (os.path.join(path, name) for path, _, names in os.walk(folder) for name in names)
+        for file in itertools.chain([folder / "snapshots"], files):  # Without that one no job builds on the rest.
+            if time.monotonic() > until:
+                return
+            with contextlib.suppress(OSError):
+                os.unlink(file)
+            yield file
+
+
 def retire(folder):
     """Move a folder out of every job's reach, unless one uses it. The caller holds workspace.lock."""
     try:
         if folder.parent == WORKSPACES and busy(folder):
             return False
-        # WSL1 cannot rename a directory with an open lease file, or one in which a stopped
-        # job's process has a file open. Leave that folder for a later run.
         owned(folder)
-        folder.rename(ROOT / "retired" / f"{folder.name}.{uuid.uuid4().hex[:8]}")
+        spare = spare_files(folder)
+        while True:
+            try:
+                # WSL1 cannot rename a directory with an open lease file, or one in which a stopped
+                # job's process has a file open. Leave that folder for a later run.
+                folder.rename(ROOT / "retired" / f"{folder.name}.{uuid.uuid4().hex[:8]}")
+                return True
+            except OSError as error:
+                if error.errno != errno.ENOSPC or not next(spare, None):
+                    return False
     except OSError:
         return False
-    return True
 
 
 def job_caches():
