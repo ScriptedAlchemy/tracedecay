@@ -106,6 +106,13 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: scripts/lint-ci-commits.sh
 
+      # A squash merge makes the title the commit header on master, where the step above first sees it.
+      - name: Validate the pull request title
+        if: github.event_name == 'pull_request'
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: printf '%s\n' "$TITLE" | pnpm exec commitlint
+
       - name: Check every model against the production code it imports
         timeout-minutes: 3
         run: node plugin/t3/tla/checkModels.mjs
