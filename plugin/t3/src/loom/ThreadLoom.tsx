@@ -111,7 +111,7 @@ export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
         <option value="">All threads ({owners.size})</option>
         {selected && !owners.has(selected) && <option value={selected}>Thread unavailable</option>}
         {[...owners.values()].map(actor => <option key={actor.id} value={actor.id}>
-          {actor.id === currentId ? 'This thread · ' : ''}{actor.name}{!stale && actor.status && ' · ' + actor.status}{sameName.has(actor.name) && ' · ' + actor.threadId.slice(0, 8)}
+          {actor.id === currentId ? 'This thread · ' : ''}{actor.name}{!stale && actor.status && ' · ' + actor.status}{sameName.has(actor.name) && actor.threadId && ' · ' + actor.threadId.slice(0, 8)}
         </option>)}
       </select>
       <span>{projection.stats.lanes} with times{projection.stats.undated > 0 && ` · ${projection.stats.undated} without`}</span>

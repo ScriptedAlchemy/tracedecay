@@ -70,9 +70,6 @@
   color: var(--td-ink-muted);
 }
 
-/* A button that can do nothing yet takes no room. Visiting is offered once another project is chosen. */
-.td-project-navigation-controls > button:disabled { display: none; }
-
 /*
  * With a thread in hand the world has a toolbar of its own. The two share one row: the project at the start and
  * the thread's tools at the end. A notice under the project row needs its own line, so the rows part while it shows.
@@ -88,6 +85,16 @@
   padding-inline-end: 0;
   border-bottom-color: transparent;
   background: none;
+}
+
+/* A folded phone has no room for one row. The project keeps a row of its own there. */
+@media (max-width: 26rem) {
+  .td-project-navigation-shell:has(.td-world-toolbar) > .td-project-navigation-controls:not(:has(> p)) {
+    position: static;
+    padding-inline-end: 0.75rem;
+    border-bottom-color: var(--contrast-toolbar-border, var(--toolbar-border, var(--td-line)));
+    background: var(--toolbar-background, var(--td-surface));
+  }
 }
 
 .td-project-world {
@@ -222,6 +229,7 @@
 }
 
 .td-world-tools > summary::-webkit-details-marker { display: none; }
+.td-world-toolbar > button:hover:not(:disabled),
 .td-world-tools > summary:hover { background: var(--td-control-hover); }
 
 .td-world-tools[open] > summary {
@@ -305,6 +313,7 @@
 
   /* The select says which project it is. Its word would take the room the name needs, so only a screen reader gets it. */
   .td-project-navigation-controls label { gap: 0; }
+  .td-project-navigation-controls select { min-width: var(--td-touch); }
   .td-project-navigation-controls label > span {
     position: absolute;
     inline-size: 1px;

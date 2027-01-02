@@ -454,7 +454,7 @@ test.skipIf(Boolean(skip))('an opened project with no threads owns its repositor
     host.roster = () => forbidden;
     await panel.refresh();
     assert.equal(panel.control(), undefined);
-    assert.match(panel.container.textContent, /evidence is unavailable/);
+    assert.match(panel.container.textContent, /did not allow this project to be read/);
     await assert.rejects(last.readMap!(page, signal), { name: 'AbortError' });
   }, 30000);
 

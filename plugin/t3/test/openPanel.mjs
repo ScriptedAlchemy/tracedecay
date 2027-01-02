@@ -142,8 +142,12 @@ export async function openPanel(t, {
   t.onTestFinished(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 460, height: 840 }, ...pageOptions });
   // A narrow walk keeps what is not needed at every step in a menu, and remembers when someone opens it.
-  // These tests drive every control, so they walk as that person does. installedLook.test.ts walks with the menu shut.
-  await page.addInitScript(() => localStorage.setItem('tracedecay.walk.menu', 'open'));
+  // These tests drive every control, so they walk as that person does, past their first visit and its one line.
+  // installedLook.test.ts walks as a newcomer, with the menu shut.
+  await page.addInitScript(() => {
+    localStorage.setItem('tracedecay.walk.menu', 'open');
+    localStorage.setItem('tracedecay.world.welcomed', '1');
+  });
   if (expected) {
     const renderer = await page.evaluate(() => {
       const gl = document.createElement('canvas').getContext('webgl2');

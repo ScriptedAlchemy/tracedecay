@@ -258,7 +258,9 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
           assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width + 1);
           assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= viewport.height + 1);
           const controls = await page.locator('.td-project-navigation-controls').boundingBox();
-          assert.ok(controls && controls.y + controls.height <= bounds.y + 1);
+          // The project's row stands above the world, or shares the one row of a thread's tools without covering them.
+          const tools = await page.locator('.td-world-toolbar > :is(button, details)').first().boundingBox().catch(() => null);
+          assert.ok(controls && (controls.y + controls.height <= bounds.y + 1 || (tools && controls.x + controls.width <= tools.x + 1)));
           assert.equal(await travel.evaluate(element => element.scrollWidth <= element.clientWidth), true);
           if (process.env.TD_MAP_SHOTS) await page.screenshot({
             path: join(process.env.TD_MAP_SHOTS, `project-navigation-${viewport.width}-${capable ? 'enabled' : 'empty'}.png`),

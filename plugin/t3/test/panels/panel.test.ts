@@ -238,7 +238,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
       throw error;
     });
     await button('Requests').click();
-    const compaction = page.getByText(/Provider compaction interrupted/);
+    const compaction = page.getByText(/Context compaction interrupted/);
     assert.equal(await compaction.isVisible(), false, 'provider details stay inside Tools');
     assert.equal(await compaction.locator('time').getAttribute('datetime'), '2026-12-12T00:02:00.000Z');
     const visit = page.getByLabel('Visit issue or pull request');
@@ -273,7 +273,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     await button('Explore open issues').click();
     await page.locator('.td-town-caption').getByText(/No agent here is linked to it/).waitFor();
     await explore.click();
-    await page.getByText(/Partial list · 2 open · 1 linked here/).waitFor();
+    await page.getByText(/More may exist · 2 open · 1 linked here/).waitFor();
     await visit.selectOption('issue-2');
     await page.locator('.td-town-caption').getByText(/No agent here is linked to it/).waitFor();
     await explore.click();

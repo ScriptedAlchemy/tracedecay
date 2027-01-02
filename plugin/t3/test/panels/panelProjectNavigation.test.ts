@@ -206,7 +206,7 @@ test.skipIf(Boolean(skip))('the world uses project IDs for duplicate names and k
 test.skipIf(Boolean(skip))('the world stays while T3 lists no project, and a fresh list shows no empty one in between', async t => {
     const panel = await mount(t, { scope: origin });
     assert.equal(panel.picker().disabled, true);
-    assert.match(panel.container.textContent, /Project navigation is unavailable/);
+    assert.match(panel.container.textContent, /Other projects can’t be listed right now/);
     const world = panel.container.querySelector('.td-project-world');
     const [first] = panel.calls;
     assert.ok(first);
@@ -260,7 +260,7 @@ test.skipIf(Boolean(skip))('live destination withdrawal clears selection, blocks
     await panel.act(() => host.update([]));
     assert.equal(panel.picker().disabled, true);
     assert.equal(panel.visitButton().disabled, true);
-    assert.match(panel.container.textContent, /Project navigation is unavailable/);
+    assert.match(panel.container.textContent, /Other projects can’t be listed right now/);
     assert.equal(panel.calls.length, 1, 'Travel refusal never reads another project');
   }, 30000);
 

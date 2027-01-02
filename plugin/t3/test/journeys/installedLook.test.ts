@@ -78,7 +78,10 @@ async function openLook(t: TestContext, host: Host, access: () => Access) {
     viewport: touch ? { width: 390, height: 844 } : { width: 1300, height: 900 }, hasTouch: touch, reducedMotion: 'reduce',
   } });
   // As a person finds it: the menu shut, and the first visit's line not yet put away.
-  await page.evaluate(() => localStorage.removeItem('tracedecay.walk.menu'));
+  await page.evaluate(() => {
+    localStorage.removeItem('tracedecay.walk.menu');
+    localStorage.removeItem('tracedecay.world.welcomed');
+  });
   const errors: string[] = [];
   page.on('pageerror', error => { errors.push(error.message); console.log('Page error', error.stack ?? error.message); });
   page.on('console', message => { if (message.type() === 'error') console.log('Console error', message.text().slice(0, 500)); });
