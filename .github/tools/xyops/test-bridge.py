@@ -3,11 +3,14 @@
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 from pathlib import Path
 
@@ -968,6 +971,104 @@ class GitHubTests(unittest.TestCase):
             self.assertEqual(bridge.github(TRACEDECAY, "commits/master"), {"sha": "m1"})
             self.assertEqual(bridge.github(TRACEDECAY, "commits/master"), {"sha": "m1"})
         self.assertEqual(run.call_args.args[0], ["gh", "api", "--include", endpoint, "-H", 'If-None-Match: W/"a"'])
+
+
+class AdministratorScriptTests(unittest.TestCase):
+    """The scripts that write to xyOps, run against a small conductor."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.event = {"id": "fleetrun", "revision": 31, "params": {"script": "old", "annotate": False}, "expression": "old", "title": "t"}
+        self.posts, self.edits, self.denied = [], [], ()
+        self.knows_revisions = True
+        test = self
+
+        class Conductor(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def answer(self, body):
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.answer({"code": 0, "event": test.event})
+                if test.edits and test.edits.pop(0):  # Someone else saves the event.
+                    test.event.update(revision=test.event["revision"] + 1, title="their title", expression="theirs")
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                name = self.path.split("/")[3]
+                test.posts.append((name, body["id"]))
+                revision = body.pop("revision", None)
+                if name in test.denied:
+                    return self.answer({"code": "privilege", "description": "no privilege"})
+                if name == "update_event":
+                    if test.knows_revisions and revision and revision != test.event["revision"]:
+                        return self.answer({"code": "event", "description": "revision mismatch"})
+                    test.event.update(body, revision=test.event["revision"] + 1)
+                self.answer({"code": 0})
+
+        server = HTTPServer(("127.0.0.1", 0), Conductor)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def run_script(self, name, *arguments):
+        return subprocess.run([sys.executable, Path(__file__).with_name(name), *map(str, arguments)], capture_output=True, text=True,
+                              env={**os.environ, "XYOPS_ADMIN_KEY": "x", "XYOPS_URL": self.url})
+
+    def set_event(self, revision=31):
+        for name in ("script", "expression"):
+            (self.folder / name).write_text(f"new {name}\n")
+        return self.run_script("set-fleetrun-event.py", revision, self.folder / "script", self.folder / "expression")
+
+    def test_the_event_gets_the_script_and_the_expression(self):
+        result = self.set_event()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("revision 31 is now 32", result.stdout)
+        self.assertEqual(self.event, {"id": "fleetrun", "revision": 32, "params": {"script": "new script\n", "annotate": False},
+                                      "expression": "new expression", "title": "t"})
+
+    def test_an_edit_by_someone_else_is_never_lost(self):
+        original = dict(self.event)
+        for edits in ((True,), (False, True)):  # After the first look at the event, and right before the update.
+            self.event, self.edits = dict(original), list(edits)
+            result = self.set_event()
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("revision", result.stderr)
+            self.assertEqual((self.event["revision"], self.event["expression"], self.event["params"]["script"]), (32, "theirs", "old"))
+        self.assertEqual(self.set_event(30).returncode, 1)
+        self.assertEqual(self.event["expression"], "theirs")
+
+    def test_an_xyops_that_ignores_revisions_cannot_hide_a_double_edit(self):
+        self.knows_revisions = False
+        self.edits = [False, True]
+        result = self.set_event()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("someone else saved it", result.stderr)
+
+    def test_the_alert_script_says_what_failed(self):
+        for arguments, denied, tried in (((), "create_monitor", 6), (["--remove"], "delete_alert", 6)):
+            self.posts.clear()
+            self.denied = ()
+            result = self.run_script("create-mac-swap-alert.py", *arguments)
+            self.assertEqual((result.returncode, len(self.posts)), (0, tried), result.stderr)
+            self.denied = (denied,)
+            result = self.run_script("create-mac-swap-alert.py", *arguments)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(f"{denied} mac_swap", result.stderr)
+            self.assertIn("no privilege", result.stderr)
+
+    def test_the_alert_script_fails_without_xyops(self):
+        self.url = "http://127.0.0.1:9"
+        self.assertEqual(self.run_script("create-mac-swap-alert.py").returncode, 1)
 
 
 class JobScriptTests(unittest.TestCase):

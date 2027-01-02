@@ -3,8 +3,8 @@
 
 XYOPS_ADMIN_KEY=... python3 set-fleetrun-event.py REVISION SCRIPT EXPRESSION_FILE
 
-REVISION is the event's current revision, so that an edit by someone else is not lost. The key must be
-allowed to edit events.
+REVISION is the event's current revision. If someone else has saved the event since, this changes nothing
+and fails. The key must be allowed to edit events.
 """
 
 import json
@@ -27,11 +27,25 @@ def call(path, body=None):
 
 
 revision, script, expression = int(sys.argv[1]), Path(sys.argv[2]).read_text(), Path(sys.argv[3]).read_text().strip()
-event = call("get_event/v1?id=fleetrun")["event"]
-if event["revision"] != revision:
-    sys.exit(f"fleetrun has revision {event['revision']}, not {revision}. Nothing was changed")
-call("update_event/v1", {"id": "fleetrun", "params": {**event["params"], "script": script}, "expression": expression})
+
+
+def current():
+    event = call("get_event/v1?id=fleetrun")["event"]
+    if event["revision"] != revision:
+        sys.exit(f"fleetrun has revision {event['revision']}, not {revision}. Nothing was changed")
+    return event
+
+
+event = current()
+update = {"id": "fleetrun", "params": {**event["params"], "script": script}, "expression": expression}
+# With `revision`, xyOps itself refuses the update if the event has another one. An xyOps that does not know this
+# field ignores it, so look once more right before the update, and count the revisions after it.
+current()
+call("update_event/v1", {**update, "revision": revision})
 after = call("get_event/v1?id=fleetrun")["event"]
+if after["revision"] != revision + 1:
+    sys.exit(f"fleetrun went from revision {revision} to {after['revision']}, so someone else saved it at the same time. "
+             "Compare both edits in the history of the event in xyOps")
 if after["params"]["script"] != script or after["expression"] != expression:
     sys.exit(f"fleetrun has revision {after['revision']} now, but not the requested content. Check it in xyOps")
 changed = [name for name in event if name not in ("params", "expression", "revision", "modified", "username")
