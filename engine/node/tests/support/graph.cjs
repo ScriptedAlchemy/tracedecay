@@ -17,6 +17,13 @@ const digest = source => 'sha256:' + createHash('sha256').update(source).digest(
 const retain = ({ path, source }) => ({ path, digest: digest(source) });
 const files = rows => Object.entries(rows).map(([path, source]) => ({ path, source }));
 
+/**
+ * Enough files to keep a job running until `cancel()` is called. A job of one small file can end
+ * on its worker first, and then there is nothing left to cancel.
+ */
+const ballast = (extension, line) => Array.from({ length: 64 }, (_, i) =>
+  ({ path: `ballast/file${i}.${extension}`, source: line.repeat(1024) }));
+
 /** Every file below a fixture directory, in the byte order of paths. */
 function fixture(name) {
   const root = join(FIXTURES, name);
@@ -157,6 +164,6 @@ async function settledWorkers(count) {
 }
 
 module.exports = {
-  Graph, addon, covered, digest, edit, files, fixture, importStatement, increment, indexWorkers, live, native, open,
+  Graph, addon, ballast, covered, digest, edit, files, fixture, importStatement, increment, indexWorkers, live, native, open,
   publish, retain, settledWorkers, tally,
 };
