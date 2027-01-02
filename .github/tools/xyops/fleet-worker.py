@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import ctypes
 import errno
 import fcntl
 import getpass
@@ -17,6 +18,7 @@ import re
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -235,9 +237,49 @@ def free_space():
     return shutil.disk_usage(ROOT).free
 
 
+if sys.platform == "darwin":
+    getattrlist = ctypes.CDLL(None).getattrlist
+    getattrlist.argtypes = ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint
+CLONES = struct.pack("=HH5I", 5, 0, 0, 0, 0, 0, 0x100 | 0x1000)  # ATTR_CMNEXT_CLONEID and ATTR_CMNEXT_CLONE_REFCNT
+
+
+def file_data(path, found):
+    """Return a number for the data of a file, and how many names or clones have that data."""
+    if sys.platform == "darwin":
+        answer = ctypes.create_string_buffer(16)
+        if getattrlist(os.fsencode(path), CLONES, answer, 16, 0x1 | 0x20) == 0:  # FSOPT_NOFOLLOW, FSOPT_ATTR_CMN_EXTENDED
+            _, data, clones = struct.unpack("=IQI", answer.raw)
+            return data, max(clones, found.st_nlink)
+    return found.st_ino, found.st_nlink
+
+
 def folder_size(path):
-    done = subprocess.run(["du", "-skx", str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    return int((done.stdout.split() or [0])[0]) * 1024  # A running job can remove files meanwhile.
+    """Return the bytes that only this folder holds, and two lists: the data that others can hold too, and its sizes.
+
+    Workspaces link packages from the store and Git packs from each other, and on APFS pnpm clones packages.
+    Deleting one of them frees only the first part. A clone that has changed since counts in full, because
+    APFS does not say how much of it is still shared.
+    """
+    alone, others = 0, {}
+    store = path.parent.name == "pnpm-stores"
+    device = path.lstat().st_dev
+    folders = [path]
+    while folders:
+        with contextlib.suppress(OSError), os.scandir(folders.pop()) as entries:  # A running job can remove files meanwhile.
+            for entry in entries:
+                with contextlib.suppress(OSError):
+                    found = entry.stat(follow_symlinks=False)
+                    size = found.st_blocks * 512
+                    if stat.S_ISDIR(found.st_mode) and found.st_dev == device:
+                        folders.append(entry.path)
+                    if stat.S_ISREG(found.st_mode):
+                        data, holders = file_data(entry.path, found)
+                        # Others can link these after this folder was counted.
+                        if holders > 1 or store or entry.name.startswith("pack-"):
+                            others[data] = size
+                            continue
+                    alone += size
+    return alone, list(others), list(others.values())
 
 
 def package_stores():
@@ -360,8 +402,11 @@ def unwanted(sizes, closed=None):
 
 
 def measure(counted=None):
-    """Return the size of each folder. Counting takes long, so a workspace is counted again only after
-    a job used it, and everything else once an hour. `counted` keeps the results for that."""
+    """Return the size of each folder, without what an earlier one already counted. The sum is what all take.
+
+    Counting takes long, so a workspace is counted again only after a job used it, and everything else
+    once an hour. `counted` keeps the results for that.
+    """
     counted = {} if counted is None else counted
     quarter = int(time.time()) // 900
     with lock(ROOT / "workspace.lock"):  # Or a job would see a workspace that busy() tests as taken.
@@ -375,8 +420,12 @@ def measure(counted=None):
         with contextlib.suppress(FileNotFoundError):  # A job can end and delete its files.
             stamp = [folder.stat().st_ino, stamp]
             recorded = known.get(name)
-            counted[name] = recorded if recorded and recorded[0] == stamp else [stamp, folder_size(folder)]
-    return {Path(name): size for name, (_, size) in counted.items()}
+            counted[name] = recorded if recorded and recorded[0] == stamp else [stamp, *folder_size(folder)]
+    sizes, seen = {}, set()
+    for name, (_, alone, others, other_sizes) in counted.items():
+        sizes[Path(name)] = alone + sum(size for data, size in zip(others, other_sizes) if data not in seen)
+        seen.update(others)
+    return sizes
 
 
 def clean(closed=None):

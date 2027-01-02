@@ -250,6 +250,37 @@ class FleetTests(TestCase):
             worker.clean()
         self.assertEqual(self.left(in_use), [False])
 
+    def test_what_workspaces_share_counts_once(self):
+        def clone(source, target):
+            subprocess.run(["cp", "-c", source, target], check=True)
+
+        worker.make_folders()
+        for copy in (os.link, clone) if sys.platform == "darwin" else (os.link,):
+            store = worker.package_store()
+            for n in range(20):
+                (store / str(n)).write_bytes(os.urandom(2**20))
+            slots = [self.warm(name, megabytes=1, used=n) for n, name in enumerate("abcd")]
+            packs = slots[0] / "src" / ".git" / "objects" / "pack"
+            packs.mkdir(parents=True)
+            (packs / "pack-1.pack").write_bytes(os.urandom(4 * 2**20))
+            os.utime(slots[0], (time.time() - 2000,) * 2)
+            worker.clean()  # Counts the store and the packs before anything links them.
+            for n, slot in enumerate(slots[1:]):
+                (slot / "node_modules").mkdir()
+                for package in store.iterdir():
+                    copy(package, slot / "node_modules" / package.name)
+                os.link(packs / "pack-1.pack", slot / "pack-1.pack")
+                os.utime(slot, (time.time() - 900 + n,) * 2)
+            with patch.object(worker, "BUDGET", 50 * 2**20):
+                used = worker.clean()
+            self.assertEqual(self.left(*slots), [True] * 4, copy)
+            self.assertAlmostEqual(used / 2**20, 28, delta=1)  # 20 in the store, 1 in each workspace and 4 of Git.
+            with patch.object(worker, "BUDGET", 26.5 * 2**20):
+                self.assertLess(worker.clean(), 26.5 * 2**20)
+            self.assertEqual(self.left(*slots), [False, False, True, True], copy)
+            for path in (*slots[2:], store):
+                worker.delete(path)
+
     def test_a_full_disk_takes_workspaces_first_then_what_all_jobs_share(self):
         old, recent, in_use = self.warm("a", megabytes=2), self.warm("b", megabytes=2, used=1), self.warm("c")
         store, downloads = worker.package_store(), worker.ROOT / "downloads"
@@ -485,11 +516,12 @@ class FleetTests(TestCase):
             left = worker.ROOT / "tmp" / "left0000"
             left.mkdir()
             make(left / "lock")
-            slot, branches = self.warm("repo"), self.warm("other", branches=["topic"], used=-worker.MAX_AGE)
+            slot, branches = self.warm("repo"), self.warm("repo", branches=["topic"])
             newer = self.warm("repo", used=1)
             replace(slot / "lock", make)
             replace(branches / "branches", make)
-            os.utime(branches, (1, 1))
+            for folder in (slot, branches):
+                os.utime(folder, (time.time() - 2000,) * 2)
             done = Thread(target=worker.clean, daemon=True)
             done.start()
             done.join(20)
