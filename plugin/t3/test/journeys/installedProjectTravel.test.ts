@@ -573,10 +573,11 @@ async function travel(t: TestContext, id: CaseId) {
         assert.equal(await selectedAgent.textContent(), resident);
       };
       const chosen = async (resident: string | undefined) => {
-        // A project page opens the details of its remembered resident. A thread panel leaves them closed.
-        await agentDetails.waitFor();
-        if (await agentDetails.getAttribute('aria-expanded') !== 'true') await agentDetails.click();
-        assert.equal(await selectedAgent.textContent(), resident);
+        // The last project's resident stays selected until this one's first roster is read.
+        await rs.waitFor(async () => {
+          if (await agentDetails.getAttribute('aria-expanded', { timeout: 1000 }) !== 'true') await agentDetails.click({ timeout: 1000 });
+          assert.equal(await selectedAgent.textContent({ timeout: 1000 }), resident);
+        }, { timeout: 20_000 });
       };
       const projectLabel = (project: ProjectLabel) => {
         const twins = [...world.projects, ...(world.listedOnly ?? [])].filter(other => other.label === project.label);
@@ -1546,7 +1547,8 @@ async function travel(t: TestContext, id: CaseId) {
           onlyReads(since, third);
           if (second.resident) {
             await page.evaluate(scope => window.show(scope), { environmentId, projectId: second.id });
-            await street$.waitFor({ state: 'detached' });
+            // The walker stays on foot. The map shows who was selected here.
+            await button('Map overview', street$).click();
             await chosen(second.resident);
             await shot('second-page-own-resident');
           }
@@ -1554,7 +1556,11 @@ async function travel(t: TestContext, id: CaseId) {
           since = calls.length;
           await page.evaluate(scope => window.show(scope), originScope);
           await chosen(origin.resident);
-          await startWalk(origin, 'checkout-map', since, true);
+          // The world sets out for a thread that is taken in hand while it stands. The square is the user's own choice.
+          await button('Walk Bramblewick').click();
+          await page.locator('.td-walk[data-follow="arrived"]').waitFor({ timeout: strideMs });
+          await button('Return to square', street$).click();
+          await startWalk(origin, 'checkout-map', since);
           await atRootHall(origin);
           await squareShot('origin-panel-after-reload');
           await exploreSquare(1300, false);

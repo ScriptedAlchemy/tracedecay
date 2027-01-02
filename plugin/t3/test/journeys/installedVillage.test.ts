@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
+import { AuthOrchestrationReadScope, ORCHESTRATION_V2_WS_METHODS, WS_METHODS } from '@t3tools/contracts';
 import { withVillageHost } from '../installedVillageHost.mjs';
 import { hostFixture, openPanel } from '../openPanel.mjs';
 import { ownProcessTest } from '../ownProcess.mjs';

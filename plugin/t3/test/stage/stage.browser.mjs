@@ -157,25 +157,22 @@ it('keeps one canvas while the user docks, fills, switches threads, visits, retu
   oneScene();
 
   // Another thread's request opens over the world, and the chat answers its own.
+  await button('Full view').click();
+  await chatIs('covered');
   await asLocator([...world.querySelectorAll('button[aria-label="Requests"]')].find(row => row.checkVisibility())).click();
   const request = thread => page.getByRole('listitem').filter({ hasText: `Waits in ${thread.title}` }).getByRole('button', { name: 'Open request' });
+  const focused = thread => rs.waitFor(() =>
+    expect(document.activeElement?.getAttribute('data-runtime-request-id')).toBe(thread.runtimeRequests.at(-1).id));
   await request(first).click();
   const dialog = page.getByRole('dialog', { name: first.title });
   await expect.element(dialog).toBeVisible();
-  await rs.waitFor(() => expect(document.activeElement?.getAttribute('data-runtime-request-id')).toBe(first.runtimeRequests.at(-1).id)).catch(error => {
-    const path = [];
-    for (let node = document.activeElement; node; node = node.parentElement) path.push(node.tagName + '.' + String(node.className).slice(0, 60) + [...node.attributes].filter(({ name }) => /^(data-|aria-label|role)/.test(name)).map(({ name, value }) => `[${name}=${value.slice(0, 40)}]`).join(''));
-    const rows = [...document.querySelectorAll('[data-runtime-request-id]')].map(row => `${row.tagName} ${row.dataset.runtimeRequestId} ${row.getClientRects().length} tab=${row.getAttribute('tabindex')} inert=${!!row.closest('[inert]')} area=${row.closest('[data-workspace-area]')?.dataset.workspaceArea} viewer=${row.closest('[data-chat-thread-key]')?.dataset.chatThreadKey}`);
-    throw new Error('FOCUS ' + JSON.stringify({ path, rows, dialog: document.querySelector('[role=dialog]')?.innerText.slice(0, 600) }, null, 1), { cause: error });
-  });
+  await focused(first);
   oneScene();
   await pressKeys('{Escape}');
   await expect.element(dialog).not.toBeAttached();
-  await button('Full view').click();
-  await chatIs('covered');
   await request(second).click();
   await chatIs('beside');
-  await rs.waitFor(() => expect(document.activeElement?.getAttribute('data-runtime-request-id')).toBe(second.runtimeRequests.at(-1).id));
+  await focused(second);
   oneScene();
 
   // Without a chat it fills the page, and the next chat docks it again.

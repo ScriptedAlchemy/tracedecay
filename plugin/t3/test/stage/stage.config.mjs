@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 const web = join(process.env.T3_ROOT, 'apps/web');
 const { composerFederationProject } = await import(pathToFileURL(join(web, 'test/federationProjects.ts')).href);
 const { rspack } = createRequire(join(web, 'package.json'))('@rsbuild/core');
-const fixture = join(import.meta.dirname, 'stage.browser.test.mjs');
+const fixture = join(import.meta.dirname, 'stage.browser.mjs');
 
 /** Serves the built remote at the site's root, where the test loads it. */
 const remote = {

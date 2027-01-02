@@ -257,11 +257,9 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
           assert.ok(bounds && bounds.height > 200 && bounds.width > 200);
           assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= viewport.width + 1);
           assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= viewport.height + 1);
-          {
-            const controls = await page.locator('.td-project-navigation-controls').boundingBox();
-            assert.ok(controls && controls.y + controls.height <= bounds.y + 1);
-            assert.equal(await travel.evaluate(element => element.scrollWidth <= element.clientWidth), true);
-          }
+          const controls = await page.locator('.td-project-navigation-controls').boundingBox();
+          assert.ok(controls && controls.y + controls.height <= bounds.y + 1);
+          assert.equal(await travel.evaluate(element => element.scrollWidth <= element.clientWidth), true);
           if (process.env.TD_MAP_SHOTS) await page.screenshot({
             path: join(process.env.TD_MAP_SHOTS, `project-navigation-${viewport.width}-${capable ? 'enabled' : 'empty'}.png`),
           });
@@ -367,6 +365,7 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       await exact.focus();
       await page.keyboard.press('Enter');
       await rs.waitFor(() => assert.deepEqual(approvals, [{ ...child, kind: 'runtime-request', requestId: 'precise-approval' }]));
+      // T3 ends a world that stays off screen. Coming back mounts a new one, which leads to the request.
       await page.evaluate(() => window.unmount());
       await attention.waitFor({ state: 'detached' });
       await page.evaluate(() => window.showWorld());

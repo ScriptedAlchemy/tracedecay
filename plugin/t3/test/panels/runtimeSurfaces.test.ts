@@ -53,12 +53,14 @@ async function phone(t: TestContext) {
     configureHost: async ({ web, root: dir, require }) => {
       const entry = join(dir, 'runtime.mjs');
       const runtime = (name: string) => JSON.stringify('@t3tools/client-runtime/pluginRuntime/' + name);
+      // Tailwind reads class names from the sources that this names, not from what the page imports.
+      await writeFile(join(dir, 'runtime.css'), `@import ${JSON.stringify(join(web, 'src/index.css'))};\n@source ${JSON.stringify(join(web, 'src'))};\n`);
       await writeFile(entry, `
         import ${JSON.stringify(join(web, 'src/i18n/initializeI18n.ts'))};
         import { I18nProvider } from ${JSON.stringify(join(web, 'src/i18n/I18nProvider.tsx'))};
         import { startI18n, whenLocaleReady } from ${JSON.stringify(join(web, 'src/i18n/runtime.ts'))};
         import { SharedTooltipProvider } from ${JSON.stringify(join(web, 'src/components/ui/shared-tooltip.tsx'))};
-        import ${JSON.stringify(join(web, 'src/index.css'))};
+        import './runtime.css';
         import { createElement } from 'react';
         import { createRoot } from 'react-dom/client';
         import { createPluginRuntimeClient } from ${runtime('client')};
@@ -186,18 +188,7 @@ async function phone(t: TestContext) {
 test.skipIf(!runtimeHost)('the world opens on a phone, says when it is drawn, and stays mounted when T3 takes its thread away', async t => {
   const { page, scope, errors, mounted } = await phone(t);
   await mounted('screen.view', scope, `${identity.pluginId}/bramblewick`, async () => {
-    await page.locator('.td-squad').waitFor().catch(async error => {
-      throw new Error(JSON.stringify(await page.evaluate(() => {
-        const chain: string[] = [];
-        for (let node = document.querySelector('.td-squad'); node; node = node.parentElement) {
-          const box = node.getBoundingClientRect(), style = getComputedStyle(node);
-          chain.push(`${node.tagName}.${node.className} ${box.width}x${box.height} ${style.display} ${style.visibility} ${style.flex}`);
-        }
-        const rules = [...document.styleSheets].flatMap(sheet => { try { return [...sheet.cssRules].flatMap(function all(rule: any): string[] { return rule.cssRules?.length ? [...rule.cssRules].flatMap(all) : [rule.cssText]; }); } catch { return []; } });
-        chain.push('RULES ' + rules.length + ' ' + rules.filter(rule => /dvh/.test(rule)).join(' | ').slice(0, 800));
-        return chain;
-      })), { cause: error });
-    });
+    await page.locator('.td-squad').waitFor();
     await page.waitForFunction(() => window.serverReads.some(read => read.operation === 'squad' && read.ok));
     const world = await page.locator('.td-project-world').boundingBox();
     assert.ok(world && world.width >= 380, `the world fills the phone's width: ${JSON.stringify(world)}`);

@@ -283,12 +283,12 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   // The drag must turn the view from there too, and must not open the agent.
   const bearing = () => walk.locator('.td-walk-compass > div').evaluate(node => node.style.transform);
   async function tapAfterLook(control, from) {
-    const point = await (from ?? walk).evaluate((node, at) => {
+    const point = await (from ?? walk).evaluateAll((nodes, at) => nodes.map(node => {
       const { x, y, width, height } = node.getBoundingClientRect();
       const start = { x: x + width * at[0], y: y + height * at[1], id: 1 };
       const hit = document.elementFromPoint(start.x, start.y);
-      if (hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]')) return start;
-    }, from ? [.5, .5] : [.36, .35]);
+      return (hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]')) && start;
+    }).find(Boolean), from ? [.5, .5] : [.36, .35]);
     assert.ok(point, 'the drag starts on the street or on a name over it');
     const before = await bearing();
     const cdp = await page.context().newCDPSession(page);
@@ -310,7 +310,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
     const overlook = button('Overlook', walk);
     await overlook.tap();
     assert.equal(await overlook.getAttribute('aria-pressed'), 'true');
-    await tapAfterLook(overlook, walk.locator('[data-character]').first());
+    await tapAfterLook(overlook, walk.locator('[data-character]:visible'));
     assert.equal(await overlook.getAttribute('aria-pressed'), 'false', 'one tap exits Overlook after a drag');
     const harbor = button('Harbor', walk);
     await tapAfterLook(harbor);

@@ -238,8 +238,10 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
 
       const inspect = async () => {
         await openTools(page);
-        await page.getByText('Code impact and decisions', { exact: true }).click();
-        await page.getByLabel('Repository path').fill(path);
+        const field = page.getByLabel('Repository path');
+        // The world stays, and so does a tool that was left open.
+        if (!await field.isVisible()) await page.getByText('Code impact and decisions', { exact: true }).click();
+        await field.fill(path);
         await page.getByLabel('Symbol (optional)').fill(symbol.name);
         await button('Inspect').click();
       };

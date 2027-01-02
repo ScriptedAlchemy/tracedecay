@@ -36,13 +36,14 @@ export async function travel({ page, url, environmentId, projectId, harbor, butt
   const visitRequest = async () => {
     await open.click();
     await focused(row);
-    assert.equal(new URL(page.url()).pathname, `/${environmentId}/${linked.threadId}`);
+    // T3 opens the conversation over the world, which keeps its page.
+    await page.getByRole('dialog').filter({ has: row }).waitFor();
+    assert.ok(pageOf(harbor.projectId)(new URL(page.url())));
     assert.equal(await page.locator(`[data-runtime-request-id="${other}"]`).count(), 0);
   };
   const back = async () => {
-    await page.goBack();
-    await page.waitForURL(pageOf(harbor.projectId));
-    await ready();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'detached' });
   };
   // Coming back without an answer returns to the control that opened the request.
   await visitRequest();
