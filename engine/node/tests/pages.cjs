@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { digest, files, open } = require('./support/graph.cjs');
+const { ballast, digest, files, open } = require('./support/graph.cjs');
 
 const json = value => JSON.stringify(value);
 const size = value => Buffer.byteLength(json(value));
@@ -209,7 +209,7 @@ test('an outline answers until the next index and never touches the graph', asyn
   assert.deepEqual(await found(), ['first', 'follow']);
   await assert.rejects(engine.outline(files({ 'a.ts': 'x' }), [{ path: 'b.ts', digest: row.digest }]), { code: 'InvalidArg' });
   assert.deepEqual(await found(), ['first', 'follow']);
-  const cancelled = engine.outline(files({ 'd.ts': 'function fourth() {}\n' }));
+  const cancelled = engine.outline([...files({ 'd.ts': 'function fourth() {}\n' }), ...ballast('ts', 'export function fixture() {}\n')]);
   assert.equal(engine.cancel(), true);
   await assert.rejects(cancelled, { code: 'Cancelled' });
   assert.deepEqual(await found(), ['first', 'follow']);
