@@ -4,7 +4,7 @@
 // per traversal. Archives and digest mismatches only remove visibility,
 // so cached negatives stay negative, even on the unfenced empty path.
 // The fence and the continuation are those of summaryPage.ts.
-import { continuation, fenceStep, touchedBy } from '../src/lcm/summaryPage.ts';
+import { continuation, continues, fenceStep, touchedBy } from '../src/lcm/summaryPage.ts';
 
 type Row = 0 | 1 | 2 | 3;
 type Flags = [boolean, boolean, boolean, boolean];
@@ -113,7 +113,7 @@ export const fence = (complete: boolean) => {
 export const resume = (staleRevision: boolean) => {
   if (phase !== 'ready' || next === -1) return;
   required = staleRevision ? 'conflict' : 'fill';
-  if (staleRevision) {
+  if (!continues({ revision: 0 }, staleRevision ? 1 : 0)) {
     phase = 'conflict';
     return;
   }

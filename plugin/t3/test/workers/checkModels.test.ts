@@ -14,7 +14,8 @@ export const step = () => { n = next(n); };
 export const bounded = () => n <= 3;
 `;
 const fault = { name: 'the guard is one late', file: 'src/rule.ts', find: 'n < 3', replace: 'n < 4', breaks: 'bounded' };
-const faults = (...list: typeof fault[]) => `export default ${JSON.stringify(list)};\n`;
+const modelFault = { name: 'the limit is one less', file: 'count.tla.ts', find: 'n <= 3', replace: 'n <= 2' };
+const faults = (...list: (typeof fault & { outside?: string; provenBy?: string })[]) => `export default ${JSON.stringify(list)};\n`;
 
 /** Hands `check` a directory holding these files, and says whether it left them alone. */
 async function run<T>(t: TestContext, files: Record<string, string>, check: (directory: string) => T) {
@@ -44,6 +45,13 @@ test('a fault in an imported file is caught without changing that file', async t
   const result = await run(t, { 'src/rule.ts': rule, 'count.tla.ts': model, 'count.faults.mjs': faults(fault) }, command);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /count\.tla\.ts: 4 states, 1\/1 faults caught/);
+});
+
+test('a fault in the model passes when it names the other system or an existing test', async t => {
+  const result = await run(t, { 'src/rule.ts': rule, 'count.tla.ts': model, 'count.test.ts': '', 'count.faults.mjs': faults(fault,
+    { ...fault, ...modelFault, outside: 'T3 sets the limit' }, { ...fault, ...modelFault, provenBy: 'count.test.ts' }) }, verdict);
+  assert.equal(result.passed, true, result.output);
+  assert.match(result.output, /3\/3 faults caught/);
 });
 
 test('a failing model reports the counterexample with arguments and state changes', async t => {
@@ -97,6 +105,17 @@ const refused: Record<string, [Record<string, string>, RegExp]> = {
   'production code that only the model is faulted in': [
     { 'count.faults.mjs': faults({ ...fault, file: 'count.tla.ts', find: 'n <= 3', replace: 'n <= 2' }) },
     /no rule catches a fault in the production code it imports/],
+  'a fault in the model that names nobody': [
+    { 'count.faults.mjs': faults(fault, { ...fault, ...modelFault }) }, /"the limit is one less": changes no production code, so it needs either/],
+  'a fault in the model that names a system and a test': [
+    { 'count.faults.mjs': faults(fault, { ...fault, ...modelFault, outside: 'T3', provenBy: 'count.test.ts' }), 'count.test.ts': '' },
+    /"the limit is one less": changes no production code, so it needs either/],
+  'a fault in the model that names an empty system': [
+    { 'count.faults.mjs': faults(fault, { ...fault, ...modelFault, outside: ' ' }) }, /`outside` names no system/],
+  'a fault in the model proven by a missing test': [
+    { 'count.faults.mjs': faults(fault, { ...fault, ...modelFault, provenBy: 'gone.test.ts' }) }, /`provenBy` names no test file: gone\.test\.ts/],
+  'a fault in the model proven by a file that is no test': [
+    { 'count.faults.mjs': faults(fault, { ...fault, ...modelFault, provenBy: 'src/rule.ts' }) }, /`provenBy` names no test file: src\/rule\.ts/],
   'production code imported but never used': [
     { 'count.tla.ts': `import { next } from './src/rule.ts';\nconst unused = next;\nlet n = 0;\n` +
         'export const step = () => { n = n < 3 ? n + 1 : n; };\nexport const bounded = () => n <= 3;\n',

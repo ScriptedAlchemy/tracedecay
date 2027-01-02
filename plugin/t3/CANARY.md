@@ -34,8 +34,9 @@ first symbol reply. The full batch also checks search and impact.
 
 Supply the downloaded archive or use `TD_CANDIDATE_DISTRIBUTION` to pack
 a single-target distribution locally. Set both previous-release variables
-to test interruption, damaged or mixed files, upgrade and rollback. Omit
-both for a first installation.
+to test interruption, damaged or mixed files, upgrade and rollback. The macOS
+job always does, with the prior release that `package-lifecycle.mjs` built.
+Omit both for a first installation.
 
 ```sh
 T3_ROOT="$T3_ROOT" TD_CANARY_ARCHIVE="$(ls "$DOWNLOAD"/*.tgz)" TD_CANDIDATE_SHA256="$PIN" \

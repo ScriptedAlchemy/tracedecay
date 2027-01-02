@@ -1,9 +1,11 @@
 const file = 'summarySearch.tla.ts';
+const proof = '../test/summaries/projectSummarySearchContinuity.test.ts';
 const page = '../src/lcm/summaryPage.ts';
 export default [
   {
     name: 'the original search publishes without a feed fence',
     file,
+    provenBy: proof,
     find: 'if (first !== -1) {',
     replace: 'if (false) {',
     breaks: 'feedAndRevisionDecideTheOutcome',
@@ -11,6 +13,7 @@ export default [
   {
     name: 'the earlier citation survives an archive or edit during the later read',
     file,
+    provenBy: proof,
     find: "for (const { row } of affected) checked[row] = 'pending';",
     replace: "for (const { row } of affected) if (row === second) checked[row] = 'pending';",
     breaks: 'noStaleOrSkippedMatches',
@@ -18,6 +21,7 @@ export default [
   {
     name: 'refill resumes after the previous group instead of replaying the slice',
     file,
+    provenBy: proof,
     find: 'second = -1;\n      used = 0;',
     replace: 'second = -1;',
     breaks: 'noStaleOrSkippedMatches',
@@ -25,6 +29,7 @@ export default [
   {
     name: 'a hidden match does not advance the continuation',
     file,
+    provenBy: proof,
     find: 'const rest = continuation(offset, used,',
     replace: 'const rest = continuation(offset, first === -1 ? 0 : full() ? 2 : 1,',
     breaks: 'continuationAccountsForEveryCandidate',
@@ -39,15 +44,16 @@ export default [
   {
     name: 'the next page skips its first candidate',
     file,
+    provenBy: proof,
     find: 'offset = next;',
     replace: 'offset = next + 1;',
     breaks: 'continuationAccountsForEveryCandidate',
   },
   {
     name: 'a stale continuation starts another page',
-    file,
-    find: 'if (staleRevision) {',
-    replace: 'if (false) {',
+    file: page,
+    find: 'cursor === undefined || cursor.revision === revision',
+    replace: 'true',
     breaks: 'feedAndRevisionDecideTheOutcome',
   },
   {
@@ -81,6 +87,7 @@ export default [
   {
     name: 'refill reads the first feed interval again',
     file,
+    provenBy: '../test/model/summarySteps.test.ts',
     find: '      dirty = [false, false, false, false];',
     replace: '',
     breaks: 'feedAndRevisionDecideTheOutcome',

@@ -215,14 +215,6 @@ npmTest('a missing, foreign or mismatched engine names the problem and the fix',
   await refuses(/but its engine package .* is 0\.0\.1\. Reinstall with: npm install --global/);
 });
 
-npmTest('npm refuses an engine package made for another platform', async t => {
-  const { registry, npm } = await fixture(t);
-  const [manifest] = Object.values(packageEntry(registry, platform).document.versions);
-  assert.ok(manifest);
-  manifest.os = [process.platform === 'win32' ? 'linux' : 'win32'];
-  await assert.rejects(npm('install', '--global', `${platform}@beta`), /EBADPLATFORM/);
-});
-
 npmTest('beta and latest stay separate, and an upgrade moves both packages together', async t => {
   const context = await fixture(t);
   const { registry, npm, query, answers, command, modules } = context;

@@ -3,8 +3,9 @@
 // Which checkout a reader answers for, across its first lookup and any later reads. `start` is `binding` in
 // boundReader() of plugin/t3/engine.ts. In a read, `first` is boundCheckout() before the work and `last` is the lookup
 // in confirmSample() after it, both through lookup(). `query` turns a slow lookup into the timeout reply. Each lookup
-// is judged by sameCheckout(), and a replaced checkout keeps the path of the one it replaced.
-import { sameCheckout } from '../src/core/checkoutIdentity.ts';
+// is judged by sameCheckout(), and a replaced checkout keeps the path of the one it replaced. unsettled() says whether
+// a read has to look up the checkout for good first.
+import { sameCheckout, unsettled } from '../src/core/checkoutIdentity.ts';
 
 type Look = 'same' | 'replaced' | 'slow';
 
@@ -36,15 +37,14 @@ const settle = (look: Look) => {
 export const read = (first: Look, last: Look) => {
   if (bound === 'starting') return;
   after = last;
-  if (bound === 'gone') {
-    seen = 'replaced';
-    reply = 'refused';
-    return;
-  }
-  if (bound === 'unknown') {
+  if (unsettled(bound === 'unknown' ? undefined : bound === 'gone' ? null : registered)) {
     if (first === 'slow') return settle('slow');
     if (first === 'replaced') settledGone = true;
     bound = matches(first) ? 'here' : 'gone';
+  } else if (bound !== 'here') {
+    seen = bound === 'gone' ? 'replaced' : first;
+    reply = 'refused';
+    return;
   }
   settle(matches(first) ? last : first);
 };

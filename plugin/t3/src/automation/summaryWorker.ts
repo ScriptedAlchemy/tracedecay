@@ -1,4 +1,4 @@
-import { claimHolds } from './summaryDispatch.ts';
+import { admission, claimHolds, publication as publicationSteps } from './summaryDispatch.ts';
 import { summaryRetry } from './summaryPolicy.ts';
 import * as Effect from 'effect/Effect';
 import * as Exit from 'effect/Exit';
@@ -114,12 +114,12 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
         const mark = Effect.uninterruptible(queue.dispatch(claim, input.nowMs, prepared.binding).pipe(
           Effect.tap(active => Effect.sync(() => { pending.set(claim, active); })),
         ));
-        const admit = current.pipe(
-          Effect.andThen(mark.pipe(Effect.mapError(({ reason }) => new GenerationFailure({
-            code: 'admission-unavailable', sent: 'no', retryable: reason === 'busy' || reason === 'unavailable',
-          })))),
-          Effect.andThen(current),
-        );
+        const reserve = mark.pipe(Effect.mapError(({ reason }) => new GenerationFailure({
+          code: 'admission-unavailable', sent: 'no', retryable: reason === 'busy' || reason === 'unavailable',
+        })));
+        const admit = Effect.gen(function* () {
+          for (const step of admission) yield* step === 'check' ? current : reserve;
+        });
         const generated = yield* restore(backend.withPermit(Effect.result(Effect.suspend(() => prepared.dispatch({
           beforeDispatch: admit, reportUsage: usage => queue.reportUsage(claim, usage),
         })))));
@@ -137,9 +137,10 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
         yield* queue.saveAnswer(active, answer);
         pending.set(claim, null);
       }
-      const publication = yield* restore(publisher.withPermit(Effect.result(current.pipe(
-        Effect.andThen(Effect.suspend(() => prepared.publish(answer, checkWriter))),
-      ))));
+      const publish = Effect.suspend(() => prepared.publish(answer, checkWriter));
+      const publication = yield* restore(publisher.withPermit(Effect.result(Effect.gen(function* () {
+        for (const step of publicationSteps) yield* step === 'check' ? current : publish;
+      }))));
       yield* checkWriter;
       if (Result.isSuccess(publication)) {
         return yield* settle(claim, { state: 'current', billing: answer.billing }).pipe(

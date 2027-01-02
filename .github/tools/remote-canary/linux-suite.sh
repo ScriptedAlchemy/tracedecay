@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The tests that need neither a Mac, Windows nor a GPU. Only Linux runs these.
 # Run at the TraceDecay root with built remotes: linux-suite.sh <part>...
-# Parts: native, host, evidence, installed, overhead. The files of all parts but
-# overhead share one queue, so no part waits for the slowest file of another.
+# Parts: native, host, evidence, installed, overhead, soak, scale. The files of the
+# first four share one queue, so no part waits for the slowest file of another.
+# The last two are the scheduled benchmarks of long-run.yml.
 set -euo pipefail
 : "${T3_ROOT:?Set T3_ROOT to the pinned host checkout}"
 : "${TRACEDECAY_ENGINE_ADDON:?Set TRACEDECAY_ENGINE_ADDON to the built engine}"
@@ -13,11 +14,24 @@ installed="$RUNNER_TEMP/installed"
 queue="$RUNNER_TEMP/test-queue"
 : > "$queue"
 overhead=false
+soak=false
+scale=false
 # add <list> [KEY=value,...]
 add() { sed "s|^|${2:+$2@}|" "$1" >> "$queue"; }
 install_companion() {
   pin=$(tr -d '\r\n' < "$RUNNER_TEMP/verified/manifest.sha256")
   [[ -d "$installed" ]] || node plugin/t3/distribution.ts install "$T3_ROOT" "$installed" "$pin" "$companion"
+}
+pack_standalone() {
+  export TD_STANDALONE_TARBALL="$RUNNER_TEMP/standalone/tracedecay-standalone.tgz"
+  [[ ! -s "$TD_STANDALONE_TARBALL" ]] || return 0
+  local work sha archive
+  work=$(dirname "$TD_STANDALONE_TARBALL")
+  mkdir "$work"
+  sha=$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)
+  node plugin/t3/package-standalone.ts "$work/package" --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$sha"
+  archive=$(cd "$work/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$work")
+  mv "$work/$archive" "$TD_STANDALONE_TARBALL"
 }
 (($#)) || { echo 'Name at least one part.' >&2; exit 2; }
 for part in "$@"; do
@@ -51,6 +65,8 @@ for part in "$@"; do
       add .github/tools/remote-canary/tests/installed.txt "TD_QUALIFY_SHA256=$pin,T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE=$installed/plugin-artifacts,TRACEDECAY_INSTALLED_SELECTION=$selection,TRACEDECAY_WEB_DIST=$installed/public$web"
       ;;
     overhead) overhead=true ;;
+    soak) soak=true ;;
+    scale) scale=true ;;
     *)
       echo "Unknown part: $part" >&2
       exit 2
@@ -88,11 +104,7 @@ if [[ $overhead == true ]]; then
   export TEST_JOBS=1
   work="$RUNNER_TEMP/overhead"
   mkdir "$work"
-  sha=$(sha256sum "$TRACEDECAY_ENGINE_ADDON" | cut -d' ' -f1)
-  node plugin/t3/package-standalone.ts "$work/package" --addon "$TRACEDECAY_ENGINE_ADDON" --addon-sha256 "$sha"
-  archive=$(cd "$work/package" && npm pack --ignore-scripts --offline --silent --pack-destination "$work")
-  export TD_STANDALONE_TARBALL="$work/tracedecay-standalone.tgz"
-  mv "$work/$archive" "$TD_STANDALONE_TARBALL"
+  pack_standalone
   install_companion
   export TD_QUALIFY_SHA256="$pin" T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts"
   export TD_SURFACE_REPORT="$work/readers.jsonl" TD_SURFACE_TRIALS="${TD_SURFACE_TRIALS:-3}"
@@ -104,5 +116,24 @@ if [[ $overhead == true ]]; then
     "${compare[@]}" || failed=1
   node plugin/t3/test/surfaceOverheadReport.mjs "$TD_SURFACE_REPORT" | tee "$work/readers.md"
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then cat "$work/readers.md" >> "$GITHUB_STEP_SUMMARY"; fi
+fi
+if [[ $soak == true ]]; then
+  # Both installations stay open for the whole run, which ends by comparing its first and last quarter.
+  : "${TD_DASHBOARD_TARBALL:?Set TD_DASHBOARD_TARBALL to the package from //dashboard:npm_package}"
+  pack_standalone
+  install_companion
+  work="$RUNNER_TEMP/long-run"
+  mkdir -p "$work"
+  npm install --prefix "$work/cli" --offline --ignore-scripts --no-audit --no-fund \
+    "$TD_STANDALONE_TARBALL" "$TD_DASHBOARD_TARBALL"
+  TEST_JOBS=1 TD_PARITY_BENCH=1 TD_INGESTION_SOAK_MS="${TD_INGESTION_SOAK_MS:-1800000}" \
+    TD_INGESTION_ROUND_MS="${TD_INGESTION_ROUND_MS:-15000}" TD_INGESTION_REPORT="$work/soak.jsonl" \
+    TD_INGESTION_CLI="$work/cli/node_modules/.bin/tracedecay" TD_QUALIFY_SHA256="$pin" \
+    T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE="$installed/plugin-artifacts" \
+    bash "$run" plugin/t3/test/benchmarks/ingestionSoak.bench.ts || failed=1
+fi
+if [[ $scale == true ]]; then
+  TEST_JOBS=1 BRAMBLEWICK_SCALE="${BRAMBLEWICK_SCALE:-full}" TD_BUILD_DIST="$PWD/plugin/t3/dist" \
+    bash "$run" plugin/t3/test/benchmarks/bramblewickScale.bench.ts || failed=1
 fi
 exit $failed

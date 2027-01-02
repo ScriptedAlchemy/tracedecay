@@ -16,8 +16,8 @@ summary queue and worker use.
 
 | Rule | Production boundary | Behavioral check |
 | --- | --- | --- |
-| Only the bound checkout may recover a claim | `ownerAdmits` in `verifyOwner`, called by `verifyHistory` and `acquireAutomationLease` | [Ownership change after preflight](../summaries/summaryScopeAdversarial.test.ts) |
-| Admission and publication must each use current evidence | `claimHolds` in `convergeOnce`, checked again after reservation. The history writer checks the revision before commit. | [Withdrawal and erasure during a tick](../summaries/summaryErasureAdversarial.test.ts) |
+| Only the bound checkout may recover a claim | `ownerAdmits` in `verifyOwner`, called by `verifyHistory` and by the `leaseEntry` steps of `acquireAutomationLease` | [Ownership change after preflight](../summaries/summaryScopeAdversarial.test.ts) |
+| Admission and publication must each use current evidence | `claimHolds` in the `admission` and `publication` steps of `convergeOnce`. Admission checks again after the reservation. The history writer checks the revision before commit. | [Withdrawal and erasure during a tick](../summaries/summaryErasureAdversarial.test.ts) |
 | No second admission after an uncertain attempt without acknowledgement | `abandonedState` in `releaseAbandoned` parks a reservation. A saved answer resumes publication. | [Interrupted dispatch and publication](../automation/automationStandalone.test.ts) |
 
 The dispatch point represents the final authorization decision. A later
