@@ -325,6 +325,9 @@ test('Scout withholds evidence for invalid ownership, state, scope and coverage'
     'other stream invalidated evidence since the edit': s => s.changes.push({
       sequence: 21, subject: 'thread', eventType: 'execution-evidence.invalidated',
     }),
+    'rollback requested since the edit': s => s.changes.push({
+      sequence: 21, subject: 'thread', eventType: 'checkpoint.rollback-requested', entityId: s.run.id,
+    }),
     'project history was pruned': s => { s.coverage = 'resync-required'; },
     'bounded page misses some edits': s => { s.page = 'more'; },
     'record is incomplete': s => { s.record = 'more'; },
@@ -355,6 +358,15 @@ test('Scout withholds evidence for invalid ownership, state, scope and coverage'
     assert.deepEqual(await state.collect(), [], label);
   }
   assert.deepEqual(await fixture({ age: 60 * 60 * 1000 }).collect(), [], 'expired edit');
+});
+
+test('Scout gives a steer nothing once another attempt runs the turn', async () => {
+  const state = fixture({ phase: 'steer' });
+  const items = await state.collect();
+  assert.equal(items.length, 1);
+  state.run.activeAttemptId = decodeRequest({ ...request, attemptId: 'newer-attempt' }).attemptId;
+  assert.deepEqual(await state.collect(), []);
+  assert.equal(await state.revalidate(items), false);
 });
 
 test('Scout invalidates a selection when its edit or note is withdrawn before delivery', async () => {

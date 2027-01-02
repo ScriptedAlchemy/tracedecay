@@ -6,18 +6,20 @@ import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import * as Layer from 'effect/Layer';
 import {
-  AutomationConfig, GenerationFailure, type Billing, type FileJob, type SummaryClaim,
+  AutomationConfig, GenerationFailure, type Billing, type FileJob, type SummaryClaim, type SummaryKey,
 } from '../../src/automation/contracts.ts';
 import {
   adapterJobs, automationHostLayer, automationStoreLayer, automationTick, invalidateSummarySource, observeSummarySource,
-  readJobState, readSummaryState, restoreSummaryConsent, retrySummaryExplicitly, withAutomationLease, withdrawSummaryConsent,
+  restoreSummaryConsent, retrySummaryExplicitly, withAutomationLease, withdrawSummaryConsent,
   type AutomationHostAdapter,
 } from '../../src/automation/runtime.ts';
+import { RunLedger } from '../../src/automation/runLedger.ts';
 import { SummaryQueue } from '../../src/automation/summaryQueue.ts';
+import { summaryRequest } from '../summaryRequest.ts';
 
 const hour = 3_600_000;
 const key = { provider: 'codex', sessionId: 's1' };
-type HostAdapter = Extract<AutomationHostAdapter, { generateSummary: unknown }>;
+const summaryOf = (session: SummaryKey) => SummaryQueue.use(queue => queue.read(session));
 
 /** Synthetic host: real stores, scripted consent and generators, no provider. */
 type Options = {
@@ -34,7 +36,7 @@ function host(t: TestContext, { jobs = [], content, summary }: Options = {}) {
     settings: { enabled: true, backend: 'codex', paidGeneration: 'allowed' },
     jobs, consent: new Map(), content: 0, summaries: [],
   };
-  const adapter: { -readonly [K in keyof HostAdapter]: HostAdapter[K] } = {
+  const adapter: { -readonly [K in keyof AutomationHostAdapter]: AutomationHostAdapter[K] } = {
     settings: Effect.sync(() => state.settings),
     jobs: Effect.sync(() => state.jobs),
     summaryConsent: k => Effect.sync(() => state.consent.get(k.sessionId) ?? true),
@@ -42,10 +44,13 @@ function host(t: TestContext, { jobs = [], content, summary }: Options = {}) {
       state.content++;
       return content ? content(job, runId) : Effect.succeed({ text: 'ok', billing: 'charged' });
     }),
-    generateSummary: claim => Effect.suspend(() => {
+    summary: summaryRequest(claim => Effect.gen(function* () {
+      // A crash from here on may have been charged, so the store must already say that the request left.
+      const entry = yield* Effect.promise(() => run(summaryOf(claim)));
+      assert.notEqual(entry?.dispatchedAtMs ?? null, null);
       state.summaries.push([claim.sessionId, claim.newestSourceId]);
-      return summary ? summary(claim) : Effect.succeed({ billing: 'charged' });
-    }),
+      return summary ? yield* summary(claim) : { billing: 'charged' as const };
+    })),
   };
   const store = { file: join(dir, 'automation.sqlite'), outputRoot: join(dir, 'out') };
   // Each call builds fresh services over the same files, like a restarted process.
@@ -55,7 +60,7 @@ function host(t: TestContext, { jobs = [], content, summary }: Options = {}) {
   const leased = <A, E>(effect: Effect.Effect<A, E, Services>) => run(withAutomationLease({ owner: 'test', leaseTtlMs: 60_000 }, effect));
   const tick = (nowMs: number) => leased(automationTick({ nowMs, jobs: adapterJobs(adapter), summaryLimit: 8 }));
   const read = async () => {
-    const entry = await run(readSummaryState(key));
+    const entry = await run(summaryOf(key));
     assert.ok(entry);
     return entry;
   };
@@ -72,7 +77,7 @@ test('withdrawn consent parks queued summaries durably until consent is restored
   h.state.consent.set('s2', false);
   await h.tick(Date.now());
   assert.deepEqual(h.state.summaries, []);
-  assert.equal((await h.run(readSummaryState({ provider: 'codex', sessionId: 's2' })))?.state, 'unavailable');
+  assert.equal((await h.run(summaryOf({ provider: 'codex', sessionId: 's2' })))?.state, 'unavailable');
 
   // New source and later passes never resurrect a parked session.
   assert.equal((await h.run(observeSummarySource(key, 8))).state, 'unavailable');
@@ -155,8 +160,8 @@ test('ambiguous dispatch defaults to uncertain and an accepted charge survives a
   await h.run(observeSummarySource(key, 2));
   const base = Date.now();
   await h.tick(base);
-  const { records } = await h.run(readJobState('nightly'));
-  assert.deepEqual([records[0]?.status, records[0]?.billing], ['indeterminate', 'uncertain']);
+  const [job] = await h.run(RunLedger.use(ledger => ledger.records('user_job:nightly')));
+  assert.deepEqual([job?.status, job?.billing], ['indeterminate', 'uncertain']);
   const uncertain = await h.read();
   assert.deepEqual([uncertain.state, uncertain.billing, uncertain.acknowledgedAtMs], ['uncertain', 'uncertain', null]);
   fail = false;
@@ -225,7 +230,7 @@ test('erasure and withdrawal revoke undispatched claims in the same batch', asyn
   for (const session of [key, erased, withdrawn]) await h.run(observeSummarySource(session, 6));
   await h.tick(100);
   assert.deepEqual(h.state.summaries, [['s1', 6]]);
-  const parked = await h.run(readSummaryState(withdrawn));
+  const parked = await h.run(summaryOf(withdrawn));
   assert.ok(parked);
   assert.deepEqual([parked.state, parked.failureCode, parked.claimId], ['unavailable', 'consent-withdrawn', null]);
   assert.deepEqual(await h.leased(retrySummaryExplicitly({

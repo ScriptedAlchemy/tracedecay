@@ -171,7 +171,10 @@ test.skipIf(!process.env.T3_ROOT)('ordinary prompts, invalid requests and unveri
     const cases: Case[] = [
       ['mention', 'Explain ' + prompt], ['multiline', prompt + '\nMore'], ['empty', 'tracedecay recall '],
       ['other', 'tracedecay recall src/other.rs'], ['escape', 'tracedecay recall ../src/lib.rs'],
-      ['agent', prompt, { createdBy: 'agent', creationSource: 'mcp' }],
+      // Who wrote a message and where it came from are separate checks. Either one alone must withhold the notes.
+      ['agent-as-web', prompt, { createdBy: 'agent', creationSource: 'web' }],
+      ['agent-as-mobile', prompt, { createdBy: 'agent', creationSource: 'mobile' }],
+      ['user-over-mcp', prompt, { createdBy: 'user', creationSource: 'mcp' }],
       ['scheduled', prompt, { scheduledTaskId: 'scheduled' }],
       ['wrong-run', prompt, { runId: 'other-run' }], ['edited', prompt, { text: 'never mind' }],
     ];
@@ -261,7 +264,8 @@ test.skipIf(!process.env.T3_ROOT)('the emitted contributor delivers one cited Sc
     assert.equal(yield* coordinator.deliver(noEdit, Effect.succeed, () => 'uncertain'), '');
     const cases: Case[] = [
       ['ordinary', 'What changed?'], ['mention', 'Discuss ' + scout], ['trailing', scout + ' '],
-      ['agent', scout, { createdBy: 'agent', creationSource: 'mcp' }],
+      ['agent-as-web', scout, { createdBy: 'agent', creationSource: 'web' }],
+      ['user-over-mcp', scout, { createdBy: 'user', creationSource: 'mcp' }],
       ['edited-request', scout, { text: 'never mind' }],
     ];
     for (const [id, text, message] of cases) {

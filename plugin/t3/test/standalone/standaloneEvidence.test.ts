@@ -6,6 +6,7 @@ import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, 
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { test, type TestContext } from '@rstest/core';
 import * as Effect from 'effect/Effect';
 import type * as Scope from 'effect/Scope';
@@ -340,12 +341,12 @@ test('the CLI binds one repository: another repository\'s file is not found and 
 
 test('SIGINT during a code query closes the reader and exits 130 with a cancelled state', async t => {
   const { repository } = await scratch(t);
-  const root = await repository('a', Object.fromEntries(Array.from({ length: 1500 }, (_, index) =>
-    [`src/file${index}.ts`, `export function f${index}() { return f${(index + 1) % 1500}(); }\n`])));
+  const root = await repository('a', { 'defs.ts': definition, 'caller.ts': caller });
   const child = spawn(process.execPath, [
     '--import', new URL('../standaloneQuerySignal.mjs', import.meta.url).href,
-    cli, root, '--project-code', JSON.stringify({ operation: 'callers', symbol: { name: 'f1', filePath: 'src/file1.ts' } }),
+    cli, root, '--project-code', JSON.stringify(callers),
   ], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  t.onTestFinished(() => { child.kill('SIGKILL'); });
   const exited = once(child, 'exit');
   let stdout = '';
   assert.ok(child.stdout);
@@ -353,12 +354,8 @@ test('SIGINT during a code query closes the reader and exits 130 with a cancelle
   const [stage] = await Promise.race([once(child, 'message'), exited]);
   assert.equal(stage, 'indexing', 'the CLI started native indexing before interruption');
   child.kill('SIGINT');
-  const [code, signal] = await exited;
+  const [code, signal] = await Promise.race([exited, sleep(30_000, undefined, { ref: false }).then(() => assert.fail('The CLI ignored SIGINT'))]);
   assert.equal(signal, null, 'the CLI handles SIGINT instead of dying from it');
-  // A run that finished before the signal is a valid success; otherwise it is cancelled.
-  if (code === 0) assert.equal(JSON.parse(stdout).operation, 'callers');
-  else {
-    assert.equal(code, 130);
-    assert.deepEqual(JSON.parse(stdout), { state: 'cancelled' });
-  }
+  assert.equal(code, 130);
+  assert.deepEqual(JSON.parse(stdout), { state: 'cancelled' });
 });

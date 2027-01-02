@@ -15,7 +15,7 @@ import { readRecallSetting } from './facts/host.ts';
 import { recalledReceipts, recallFacts } from './facts/recall.ts';
 import { Decision } from './impact.ts';
 import { projectDecisionHistory } from './impactHost.ts';
-import { deliveredElsewhere, sameCheckout, sameItem, sameWorkspace } from './contextFence.ts';
+import { afterPage, sameCheckout, sameItem, sameWorkspace } from './contextFence.ts';
 import { readMessage } from './messageRecord.ts';
 import { type ContextIntent, selectDecisionContext } from './recall/context.ts';
 import { recall } from './release.ts';
@@ -132,12 +132,9 @@ export const decisionContext: FeatureContextImplementation = {
     let cursor: string | null = null;
     do {
       const history: FeatureContextDeliveryPage = yield* invocation.queryDeliveries({ messageId: request.messageId, ...(cursor && { cursor }) });
-      if (deliveredElsewhere(history, request, recall.localId)) return false;
+      if (afterPage(history, request, recall.localId, visited) === 'refuse') return false;
       cursor = history.nextCursor;
-      if (cursor !== null) {
-        if (visited.has(cursor)) return false;
-        visited.add(cursor);
-      }
+      if (cursor !== null) visited.add(cursor);
     } while (cursor !== null);
 
     const current = yield* collect(request);

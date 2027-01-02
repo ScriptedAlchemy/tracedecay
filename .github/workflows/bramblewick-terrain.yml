@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/bramblewick-terrain.yml'
       - 'dashboard/e2e/terrain/**'
+      - 'dashboard/package.json'
       - 'dashboard/src/workspaces/agents/squad/village/**'
   workflow_dispatch:
 

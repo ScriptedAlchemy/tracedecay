@@ -9,7 +9,7 @@ import * as Schema from 'effect/Schema';
 import { fileObservations } from './fileEvidence.ts';
 import { Decision } from './impact.ts';
 import type { ContextCheckout, ScoutEdit } from './recall/context.ts';
-import { latestScoutItem } from './recall/scout.ts';
+import { delegatedNothing, latestScoutItem, wholePage } from './recall/scout.ts';
 
 export const scoutCommand = 'tracedecay scout';
 const sequenceWindow = 512;
@@ -20,6 +20,9 @@ const validPath = Schema.is(Decision.fields.path);
 const decodeRun = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2RunJson), { onExcessProperty: 'error' });
 const decodeItem = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2TurnItemJson));
 const decodeNode = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2ExecutionNodeJson));
+
+type FileChange = Extract<typeof OrchestrationV2TurnItemJson.Type, { type: 'file_change' }>;
+type FinishedChange = FileChange & { readonly completedAt: DateTime.Utc; readonly nodeId: NonNullable<FileChange['nodeId']> };
 
 export const findScoutEdit = Effect.fn('TraceDecay.findScoutEdit')(function* (
   request: FeatureContextRequest,
@@ -63,13 +66,13 @@ export const findScoutEdit = Effect.fn('TraceDecay.findScoutEdit')(function* (
   // subagents still establish delegation even if the edit hangs off the root.
   const children = yield* evidence.query({ kind: 'subagent', runId: run.id, revision, limit: 1 });
   if (children.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-  if (children.completeness !== 'complete' || children.nextCursor !== null || children.items.length) return;
+  if (!delegatedNothing(children)) return;
 
   const page = yield* evidence.query({ kind: 'turn-item', runId: run.id, turnItemFilter: 'file-changes',
     revision, limit: maxFileItems });
   if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
-  if (page.completeness !== 'complete' || page.nextCursor !== null) return;
-  const edits: Extract<typeof OrchestrationV2TurnItemJson.Type, { type: 'file_change' }>[] = [];
+  if (!wholePage(page)) return;
+  const edits: FileChange[] = [];
   for (const entry of page.items) {
     if (entry.runId !== run.id || entry.characters > recordLimit) return;
     const json = yield* read('turn-item', entry.id);
@@ -79,15 +82,14 @@ export const findScoutEdit = Effect.fn('TraceDecay.findScoutEdit')(function* (
     if (item.type === 'file_change') edits.push(item);
     else if (item.type !== 'checkpoint') return;
   }
-  const latest = latestScoutItem(edits, edit => DateTime.toEpochMillis(edit.updatedAt));
-  if (!latest || latest.status !== 'completed' || latest.completedAt === null || latest.nodeId === null ||
-    latest.providerThreadId !== request.providerThreadId || latest.toolNonExecutionKind !== undefined ||
-    latest.deferredWork !== undefined || latest.operation === 'delete' || latest.operation === 'move' ||
-    !changes.items.some(change => change.subject === 'thread' && change.eventType === 'turn-item.updated' &&
+  const latest = latestScoutItem(edits, edit => DateTime.toEpochMillis(edit.updatedAt), DateTime.toEpochMillis(requestedAt),
+    (edit): edit is FinishedChange => edit.status === 'completed' && edit.completedAt !== null && edit.nodeId !== null &&
+      edit.providerThreadId === request.providerThreadId && edit.toolNonExecutionKind === undefined &&
+      edit.deferredWork === undefined && edit.operation !== 'delete' && edit.operation !== 'move');
+  if (!latest || !changes.items.some(change => change.subject === 'thread' && change.eventType === 'turn-item.updated' &&
       change.entityId === latest.id && change.sequence > created.sequence)) return;
   if (DateTime.isLessThan(latest.completedAt, run.startedAt) ||
     DateTime.isGreaterThan(latest.completedAt, latest.updatedAt) ||
-    DateTime.isGreaterThan(latest.updatedAt, requestedAt) ||
     (run.completedAt && DateTime.isGreaterThan(latest.completedAt, run.completedAt))) return;
 
   const nodeJson = yield* read('node', latest.nodeId);

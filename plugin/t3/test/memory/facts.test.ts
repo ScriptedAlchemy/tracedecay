@@ -259,6 +259,10 @@ testInstalled('project memory follows real decision commits from another thread 
     const found = yield* reader('memory-search', { query: 'parser' });
     assert.deepEqual([found.value.memoryRevision, found.value.decisionRevision, items(found).map(item => item.text)], [1, 1, [note]]);
 
+    const { next } = (yield* reader('memory-search', { limit: 1 })).value;
+    assert.deepEqual(next, { offset: 1, memoryRevision: 1, decisionRevision: 1 });
+    assert.equal(items(yield* reader('memory-search', { limit: 1, cursor: next })).length, 1);
+
     const commits = yield* Domain.DomainCommit;
     yield* commits.execute({ ...identity, generation, scope: foreign, domainId: 'knowledge',
       commandId: 'foreign-save', requestId: 'foreign-save', commandName: remember.localId, commandVersion: remember.version,
@@ -275,6 +279,9 @@ testInstalled('project memory follows real decision commits from another thread 
     const [retraction] = yield* local;
     assert.ok(retraction?.type === 'update');
     assert.equal(retraction.revision, 2);
+    // The retracted decision moved every later row, so a page begun before it cannot continue.
+    const continued = yield* reader('memory-search', { limit: 1, cursor: next });
+    assert.deepEqual([continued.error, continued.pluginError?.reason], ['plugin-error', 'conflict']);
     const resumed = Option.getOrThrow(yield* Stream.runHead(watch(decisions.localId, 'resume', scope, update.cursor)));
     assert.ok(resumed.type === 'resume');
     assert.equal(resumed.revision, 2);

@@ -1,18 +1,10 @@
-const rules = '../../src/automation/summaryDispatch.ts';
-const model = 'summaryDispatch.tla.ts';
+const fault = (name, find, replace, breaks) => ({ name, file: '../../src/automation/summaryDispatch.ts', find, replace, breaks });
 export default [
-  { name: 'a bound store serves another checkout', file: rules, find: ' || bound.owner === owner', replace: ' || true',
-    breaks: 'localOwner' },
-  { name: 'the lease skips the second owner check', file: model, find: "if (active() || !checked[p - 1] || !allowed(p)) return;",
-    replace: "if (active() || !checked[p - 1]) return;", breaks: 'localOwner' },
-  { name: 'a claim holds across a change of its sources', file: rules, find: ' && row.revision === claim.revision', replace: '',
-    breaks: 'currentEvidence' },
-  { name: 'admission does not check the claim again', file: model,
-    find: "if (!active() || phase !== 'reserved' || !current() || sends >= 2) return;",
-    replace: "if (!active() || phase !== 'reserved' || sends >= 2) return;", breaks: 'currentEvidence' },
-  { name: 'publication does not check the claim again', file: model,
-    find: "if (!active() || phase !== 'saved' || !current()) return;",
-    replace: "if (!active() || phase !== 'saved') return;", breaks: 'currentEvidence' },
-  { name: 'recovery returns a dispatched claim to pending', file: rules, find: "dispatched ? 'uncertain' as const : 'pending' as const",
-    replace: "'pending' as const", breaks: 'noUnacknowledgedReplay' },
+  fault('a bound store serves another checkout', ' || bound.owner === owner', ' || true', 'localOwner'),
+  fault('the lease skips the second owner check', "['verify-owner', 'recover']", "['recover']", 'localOwner'),
+  fault('a claim holds across a change of its sources', ' && row.revision === claim.revision', '', 'currentEvidence'),
+  fault('admission does not check the claim again after the reservation', "['check', 'reserve', 'check']", "['check', 'reserve']", 'currentEvidence'),
+  fault('publication does not check the claim again', "['check', 'publish']", "['publish']", 'currentEvidence'),
+  fault('recovery returns a dispatched claim to pending', "dispatched ? 'uncertain' as const : 'pending' as const",
+    "'pending' as const", 'noUnacknowledgedReplay'),
 ];

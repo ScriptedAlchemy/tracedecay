@@ -4,7 +4,7 @@
 // One task at a time, with arbitrary redelivery and crashes, no provider answer.
 // A reservation alone is enough to make repeating a request unsafe.
 // Reviews, losses and the circuit breaker follow summaryAccounting.ts.
-import { afterSkip, reviewHolds, sameSave } from '../src/lcm/summaryAccounting.ts';
+import { afterSkip, reviewHolds, sameSave, sentUnder, turnWaits, wasSent } from '../src/lcm/summaryAccounting.ts';
 
 type Choice = 'pause' | 'save';
 type Writer = 'initial' | 'screen' | 'command';
@@ -96,21 +96,18 @@ export const commit = () => {
   screen = 'saved';
 };
 
+const mark = () => sentBy ? { sentBy: 'task', sentSettings } : {};
 export const start = () => {
-  if (task !== 'idle' || !enabled || stopped || !originalOptIn || turn !== 'prepared') return;
+  if (task !== 'idle' || !enabled || stopped) return;
+  if (!turnWaits({ status: turn, optIn: 1 }, originalOptIn ? 1 : 2)) return;
   recoveryDue = lost && !recovered;
-  requestSettings = savedBy;
-  if (sentBy) {
-    requestSettings = sentSettings;
-    task = 'recovering';
-  } else {
-    task = 'sending';
-  }
+  requestSettings = sentUnder(mark(), savedBy)!;
+  task = wasSent(mark()) ? 'recovering' : 'sending';
 };
 
 // beforeDispatch commits the mark and usage together against fresh settings.
 export const reserve = () => {
-  if (task !== 'sending' || !enabled || stopped || !originalOptIn || sentBy) return;
+  if (task !== 'sending' || !enabled || stopped || !originalOptIn || wasSent(mark())) return;
   sentBy = true;
   sentSettings = savedBy;
   sent += 1;

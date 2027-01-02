@@ -20,6 +20,7 @@ Use `test/<feature>/<name>.test.ts`. Keep reusable host, process and installatio
 | Operations and execution | automation, host, providers, standalone, workers |
 | UI and navigation | panels, village, journeys |
 | Packaging and distribution | release |
+| Models, and the steps they describe but cannot import | model |
 
 Use `panels` for feature client and UI behavior, `village` for map and world rules, and `journeys` for walks through an installed build. Browser tests need the Playwright installation in the matching T3 checkout. Installed suites also need the selection and artifacts described in [the distribution guide](../DISTRIBUTION.md).
 
@@ -27,7 +28,7 @@ Use `panels` for feature client and UI behavior, `village` for map and world rul
 
 A path after `--root plugin/t3` filters the default suite. For example, `pnpm exec rstest run --root plugin/t3 test/automation/` runs the automation folder. Check each suite's prerequisites before running a whole folder. Host tests use `T3_ROOT`, native cases need the engine addon, and release tests can require package archives.
 
-Benchmarks are opt-in. Use `--include test/benchmarks/<name>.bench.ts` with the environment specified by the benchmark.
+Benchmarks are opt-in. Use `--include test/benchmarks/<name>.bench.ts` with the environment specified by the benchmark. The [long-run workflow](../../../.github/workflows/long-run.yml) runs the ingestion soak and the Bramblewick scale check every week.
 
 Assign every new suite to the job that provides its dependencies in [the remote canary lists](../../../.github/tools/remote-canary/tests/) or a direct workflow step. The CI runner starts a fresh process per file and rejects empty, skipped and todo runs. Use `TEST_JOBS` to limit simultaneous files. For example, to reproduce the checks for one standalone contract, run
 

@@ -83,7 +83,7 @@ const uncertainSummary = (queue: SummaryQueueShape) => Effect.gen(function* () {
   yield* queue.observe(key, 10);
   const [claim] = yield* queue.claimDue(0, 8);
   assert.ok(claim);
-  const dispatched = yield* queue.dispatch(claim, 1);
+  const dispatched = yield* queue.dispatch(claim, 1, 'approved');
   return yield* queue.settle(dispatched, { state: 'uncertain', code: 'timeout' });
 });
 

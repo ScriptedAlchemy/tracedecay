@@ -1,4 +1,4 @@
-// Check with `npx tla@0.0.22 plugin/t3/test/model/scanResume.tla.ts -noTE`.
+// Check with `node plugin/t3/tla/checkModels.mjs plugin/t3/test/model/scanResume.tla.ts`.
 //
 // The history scan of one project with two threads and two events, through a first scan, later replays, departures,
 // pruned events and a new row format. The worker or T3 can stop anywhere. Where a restart goes on and what each save claims are the real

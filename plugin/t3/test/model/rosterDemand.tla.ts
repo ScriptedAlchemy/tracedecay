@@ -1,4 +1,4 @@
-// Check with `npx tla@0.0.22 plugin/t3/test/model/rosterDemand.tla.ts -noTE`.
+// Check with `node plugin/t3/tla/checkModels.mjs plugin/t3/test/model/rosterDemand.tla.ts`.
 //
 // Readers and the worker of one project, for one thread. Whom a read may answer, when the worker looks again and what the
 // roster claims are the real functions of scanRules.ts. `ask` is awaitRoster() in rosterDemand.ts. The worker's steps are
@@ -6,7 +6,7 @@
 // any time, also while its reader still waits. A failed read is owed again, behind a cursor that has moved on. `version`
 // counts changes of the thread. Time only orders a question against the window and the read that were there before it.
 import {
-  answers, currentOutsideWindow, isUnattended, lookAgain, threadCurrent,
+  answered, currentOutsideWindow, isUnattended, lookAgain, stateAfter, threadCurrent,
 } from '../../src/core/scanRules.ts';
 
 type Version = 0 | 1 | 2 | 3;
@@ -32,7 +32,7 @@ const demand = () => ({ until: project.until, wants: reader.is === 'waits' ? [{ 
 
 /** settleWants() in rosterDemand.ts. */
 const settle = (at: Time, current: (threadId: string | null) => boolean) => {
-  if (reader.is !== 'waits' || !answers({ threadId: reader.wants, at: 1 }, at, current)) return;
+  if (reader.is !== 'waits' || answered([{ threadId: reader.wants, at: 1 }], at, current).length === 0) return;
   reader.is = 'answered';
   reader.hollow = project.unread;
 };
@@ -86,7 +86,7 @@ export const window = () => {
 export const read = () => {
   if (worker.at !== 'read') return;
   if (isUnattended(project.until, 0)) {
-    worker.state = 'updating';
+    worker.state = stateAfter('unattended');
     worker.at = 'idle';
     return;
   }
@@ -121,11 +121,11 @@ export const wait = () => {
   if (worker.at !== 'waiting') return;
   const again = lookAgain(demand(), 0, worker.windowAt);
   if (again === 'unattended') {
-    worker.state = 'updating';
+    worker.state = stateAfter('unattended');
     worker.at = 'idle';
   } else if (again === 'asked') look();
   else if (project.thread !== project.cursor) {
-    worker.state = 'updating';
+    worker.state = stateAfter('changed');
     look();
   }
 };

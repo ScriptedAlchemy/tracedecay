@@ -274,9 +274,10 @@ test('worker updates, more worktrees than the cache held, and a merge move nothi
   await t3.close();
   t3 = await launch(root, records);
   assert.deepEqual(await t3.lots(), branch);
-  // Nothing in storage names a file.
+  // Nothing in storage names a file. Names are salted digests in base64url, and one can hold "src" by chance.
   const stored = JSON.stringify([...records.rows]);
-  assert.ok(!stored.includes('src') && !stored.includes('shared') && !stored.includes(temp));
+  assert.doesNotMatch(stored, /(?<![\w-])(?:src|shared)(?![\w-])/);
+  assert.ok(!stored.includes(temp));
   // Reading again saves nothing.
   const { revision } = records;
   await t3.lots('src', { worktree: trees[0]! });
