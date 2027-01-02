@@ -382,7 +382,8 @@ def job_caches():
     root = pull_request_folder("cache")
     if not SMALL or not real_folder(root):
         return []
-    found = [path for repository in filter(real_folder, root.iterdir()) for path in filter(real_folder, repository.iterdir())]
+    found = [path for repository in filter(real_folder, root.iterdir())
+             for path in filter(real_folder, repository.iterdir())]
     evidence = [path for path in found if path.name == "ios-evidence"]
     return [*(path for path in found if path not in evidence),
             *(path for folder in evidence for path in filter(real_folder, folder.iterdir()))]
@@ -549,7 +550,7 @@ def require_space():
 
 
 def warm(slot):
-    """Whether a job can build on what is in a workspace. `snapshots` exists only while its Git files are known to be whole."""
+    """Whether a job can build on a workspace. `snapshots` exists only while its Git files are known to be whole."""
     return (slot / "snapshots").is_file() and real_folder(slot / "src") and real_folder(slot / "src" / ".git")
 
 

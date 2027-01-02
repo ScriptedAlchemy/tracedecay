@@ -98,7 +98,7 @@ class FleetTests(TestCase):
             return fleet.Snapshot(scratch.name, allow_secrets)
 
     def run_fleet(self, script="true", *, argv=None, setup="auto", clean=False):
-        """Run one job as the worker does, with the pack handed over directly. Return its exit code and log."""
+        """Run one job as the worker does, with the pack handed over directly. Return its exit code and the log as the client shows it."""
         snapshot = self.snapshot()
         manifest = {key: getattr(snapshot, key) for key in fleet.SNAPSHOT_FIELDS}
         manifest.update(argv=argv or ["sh", "-c", script], nonce="0" * 32, setup=setup, clean=clean)
@@ -117,7 +117,7 @@ class FleetTests(TestCase):
                 patch.object(worker, "receive_pack", receive), \
                 patch.object(worker, "load_manifest", lambda: (manifest, "linux", "x64", "ubuntu-main")):
             code = worker.execute()
-        return code, log.read_text()
+        return code, re.sub(r"fleet-output 0{32} (\S+)\n", lambda line: base64.b64decode(line[1]).decode(errors="replace"), log.read_text())
 
     def workspaces(self):
         return [path / "src" for path in sorted(worker.WORKSPACES.iterdir())]
@@ -452,6 +452,10 @@ class FleetTests(TestCase):
 
     def test_the_caches_of_linux_jobs_are_not_the_clean_ups_business(self):
         caches = self.caches(npm=5)
+        slot = self.warm("repo")
+        with patch.object(worker, "SMALL", False), self.disk(100, BUDGET=4):
+            worker.clean()
+            self.assertEqual(self.left(slot), [True])  # They do not count toward its budget either.
         with patch.object(worker, "SMALL", False), self.disk(1, CACHE_CAP=1, BUDGET=1, MIN_FREE=9, TRIM_BELOW=9):
             worker.clean()
             self.assertEqual(self.left(*caches), [True])
