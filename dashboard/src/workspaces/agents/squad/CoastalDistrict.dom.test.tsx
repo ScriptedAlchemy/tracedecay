@@ -4423,6 +4423,39 @@ it('takes the walker to the square of a project the user visits, and names it, b
   expect(screen.getByRole('group', { name: 'Walk Bramblewick' })).toBe(walk);
 });
 
+it('takes a visitor back to the door they left open, however long it takes to find', async () => {
+  const places = ['home', 'away'].map(id => ({ id, label: id, group: 'visited' }));
+  const page = (id: string) => projectMap([{ ...entry(id + '.ts'), ordinal: 0, parcel: 0 }], 0, { checkoutId: id + '-tree', branch: 'main' });
+  const rememberGate = vi.fn();
+  let find: (() => void) | undefined;
+  const readers = new Map(places.map(({ id }) => [id, async ({ locate }: MapQuery) => {
+    if (locate) await new Promise<void>(resolve => { find = resolve; });
+    return page(id);
+  }]));
+  const view = (id: string, more: Partial<ProjectTravel> = {}, work: Partial<ProjectWork> = {}) => <SquadView model={{ ...live, scope: id }} selectedId={null}
+    onSelect={vi.fn()} projectWork={{ readMap: readers.get(id)!, startOnFoot: true, rememberGate, ...work }}
+    projectTravel={{ title: id, places, currentId: id, visit: vi.fn(), picker: null, readRegion: async other => page(other), ...more }} />;
+  const ui = render(view('home'));
+  const walk = await standingWalk();
+  const heading = () => walk.querySelector('.td-walk-sign strong, .td-walk-sign [aria-hidden]')!.textContent;
+  await within(walk).findByRole('option', { name: 'home.ts' });
+  chooseFootpath(walk, 'home.ts');
+  walkTo(walk, 'ArrowUp');
+  const gate = rememberGate.mock.lastCall![0];
+  ui.rerender(view('away', { visited: {} }));
+  await waitFor(() => { runFrames(5); expect(walk.dataset.zone).toBe('Market square'); });
+
+  ui.rerender(view('home', { visited: {} }, { returnGate: () => gate }));
+  await waitFor(() => { runFrames(5); expect(find).toBeDefined(); });
+  for (let i = 0; i < 5; i++) { await act(async () => {}); runFrames(20); }
+  // The square would be the wrong way while the door is still looked up.
+  expect(heading()).toContain('Project · away');
+  await act(async () => find!());
+  await waitFor(() => { runFrames(5); expect(walk.dataset.zone).toBe('Gate'); });
+  await waitFor(() => { runFrames(5); expect(walk.dataset.follow).toBeUndefined(); });
+  expect(heading()).toContain('home.ts');
+});
+
 const checkoutFiles = ['lib/readText.ts', 'src/readPages.test.ts', 'src/readPages.ts'];
 /** Answers a search and a lookup as the survey does: any part of a path, whatever its case. */
 const searchable = vi.fn(async ({ locate, search }: MapQuery) => {
