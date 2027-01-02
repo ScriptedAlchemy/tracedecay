@@ -354,8 +354,18 @@ class FleetTests(TestCase):
         worker.clean()
         self.assertEqual(self.left(*slots, left), [False, False, False, True, False])
 
+    def test_what_a_job_leaves_while_another_clean_up_runs_goes_without_a_later_job(self):
+        older = self.warm("repo")
+        running = worker.lock(worker.ROOT / "cleanup.lock")  # It has already listed what to delete.
+        with worker.lock(older / "lock"), worker.workspace("repo", False) as slot:
+            pass
+        time.sleep(0.5)  # The job's own clean-up has started, and must not give up.
+        self.assertEqual(self.left(older, slot), [True, True])
+        running.close()
+        self.wait_for_cleanups()
+        self.assertEqual(self.left(older, slot), [False, True])
+
     def test_clean_ups_and_jobs_at_once_keep_every_workspace_in_use(self):
-        """What a job leaves while another clean-up is at work must go too, without a later job to ask for it."""
         original = worker.delete
 
         def slow(folder):
