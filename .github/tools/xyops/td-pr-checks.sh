@@ -18,15 +18,42 @@ JOB_TEMP=$PWD
 C=$HOME/cache TOOLS=$HOME/tools
 G=$C/git/tracedecay.git
 mkdir -p "$HOME/pr-checks" "$TOOLS/bin"
-# A killed job cannot clean up. Remove what it left behind.
-find "$HOME/pr-checks" -mindepth 1 -maxdepth 1 -mmin +720 -exec chmod -R u+w {} + -exec rm -rf {} + 2>/dev/null || true
+# Delete a path if it is really inside a folder. A link goes, and what it leads to stays.
+delete_tree() {
+  local root parent
+  root=$(cd -P -- "$1" && pwd) && parent=$(cd -P -- "$(dirname -- "$2")" && pwd) || return 1
+  [[ $parent/ == "${root%/}"/* && ${2##*/} != .. ]] || { echo "Refusing to delete $2, which is not in $1" >&2; return 1; }
+  if [[ -d $2 && ! -L $2 ]]; then
+    # Bazel leaves read-only folders. Other folders can link the same files, so the modes of files stay.
+    find -P "$2" -type d \( ! -perm -u+rx -exec chmod u+rwx {} \; -o ! -perm -u+w -exec chmod u+rwx {} + \)
+  fi
+  rm -rf -- "$2"
+}
+# Whether a process works in a folder or has something in it open. If nobody can tell, it does.
+in_use() {
+  [[ -n $(readlink "/proc/$$/cwd") ]] || return 0
+  [[ -n $(find /proc/[0-9]*/{cwd,root,exe,fd} \( -lname "$1" -o -lname "$1/*" \) -print -quit 2>/dev/null) ]] ||
+    grep -qsF -- "$1/" /proc/[0-9]*/maps /proc/net/unix
+}
+# A killed job cannot clean up. Remove its folders, which mktemp named for this script. A running job keeps
+# its folders open, however long it runs.
+remove_leftovers() {
+  local root folder
+  root=$(cd -P -- "$1" && pwd) || return 0
+  while IFS= read -r -d '' folder; do
+    in_use "$folder" || delete_tree "$root" "$folder" || true
+  done < <(find -P "$root" -mindepth 1 -maxdepth 1 -type d -user "$(id -un)" -mmin +720 \
+    -regextype posix-extended -regex ".*/$2" -print0)
+}
+remove_leftovers "$HOME/pr-checks" '(j[a-z0-9]+|manual)\.[A-Za-z0-9]{6}'
 W=$(mktemp -d "$HOME/pr-checks/$JOB_ID.XXXXXX")
+exec 7<"$W"
 # The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
 # the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
-# A killed job cannot clean up. Remove what it left there.
-find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} +
+remove_leftovers /dev/shm 'td-package\.[A-Za-z0-9]{6}'
 package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
-cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W" "$package_tmp"; }
+exec 6<"$package_tmp"
+cleanup() { cd /; delete_tree "$HOME/pr-checks" "$W"; delete_tree /dev/shm "$package_tmp"; }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
@@ -74,9 +101,9 @@ warm_bazel_base() {
     exec 8>"$base.lock"
     if flock -n 8; then
       free=$(df --output=avail -BG "$bases" | tail -1 | tr -dc 0-9)
-      if [[ -n $(find "$base.created" -mtime +6 2>/dev/null) ]] || ((free < 100)); then
-        chmod -R u+w "$base" 2>/dev/null || true
-        rm -rf -- "$base" "$base.created"
+      if [[ -L $base || -n $(find "$base.created" -mtime +6 2>/dev/null) ]] || ((free < 100)); then
+        delete_tree "$HOME/cache" "$base"
+        rm -f -- "$base.created"
       fi
       [[ -e $base.created ]] || touch "$base.created"
       # Bazel keeps crate paths of the last checkout here, and that checkout is gone.

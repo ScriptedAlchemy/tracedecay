@@ -401,6 +401,7 @@ def temporary_folder(slot):
     for old in left if files else ():  # A process that outlived its job can still use the folder.
         if not any(file == old or file.startswith(old + "/") for file in files):
             with contextlib.suppress(OSError):
+                # Other folders can link the same files, so only the modes of folders change.
                 subprocess.run(["find", "-P", old, "-type", "d", "!", "-perm", "-u+rwx", "-exec", "chmod", "u+rwx", "{}", ";"],
                                stderr=subprocess.DEVNULL)
                 shutil.rmtree(old)

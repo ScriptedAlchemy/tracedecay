@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
@@ -467,6 +468,14 @@ class BridgeTests(unittest.TestCase):
         self.turn()
         self.assertEqual(self.running(), ["a"])
         self.assertEqual(list(retry.iterdir()), [])
+
+    def test_a_linked_retry_folder_is_left_alone(self):
+        other = self.state.parent / "other"
+        other.mkdir()
+        (other / "file").touch()
+        (self.state.parent / "retry").symlink_to(other)
+        self.turn()
+        self.assertTrue((other / "file").exists())
 
     def test_retargeting_a_pr_cannot_reuse_an_unscoped_result(self):
         self.services.pulls = [pull(1, "a", base="integration")]
@@ -1086,6 +1095,146 @@ class JobScriptTests(unittest.TestCase):
         (self.folder / "temp").mkdir()
         return subprocess.run(["bash", "-c", f'set -euo pipefail\nW=$1; shift\n{function}step "$@"', "bash",
                                self.folder, "merge-into-t3/some-branch", *command], capture_output=True, text=True)
+
+    def outside(self):
+        """Something that is not the fleet's, which no script may change through a link."""
+        folder = self.folder / "outside"
+        folder.mkdir()
+        (folder / "file").write_text("keep")
+        (folder / "file").chmod(0o444)
+        folder.chmod(0o555)
+        self.addCleanup(folder.chmod, 0o755)
+        return folder
+
+    def assert_intact(self, folder):
+        self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (folder, folder / "file")], ["0o555", "0o444"])
+
+    def start(self, script, body):
+        """Start a job script up to the point where it has made its folders, and then run `body`."""
+        source = (self.scripts / script).read_text()
+        opening = re.search(r"^# Delete a path if .*?^trap cleanup EXIT\n", source, re.M | re.S).group()
+        self.assertEqual(opening.count("/dev/shm"), 3)
+        opening = opening.replace("/dev/shm", str(self.folder / "shm"))
+        for name in ("shm", "tmp", "pr-checks"):
+            (self.folder / name).mkdir(exist_ok=True)
+        job = subprocess.Popen(["bash", "-c", f'set -euo pipefail\n{opening}echo "${{scratch:-${{W:-}}}}"; echo "$package_tmp"\n{body}'],
+                               env={**os.environ, "TMPDIR": str(self.folder / "tmp"), "HOME": str(self.folder), "JOB_ID": "jabc123"},
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(job.communicate)
+        return job, [Path(job.stdout.readline().strip()) for _ in range(2)]
+
+    def finish(self, script):
+        job, folders = self.start(script, "")
+        _, errors = job.communicate()
+        self.assertEqual((job.returncode, errors), (0, ""))
+        self.assertEqual([folder.exists() for folder in folders], [False, False])
+
+    @unittest.skipUnless(sys.platform == "linux", "these scripts run on Linux")
+    def test_a_job_removes_what_killed_jobs_left_and_nothing_else(self):
+        def old(*paths):
+            for path in paths:
+                os.utime(path, (time.time() - 13 * 3600,) * 2, follow_symlinks=False)
+
+        outside = self.outside()
+        for script, place, name in (("linux-ci.sh", "tmp", "tdlinuxci.abcdefg"), ("td-pr-checks.sh", "pr-checks", "jabc123.abcde")):
+            with self.subTest(script):
+                job, folders = self.start(script, 'read -r _')
+                (folders[0] / "read-only" / "deep").mkdir(parents=True)
+                (folders[0] / "read-only" / "link").symlink_to(outside)
+                (folders[0] / "read-only").chmod(0o500)
+                place = self.folder / place
+                file, link = place / f"{name}1", place / f"{name}2"
+                file.write_text("a file with such a name")
+                link.symlink_to(outside)
+                others = [place / "notes.md", place / "tdlinux-notes", place / "my.folder"]
+                for other in others:
+                    other.mkdir()
+                old(*folders, file, link, *others)
+                self.finish(script)
+                self.assertEqual([folder.exists() for folder in folders], [True, True], "A job that still runs keeps its folders")
+
+                job.kill()
+                job.wait()
+                with subprocess.Popen([sys.executable, "-c", "input()"], cwd=folders[0], stdin=subprocess.PIPE) as orphan:
+                    while os.readlink(f"/proc/{orphan.pid}/cwd") != str(folders[0].resolve()):
+                        time.sleep(0.01)
+                    self.finish(script)
+                    self.assertEqual([folder.exists() for folder in folders], [True, False], "A process still works there")
+                    orphan.communicate(b"\n")
+                old(folders[0])
+                self.finish(script)
+                self.assertFalse(folders[0].exists())
+                self.assertTrue(all(path.exists() for path in (file, link, *others)))
+                self.assert_intact(outside)
+
+    def test_the_scripts_delete_only_inside_their_folders(self):
+        outside = self.outside()
+        root = self.folder / "root"
+        for script in ("linux-ci.sh", "td-pr-checks.sh"):
+            source = (self.scripts / script).read_text()
+            function = re.search(r"^delete_tree\(\) \{\n.*?^\}\n", source, re.M | re.S).group()
+
+            def delete(path):
+                return subprocess.run(["bash", "-c", f'set -euo pipefail\n{function}delete_tree "$1" "$2"', "bash", root, path],
+                                      capture_output=True, text=True).returncode
+
+            (root / "base" / "read-only").mkdir(parents=True)
+            os.link(outside / "file", root / "base" / "read-only" / "file")
+            (root / "base" / "read-only").chmod(0o500)
+            (root / "link").symlink_to(outside)
+            self.assertEqual([delete(path) for path in (root / "base", root / "link", root / "missing")], [0, 0, 0])
+            self.assertEqual(list(root.iterdir()), [])
+            (root / "link").symlink_to(outside)
+            for path in (outside, root / "link" / "file", root, root / "..", self.folder / "missing" / "file"):
+                self.assertNotEqual(delete(path), 0, path)
+            self.assert_intact(outside)
+            (root / "link").unlink()
+
+    @unittest.skipUnless(sys.platform == "linux", "these scripts run on Linux")
+    def test_a_linked_bazel_base_is_replaced_and_its_target_stays(self):
+        outside = self.outside()
+        bases = self.folder / "cache" / "bazel-bases"
+        bases.mkdir(parents=True)
+        for script in ("linux-ci.sh", "td-pr-checks.sh"):
+            source = (self.scripts / script).read_text()
+            functions = "".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", source, re.M | re.S).group()
+                                for name in ("delete_tree", "warm_bazel_base"))
+            (bases / "pool-1").symlink_to(outside)
+            (bases / "pool-1.created").touch()
+            result = subprocess.run(["bash", "-c", f'set -euo pipefail\n{functions}warm_bazel_base pool 1 none; echo "$BAZEL_BASE"'],
+                                    env={**os.environ, "HOME": str(self.folder)}, capture_output=True, text=True)
+            self.assertEqual(result.stdout.splitlines()[-1], str(bases / "pool-1"), result.stderr)
+            self.assertFalse((bases / "pool-1").is_symlink())
+            self.assert_intact(outside)
+
+    def restart_fseventsd(self, processes):
+        """Run xyops-restart-fseventsd on a Mac with a leak. `processes` maps each ID to its parent and its command."""
+        source = (self.scripts / "xyops-restart-fseventsd").read_text()
+        self.assertEqual(source.count("export PATH="), 1)
+        (self.folder / "bin").mkdir(exist_ok=True)
+        (self.folder / "processes").write_text("".join(f"{pid} {parent} {command}\n" for pid, (parent, command) in processes.items()))
+        for name, body in {
+            "id": "echo 0", "sysctl": "echo 'total = 61440.00M  used = 20000.50M  free = 1.00M'", "top": "printf 'MEM\\n86G\\n'",
+            "killall": "echo restarted",
+            "pgrep": f'[ "$1" != -x ] || {{ echo 77; exit; }}; grep -E -- "$2" {self.folder}/processes | cut -d" " -f1',
+            "ps": f'for pid; do :; done; grep "^$pid " {self.folder}/processes | cut -d" " -f2-',
+        }.items():
+            (self.folder / "bin" / name).write_text(f"#!/bin/sh\n{body}\n")
+            (self.folder / "bin" / name).chmod(0o755)
+        script = source.replace("export PATH=", f"export PATH={self.folder}/bin:")
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        return "restarted" in result.stdout
+
+    def test_fseventsd_restarts_beside_the_scheduled_clean_up_but_not_beside_a_job(self):
+        launcher = "sudo -n -H -u xyops-ci /usr/local/libexec/xyops-mac-fleet"
+        clean_up = {100: (1, "Python /Users/Apple/.local/share/xyops-fleet/fleet-worker.py"), 101: (100, launcher), 102: (101, launcher)}
+        job = {200: (1, "Python /Users/Apple/xyops/temp/job.sh"), 201: (200, launcher)}
+        self.assertTrue(self.restart_fseventsd({50: (1, "Finder")}))
+        self.assertTrue(self.restart_fseventsd(clean_up))
+        self.assertFalse(self.restart_fseventsd(job))
+        self.assertFalse(self.restart_fseventsd({**clean_up, **job}))
+        self.assertFalse(self.restart_fseventsd({**clean_up, 300: (1, "/Users/a/runner/bin/Runner.Worker spawnclient")}))
 
     def test_a_step_named_after_a_branch_with_a_slash_runs(self):
         result = self.step("touch", str(self.folder / "ran"))

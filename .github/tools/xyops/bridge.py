@@ -757,7 +757,8 @@ def turn(state: Path) -> None:
         temporary.replace(state)
 
     # Someone fixed the machine or the job script, so the same commit deserves another run.
-    for request in state.parent.glob("retry/*"):
+    retry = state.parent / "retry"
+    for request in [] if retry.is_symlink() else retry.glob("*"):
         job = jobs.get(request.name, {})
         if job.get("done"):
             job["stopped"] = True
