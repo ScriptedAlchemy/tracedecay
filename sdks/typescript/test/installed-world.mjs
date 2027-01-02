@@ -109,8 +109,8 @@ export async function walkDashboard(chromium, url, checkoutId, registry, grant) 
     await records.nth(2).waitFor();
     const text = await records.allTextContents();
     assert.equal(text.length, 3);
-    assert.ok(text.some(value => value.includes("completed") && value.includes("src/example.ts")));
-    assert.equal(text.filter(value => value.includes("failed") && value.includes("Exit code 7")).length, 2);
+    assert.ok(text.some(value => value.includes("Done") && value.includes("src/example.ts")));
+    assert.equal(text.filter(value => value.includes("Failed") && value.includes("Exit code 7")).length, 2);
     assert.doesNotMatch(text.join(" "), /private-/);
     for (const record of await records.all()) {
       const focus = record.getByRole("button");

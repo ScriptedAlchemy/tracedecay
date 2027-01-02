@@ -22,7 +22,8 @@ W=$(mktemp -d "$HOME/pr-checks/$JOB_ID.XXXXXX")
 # The package tests limit each npm command to 60 seconds. On the shared disk npm waits for
 # the ext4 journal, which the fsyncs of other jobs keep busy, so those tests write to memory.
 # A killed job cannot clean up. Remove what it left there.
-find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} +
+# /dev/shm is shared: another job's folder can vanish while find walks it, and that must not fail this job.
+find /dev/shm -maxdepth 1 -user "$(id -un)" -name 'td-package.*' -mmin +720 -exec rm -rf -- {} + 2>/dev/null || true
 package_tmp=$(mktemp -d /dev/shm/td-package.XXXXXX)
 cleanup() { cd /; chmod -R u+w "$W" 2>/dev/null || true; rm -rf -- "$W" "$package_tmp"; }
 trap cleanup EXIT
