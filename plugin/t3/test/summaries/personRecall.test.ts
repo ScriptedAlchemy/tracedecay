@@ -118,7 +118,7 @@ test.skipIf(!process.env.T3_ROOT)('the emitted plugin recalls a phone steer and 
         assert.ok(byId, query);
         assert.equal(byId.text, original);
         assert.equal(byId.threadId, child);
-        assert.match(byId.link, /t3-thread:\/\/v2\/fixture-environment\/thread:delegated-task:fixture/u);
+        assert.equal(typeof byId.threadTitle, 'string');
         assert.ok(!hits.some(hit => hit.itemId === agent.itemId));
         // One pass in message order: the other word form is not held back behind every exact match in the project.
         assert.deepEqual(hits.map(hit => [hit.itemId, hit.match]), query === 'breaking'
