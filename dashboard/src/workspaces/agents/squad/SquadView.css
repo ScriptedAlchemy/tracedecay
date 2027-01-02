@@ -666,6 +666,10 @@
 }
 @media (pointer: coarse) {
   .td-squad[data-display='village']:has(.td-walk) .td-squad-status { inset-block-end: 4.75rem; }
+  /* Under a finger the note above the map's title is 44 high. The title starts below it. */
+  @container td-squad (max-width: 760px) {
+    .td-squad:has(.td-squad-status .td-squad-coverage) .td-town-title { top: 7.5rem; }
+  }
 }
 /* A card at a door or a first visitor's line has the foot of a narrow street. The note waits in the lists' drawer. */
 @container td-squad (width < 876px) {
