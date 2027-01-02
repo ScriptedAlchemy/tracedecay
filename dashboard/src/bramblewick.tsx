@@ -241,7 +241,7 @@ function CheckoutWorld({ projects: opened, current: id, query, gates, close, sou
 
   return <>
     <button className="leave-world" type="button" onClick={() => close(id, false)}>Back to source</button>
-    <LocalReplay enabled returnLabel="Return to checkout">
+    <LocalReplay enabled>
       <SquadView model={model} selectedId={null} onSelect={() => {}}
         projectTravel={travel} projectWork={work} />
     </LocalReplay>

@@ -442,7 +442,7 @@ ends when the process has exited. MCP cancellation is not measured.
 
 ### Measure a reader under load
 
-[readerLoad.mjs](test/readerLoad.mjs) runs the portable worker against a large
+[readerLoad.mjs](test/benchmarks/readerLoad.mjs) runs the portable worker against a large
 repository. It reports startup, unchanged reads, bursts of saves, and queries
 queued behind indexing. A second worker reads a linked worktree during the
 backlog. Point it at a clean, disposable clone, because it edits source files.
@@ -451,7 +451,7 @@ It restores them when it finishes.
 ```sh
 TD_LOAD_REPEAT_MS=1000 TD_LOAD_REPOSITORY=/tmp/rust \
 TD_LOAD_TARGET='{"path":"compiler/rustc_span/src/source_map.rs","symbol":"span_to_snippet"}' \
-node plugin/t3/test/readerLoad.mjs
+node plugin/t3/test/benchmarks/readerLoad.mjs
 ```
 
 `startup` and `unchanged` divide a first and a repeated question into stages:
@@ -475,14 +475,14 @@ indexing job, or if queued replies cite different generations. Other timings hav
 
 ### Measure searches
 
-[searchSpeed.mjs](test/searchSpeed.mjs) sends four searches at once to a cold
+[searchSpeed.mjs](test/benchmarks/searchSpeed.mjs) sends four searches at once to a cold
 reader, runs 17 searches alone in a new process each, and repeats a search under a
 3.2 second deadline until it answers. It reports time, peak memory and CPU, which
 includes Git and the start of Node. It names each exact match that one reader shows
 and another leaves out for a weaker one. The last reader is the one to compare with. The checkout is only read.
 
 ```sh
-node plugin/t3/test/searchSpeed.mjs /path/to/large/checkout \
+node plugin/t3/test/benchmarks/searchSpeed.mjs /path/to/large/checkout \
   new=plugin/t3=bazel-bin/engine/node/tracedecay_engine_node.node \
   master=/path/to/master/plugin/t3=/path/to/master/addon.node
 ```

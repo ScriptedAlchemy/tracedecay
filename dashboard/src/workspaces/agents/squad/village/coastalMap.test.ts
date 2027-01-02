@@ -107,6 +107,32 @@ it('frames recorded gates independently of live positions and returns to the pan
   expect(map.viewpoint()).toEqual(snapshot);
 });
 
+it('zooms on the chosen resident when the button is pressed before a frame has shown the choice', () => {
+  const canvas = { clientWidth: 1200, clientHeight: 800, dataset: {}, addEventListener() {} } as unknown as HTMLCanvasElement;
+  const map = coastalMap(canvas, () => {}, () => {}, () => {}, () => {}, () => {});
+  const camera = new T.PerspectiveCamera(50, 1.5, .055, 145);
+  map.plan(new Map([
+    ['mill', { at: new T.Vector3(-22, 0, 0), facing: 0 }], ['forge', { at: new T.Vector3(22, 0, 0), facing: 0 }],
+  ]), new Map([['west', 'mill'], ['east', 'forge']]));
+  const draw = () => {
+    map.position(camera, new T.Vector3(), true);
+    map.frame(camera, 'mill', 0, true, new Map(), new Map());
+  };
+  draw();
+  map.update([], 'east', false, false, false, new Map(), null);
+  draw();
+  const chosen = map.viewpoint();
+  map.reset();
+  draw();
+  expect(map.viewpoint().x).not.toBeCloseTo(chosen.x);
+
+  map.update([], null, false, false, false, new Map(), null);
+  map.update([], 'east', false, false, false, new Map(), null);
+  map.zoom(1.25);
+  draw();
+  expect(map.viewpoint()).toEqual({ ...chosen, width: chosen.width / 1.25 });
+});
+
 it('frames the selected workbench for a resident with two outcomes at one recorded address', () => {
   const canvas = { clientWidth: 390, clientHeight: 800, dataset: {}, addEventListener() {} } as unknown as HTMLCanvasElement;
   const map = coastalMap(canvas, () => {}, () => {}, () => {}, () => {}, () => {});

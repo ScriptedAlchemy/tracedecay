@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { population } from '../population.mjs';
+import { population } from '../test/population.mjs';
 import { machine, residentBytes } from './session.mjs';
 import { spread } from './record.mjs';
 import { player } from './walker.mjs';

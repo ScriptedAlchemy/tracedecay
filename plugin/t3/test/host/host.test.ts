@@ -176,6 +176,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted T3 workspace serves project evidence 
       }
     }).pipe(Effect.provide(skills));
     if (resources.length === 0) {
+      assert.ok(!process.env.CI, 'CI must test a build with the engine. Build with --engine.');
       console.log('Squad-only build. Native worktree checks require --engine.');
       await run(Effect.gen(function* () {
         yield* checkSkills;

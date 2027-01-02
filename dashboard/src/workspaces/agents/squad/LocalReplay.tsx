@@ -12,9 +12,7 @@ type Replay =
 const STORED: Replay = { kind: 'stored' };
 const CONTROL = 'td-hit rounded-sm border border-edge-subtle bg-surface-2 px-3 text-sm text-text-primary hover:border-accent focus-visible:outline-2 focus-visible:outline-accent';
 
-export function LocalReplay({ enabled, children, returnLabel = 'Return to stored squad' }: {
-  enabled: boolean; children: ReactNode; returnLabel?: string;
-}) {
+export function LocalReplay({ enabled, children }: { enabled: boolean; children: ReactNode }) {
   const [replay, setReplay] = useState<Replay>(STORED);
   const active = useRef<AbortController | null>(null);
   const nextId = useRef(0);
@@ -67,7 +65,7 @@ export function LocalReplay({ enabled, children, returnLabel = 'Return to stored
             <input ref={picker} type="file" accept=".jsonl" aria-label="Codex JSONL recording" hidden onChange={readFile} />
             {showingLocal && (
               <button type="button" className={CONTROL} onClick={returnToStored}>
-                {replay.kind === 'reading' ? 'Cancel import' : returnLabel}
+                {replay.kind === 'reading' ? 'Cancel import' : 'Return to checkout'}
               </button>
             )}
           </div>

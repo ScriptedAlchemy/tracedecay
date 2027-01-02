@@ -592,7 +592,7 @@ test('different map samples and file visits preserve the active agent index and 
   assert.notEqual((await symbols()).index.generation, first.index.generation);
 });
 
-test('installed operation handlers bind place requests and reject malformed or cross-checkout replies', async () => {
+test('the plugin’s place operations bind place requests and reject malformed or cross-checkout replies', async () => {
   const handlers = await Effect.runPromise(featurePlugin.activate);
   const release = traceDecayRelease('node.js', 'web.js');
   const address = { checkoutId: hash('checkout'), head: null };
