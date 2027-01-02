@@ -227,6 +227,7 @@ class FleetTests(TestCase):
         with self.after_the_first_link(end):
             self.run_whole()
         retiring.join()
+        self.wait_for_cleanups()  # That of the new job forked from this process, perhaps while the thread held a lock.
         self.assertFalse(slot.exists())
         self.assertLess(self.sent[-1], 1000)  # All packs came from the other workspace.
 
