@@ -16,6 +16,7 @@ on:
       - "MODULE.bazel"
       - "MODULE.bazel.lock"
       - "engine/**"
+      - "tests/fixtures/packaged_host_events/**"
       - "dashboard/**"
       - "plugin/t3/**"
       - "sdks/typescript/**"
