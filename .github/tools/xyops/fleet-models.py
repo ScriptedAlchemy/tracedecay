@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Bounded models of how fleet jobs and clean-ups share one machine, run on fleet-worker.py itself.
 
-Each actor is a thread that runs the worker's own workspace() or clean(). Folders and locks are
-kept in memory, because the model visits thousands of orders. test-fleet.py uses real ones. An
+Each actor is a thread that runs the worker's own workspace(), share_packs() or clean(). Folders and
+locks are kept in memory, because the model visits thousands of orders. test-fleet.py uses real ones. An
 actor stops before each step that others can observe, and the model chooses who goes next, so it
 reaches every order of those steps. It may also kill one actor at any step, as SIGKILL would: its
 locks open and none of its code runs again.
+
+The model replaces measure(), delete(), owned(), spare_files(), open_files(), whole() and
+clean_in_background(). It therefore says nothing about what a clean-up counts, where and how it deletes,
+which processes it finds, or how it leaves its job. The tests in test-fleet.py cover those.
 
 Every state must keep the workspaces that jobs use. Every ending must be clean. If an actor was
 killed, one more clean-up, as the schedule starts it, must finish the work.
@@ -37,25 +41,49 @@ def load(source: str) -> types.ModuleType:
     return module
 
 
+PACKS = {"pack-1", "pack-2"}
+
+
 class Folder(PurePosixPath):
-    """What the worker uses of pathlib.Path, on a disk in memory. `disk` maps each folder to its time and files."""
+    """What the worker uses of pathlib.Path, on a disk in memory. `disk` maps each folder to its time and files.
+
+    A workspace is one folder there. Its files are the packs of its repository, `src` if it has one, and `snapshots`.
+    """
 
     disk: dict = {}
+    run: Run
+
+    def files(self) -> set[str]:
+        """The files of the workspace that this path is in."""
+        return next((self.disk[path][1] for path in (self, *self.parents) if path in self.disk and path.parent != path), set())
 
     def mkdir(self, **_):
         self.disk.setdefault(self, [0, set()])
 
     def iterdir(self):
-        return [path for path in self.disk if path.parent == self]
+        return [path for path in self.disk if path.parent == self] + [
+            self / name for name in ("src", "snapshots") if self.parent == ROOT / "workspaces" and name in self.files()]
+
+    def glob(self, _pattern):
+        self.run.by_thread.actor.pause("list the packs")
+        return [self / name for name in sorted(self.files() & PACKS)]
 
     def is_dir(self):
         return self in self.disk
 
+    def is_file(self):
+        return self.name in self.files()
+
     def stat(self):
         return types.SimpleNamespace(st_mtime=self.disk[self][0])
 
-    def read_text(self):
-        raise FileNotFoundError(self)
+    def write_text(self, _text):
+        self.files().add(self.name)
+
+    def unlink(self, missing_ok=False):
+        assert missing_ok or self.is_file()
+        self.run.by_thread.actor.pause(f"unlink {self.name}")
+        self.files().discard(self.name)
 
     def rename(self, target):
         if self not in self.disk:
@@ -135,23 +163,27 @@ class Run:
     def __init__(self, model, worker: types.ModuleType):
         self.model, self.worker, self.kills, self.clock = model, worker, 0, 10
         self.errors: list[str] = []
+        self.started_over = False
         self.actors: list[Actor] = []
         self.by_thread = threading.local()
-        Folder.disk = {}
+        Folder.disk, Folder.run = {}, self
         vars(worker).update(
             ROOT=ROOT, WORKSPACES=ROOT / "workspaces", Path=Folder, lock=self.lock, delete=self.delete,
             free_space=self.free_space, measure=self.sizes, clean_in_background=self.clean_in_background,
-            prune_temporary_files=lambda: None, shortage=str, move=self.move_folder, print=lambda *_, **__: None,
-            os=types.SimpleNamespace(utime=self.touch), subprocess=types.SimpleNamespace(run=lambda *_, **__: None),
+            owned=lambda path: path, spare_files=lambda _: iter(()), open_files=set, read_text=self.read_text,
+            replace_file=lambda *_: None, whole=lambda _listed, src, _env: PACKS <= src.files(),
+            real_folder=lambda path: path in Folder.disk or "src" in path.files(),
+            shortage=str, move=self.move_folder, print=lambda *_, **__: None,
+            os=types.SimpleNamespace(utime=self.touch, link=self.link), subprocess=types.SimpleNamespace(run=lambda *_, **__: None),
             tempfile=types.SimpleNamespace(mkdtemp=self.mkdtemp), time=types.SimpleNamespace(time=lambda: 100),
             WARM_WORKSPACES=1, GIB=1, MAX_AGE=10**9, **model.limits)
         worker.make_folders()
         for at, name in enumerate(model.warm):
-            Folder.disk[ROOT / "workspaces" / name] = [at, {"content"}]
+            Folder.disk[ROOT / "workspaces" / name] = [at, {"content", "src", "snapshots", *PACKS}]
         for name in model.retired:
             Folder.disk[ROOT / "retired" / name] = [0, {"content"}]
         for name, repo in model.jobs.items():
-            self.start(name, lambda actor, repo=repo: self.job(actor, repo))
+            self.start(name, lambda actor, repo=repo, empty=name in model.clean_first: self.job(actor, repo, empty))
         for name in model.cleaners:
             self.start(name, lambda _: worker.clean())
 
@@ -164,7 +196,7 @@ class Run:
 
     # What the worker calls. Each stops before the step that others can observe.
 
-    def lock(self, path: Folder, wait: bool = True):
+    def lock(self, path: Folder, wait: bool = True, create: bool = True):
         actor = self.by_thread.actor
         if wait and path.parent == ROOT:
             actor.pause(f"lock {path.name}", path)
@@ -178,8 +210,21 @@ class Run:
         self.by_thread.actor.pause("move a folder")
         source.rename(target)
 
+    def read_text(self, path: Folder) -> str:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        return path.name
+
+    def link(self, pack: Folder, target: Folder) -> None:
+        self.by_thread.actor.pause("link a pack")
+        target.write_text(self.read_text(pack))
+
     def delete(self, folder: Folder) -> None:
         actor = self.by_thread.actor
+        if folder not in Folder.disk:  # An entry of a workspace, which goes file by file.
+            for name in sorted(PACKS if folder.name == "src" else ()):
+                (folder / name).unlink(missing_ok=True)
+            return folder.unlink(missing_ok=True)
         actor.pause("delete the content")
         Folder.disk[folder][1].clear()
         if self.model.kills:  # Only a kill can come between.
@@ -199,7 +244,7 @@ class Run:
     def clean_in_background(self) -> None:
         self.start(f"clean after {self.by_thread.actor.name}", lambda _: self.worker.clean())
 
-    def sizes(self) -> dict:
+    def sizes(self, _counted) -> dict:
         return {ROOT: self.used()}
 
     def used(self) -> int:
@@ -208,11 +253,20 @@ class Run:
     def free_space(self) -> int:
         return self.model.disk - self.used()
 
-    def job(self, actor: Actor, repo: str) -> None:
+    def job(self, actor: Actor, repo: str, clean_first: bool) -> None:
         try:
-            with self.worker.workspace(repo, False) as slot:
+            with self.worker.workspace(repo, clean_first) as slot:
                 actor.slot = slot
-                Folder.disk.get(slot, [0, set()])[1].update({"content", actor.name})
+                files = Folder.disk.get(slot, [0, set()])[1]
+                files.update({"content", actor.name})
+                if not self.worker.warm(slot):  # As execute() does.
+                    files.add("src")
+                    if not self.worker.share_packs(repo, slot / "snapshots", slot / "src", {}):
+                        files -= PACKS
+                        self.started_over = True
+                if files & PACKS and not PACKS <= files:
+                    self.errors.append("aJobBuildsOnlyOnAllPacks")
+                files.update(PACKS | {"snapshots"})
                 actor.pause("run the command")
                 actor.slot = None
         except self.worker.WorkerError:
@@ -252,7 +306,12 @@ class Run:
 
     def broken_now(self) -> str | None:
         if self.errors:
-            return f"everyActorFinishes ({self.errors[0]})"
+            return self.errors[0] if self.errors[0].startswith("aJob") else f"everyActorFinishes ({self.errors[0]})"
+        if self.started_over and self.model.shares_all:
+            return "aCleanUpNeverInterruptsSharing"
+        for slot in (ROOT / "workspaces").iterdir():
+            if self.worker.warm(slot) and not PACKS <= slot.files():
+                return "aWarmWorkspaceIsWhole"
         for actor in self.actors:
             if actor.slot and not {"content", actor.name} <= Folder.disk.get(actor.slot, [0, set()])[1]:
                 return "aWorkspaceInUseStays"
@@ -321,7 +380,12 @@ def explore(model, source: str) -> tuple[int, str | None]:
     return len(seen), None
 
 
-class TwoJobs:
+class Model:
+    clean_first = ()  # Jobs with --clean
+    shares_all = False  # Whether nothing but a clean-up could interrupt a job that links packs.
+
+
+class TwoJobs(Model):
     """Two jobs of one repository reuse the two workspaces that a burst left, while the schedule cleans up."""
 
     warm, retired = ("a-warm0000", "a-warm0001"), ()
@@ -330,7 +394,7 @@ class TwoJobs:
     limits = {"BUDGET": 99, "MIN_FREE": 0, "TRIM_BELOW": 0}
 
 
-class KilledActor:
+class KilledActor(Model):
     """A job ends and two clean-ups overlap. Any of them may be killed at any step."""
 
     warm, retired = ("a-warm0000", "a-warm0001", "b-warm0000"), ("b-left0000.1",)
@@ -339,7 +403,7 @@ class KilledActor:
     limits = {"BUDGET": 1, "MIN_FREE": 0, "TRIM_BELOW": 0}
 
 
-class FullDisk:
+class FullDisk(Model):
     """Two jobs need room that only a clean-up can make. Each must start with it or be refused."""
 
     warm, retired = ("b-warm0000", "c-warm0000"), ()
@@ -348,11 +412,30 @@ class FullDisk:
     limits = {"BUDGET": 99, "MIN_FREE": 2, "TRIM_BELOW": 2}
 
 
-MODELS = {"twoJobs": TwoJobs(), "killedActor": KilledActor(), "fullDisk": FullDisk()}
+class SharedPacks(Model):
+    """A second job links the packs of the only warm workspace, whose job ends. Then a clean-up wants that workspace."""
+
+    warm, retired = ("a-warm0000",), ()
+    jobs, cleaners, shares_all = {"job1": "a", "job2": "a"}, ("schedule",), True
+    disk, may_refuse, kills = 99, False, 0
+    limits = {"BUDGET": 99, "MIN_FREE": 0, "TRIM_BELOW": 0}
+
+
+class EmptiedPacks(Model):
+    """One job empties its workspace for --clean while another links its packs. Either may be killed."""
+
+    warm, retired = ("a-warm0000",), ()
+    jobs, cleaners, clean_first = {"job1": "a", "job2": "a"}, (), ("job1",)
+    disk, may_refuse, kills = 99, False, 1
+    limits = {"BUDGET": 99, "MIN_FREE": 0, "TRIM_BELOW": 0}
+
+
+MODELS = {"twoJobs": TwoJobs(), "killedActor": KilledActor(), "fullDisk": FullDisk(),
+          "sharedPacks": SharedPacks(), "emptiedPacks": EmptiedPacks()}
 
 FAULTS = [
     ("twoJobs", "a clean-up ignores the lease of a running job",
-     "        if busy(folder):\n            return False\n", "", "aWorkspaceInUseStays"),
+     "        if folder.parent == WORKSPACES and busy(folder):\n            return False\n", "", "aWorkspaceInUseStays"),
     ("twoJobs", "a clean-up moves folders without the lock that guards new leases",
      '            with lock(ROOT / "workspace.lock"):\n                if not any(',
      "            with contextlib.nullcontext():\n                if not any(", "aWorkspaceInUseStays"),
@@ -361,14 +444,23 @@ FAULTS = [
      '    cleaner = lock(ROOT / "cleanup.lock", wait=False)\n    if not cleaner:\n        return 0\n    with cleaner:\n',
      "onlyWarmWorkspacesStay"),
     ("killedActor", "a clean-up deletes nothing that an earlier one left",
-     '            for folder in (ROOT / "retired").iterdir():\n                delete(folder)\n',
-     '            for folder in (ROOT / "retired").iterdir() if "sizes" in locals() else ():\n                delete(folder)\n',
+     '            for folder in (ROOT / "retired").iterdir():\n',
+     '            for folder in (ROOT / "retired").iterdir() if "sizes" in locals() else ():\n',
      "aRetiredWorkspaceGoes"),
     ("killedActor", "a clean-up ignores the budget",
      "    if used > BUDGET or free_space() < TRIM_BELOW:\n", "    if free_space() < TRIM_BELOW:\n",
      "theRootStaysWithinItsBudget"),
     ("fullDisk", "a clean-up ignores the free space",
      "    if used > BUDGET or free_space() < TRIM_BELOW:\n", "    if used > BUDGET:\n", "theDiskKeepsItsFreeSpace"),
+    ("sharedPacks", "a job links packs without the lock that retirement takes",
+     '        with lock(ROOT / "workspace.lock"):  # No clean-up moves', "        with contextlib.nullcontext():  # No clean-up moves",
+     "aCleanUpNeverInterruptsSharing"),
+    ("emptiedPacks", "a job trusts linked packs without a check",
+     "    if not whole(listed, src, env):\n        return False\n", "", "aJobBuildsOnlyOnAllPacks"),
+    ("emptiedPacks", "a job goes on with the packs that came before one was missing",
+     "without that lock.\n        return False\n", "without that lock.\n        return True\n", "aJobBuildsOnlyOnAllPacks"),
+    ("emptiedPacks", "a job empties a workspace that still looks warm",
+     '                (slot / "snapshots").unlink(missing_ok=True)  #', "                #", "aWarmWorkspaceIsWhole"),
 ]
 
 

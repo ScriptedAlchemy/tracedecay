@@ -182,6 +182,117 @@ class FleetTests(TestCase):
         self.assertGreater(self.sent[0], 100_000)
         self.assertLess(max(self.sent[1:]), 1000)
 
+    def busy_workspace(self):
+        """Return the warm workspace of four jobs, each with its own Git pack, and the lease of a fifth one."""
+        for n in range(4):
+            (self.src / f"f{n}").write_text(f"{n}\n" * 50)
+            git(self.src, "add", ".")
+            git(self.src, "commit", "-qm", str(n))
+            self.assertEqual(self.run_fleet()[0], 0)
+        self.wait_for_cleanups()
+        slot, = worker.by_age()
+        lease = worker.lock(slot / "lock")
+        self.addCleanup(lease.close)
+        return slot, lease
+
+    def run_whole(self):
+        """Run a job that fails unless each file of its history is there."""
+        code, log = self.run_fleet("git fsck --connectivity-only && cat f0 f3")
+        self.assertEqual(code, 0, log)
+
+    @contextmanager
+    def after_the_first_link(self, work):
+        original, done = os.link, []
+
+        def link(*args, **kwargs):
+            original(*args, **kwargs)
+            if not done:
+                done.append(work())
+
+        with patch.object(os, "link", link):
+            yield
+        self.assertEqual(len(done), 1)
+
+    def test_a_clean_up_cannot_take_a_workspace_while_its_packs_are_linked(self):
+        slot, lease = self.busy_workspace()
+        retiring = Thread(target=worker.clean)
+
+        def end():  # The other job ends, and a clean-up wants its workspace.
+            lease.close()
+            os.utime(slot, (1, 1))
+            retiring.start()
+            time.sleep(0.5)
+            self.assertTrue(slot.exists())
+
+        with self.after_the_first_link(end):
+            self.run_whole()
+        retiring.join()
+        self.assertFalse(slot.exists())
+        self.assertLess(self.sent[-1], 1000)  # All packs came from the other workspace.
+
+    def test_a_workspace_that_got_only_some_packs_starts_over(self):
+        slot, _ = self.busy_workspace()
+        # A job with --clean empties its own workspace, and needs no lock for that.
+        with self.after_the_first_link(lambda: worker.delete(slot / "src")):
+            self.run_whole()
+        self.assertGreater(self.sent[-1], self.sent[0])  # Every commit was sent, and not only the last one.
+        self.run_whole()
+
+    def test_a_workspace_is_warm_only_once_its_packs_are_known_to_be_whole(self):
+        slot, _ = self.busy_workspace()
+        pack = max((slot / "src" / ".git" / "objects" / "pack").glob("*.pack"), key=lambda path: path.stat().st_size)
+        for file in pack.parent.glob(pack.stem + ".*"):
+            file.unlink()
+        original, seen = worker.whole, []
+
+        def whole(listed, src, env):
+            seen.append(worker.warm(src.parent))
+            return original(listed, src, env)
+
+        with patch.object(worker, "whole", whole):
+            self.run_whole()
+        self.assertEqual(seen, [False])
+        self.assertGreater(self.sent[-1], self.sent[0])
+        self.run_whole()
+
+    def test_a_job_that_is_killed_while_it_empties_its_workspace_leaves_nothing_warm(self):
+        self.assertEqual(self.run_fleet()[0], 0)
+        slot, = worker.by_age()
+        with patch.object(worker, "delete", side_effect=worker.Stopped), self.assertRaises(worker.Stopped):
+            with worker.workspace(self.snapshot().repo, True):
+                pass
+        self.assertTrue((slot / "src" / ".git").is_dir())
+        self.assertFalse(worker.warm(slot))
+
+    def test_a_workspace_in_which_git_failed_is_not_used_again(self):
+        (self.src / "large").write_bytes(os.urandom(100_000))
+        self.assertEqual(self.run_fleet("mkdir node_modules; touch node_modules/warm")[0], 0)
+        copy, = self.workspaces()
+        for pack in (copy / ".git" / "objects" / "pack").glob("*.pack"):
+            pack.chmod(0o600)
+            pack.write_bytes(b"")
+        (self.src / "tracked").write_text("changed\n")
+        with self.assertRaisesRegex(worker.WorkerError, "git failed.*next job does not use"):
+            self.run_fleet()
+        code, log = self.run_fleet("ls node_modules; git fsck --connectivity-only && wc -c large")
+        self.assertEqual(code, 0, log)
+        self.assertNotIn("warm", log)
+        self.assertEqual(len(self.workspaces()), 1)
+
+    def test_a_job_that_ended_before_its_checkout_was_complete_leaves_nothing_warm(self):
+        original = worker.checkout
+
+        def stopped(*args):
+            raise worker.Stopped
+
+        with patch.object(worker, "checkout", stopped), self.assertRaises(worker.Stopped):
+            self.run_fleet()
+        slot = self.workspaces()[0].parent
+        (slot / "src" / "left").touch()
+        with patch.object(worker, "checkout", original):
+            self.assertEqual(self.run_fleet("test ! -e left")[0], 0)
+        self.assertEqual(self.workspaces(), [slot / "src"])
+
     def warm(self, repo, *, megabytes=0, used=0, branches=None):
         """Leave an idle workspace that a job last used `used` seconds after the others."""
         worker.make_folders()

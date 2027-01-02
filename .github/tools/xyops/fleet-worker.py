@@ -82,6 +82,10 @@ class WorkerError(Exception):
     pass
 
 
+class GitError(WorkerError):
+    """Git failed on the files of a workspace, so no later job may use them."""
+
+
 class Stopped(Exception):
     pass
 
@@ -138,7 +142,10 @@ def checked(args, env, **kwargs):
 
 
 def git(src, env, *args, **kwargs):
-    return checked(["git", "-C", str(src), *args], env, **kwargs)
+    try:
+        return checked(["git", "-C", str(src), *args], env, **kwargs)
+    except WorkerError as error:
+        raise GitError(f"{error} at `git {args[0]}`") from None
 
 
 def open_regular(path, flags):
@@ -539,6 +546,11 @@ def require_space():
         raise WorkerError(shortage(used))
 
 
+def warm(slot):
+    """Whether a job can build on what is in a workspace. `snapshots` exists only while its Git files are known to be whole."""
+    return (slot / "snapshots").is_file() and real_folder(slot / "src") and real_folder(slot / "src" / ".git")
+
+
 @contextlib.contextmanager
 def workspace(repo, clean_first):
     make_folders()
@@ -558,7 +570,8 @@ def workspace(repo, clean_first):
     try:
         with lease:
             os.utime(slot)
-            if clean_first:
+            if clean_first or not warm(slot):
+                (slot / "snapshots").unlink(missing_ok=True)  # First, because a kill can come before the rest has gone.
                 for path in slot.iterdir():
                     if path.name != "lock":
                         delete(path)
@@ -755,29 +768,60 @@ def load_manifest():
     return manifest, system, arch, host
 
 
-def known_objects(snapshots, src, env):
-    """List the commits here, and what recent uncommitted trees add to them."""
+def packed_commits(src, env):
     objects = git(src, env, "cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)",
                   capture=True).decode().splitlines()
-    commits = [line[7:] for line in objects if line.startswith("commit ")][:MAX_KNOWN // 2]
+    return [line[7:] for line in objects if line.startswith("commit ")][:MAX_KNOWN // 2]
+
+
+def recent_snapshots(listed):
+    """Return the commit, the staged tree and the file tree of each recent job."""
+    return [line.split() for line in listed.splitlines()[-KEPT_SNAPSHOTS:]]
+
+
+def known_objects(snapshots, src, env):
+    """List the commits here, and what recent uncommitted trees add to them."""
     added = []
     if snapshots.is_file():
-        recent = [line.split() for line in snapshots.read_text().splitlines()[-KEPT_SNAPSHOTS:]]
+        recent = recent_snapshots(snapshots.read_text())
         trees = {tree for _, *dirty in recent for tree in dirty}
         added = git(src, env, "rev-list", "--objects", "--no-object-names", *trees, "--not",
                     *{head + "^{tree}" for head, _, _ in recent}, capture=True).decode().split()
-    return commits, added[:MAX_KNOWN // 2]
+    return packed_commits(src, env), added[:MAX_KNOWN // 2]
 
 
-def share_packs(repo, snapshots, src):
-    """Link the Git packs of this repository's newest workspace, so they are not sent again."""
-    with contextlib.suppress(FileNotFoundError):  # Its job may be clearing it.
-        siblings = sorted(WORKSPACES.glob(repo + "-*/snapshots"), key=lambda p: p.stat().st_mtime)
-        if siblings:
-            listed = siblings[-1].read_text()
-            for pack in siblings[-1].parent.glob("src/.git/objects/pack/pack-*"):
+def whole(listed, src, env):
+    """Whether Git has every file of every commit and tree that this workspace will tell the client it has.
+
+    `git fsck` would also read each object, and it fails where the history is cut off. This only looks each one up.
+    """
+    try:
+        names = {*packed_commits(src, env), *(name for names in recent_snapshots(listed) for name in names)}
+        git(src, env, "rev-list", "--quiet", "--objects", "--no-walk", *names)
+    except GitError:
+        return False
+    return True
+
+
+def share_packs(repo, snapshots, src, env):
+    """Link the Git packs of this repository's newest workspace, so they are not sent again.
+
+    Return False if this workspace must start over, because only some of them came.
+    """
+    try:
+        with lock(ROOT / "workspace.lock"):  # No clean-up moves the other workspace meanwhile.
+            siblings = [slot for slot in by_age() if slot.name.startswith(repo + "-") and (slot / "snapshots").is_file()]
+            if not siblings:
+                return True
+            listed = read_text(siblings[-1] / "snapshots")
+            for pack in (siblings[-1] / "src" / ".git" / "objects" / "pack").glob("pack-*"):
                 os.link(pack, src / ".git" / "objects" / "pack" / pack.name)
-            snapshots.write_text(listed)
+    except FileNotFoundError:  # A job with --clean empties its own workspace without that lock.
+        return False
+    if not whole(listed, src, env):
+        return False
+    snapshots.write_text(listed)
+    return True
 
 
 def receive_pack(manifest, snapshots, src, env, job_dir):
@@ -803,13 +847,13 @@ def tree_env(src, env):
     return {**env, "GIT_INDEX_FILE": str(src / ".git" / "fleet-index")}
 
 
-def verify(src, env, tree, problem):
+def verify(src, env, tree, problem, failure=WorkerError):
     env = tree_env(src, env)
     git(src, env, "add", "-A")
     actual = git(src, env, "write-tree", capture=True).decode().strip()
     if actual != tree:
         names = git(src, env, "diff-tree", "-r", "--name-only", tree, actual, capture=True)
-        raise WorkerError(f"{problem}: {', '.join(names.decode().splitlines()[:5])}")
+        raise failure(f"{problem}: {', '.join(names.decode().splitlines()[:5])}")
 
 
 def restore_refs(manifest, src, env):
@@ -832,6 +876,12 @@ def restore_refs(manifest, src, env):
             git(src, env, "branch", "-q", "--set-upstream-to", manifest["upstream"])
 
 
+def new_repository(manifest, src, env):
+    checked(["git", "init", "-q", "--object-format=" + manifest["format"], str(src)], env)
+    git(src, env, "config", "core.hooksPath", os.devnull)
+    git(src, env, "config", "gc.auto", "0")
+
+
 def checkout(manifest, src, env):
     dot_git = src / ".git"
     for stale in dot_git.glob("*.lock"):  # A stopped job can leave these behind.
@@ -839,7 +889,7 @@ def checkout(manifest, src, env):
     restore_refs(manifest, src, env)
     git(src, tree_env(src, env), "read-tree", "--reset", "-u", manifest["tree"])
     git(src, tree_env(src, env), "clean", "-ffdq")
-    verify(src, env, manifest["tree"], "the workspace differs from your checkout")
+    verify(src, env, manifest["tree"], "the workspace differs from your checkout", GitError)
     shutil.copyfile(dot_git / "fleet-index", dot_git / "index")
     git(src, env, "read-tree", "--reset", manifest["index"])
 
@@ -898,13 +948,13 @@ def execute():
             "pnpm_config_store_dir": str(package_store()),  # pnpm 11 and later ignore npm_config_ names.
             "PYTHONUNBUFFERED": "1",
         }
-        reused = (src / ".git").is_dir()
+        reused = warm(slot)
         try:
             if not reused:
-                checked(["git", "init", "-q", "--object-format=" + manifest["format"], str(src)], env)
-                git(src, env, "config", "core.hooksPath", os.devnull)
-                git(src, env, "config", "gc.auto", "0")
-                share_packs(manifest["repo"], snapshots, src)
+                new_repository(manifest, src, env)
+                if not share_packs(manifest["repo"], snapshots, src, env):
+                    delete(src)
+                    new_repository(manifest, src, env)
             receive_pack(manifest, snapshots, src, env, job_dir)
             checkout(manifest, src, env)
             with snapshots.open("a") as file:
@@ -914,6 +964,9 @@ def execute():
                 raise WorkerError("working directory is outside the snapshot or missing")
             toolchain(src, cwd, env, system, arch)
             installed = setup(manifest, slot / "setup", src, cwd, env)
+        except GitError as error:
+            snapshots.unlink(missing_ok=True)
+            raise WorkerError(f"{error}. The next job does not use this workspace's files") from None
         except WorkerError as error:
             raise WorkerError(f"{error}. --clean uses an empty workspace") if reused else error
         env["PATH"] += "".join(f":{folder}/node_modules/.bin" for folder in upward(src, cwd))
