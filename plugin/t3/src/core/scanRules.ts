@@ -103,13 +103,25 @@ export const currentOutsideWindow = (
 ) => threadId !== null && !members.has(threadId) && threadCurrent(threadId, unread);
 
 /** What was read at `readAt` answers a request only if the request was there before the read began. */
-export const answers = (
+const answers = (
   want: { readonly threadId: string | null; readonly at: number }, readAt: number,
   current: (threadId: string | null) => boolean,
 ) => want.at <= readAt && current(want.threadId);
 
+/** The requests that a read at `readAt` answers. */
+export const answered = <Want extends { readonly threadId: string | null; readonly at: number }>(
+  wants: Iterable<Want>, readAt: number, current: (threadId: string | null) => boolean,
+) => [...wants].filter(want => answers(want, readAt, current));
+
 /** Nobody has asked for a while, so the worker reads nothing. */
 export const isUnattended = (until: number, now: number) => until <= now;
+
+/**
+ * What the roster claims once the worker stops waiting. Nobody reads the rows of a paused worker, so they can fall behind.
+ * After a change there is something that it has not read.
+ */
+export const stateAfter = (woke: 'unattended' | 'asked' | 'changed' | 'due') =>
+  woke === 'asked' || woke === 'due' ? 'ready' as const : 'updating' as const;
 
 /** An older request that is still open waits for a thread that could not be read. Its retry answers that one. */
 export const askedSince = (wants: Iterable<{ readonly at: number }>, windowAt: number) => {
