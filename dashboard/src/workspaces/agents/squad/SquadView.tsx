@@ -507,8 +507,6 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const leg = useThreadLeg(projectWork);
   // Another thread in hand brings its own selection and closes what was open for the last one. The roster stays.
   const stay = leg ? JSON.stringify([scope, leg]) : scope;
-  // A saved selection can only be shown once the first roster names its resident.
-  const rosterScope = projectWork?.arriving ? stay + ' arriving' : stay;
   const headingId = useId();
   const unavailableId = useId();
   const board = useRef<HTMLElement>(null);
@@ -539,10 +537,16 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const drawerId = useId();
   const returning = returnToRequest && requestKey(returnToRequest);
   const [requestTarget, setRequestTarget] = useScopedState(stay, () => returning);
-  const [liveDrawer, setDrawer] = useScopedState<'agents' | 'requests' | 'agent' | null>(rosterScope, () =>
-    returnToRequest ? 'requests'
-      : selectedId === null || (onInspectFile && supportsVillage()) ? null : 'agent',
-  );
+  const savedDrawer = () => returnToRequest ? 'requests'
+    : selectedId === null || (onInspectFile && supportsVillage()) ? null : 'agent';
+  const [liveDrawer, setDrawer] = useScopedState<'agents' | 'requests' | 'agent' | null>(stay, savedDrawer);
+  // A saved selection can only be shown once the first roster names its resident. A drawer opened before then stays.
+  const arriving = !!projectWork?.arriving;
+  const [awaitsRoster, setAwaitsRoster] = useScopedState(stay, () => arriving);
+  if (awaitsRoster && !arriving) {
+    setAwaitsRoster(false);
+    if (liveDrawer === null) setDrawer(savedDrawer());
+  }
   const [replaying, setReplaying] = useScopedState(scope, () => false);
   const drawer = replaying ? null : liveDrawer;
   const [requestActors, setRequestActors] = useScopedState<readonly string[] | undefined>(stay, () => undefined);

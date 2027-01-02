@@ -345,6 +345,15 @@ describe('SquadView', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Agents' }));
   });
 
+  it('keeps a roster that was opened before the first residents arrived', () => {
+    const view = (actors: Actor[], arriving: boolean) =>
+      <ControlledSquad model={squad({ actors })} onOpenRequest={vi.fn()} projectWork={{ startOnFoot: false, arriving }} />;
+    const { rerender } = render(view([], true));
+    openRoster();
+    rerender(view([actor('agent-1')], false));
+    expect(within(screen.getByRole('region', { name: 'Agent roster' })).getByRole('button', { name: /^agent-1,/ })).toBeVisible();
+  });
+
   it('keeps the world mounted when opening the roster and requests from the keyboard', async () => {
     vi.stubGlobal('IntersectionObserver', class {});
     vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
