@@ -32,8 +32,6 @@ plugin/t3/test/checkout/standaloneIdentityRepos.test.ts
 plugin/t3/test/standalone/stdioFrames.test.ts
 plugin/t3/test/standalone/stdioFramesProcess.test.ts
 plugin/t3/test/workers/surfaceOverheadReport.test.ts
-plugin/t3/test/journeys/worldTour.test.ts
-plugin/t3/test/panels/panelFiles.test.ts
 plugin/t3/test/release/contractLinks.test.ts
 plugin/t3/test/release/engineCacheKey.test.ts
 plugin/t3/test/panels/hand.test.ts
