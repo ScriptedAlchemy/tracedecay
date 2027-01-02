@@ -39,6 +39,8 @@ const PhaseObservation = Schema.Struct({
 const OperationError = Schema.Struct({
   _tag: Schema.optionalKey(Schema.String), code: Schema.optionalKey(Schema.String),
   retryable: Schema.optionalKey(Schema.Boolean), requestId: Schema.optionalKey(Schema.String),
+  // The plugin's own reason. Without it a failed run says only `plugin-error`.
+  pluginError: Schema.optionalKey(Schema.Unknown),
 });
 type Timing = { ms: number; load: number | null };
 type Answer = Timing & {
@@ -311,10 +313,11 @@ measuredTest('hosted, retained standalone and one-shot standalone readers over t
         return { value, completedAt, ms: completedAt - start, load: load(), usage: sample ? delta(before, hostSnapshot()) : null };
       } catch (error) {
         const ms = performance.now() - start;
-        const { _tag, code, retryable, requestId } = checked(OperationError, error ?? {});
+        const { _tag, code, retryable, requestId, pluginError } = checked(OperationError, error ?? {});
         return { error: {
           ...(_tag !== undefined && { _tag }), ...(code !== undefined && { code }),
           ...(retryable !== undefined && { retryable }), ...(requestId !== undefined && { requestId }),
+          ...(pluginError !== undefined && { pluginError }),
         }, ms, load: load() };
       }
     };
