@@ -192,7 +192,7 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   await page.waitForFunction(native => window.log.draws && (!native ||
     window.log.reads.some(r => r.localId === 'checkout-map')), native);
   result.mountToDrawMs = await page.evaluate(() => window.log.frames[0]! - window.log.mountAt);
-  assert.equal((await button('Residents').textContent())!.trim(), 'Residents ' + size);
+  assert.equal((await button('Agents').textContent())!.trim(), 'Residents ' + size);
   assert.equal((await requests.textContent())!.trim(), 'Requests ' + initial);
   result.scene = await canvas.evaluate((node: HTMLCanvasElement) => {
     const gl = node.getContext('webgl2')!;
@@ -344,7 +344,7 @@ async function exercise(page: Page, cdp: CDPSession, result: Result, native: boo
   // Search after timing the request and zoom so the roster cannot shorten either path.
   if (size > 1) {
     result.phase = 'roster';
-    await activate(page, cdp, button('Residents'), result);
+    await activate(page, cdp, button('Agents'), result);
     const roster = page.getByRole('region', { name: 'Agent roster' });
     const search = roster.getByRole('searchbox', { name: 'Find an agent' });
     const rows = roster.getByRole('listitem');

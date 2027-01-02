@@ -181,7 +181,7 @@ test.skipIf(!process.env.T3_ROOT)('the 32-resident consumer renders scoped prese
   await page.evaluate(() => window.presenceEvidence('stale'));
   await marker.waitFor({ state: 'detached' });
   await page.evaluate(() => window.presenceEvidence('missing'));
-  await page.getByRole('button', { name: 'Residents', exact: true }).getByText('31', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Agents', exact: true }).getByText('31', { exact: true }).waitFor();
   assert.equal(await marker.count(), 0);
   await page.evaluate(() => window.presenceEvidence('complete'));
   await composer.click();
@@ -224,7 +224,7 @@ test.skipIf(!process.env.T3_ROOT)('two projects with the same thread ID keep ins
   await harbor.waitFor();
   await harbor.locator('canvas[data-level]').waitFor();
   assert.equal(await orchard.evaluate(node => node.clientWidth), width);
-  await page.getByRole('button', { name: 'Residents', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Agents', exact: true }).first().click();
   await page.getByRole('region', { name: 'Agent roster' })
     .getByRole('button', { name: /^Orchard resident 0,/ }).click();
   const selected = orchard.locator('.td-town-label[aria-pressed=true]');

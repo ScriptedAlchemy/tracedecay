@@ -157,7 +157,7 @@ test('an agent’s edit in a running T3 reaches the code tools, a saved decision
     const walk = page.locator('.td-walk'), map = button('Map overview');
     await map.or(button('Walk Bramblewick')).first().waitFor();
     if (await map.count()) await map.click();
-    await button('Residents').click();
+    await button('Agents').click();
     await page.locator(`[data-resident-id='${JSON.stringify(['thread', threadId])}']`).click();
     const resident = page.getByRole('region', { name: 'Selected agent' });
     await resident.waitFor();

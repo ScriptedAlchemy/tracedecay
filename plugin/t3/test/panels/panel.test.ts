@@ -218,7 +218,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     const tools = page.locator('details.td-world-tools');
     await tools.waitFor({ state: 'visible' });
     assert.equal(await tools.evaluate((element: HTMLDetailsElement) => element.open), false, 'the game opens with Tools collapsed');
-    assert.equal(await button('Residents').getAttribute('aria-expanded'), 'false');
+    assert.equal(await button('Agents').getAttribute('aria-expanded'), 'false');
     assert.equal(await button('Requests').getAttribute('aria-expanded'), 'false');
     const town = page.locator('.td-town[data-ready=true]');
     await town.waitFor();
@@ -265,7 +265,7 @@ test.skipIf(!process.env.T3_ROOT)('emitted workspace panel retries an uncertain 
     await button('Back to live').click();
     await button('Resume animation').click();
     await button('Watch').click();
-    await page.getByText('Scout · Needs attention').waitFor();
+    await page.getByText('Scout · Needs you').waitFor();
     await page.keyboard.press('Tab');
     assert.equal(await button('Watch').getAttribute('aria-pressed'), 'false');
     await button('Pause animation').click();

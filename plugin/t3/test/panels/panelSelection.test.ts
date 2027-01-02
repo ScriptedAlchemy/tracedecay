@@ -427,9 +427,9 @@ test.skipIf(!process.env.T3_ROOT)('a remembered selection never leaks into a for
   ]) {
     await remount(page, foreign);
     assert.equal(await selectedHeading(page).count(), 0, JSON.stringify(foreign));
-    await page.getByRole('button', { name: 'Residents', exact: true }).click();
+    await page.getByRole('button', { name: 'Agents', exact: true }).click();
     await page.getByRole('region', { name: 'Agent roster' })
-      .getByRole('button', { name: 'Delegate, codex, running', exact: true }).click();
+      .getByRole('button', { name: 'Delegate, codex, Working', exact: true }).click();
     assert.equal(await selectedHeading(page).textContent(), 'Delegate');
   }
   await remount(page);
@@ -450,9 +450,9 @@ test.skipIf(!process.env.T3_ROOT)('an in-place thread scope change clears select
   const foreign = { ...scope, threadId: 'other-thread' };
   await changeScope(page, foreign);
   assert.equal(await selectedHeading(page).count(), 0);
-  await page.getByRole('button', { name: 'Residents', exact: true }).click();
+  await page.getByRole('button', { name: 'Agents', exact: true }).click();
   await page.getByRole('region', { name: 'Agent roster' })
-    .getByRole('button', { name: 'Delegate, codex, running', exact: true }).click();
+    .getByRole('button', { name: 'Delegate, codex, Working', exact: true }).click();
   assert.equal(await selectedHeading(page).textContent(), 'Delegate');
   await changeScope(page, scope);
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
@@ -583,7 +583,7 @@ test.skipIf(!process.env.T3_ROOT)('the town keeps a blocked grandchild reachable
       });
       assert.deepEqual(layout, { full: true, fits: true });
     }
-    await button('Residents').click();
+    await button('Agents').click();
     await page.getByRole('searchbox', { name: 'Find an agent' }).fill('Grandchild');
     await page.getByRole('region', { name: 'Agent roster' }).getByRole('button', { name: /^Grandchild,/ }).click();
     await openAttention(page);

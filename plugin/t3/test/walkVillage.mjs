@@ -342,7 +342,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   await start.and(page.locator(':focus')).waitFor();
   assert.equal(await world.evaluate(canvas => canvas === document.querySelector('.td-town canvas')), true);
   assert.equal(await page.getByRole('region', { name: 'Squad map' }).count(), 0);
-  await button('Residents').waitFor();
+  await button('Agents').waitFor();
   assert.equal(await requests.getAttribute('data-attention'), 'true');
   await activate(requests, 'Shift+Tab');
   if (!touch) await page.getByRole('heading', { name: 'Needs you' }).and(page.locator(':focus')).waitFor();

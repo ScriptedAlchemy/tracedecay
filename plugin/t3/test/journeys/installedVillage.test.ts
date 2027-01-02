@@ -410,7 +410,7 @@ villageTest('adjacent installed panels follow their own thread as the project ro
     // Archive the focused thread. Its editor keeps focus, but neither panel may show an operator.
     await editor(neighbour).focus();
     await expectOwner(next, 'here · Curator');
-    const residents = page.getByRole('button', { name: 'Residents', exact: true });
+    const residents = page.getByRole('button', { name: 'Agents', exact: true });
     const expectResidents = async (count: number) => {
       // Partial coverage adds a plus sign.
       for (const index of [0, 1]) await residents.nth(index).getByText(new RegExp('^' + count + '\\+?$')).waitFor();
