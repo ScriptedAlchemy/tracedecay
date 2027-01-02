@@ -135,11 +135,11 @@ def git(src, env, *args, **kwargs):
     return checked(["git", "-C", str(src), *args], env, **kwargs)
 
 
-def lock(path, wait=True, shared=False):
+def lock(path, wait=True):
     """Return the locked file, which releases the lock when closed, or None if it is taken."""
     file = path.open("a")
     try:
-        fcntl.flock(file, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | (0 if wait else fcntl.LOCK_NB))
+        fcntl.flock(file, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
     except BlockingIOError:
         file.close()
         return None
@@ -193,8 +193,9 @@ def by_age():
     return sorted(WORKSPACES.iterdir(), key=lambda p: p.stat().st_mtime)
 
 
-# A job holds the `lock` in each folder that it uses, and takes it only while it holds
-# workspace.lock. A clean-up that holds workspace.lock can therefore trust what it sees.
+# A job holds the `lock` in its workspace until it ends, and takes it only while it holds
+# workspace.lock. A clean-up that holds workspace.lock can therefore trust what it sees. The package
+# store and the downloads belong to all jobs, so they go only while no workspace is in use.
 
 
 def busy(folder):
@@ -262,7 +263,7 @@ def unwanted(sizes):
     yield from (cache for cache in caches if sizes.get(cache, 0) > CACHE_CAP)
     if used > BUDGET or free_space() < MIN_FREE:
         downloads = [ROOT / "downloads"] if (ROOT / "downloads").is_dir() else []
-        yield from sorted([*stores, *downloads, *caches], key=lambda p: p.stat().st_mtime)
+        yield from sorted([*([] if running else [*stores, *downloads]), *caches], key=lambda p: p.stat().st_mtime)
 
 
 def measure():
@@ -275,9 +276,11 @@ def measure():
     stamps.update({folder: quarter // 4 for folder in shared if folder.is_dir()})
     known, sizes = read_json(ROOT / "sizes.json"), {}
     for folder, stamp in stamps.items():
-        name, stamp = str(folder), [folder.stat().st_ino, stamp]
-        recorded = known.get(name)
-        sizes[name] = recorded if recorded and recorded[0] == stamp else [stamp, folder_size(folder)]
+        name = str(folder)
+        with contextlib.suppress(FileNotFoundError):  # A job can end and delete its files.
+            stamp = [folder.stat().st_ino, stamp]
+            recorded = known.get(name)
+            sizes[name] = recorded if recorded and recorded[0] == stamp else [stamp, folder_size(folder)]
     replace_file(ROOT / "sizes.json", json.dumps(sizes))
     return {Path(name): size for name, (_, size) in sizes.items()}
 
@@ -432,25 +435,17 @@ def workspace(repo, clean_first):
         clean_in_background()
 
 
-@contextlib.contextmanager
-def shared_folders():
-    """Hold the package store and the downloads for a job, and return the store.
+def package_store():
+    """Return the pnpm store that all workspaces share, so an install links files instead of writing them.
 
-    All workspaces share the store, so an install links files instead of writing them. A new
-    store each week bounds its size. The last one stays for jobs that began before the change.
+    A new store each week bounds its size. The last one stays for jobs that began before the change.
+    The caller holds a workspace, which keeps the store and the downloads from being cleaned up.
     """
-    with lock(ROOT / "workspace.lock"):
-        store = ROOT / "pnpm-stores" / time.strftime("%G-%V")
-        leases = []
-        for folder in (store, ROOT / "downloads"):
-            folder.mkdir(exist_ok=True)
-            leases.append(lock(folder / "lock", shared=True))
-            os.utime(folder)
-    try:
-        yield store
-    finally:
-        for lease in leases:
-            lease.close()
+    store = ROOT / "pnpm-stores" / time.strftime("%G-%V")
+    for folder in (store, ROOT / "downloads"):
+        folder.mkdir(exist_ok=True)
+        os.utime(folder)  # The least recently used goes first.
+    return store
 
 
 def record_branch(slot, branch):
@@ -752,8 +747,7 @@ def execute():
     os.umask(0o077)
     if os.path.exists(ADMIT):
         subprocess.run([ADMIT], check=False)
-    with workspace(manifest["repo"], manifest["clean"]) as slot, shared_folders() as store, \
-            temporary_folder(slot) as job_dir:
+    with workspace(manifest["repo"], manifest["clean"]) as slot, temporary_folder(slot) as job_dir:
         record_branch(slot, manifest["branch"])
         src = slot / "src"
         home = slot / "home"
@@ -764,7 +758,7 @@ def execute():
             "TMPDIR": str(job_dir), "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TERMINAL_PROMPT": "0",
             "BAZELISK_HOME": str(home / "bazelisk"),
-            "pnpm_config_store_dir": str(store),  # pnpm 11 and later ignore npm_config_ names.
+            "pnpm_config_store_dir": str(package_store()),  # pnpm 11 and later ignore npm_config_ names.
             "PYTHONUNBUFFERED": "1",
         }
         reused = (src / ".git").is_dir()

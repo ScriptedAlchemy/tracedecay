@@ -216,7 +216,8 @@ repository_scripts() {
   python3 .github/tools/xyops/test-bridge.py
   python3 .github/tools/xyops/bridge-models.py
   python3 .github/tools/xyops/test-fleet.py
-  python3 .github/tools/xyops/fleet-models.py
+  # Master's copy of this script also tests pull requests whose base does not have this file yet.
+  [[ ! -f .github/tools/xyops/fleet-models.py ]] || python3 .github/tools/xyops/fleet-models.py
   node --test scripts/publish-npm-packages.test.mjs scripts/companion-publication.test.mjs
   if [[ $EVENT_NAME == pull_request ]]; then
     for test in release_drift_check release_safety install_script release_pr_integrity dashboard_bundle_check; do

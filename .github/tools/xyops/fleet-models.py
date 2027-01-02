@@ -110,12 +110,12 @@ class Actor:
 class Lease:
     """A lock file that an actor holds until it closes it or is killed."""
 
-    def __init__(self, actor: Actor, path: Folder, shared: bool):
+    def __init__(self, actor: Actor, path: Folder):
         self.actor = actor
-        actor.locks[self] = (path, shared)
+        actor.locks[self] = path
 
     def close(self):
-        if self.actor.locks.get(self) == (ROOT / "cleanup.lock", False):
+        if self.actor.locks.get(self) == ROOT / "cleanup.lock":
             self.actor.pause("unlock cleanup.lock")  # It has made its last check, and others still wait.
         self.actor.locks.pop(self, None)
 
@@ -164,15 +164,15 @@ class Run:
 
     # What the worker calls. Each stops before the step that others can observe.
 
-    def lock(self, path: Folder, wait: bool = True, shared: bool = False):
+    def lock(self, path: Folder, wait: bool = True):
         actor = self.by_thread.actor
         if wait and path.parent == ROOT:
             actor.pause(f"lock {path.name}", path)
-        if any(held == path and not (shared and other) for each in self.actors for held, other in each.locks.values()):
+        if any(path in each.locks.values() for each in self.actors):
             if wait:
                 raise AssertionError(f"{actor.name} went on without {path}")
             return None
-        return Lease(actor, path, shared)
+        return Lease(actor, path)
 
     def move_folder(self, source: Folder, target: Folder) -> None:
         self.by_thread.actor.pause("move a folder")
@@ -222,7 +222,7 @@ class Run:
     # What the model does.
 
     def ready(self) -> list[Actor]:
-        held = {path for actor in self.actors for path, _ in actor.locks.values()}
+        held = {path for actor in self.actors for path in actor.locks.values()}
         return [actor for actor in self.actors if not actor.done and actor.waits_for not in held]
 
     def moves(self) -> list[tuple[str, str]]:
@@ -247,7 +247,7 @@ class Run:
         return (
             tuple((str(path).split(".")[1], path.name.split(".")[0], tuple(sorted(files))) for path, (_, files) in folders),
             tuple((actor.name, actor.step, actor.done, actor.killed, actor.slot,
-                   tuple(sorted(path for path, _ in actor.locks.values()))) for actor in self.actors),
+                   tuple(sorted(actor.locks.values()))) for actor in self.actors),
         )
 
     def broken_now(self) -> str | None:

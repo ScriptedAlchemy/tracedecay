@@ -251,17 +251,17 @@ class FleetTests(TestCase):
         self.assertEqual(self.left(in_use), [False])
 
     def test_a_full_disk_takes_workspaces_first_then_what_all_jobs_share(self):
-        old, recent = self.warm("a", megabytes=2), self.warm("b", megabytes=2, used=1)
-        with worker.shared_folders() as store:
-            downloads = worker.ROOT / "downloads"
-            for folder in (store, downloads):
-                (folder / "content").write_bytes(os.urandom(2 * 2**20))
+        old, recent, in_use = self.warm("a", megabytes=2), self.warm("b", megabytes=2, used=1), self.warm("c")
+        store, downloads = worker.package_store(), worker.ROOT / "downloads"
+        for folder in (store, downloads):
+            (folder / "content").write_bytes(os.urandom(2 * 2**20))
+        with worker.lock(in_use / "lock"):  # All that a job of any version of the worker holds.
             with self.disk(10, TRIM_BELOW=4):
                 worker.clean()
                 self.assertEqual(self.left(old, recent, store, downloads), [False, True, True, True])
-            with self.disk(10, MIN_FREE=9, TRIM_BELOW=9):
+            with self.disk(10, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
                 worker.clean()
-                self.assertEqual(self.left(recent, store, downloads), [False, True, True])  # A job uses them.
+                self.assertEqual(self.left(recent, in_use, store, downloads), [False, True, True, True])
         os.utime(store, (1, 1))
         with self.disk(10, MIN_FREE=7, TRIM_BELOW=9):
             worker.clean()
