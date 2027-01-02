@@ -15,6 +15,8 @@ must then fail. A rule that survives its fault proves nothing. Run
 `python3 .github/tools/xyops/fleet-models.py`, or add the name of one model.
 """
 
+from __future__ import annotations
+
 import sys
 import threading
 import types
