@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { test } from '@rstest/core';
+import { rs, test } from '@rstest/core';
 import type { FeatureOperationDeclaration, PluginCommandInput, PluginCommandResult, PluginOperationError, PluginOperationInput, PluginOperationResult } from '@t3tools/contracts';
 import type { FeaturePluginIdentity } from '@t3tools/plugin-api/feature';
 import type { FeatureCommandOptions, FeatureInvocationOptions, FeatureReadScope, FeatureScope } from '@t3tools/plugin-api/feature-client';
@@ -185,7 +185,8 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       await street.getByText('Static structure · Possible paths', { exact: true }).waitFor();
       await street.getByRole('button', { name: /^return · L2/ }).waitFor();
       await street.getByRole('button', { name: 'Inspect impact' }).click();
-      assert.match(await page.getByLabel('Symbol (optional)').inputValue(), /greet$/);
+      // The tools load their code when they first open.
+      await rs.waitFor(async () => assert.match(await page.getByLabel('Symbol (optional)').inputValue(), /greet$/), { timeout: 20_000 });
       await page.getByLabel('Decision for this file').waitFor();
       await page.getByText('Code impact and decisions', { exact: true }).click();
       await page.locator('.td-world-tools > summary').click();

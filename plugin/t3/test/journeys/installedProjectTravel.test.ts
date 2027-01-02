@@ -646,12 +646,14 @@ async function travel(t: TestContext, id: CaseId) {
         const all = await roads();
         const to = all.findIndex(road => road.value === value);
         assert.ok(to >= 0, 'no footpath ' + value);
-        const current = await footpath.inputValue();
+        // After a visit the walker can stand on the connecting road, which the list leaves out. The keys start before its first entry.
+        const current = await street$.getAttribute('data-road');
         const at = all.findIndex(road => road.value === current);
-        assert.ok(at >= 0);
-        const right = (to - at + all.length) % all.length;
-        const key = right <= all.length - right ? 'ArrowRight' : 'ArrowLeft';
-        for (let presses = Math.min(right, all.length - right); presses > 0; presses--) await page.keyboard.press(key);
+        assert.ok(at >= 0 || current === 'departure', 'the walk stands on ' + current);
+        const right = to > at ? to - at : to - at + all.length;
+        const left = at > to ? at - to : Math.max(0, at) - to + all.length;
+        const key = right <= left ? 'ArrowRight' : 'ArrowLeft';
+        for (let presses = to === at ? 0 : Math.min(right, left); presses > 0; presses--) await page.keyboard.press(key);
         assert.equal(await footpath.inputValue(), value, 'the arrow keys chose the road');
         return all[to]!;
       }

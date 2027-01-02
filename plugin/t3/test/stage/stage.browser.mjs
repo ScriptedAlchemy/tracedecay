@@ -156,20 +156,22 @@ it('keeps one canvas while the user docks, fills, switches threads, visits, retu
   await expect.element(card).not.toBeAttached();
   oneScene();
 
-  // Another thread's request opens over the world, and the chat answers its own.
-  await button('Full view').click();
-  await chatIs('covered');
+  // Another thread's request opens over the world, docked or full, and the chat answers its own.
   await asLocator([...world.querySelectorAll('button[aria-label="Requests"]')].find(row => row.checkVisibility())).click();
   const request = thread => page.getByRole('listitem').filter({ hasText: `Waits in ${thread.title}` }).getByRole('button', { name: 'Open request' });
   const focused = thread => rs.waitFor(() =>
     expect(document.activeElement?.getAttribute('data-runtime-request-id')).toBe(thread.runtimeRequests.at(-1).id));
-  await request(first).click();
   const dialog = page.getByRole('dialog', { name: first.title });
-  await expect.element(dialog).toBeVisible();
-  await focused(first);
-  oneScene();
-  await pressKeys('{Escape}');
-  await expect.element(dialog).not.toBeAttached();
+  for (const size of ['beside', 'covered']) {
+    if (size === 'covered') await button('Full view').click();
+    await chatIs(size);
+    await request(first).click();
+    await expect.element(dialog).toBeVisible();
+    await focused(first);
+    oneScene();
+    await pressKeys('{Escape}');
+    await expect.element(dialog).not.toBeAttached();
+  }
   await request(second).click();
   await chatIs('beside');
   await focused(second);
