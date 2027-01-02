@@ -239,6 +239,39 @@ test('a rollback journal unlinked during lookup is a retryable conflict', async 
   assert.equal(await reason(openHistoryFile(file, { create: false, write: true })), 'conflict');
 });
 
+test('a file swapped for a link after its check is never read or written', async t => {
+  const dir = scratch(t);
+  const file = join(dir, 'history.sqlite');
+  const other = join(dir, 'other.sqlite');
+  for (const write of [false, true]) {
+    rmSync(file, { force: true });
+    rmSync(other, { force: true });
+    seed(file);
+    seed(other);
+    const untouched = statSync(other, { bigint: true });
+    const original = fs.lstatSync;
+    let swapped = false;
+    const lookup = rs.spyOn(fs, 'lstatSync').mockImplementation(((path, options) => {
+      const stat = original(path, options);
+      if (path === file && !swapped) {
+        swapped = true;
+        rmSync(file);
+        symlinkSync(other, file);
+      }
+      return stat;
+    }) as typeof lstatSync);
+    syncBuiltinESMExports();
+    try {
+      assert.equal(await reason(openHistoryFile(file, { create: false, write })), 'stale', write ? 'write' : 'read');
+    } finally {
+      lookup.mockRestore();
+      syncBuiltinESMExports();
+    }
+    assert.ok(swapped);
+    assert.equal(statSync(other, { bigint: true }).mtimeNs, untouched.mtimeNs);
+  }
+});
+
 test('a linked rollback journal is refused before probing or changing either file', async t => {
   const dir = scratch(t);
   const file = join(dir, 'history.sqlite');

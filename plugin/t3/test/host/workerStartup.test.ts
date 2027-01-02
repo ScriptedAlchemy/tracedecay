@@ -13,9 +13,10 @@ import { checkoutAddon } from '../engineResources.mjs';
 import { hostReadFrames } from '../hostGitFixture.mjs';
 import { installStandalone, runCli } from '../standaloneFixture.mjs';
 
-// Hosted startup composes only T3 and the project worker. This hook records any
-// attempt to reach a TraceDecay daemon, Remote Brain listener, Tailscale or a
-// second process, and refuses it so a fallback cannot hide behind a retry.
+// T3 starts this project worker and answers its Git reads. This test does both
+// without T3. The hook records any attempt to reach a TraceDecay daemon, Remote
+// Brain listener, Tailscale or a second process, and refuses it so a fallback
+// cannot hide behind a retry.
 const legacyGuard = `
 import { syncBuiltinESMExports } from 'node:module';
 import { writeFileSync } from 'node:fs';
@@ -27,7 +28,7 @@ import tls from 'node:tls';
 const attempts = [];
 const refuse = (kind, detail) => {
   attempts.push({ kind, detail: String(detail ?? '') });
-  throw new Error('hosted startup must not ' + kind);
+  throw new Error('the worker must not ' + kind);
 };
 net.Server.prototype.listen = function (...args) { refuse('listen', JSON.stringify(args[0] ?? null)); };
 for (const name of ['connect', 'createConnection']) {
@@ -71,7 +72,7 @@ async function fixtureRepository(scratch: string, env: NodeJS.ProcessEnv) {
   git('init', '-q', '-b', 'main');
   git('add', 'lib.rs');
   git('-c', 'commit.gpgsign=false', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
-    'commit', '-qm', 'hosted startup fixture');
+    'commit', '-qm', 'worker startup fixture');
   return {
     repository,
     project: { projectId: 'hosted-startup', workspaceRoot: repository },
@@ -155,7 +156,7 @@ function startWorker(install: Install, scratch: string, label: string, env: Node
   };
 }
 
-test.skipIf(!await addonAvailable())('hosted worker restarts and re-enables without legacy services, and standalone without T3 agrees', {
+test.skipIf(!await addonAvailable())('the project worker restarts and re-enables without legacy services, and the standalone command agrees', {
   timeout: 120_000,
 }, async t => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-hosted-startup-')));
@@ -209,7 +210,7 @@ test.skipIf(!await addonAvailable())('hosted worker restarts and re-enables with
   assert.equal(standalone.analysis.head, answers[0].head);
 });
 
-test.skipIf(!await addonAvailable())('hosted and standalone runs leave an existing TraceDecay profile byte-identical', {
+test.skipIf(!await addonAvailable())('worker and standalone runs leave an existing TraceDecay profile byte-identical', {
   timeout: 120_000,
 }, async t => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-hosted-data-')));
@@ -263,7 +264,7 @@ test.skipIf(!await addonAvailable())('hosted and standalone runs leave an existi
   assert.deepEqual(await readdir(scratch).then(names => names.filter(name => name === 'no-daemon')), []);
 });
 
-test('the legacy guard records and refuses listeners, connections and non-Git processes', async t => {
+test('control: the guard of these tests records and refuses listeners, connections and non-Git processes', async t => {
   const scratch = await realpath(await mkdtemp(join(tmpdir(), 'td-hosted-guard-')));
   t.onTestFinished(() => rm(scratch, { recursive: true, force: true }));
   const log = join(scratch, 'attempts.json');

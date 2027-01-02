@@ -455,6 +455,17 @@ test('overlapping delegation pages keep one actor and one operation per source',
   assert.equal(result.operations.length, 2);
 });
 
+test('a thread read on two pages keeps both copies of its request, each with its owner and the agent that asked', async () => {
+  const lead = await Effect.runPromise(readThread(sourceFor('lead'), 'lead'));
+  const owner = { environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'approval-1' };
+  const asked = JSON.stringify(['thread', 'grandchild']);
+  lead.requests = [{ owner, implicated: { actorId: asked, precision: 'exact' },
+    kind: 'Nested approval', reason: 'Approve nested work', response: { type: 'live' } }];
+  // The dashboard merges them, because only it knows every page.
+  const { requests } = squadForProject('project', [lead, structuredClone(lead)], false);
+  assert.deepEqual(requests.map(request => [request.owner, request.implicated?.actorId]), [[owner, asked], [owner, asked]]);
+});
+
 test('joining a delegate and child thread is independent of page order', async () => {
   const [lead, child] = await Promise.all(['lead', 'child'].map((id) =>
     Effect.runPromise(readThread(sourceFor(id), id))));

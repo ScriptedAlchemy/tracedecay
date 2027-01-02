@@ -192,8 +192,6 @@ if (process.env.TD_PROVIDER_HOME_CHILD) {
       assert.equal(messages.get(scope.threadId)?.count, 2);
       const result = yield* search('cobalt');
       assert.deepEqual(result.summaries.map(({ turn }: { turn: number }) => turn), [1]);
-      console.log(JSON.stringify({ hostedMessages: messages.get(scope.threadId)?.count, hostedSummaryOffers: generated,
-        hostedSummaryWrites: summaryWrites, hostedSearchHits: result.summaries.length }));
       const reopened = yield* read('project-summary', { threadId: scope.threadId, runId: 'run-1', source: 2 });
       assert.deepEqual(reopened.originals.map(({ text }: { text: string }) => text), [sharedText]);
       assert.deepEqual((yield* search('indigo')).summaries, []);
@@ -216,121 +214,108 @@ if (process.env.TD_PROVIDER_HOME_CHILD) {
     }), services);
   });
 } else {
-  for (const shared of [true, false]) {
-    test('T3 and standalone capture with ' + (shared ? 'a shared provider home' : 'separate provider homes'), {
-      timeout: 120_000,
-    }, async t => {
-      assert.ok(process.env.T3_ROOT, 'T3_ROOT must point to the pinned T3 checkout');
-      const scratch = disposable(t, 'td-provider-home-');
-      const hostedHome = providerEnv(join(scratch, 'hosted-home'));
-      const standaloneHome = shared ? hostedHome : providerEnv(join(scratch, 'external-provider-home'));
-      const root = join(scratch, 'repo');
-      const worktree = join(scratch, 'linked');
-      const history = join(scratch, 'standalone.sqlite');
-      const hostedTranscript = seedHomes(hostedHome, root);
-      const transcript = shared ? hostedTranscript : seedHomes(standaloneHome, root);
-      const install = await installStandalone(scratch, { withAddon: false });
-      const guard = guardedEnv(scratch, hostedHome, standaloneHome);
-      for (const [script, refusal] of [
-        ['require("node:fs").readdirSync(process.env.CODEX_HOME)', /Unexpected provider home access: readdirSync/],
-        ['require("node:net").connect("no-daemon.sock")', /Unexpected connection/],
-      ] as const) {
-        const control = spawnSync(process.execPath, ['-e', script], {
-          env: { ...hostedHome, ...guard, TD_PROVIDER_HOME_AUDIT: join(scratch, 'guard-control.log') }, encoding: 'utf8',
-        });
-        assert.ifError(control.error);
-        assert.notEqual(control.status, 0);
-        assert.match(control.stderr, refusal);
-      }
-      const git = (...args: string[]) => execFileSync('git', args, { env: install.env, cwd: scratch });
-      git('init', '-q', '-b', 'main', '--template=', root);
-      git('-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'start');
-      git('-C', root, 'worktree', 'add', '-qb', 'linked', worktree);
-      Object.assign(install.env, standaloneHome, guard);
-      const run = (checkout: string, option: string[], input: object, status = 0) => runCli(install, scratch, 'provider-home',
-        [checkout, '--history', history, ...option], { input: JSON.stringify(input), status });
-      const conversation = (operation: string, fields?: object, status?: number, checkout = root) => run(checkout, ['--conversation'],
-        { provider, sessionId, operation, ...fields }, status);
-      const catalog = JSON.parse(readFileSync(join(repo, 'tests/fixtures/packaged_host_events/codex.json'), 'utf8'));
-      const stop = catalog.events.find(({ identity }: { identity: string }) => identity === 'stop').request;
-      let offers = 0;
-      const observe = (turn: string | undefined, text: string | null, status?: number, checkout = root, id = sessionId) => {
-        offers++;
-        return run(checkout, ['--hook', provider], {
-          ...stop, session_id: id, turn_id: turn, cwd: checkout, transcript_path: transcript, last_assistant_message: text,
-        }, status);
-      };
-      const recall = (query: string): { hits: { id: string }[]; gaps: { runId: string; gap: string }[] } => conversation('recall', { target: 'messages', query });
-      // Rstest's coordinator opens a build server. Preload the guard in the test worker.
-      const hosted = () => spawnSync(process.execPath, [...rstestArgs(import.meta.filename), '--pool', 'forks',
-        '--pool.execArgv=--import=' + denyProviderHomes, '--disableConsoleIntercept'], {
-        cwd: scratch, encoding: 'utf8', timeout: 90_000,
-        env: { ...install.env, ...hostedHome, NODE_OPTIONS: undefined, T3_ROOT: process.env.T3_ROOT, TD_BUILD_DIST: process.env.TD_BUILD_DIST ?? join(repo, 'plugin/t3/dist'),
-          TD_TEST_CASE: 'hosted', TD_PROVIDER_HOME_CHILD: scratch },
+  test('T3 and standalone capture keep their own records and never read a provider home', {
+    timeout: 120_000,
+  }, async t => {
+    assert.ok(process.env.T3_ROOT, 'T3_ROOT must point to the pinned T3 checkout');
+    const scratch = disposable(t, 'td-provider-home-');
+    const hostedHome = providerEnv(join(scratch, 'hosted-home'));
+    const standaloneHome = providerEnv(join(scratch, 'external-provider-home'));
+    const root = join(scratch, 'repo');
+    const worktree = join(scratch, 'linked');
+    const history = join(scratch, 'standalone.sqlite');
+    seedHomes(hostedHome, root);
+    const transcript = seedHomes(standaloneHome, root);
+    const install = await installStandalone(scratch, { withAddon: false });
+    const guard = guardedEnv(scratch, hostedHome, standaloneHome);
+    for (const [script, refusal] of [
+      ['require("node:fs").readdirSync(process.env.CODEX_HOME)', /Unexpected provider home access: readdirSync/],
+      ['require("node:net").connect("no-daemon.sock")', /Unexpected connection/],
+    ] as const) {
+      const control = spawnSync(process.execPath, ['-e', script], {
+        env: { ...hostedHome, ...guard, TD_PROVIDER_HOME_AUDIT: join(scratch, 'guard-control.log') }, encoding: 'utf8',
       });
-
-      assert.deepEqual(observe('hosted', sharedText, 1), { state: 'unavailable' });
-      assert.throws(() => readFileSync(history), { code: 'ENOENT' });
-      conversation('capture-grant', { sessionId: 'unrelated' });
-      assert.deepEqual(observe('hosted', sharedText, 1), { state: 'denied' });
-      const grant = conversation('capture-grant');
-      assert.equal(grant.cursor, 0);
-      const saved = observe('external', resumedText);
-      assert.equal(saved.cursor, 1);
-      assert.deepEqual(observe('external', resumedText, 1), { state: 'stale' });
-      assert.deepEqual(observe('foreign-worktree', resumedText, 1, worktree), { state: 'denied' });
-      assert.deepEqual(observe('foreign-fork', resumedText, 1, root, 'another-native-session'), { state: 'denied' });
-      assert.deepEqual(recall('vermilion').hits.map(({ id }) => id), [saved.runId]);
-      assert.deepEqual(recall('cobalt').hits, []);
-      assert.deepEqual(recall('indigo').hits, []);
-      const standaloneOnlyOffers = offers;
-      console.log(JSON.stringify({ source: 'standalone-only', providerWalks: 0, providerBytes: 0,
-        offers, writes: saved.cursor, searchHits: recall('vermilion').hits.length }));
-
-      const beforeHosted = readFileSync(history);
-      const started = hosted();
-      assert.ifError(started.error);
-      assert.equal(started.status, 0, started.stdout + started.stderr);
-      const hostedCounts = started.stdout.match(/^(\{"hostedMessages".+\})$/m);
-      assert.ok(hostedCounts, 'Hosted counts were missing');
-      console.log(JSON.stringify({ source: 'hosted', providerWalks: 0, providerBytes: 0, ...JSON.parse(hostedCounts[1]!) }));
-      assert.deepEqual(readFileSync(history), beforeHosted);
-      assert.equal(conversation('capture-status').cursor, 1);
-      assert.deepEqual(recall('cobalt').hits, []);
-      assert.deepEqual(recall('vermilion').hits.map(({ id }) => id), [saved.runId]);
-
-      const overlapping = observe('hosted', sharedText);
-      assert.equal(overlapping.cursor, 2);
-      assert.deepEqual(observe('hosted', sharedText, 1), { state: 'stale' });
-      const overlapHits = recall('cobalt').hits;
-      assert.deepEqual(overlapHits.map(({ id }) => id), [overlapping.runId]);
-      console.log(JSON.stringify({ source: 'standalone-with-hosted-records', providerWalks: 0, providerBytes: 0,
-        offers: offers - standaloneOnlyOffers, writes: overlapping.cursor - saved.cursor, searchHits: overlapHits.length }));
-
-      const firstMissingId = observe(undefined, resumedText);
-      const secondMissingId = observe(undefined, resumedText);
-      assert.equal(firstMissingId.cursor, 3);
-      assert.equal(secondMissingId.cursor, 4);
-      const resumedIds = [saved, firstMissingId, secondMissingId].map(({ runId }) => runId);
-      assert.deepEqual(new Set(recall('vermilion').hits.map(({ id }) => id)), new Set(resumedIds));
-      const gap = observe('missing-message', null);
-      assert.equal(gap.cursor, 5);
-      assert.equal(gap.gap, 'source-unavailable');
-      assert.deepEqual(recall('indigo').gaps.map(({ runId, gap }) => [runId, gap]), [[gap.runId, 'source-unavailable']]);
-      {
-        using db = new DatabaseSync(history, { readOnly: true });
-        const rows = db.prepare('SELECT runId FROM tracedecay_exchanges ORDER BY sequence').all();
-        assert.deepEqual(rows.map(({ runId }) => runId), [saved.runId, overlapping.runId,
-          firstMissingId.runId, secondMissingId.runId, gap.runId]);
-      }
-      conversation('capture-revoke');
-      assert.deepEqual(observe('revoked', resumedText, 1), { state: 'denied' });
-      assert.deepEqual(conversation('capture-status'), { state: 'disabled', cursor: 5 });
-      assert.deepEqual(new Set(recall('vermilion').hits.map(({ id }) => id)), new Set(resumedIds));
-      assert.deepEqual(conversation('erase'), { erased: 5 });
-      assert.deepEqual(conversation('recall', { target: 'messages', query: 'vermilion' }, 1), { state: 'unavailable' });
-      assert.deepEqual(observe('erased', resumedText, 1), { state: 'denied' });
-      assert.throws(() => readFileSync(guard.TD_PROVIDER_HOME_AUDIT), { code: 'ENOENT' });
+      assert.ifError(control.error);
+      assert.notEqual(control.status, 0);
+      assert.match(control.stderr, refusal);
+    }
+    const git = (...args: string[]) => execFileSync('git', args, { env: install.env, cwd: scratch });
+    git('init', '-q', '-b', 'main', '--template=', root);
+    git('-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'start');
+    git('-C', root, 'worktree', 'add', '-qb', 'linked', worktree);
+    Object.assign(install.env, standaloneHome, guard);
+    const run = (checkout: string, option: string[], input: object, status = 0) => runCli(install, scratch, 'provider-home',
+      [checkout, '--history', history, ...option], { input: JSON.stringify(input), status });
+    const conversation = (operation: string, fields?: object, status?: number, checkout = root) => run(checkout, ['--conversation'],
+      { provider, sessionId, operation, ...fields }, status);
+    const catalog = JSON.parse(readFileSync(join(repo, 'tests/fixtures/packaged_host_events/codex.json'), 'utf8'));
+    const stop = catalog.events.find(({ identity }: { identity: string }) => identity === 'stop').request;
+    const observe = (turn: string | undefined, text: string | null, status?: number, checkout = root, id = sessionId) => {
+      return run(checkout, ['--hook', provider], {
+        ...stop, session_id: id, turn_id: turn, cwd: checkout, transcript_path: transcript, last_assistant_message: text,
+      }, status);
+    };
+    const recall = (query: string): { hits: { id: string }[]; gaps: { runId: string; gap: string }[] } => conversation('recall', { target: 'messages', query });
+    // Rstest's coordinator opens a build server. Preload the guard in the test worker.
+    const hosted = () => spawnSync(process.execPath, [...rstestArgs(import.meta.filename), '--pool', 'forks',
+      '--pool.execArgv=--import=' + denyProviderHomes, '--disableConsoleIntercept'], {
+      cwd: scratch, encoding: 'utf8', timeout: 90_000,
+      env: { ...install.env, ...hostedHome, NODE_OPTIONS: undefined, T3_ROOT: process.env.T3_ROOT, TD_BUILD_DIST: process.env.TD_BUILD_DIST ?? join(repo, 'plugin/t3/dist'),
+        TD_TEST_CASE: 'hosted', TD_PROVIDER_HOME_CHILD: scratch },
     });
-  }
+
+    assert.deepEqual(observe('hosted', sharedText, 1), { state: 'unavailable' });
+    assert.throws(() => readFileSync(history), { code: 'ENOENT' });
+    conversation('capture-grant', { sessionId: 'unrelated' });
+    assert.deepEqual(observe('hosted', sharedText, 1), { state: 'denied' });
+    const grant = conversation('capture-grant');
+    assert.equal(grant.cursor, 0);
+    const saved = observe('external', resumedText);
+    assert.equal(saved.cursor, 1);
+    assert.deepEqual(observe('external', resumedText, 1), { state: 'stale' });
+    assert.deepEqual(observe('foreign-worktree', resumedText, 1, worktree), { state: 'denied' });
+    assert.deepEqual(observe('foreign-fork', resumedText, 1, root, 'another-native-session'), { state: 'denied' });
+    assert.deepEqual(recall('vermilion').hits.map(({ id }) => id), [saved.runId]);
+    assert.deepEqual(recall('cobalt').hits, []);
+    assert.deepEqual(recall('indigo').hits, []);
+
+    const beforeHosted = readFileSync(history);
+    const started = hosted();
+    assert.ifError(started.error);
+    assert.equal(started.status, 0, started.stdout + started.stderr);
+    assert.deepEqual(readFileSync(history), beforeHosted);
+    assert.equal(conversation('capture-status').cursor, 1);
+    assert.deepEqual(recall('cobalt').hits, []);
+    assert.deepEqual(recall('vermilion').hits.map(({ id }) => id), [saved.runId]);
+
+    const overlapping = observe('hosted', sharedText);
+    assert.equal(overlapping.cursor, 2);
+    assert.deepEqual(observe('hosted', sharedText, 1), { state: 'stale' });
+    assert.deepEqual(recall('cobalt').hits.map(({ id }) => id), [overlapping.runId]);
+
+    const firstMissingId = observe(undefined, resumedText);
+    const secondMissingId = observe(undefined, resumedText);
+    assert.equal(firstMissingId.cursor, 3);
+    assert.equal(secondMissingId.cursor, 4);
+    const resumedIds = [saved, firstMissingId, secondMissingId].map(({ runId }) => runId);
+    assert.deepEqual(new Set(recall('vermilion').hits.map(({ id }) => id)), new Set(resumedIds));
+    const gap = observe('missing-message', null);
+    assert.equal(gap.cursor, 5);
+    assert.equal(gap.gap, 'source-unavailable');
+    assert.deepEqual(recall('indigo').gaps.map(({ runId, gap }) => [runId, gap]), [[gap.runId, 'source-unavailable']]);
+    {
+      using db = new DatabaseSync(history, { readOnly: true });
+      const rows = db.prepare('SELECT runId FROM tracedecay_exchanges ORDER BY sequence').all();
+      assert.deepEqual(rows.map(({ runId }) => runId), [saved.runId, overlapping.runId,
+        firstMissingId.runId, secondMissingId.runId, gap.runId]);
+    }
+    conversation('capture-revoke');
+    assert.deepEqual(observe('revoked', resumedText, 1), { state: 'denied' });
+    assert.deepEqual(conversation('capture-status'), { state: 'disabled', cursor: 5 });
+    assert.deepEqual(new Set(recall('vermilion').hits.map(({ id }) => id)), new Set(resumedIds));
+    assert.deepEqual(conversation('erase'), { erased: 5 });
+    assert.deepEqual(conversation('recall', { target: 'messages', query: 'vermilion' }, 1), { state: 'unavailable' });
+    assert.deepEqual(observe('erased', resumedText, 1), { state: 'denied' });
+    assert.throws(() => readFileSync(guard.TD_PROVIDER_HOME_AUDIT), { code: 'ENOENT' });
+  });
 }

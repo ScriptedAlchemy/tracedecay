@@ -10,6 +10,7 @@ import { asks, withVillageHost } from '../installedVillageHost.mjs';
 import { hostFixture, openPanel } from '../openPanel.mjs';
 import { ownProcessTest } from '../ownProcess.mjs';
 import { checkGraphReads } from '../projectTravelWorld.mjs';
+import { countDraws } from '../villageFrames.mjs';
 import { villageControls, walkVillage } from '../walkVillage.mjs';
 
 type Scope = { environmentId: string; projectId: string; threadId: string };
@@ -23,7 +24,9 @@ type SourceFile = { sourceIdentity: SourceIdentity };
 type Graph = { state: string; edges: unknown[] };
 type Roster = {
   state: string;
+  held?: { removed: string[]; restarted: boolean };
   threads: {
+    threadId: string;
     actors: { id: string; name: string; parentId: string | null; link: string }[];
     operations: { actorId: string; kind: string; status: string }[];
     requests: { owner: { requestId: string }; implicated: unknown }[];
@@ -267,6 +270,7 @@ async function openThreadPanel(
       throw error;
     }
   });
+  await countDraws(page);
   await page.evaluate(options => {
     const graphics = window.villageGraphics = { renderer: null, events: [] as unknown[] };
     for (const type of ['webglcontextcreationerror', 'webglcontextlost', 'webglcontextrestored']) {
@@ -440,19 +444,35 @@ villageTest('installed village enters a file and method, verifies source and res
     let checkout = workspaceRoot;
     let linkedSource: SourceIdentity | undefined;
     const rosters: Roster[] = [];
+    // An answer holds only what changed since the page's last one. Keep the rest, as the page does.
+    const residents = new Map<string, Roster['threads'][number]>();
     let graphIdentity: string | undefined;
     const graphs: unknown[] = [];
-    let refreshed = false;
+    // Every read of the checkout so far, and the first one of its code graph after the roster changed.
+    const checkoutReads: Promise<unknown>[] = [];
+    let reread: Promise<unknown> | undefined;
+    // T3 bounds each read by itself. An answer can lead the page to its next read.
+    const answered = async () => {
+      for (let count = -1; count < checkoutReads.length;) {
+        count = checkoutReads.length;
+        await Promise.all(checkoutReads);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      }
+    };
     const { page, touch, errors, reads } = await openThreadPanel(t, host, async input => {
       assert.equal(input.cwd, checkout);
       const file = await host.readFileAt(input);
       if (input.cwd === host.otherRoot) linkedSource = file.sourceIdentity;
       return file;
     }, async (id, input, panel) => {
-      const reread = id === 'checkout-graph' && rosters.length > 1 && !refreshed;
-      if (reread)
+      const again = id === 'checkout-graph' && rosters.length > 1 && !reread;
+      const answer = host.read(id, input);
+      if (id.startsWith('checkout-')) checkoutReads.push(answer);
+      if (again) {
+        reread = answer;
         assert.ok(await panel.locator('.td-walk').evaluate(walk => walk.contains(document.activeElement)));
-      const value = await host.read(id, input);
+      }
+      const value = await answer;
       if (id === 'checkout-graph') {
         const graph = value as Graph;
         assert.ok(input.checkoutId);
@@ -460,9 +480,14 @@ villageTest('installed village enters a file and method, verifies source and res
         assert.equal(input.checkoutId, graphIdentity);
         graphs.push({ input, result: { ok: true, value } });
         console.log('Native graph', (input as { paths?: unknown }).paths, graph.state, graph.edges.length + ' edges', input.checkoutId);
-        if (reread) refreshed = true;
       }
-      if (id === 'roster' && (value as Roster).state === 'ready') rosters.push(value as Roster);
+      if (id === 'roster') {
+        const { state, held, threads } = value as Roster;
+        if (held?.restarted) residents.clear();
+        for (const gone of held?.removed ?? []) residents.delete(gone);
+        for (const thread of threads) residents.set(thread.threadId, thread);
+        if (state === 'ready') rosters.push({ state, threads: [...residents.values()] });
+      }
       return value;
     });
     const panelUrl = page.url();
@@ -475,7 +500,9 @@ villageTest('installed village enters a file and method, verifies source and res
       const events = await page.evaluate(owner => window.updateOwner(owner), await host.readProjection());
       console.log('Activity after search', events);
       assert.ok(events.some(([kind, status]) => kind === 'file_change' && status === 'running'));
-      await rs.waitFor(() => assert.ok(refreshed), { timeout: 10000 });
+      await answered();
+      await rs.waitFor(() => assert.ok(reread, 'the page reads the graph again after the roster changes'), { timeout: 10000 });
+      await reread;
       const { requests, actors, operations } = rosters.at(-1)!.threads[0]!;
       const reviewer = actors.find(actor => actor.name === 'Reviewer');
       const tester = actors.find(actor => actor.name === 'Tester');
@@ -571,7 +598,7 @@ villageTest('installed village enters a file and method, verifies source and res
       await page.locator('[data-chat-thread-key]').waitFor({ state: 'detached' });
     };
     try {
-      await walkVillage(t, page, { target, touch, advance, checkSource, asks });
+      await walkVillage(t, page, { target, touch, advance, checkSource, asks, answered });
       const row = page.locator('[data-runtime-request-id]:focus');
       await row.waitFor();
       assert.equal(await page.locator('[data-runtime-request-id]').count(), 2);

@@ -25,7 +25,7 @@ const { positionals: [command, ...rest], values } = parseArgs({ allowPositionals
 } });
 const need = (...names) => { for (const name of names) if (!values[name]) throw new Error(`--${name} is required.\n\n${usage}`); };
 const number = name => values[name] === undefined ? undefined : Number(values[name]);
-const source = join(import.meta.dirname, '../..');
+const source = join(import.meta.dirname, '..');
 
 /** Run in a process with its own home, so no tool finds the operator's profile. */
 async function apart(file, args, extra = {}) {

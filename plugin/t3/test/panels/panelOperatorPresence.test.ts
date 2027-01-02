@@ -224,20 +224,28 @@ test.skipIf(!process.env.T3_ROOT)('two projects with the same thread ID keep ins
   await harbor.waitFor();
   await harbor.locator('canvas[data-level]').waitFor();
   assert.equal(await orchard.evaluate(node => node.clientWidth), width);
+  const map = orchard.locator('canvas[data-view="map"][data-span]');
+  /** The span of the next frame that shows another one, once the labels of that frame are on the page. */
+  const spanAfter = async (span: string | null) => {
+    const next = await map.and(page.locator(`canvas:not([data-span="${span}"])`)).getAttribute('data-span');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return next;
+  };
+  const overviewSpan = await map.getAttribute('data-span');
   await page.getByRole('button', { name: 'Agents', exact: true }).first().click();
   await page.getByRole('region', { name: 'Agent roster' })
     .getByRole('button', { name: /^Orchard resident 0,/ }).click();
   const selected = orchard.locator('.td-town-label[aria-pressed=true]');
   await selected.waitFor();
-  const map = orchard.locator('canvas[data-view="map"][data-span]');
-  const initialSpan = await map.getAttribute('data-span');
+  // Choosing a resident moves the map too. Zoom only when a frame has shown that.
+  const initialSpan = await spanAfter(overviewSpan);
   const position = () => selected.evaluate(node => node.getBoundingClientRect().y);
   const initial = await position();
   await orchard.getByRole('button', { name: 'Zoom in' }).press('Enter');
-  const zoomedSpan = await map.and(page.locator(`canvas:not([data-span="${initialSpan}"])`)).getAttribute('data-span');
+  const zoomedSpan = await spanAfter(initialSpan);
   assert.ok(Number(zoomedSpan) > 0 && Number(zoomedSpan) < Number(initialSpan));
-  await rs.waitFor(async () => assert.ok(Math.abs(await position() - initial) > 5));
   const zoomed = await position();
+  assert.ok(Math.abs(zoomed - initial) > 5);
   for (const [scope, panel, name] of [
     [presenceScope, orchard, 'Orchard resident 31'],
     [harborScope, harbor, 'Harbor resident'],

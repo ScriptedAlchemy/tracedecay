@@ -173,8 +173,6 @@ function walkTo(walk: HTMLElement, key: 'ArrowUp' | 'ArrowDown', turn = false) {
     for (let step = 1; step < 3000 && frames.size; step++) {
       const pending = [...frames.values()];
       frames.clear();
-  house.pick.mockReset();
-  house.show.mockClear();
       pending.forEach(callback => callback(now + 80 * step));
     }
     fireEvent.keyUp(walk, { key });
@@ -2517,8 +2515,6 @@ function runFrames(count: number) {
     for (let i = 0; i < count; ++i) {
       const pending = [...frames.values()];
       frames.clear();
-  house.pick.mockReset();
-  house.show.mockClear();
       pending.forEach(callback => callback(now + 50 * i));
     }
   });

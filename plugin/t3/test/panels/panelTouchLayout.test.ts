@@ -166,6 +166,62 @@ test.skipIf(!process.env.T3_ROOT)('a finger traces a resident’s edit evidence 
   assert.deepEqual(errors, []);
 }, 60000);
 
+/** What a finger at the middle of each playback control would touch. */
+const playback = (page: Page) => page.evaluate(() =>
+  [...document.querySelectorAll<HTMLElement>('.td-town-playback :is(button, input, select)')].map(control => {
+    const { left, top, right, bottom } = control.getBoundingClientRect();
+    const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    return { name: control.getAttribute('aria-label') ?? control.closest('label')?.firstChild?.textContent ?? control.textContent,
+      reached: hit !== null && control.contains(hit), inside: left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight,
+      tall: control.tagName !== 'BUTTON' || bottom - top >= 44 };
+  }));
+
+test.skipIf(!process.env.T3_ROOT)('a finger replays recorded work with every playback control on any phone', async t => {
+  const page = await openPanel(t, { pageOptions: touch });
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const files = ['one', 'two', 'three'].map((name, index) =>
+    ({ ...file('parent', name, `src/${name}.ts`), at: `2026-12-01T00:00:0${index}.000Z` }));
+  await page.evaluate(builder => window.mount({
+    availability: () => ({ available: true }),
+    commandAvailability: () => ({ available: false }),
+    async invoke(_identity, operation) {
+      if (operation.localId !== 'roster') return { ok: false, code: 'unavailable', retryable: true };
+      return { ok: true, value: { revision: 1, state: 'ready', next: null, threads: [{
+        type: 'thread', threadId: 'parent', revision: 'opaque', watermark: 1, gaps: [], operations: [], requests: [], actors: [builder],
+      }] } };
+    },
+  }, {
+    scope: { environmentId: 'env', projectId: 'project', threadId: 'parent' },
+    activity: { subscribe: () => () => {} }, actions: {},
+  }), { ...resident(JSON.stringify(['thread', 'parent']), files), work: [] });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const overview = button('Map overview');
+  await overview.or(button('Replay')).first().waitFor();
+  if (await overview.isVisible()) await overview.tap();
+  const position = page.getByRole('slider', { name: 'Replay position' });
+  const shows = (text: string) => page.locator('.td-town-playback').getByText(text).first().waitFor();
+  for (const { name, width, height } of sizes) {
+    await page.setViewportSize({ width, height });
+    await button('Replay').tap();
+    await shows('src/one.ts');
+    assert.deepEqual(await playback(page), ['Back to live', 'Play', 'Previous observation', 'Replay position', 'Next observation', 'Playback speed']
+      .map(control => ({ name: control, reached: true, inside: true, tall: true })), `a finger reaches every playback control on a ${name}`);
+    await button('Next observation').tap();
+    await shows('src/two.ts');
+    await position.tap();
+    assert.equal(await position.getAttribute('aria-valuetext'), '2 of 3', 'the middle of the bar is the middle observation');
+    await page.getByRole('combobox', { name: 'Playback speed' }).selectOption('2×');
+    await button('Play').tap();
+    await shows('src/three.ts');
+    await button('Previous observation').tap();
+    await shows('src/two.ts');
+    await button('Back to live').tap();
+    await position.waitFor({ state: 'detached' });
+  }
+  assert.deepEqual(errors, []);
+}, 60000);
+
 test.skipIf(!process.env.T3_ROOT)('a decision found by search opens as a card in the world at every width', async t => {
   const citation = { path: 'packages/billing/src/invoices/reconciliation/accountTotals.ts', revision: 9, threadId: 'author',
     digest: 'a'.repeat(64), worktree: 'b'.repeat(64), note: 'Check invoice totals before closing the month.' };

@@ -6,10 +6,10 @@ What is real: the installed web remote and its WebGL scene, T3's plugin runtime,
 
 ## Prepare
 
-Install the dependencies of this checkout and of the T3 host, install T3's Chromium, and build the engine for this machine. See [verify-bramblewick](../../../../.agents/skills/verify-bramblewick/SKILL.md). Then use the Node version T3 declares.
+Install the dependencies of this checkout and of the T3 host, install T3's Chromium, and build the engine for this machine. See [verify-bramblewick](../../../.agents/skills/verify-bramblewick/SKILL.md). Then use the Node version T3 declares.
 
 ```sh
-tour=plugin/t3/test/worldTour/cli.mjs
+tour=plugin/t3/worldTour/cli.mjs
 node $tour install --t3 "$T3_ROOT" --addon ENGINE.node --install /tmp/tour-install
 ```
 

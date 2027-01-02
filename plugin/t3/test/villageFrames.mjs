@@ -39,6 +39,46 @@ function workshopSigns({ data, width, height }) {
     'Selected workbench label is obscured');
 }
 
+/** Counts the frames that the world draws. Call it before the world mounts.
+ * @param {import('@playwright/test').Page} page */
+export const countDraws = page => page.evaluate(() => {
+  window.draws = 0;
+  window.__THREE_DEVTOOLS__ ??= new EventTarget();
+  window.__THREE_DEVTOOLS__.addEventListener('observe', ({ detail: scene }) => {
+    if (!scene.isScene) return;
+    const after = scene.onAfterRender;
+    scene.onAfterRender = function (...drawn) {
+      after.apply(this, drawn);
+      if (drawn[2].isPerspectiveCamera) window.draws++;
+    };
+  });
+});
+
+/**
+ * Resolves with what `shown` answers once it answers, which a few drawn frames must bring.
+ * A software renderer on a busy machine draws for 2 to 8 seconds per frame, so no number of seconds fits.
+ * @template Value, Argument
+ * @param {import('@playwright/test').Page} page
+ * @param {(argument: Argument) => Value | undefined | false} shown Runs in the page.
+ * @param {Argument} argument
+ * @returns {Promise<Value>}
+ */
+export const drawn = (page, shown, argument) => page.evaluate(([source, argument]) => new Promise((resolve, reject) => {
+  const shown = (0, eval)('(' + source + ')');
+  const first = window.draws;
+  let last = first, idle = 0;
+  requestAnimationFrame(function look() {
+    const value = shown(argument);
+    if (value) return resolve(value);
+    idle = window.draws === last ? idle + 1 : 0;
+    last = window.draws;
+    if (last - first > 6) return reject(new Error('Six drawn frames did not show it'));
+    // A page that waits for its renderer still gets about fifty animation frames a second.
+    if (idle > 3000) return reject(new Error('The world stopped drawing'));
+    requestAnimationFrame(look);
+  });
+}), [String(shown), argument]);
+
 export function villageFrames(t, page, touch) {
   // Use the same Playwright installation as openPanel, including its assertion deadlines.
   const host = createRequire(resolve(process.env.T3_ROOT, 'apps/web/package.json'));
