@@ -289,7 +289,7 @@ test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact ow
     await page.evaluate(() => window.showProject());
     await openAttention(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-    assert.match(await focusedRequest(page), /deep-request/);
+    assert.match(await focusedRequest(page), /Nested approval evidence/);
 
     await page.evaluate(() => { window.refuseRequest = true; });
     await attention(page).getByRole('button', { name: 'Open request' }).click();
@@ -310,7 +310,7 @@ test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact ow
     await selectedHeading(page).waitFor();
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
     assert.equal(await page.getByRole('button', { name: 'Requests', exact: true }).getAttribute('aria-expanded'), 'false');
-    assert.doesNotMatch(await focusedRequest(page), /deep-request/);
+    assert.doesNotMatch(await focusedRequest(page), /Nested approval evidence/);
     assert.deepEqual(errors, []);
   }, 90000);
 
@@ -326,7 +326,7 @@ test.skipIf(!process.env.T3_ROOT)('the emitted world keeps its scoped selection 
     const open = attention(page).getByRole('button', { name: 'Open request' });
     await open.click();
     await remount(page);
-    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+    assert.doesNotMatch(await focusedRequest(page), /Nested approval evidence/);
 
     await leaveFor(page, () => open.press('Enter'));
     const asked = { kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' };
@@ -334,20 +334,20 @@ test.skipIf(!process.env.T3_ROOT)('the emitted world keeps its scoped selection 
 
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-    assert.match(await focusedRequest(page), /root-approval/);
+    assert.match(await focusedRequest(page), /Nested approval evidence/);
     await leaveFor(page, () => page.keyboard.press('Enter'));
     assert.equal((await page.evaluate(() => window.opened)).length, 3);
 
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-    assert.match(await focusedRequest(page), /root-approval/);
+    assert.match(await focusedRequest(page), /Nested approval evidence/);
 
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+    assert.doesNotMatch(await focusedRequest(page), /Nested approval evidence/);
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+    assert.doesNotMatch(await focusedRequest(page), /Nested approval evidence/);
     assert.equal((await page.evaluate(() => window.opened)).length, 3);
 
     await openAttention(page);
@@ -363,7 +363,7 @@ test.skipIf(!process.env.T3_ROOT)('only the newest request that took the world a
     await page.evaluate(() => {
       const request = window.request();
       window.requests = ['older', 'newer'].map(requestId =>
-        ({ ...request, owner: { ...request.owner, requestId } }));
+        ({ ...request, reason: requestId + ' question', owner: { ...request.owner, requestId } }));
       window.finish = {};
       return window.show();
     });
@@ -477,7 +477,7 @@ test.skipIf(!process.env.T3_ROOT)('a browser reload restores the scoped selectio
   assert.equal(await selectedHeading(page).count(), 0);
   await remount(page);
   assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-  assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+  assert.doesNotMatch(await focusedRequest(page), /Nested approval evidence/);
   assert.deepEqual(await page.evaluate(() => window.opened), []);
   assert.deepEqual(errors, []);
 }, 90000);
@@ -539,7 +539,7 @@ test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact ow
     await open.click();
     await attention(page).getByRole('alert').waitFor();
     await remount(page);
-    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+    assert.doesNotMatch(await focusedRequest(page), /Nested approval evidence/);
 
     await page.evaluate(() => { window.refuse = false; });
     await leaveFor(page, () => open.press('Enter'));
@@ -547,9 +547,9 @@ test.skipIf(!process.env.T3_ROOT)('without a thread the world opens the exact ow
     assert.deepEqual(await page.evaluate(() => window.opened), [owner, owner]);
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-    assert.match(await focusedRequest(page), /root-approval/);
+    assert.match(await focusedRequest(page), /Nested approval evidence/);
     await remount(page);
-    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+    assert.doesNotMatch(await focusedRequest(page), /Nested approval evidence/);
     assert.deepEqual(errors, []);
   }, 90000);
 
@@ -592,7 +592,7 @@ test.skipIf(!process.env.T3_ROOT)('the town keeps a blocked grandchild reachable
       [{ kind: 'runtime-request', environmentId: 'env', projectId: 'project', threadId: 'lead', requestId: 'root-approval' }]);
     await remount(page);
     assert.equal(await selectedHeading(page).textContent(), 'Grandchild');
-    assert.match(await focusedRequest(page), /root-approval/);
+    assert.match(await focusedRequest(page), /Nested approval evidence/);
     await page.evaluate(() => { window.mode = 'retrying'; window.refresh(); });
     await page.getByText('Showing stale observations').waitFor();
     assert.equal(await button('Open request').count(), 0);
@@ -676,7 +676,7 @@ test.skipIf(!process.env.T3_ROOT)('a delayed request only restores focus after T
     await page.evaluate(() => window.finishOpen({ status: 'refused', reason: 'unavailable' }));
     await attention(page).getByRole('alert').waitFor();
     await remount(page);
-    assert.doesNotMatch(await focusedRequest(page), /root-approval/);
+    assert.doesNotMatch(await focusedRequest(page), /Nested approval evidence/);
     await open.click();
     await takeAway(page);
     await page.evaluate(async () => {
@@ -684,7 +684,7 @@ test.skipIf(!process.env.T3_ROOT)('a delayed request only restores focus after T
       await new Promise(done => setTimeout(done));
     });
     await remount(page);
-    assert.match(await focusedRequest(page), /root-approval/);
+    assert.match(await focusedRequest(page), /Nested approval evidence/);
     assert.deepEqual(errors, []);
   }, 90000);
 

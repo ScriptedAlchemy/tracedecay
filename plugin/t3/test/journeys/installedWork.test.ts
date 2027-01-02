@@ -100,12 +100,12 @@ function threads(root: string) {
 }
 const expected: Record<string, [prop: string, ...lines: string[]]> = {
   tests: ['work-testing', 'Running tests'],
-  parcel: ['work-finished', 'Completed', 'Last edit in weigh'],
+  parcel: ['work-finished', 'Done', 'Last edit in weigh'],
   checks: ['work-testing', 'Running tests', 'Last edit was here'],
   commands: ['work-command', 'Running a command', 'Last edit was here'],
   looks: ['work-searching', 'Searching files', 'Last edit was here'],
   thinks: ['work-thinking', 'Thinking', 'Last edit was here'], asks: ['work-asking', 'Needs you'],
-  fails: ['work-failed', 'Failed'], stops: ['work-interrupted', 'Interrupted'], leads: ['work-delegating', 'Waiting for 2 agents'],
+  fails: ['work-failed', 'Failed'], stops: ['work-interrupted', 'Paused'], leads: ['work-delegating', 'Waiting for 2 agents'],
   searches: ['work-working', 'Working', '3 files matched'], reads: ['work-reading', 'Reading reads.ts'], edits: ['work-editing', 'Editing edits.ts'],
 };
 
