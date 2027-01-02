@@ -1203,7 +1203,7 @@ test('the native list pages the project roster and refuses foreign or stale cont
     // The fixture gives each of the 32 threads the same request.
     assert.deepEqual(first.metrics, {});
     assert.match(first.text, /Review 0 x+ · Wants to run a command/);
-    assert.match(first.text, /Review 0 .*Needs you · Wants to run a command · codex/);
+    assert.match(first.text, /Review 0 .*Needs you · Wants to run a command · Codex/);
     assert.match(first.text, /lead · Working/);
     assert.match(first.text, /other-9 ·/);
     assert.doesNotMatch(first.text, /archived|reviewer|providerSessionId|session/);
@@ -1249,7 +1249,7 @@ test('an agent opens from the native list with its requests, team and activity',
     const all = await openList(store);
     const child = await openList(store, all.follow(/^Review 0/));
     assert.match(child.view.title!, /^Review 0/);
-    assert.match(child.text, /Needs you · codex · started 5 min ago/);
+    assert.match(child.text, /Needs you · Codex · started 5 min ago/);
     assert.equal(child.metrics.Requests, '1');
     assert.match(child.text, /It waits in the thread “lead”/);
     // Both pages open the same request. A client that cannot open it stays where the row says what waits.
@@ -1260,7 +1260,7 @@ test('an agent opens from the native list with its requests, team and activity',
     const lead = await openList(store, child.follow(/^lead$/));
     assert.equal(lead.view.title, 'lead');
     assert.equal(lead.metrics.Delegates, '1');
-    assert.match(lead.text, /Working · codex/);
+    assert.match(lead.text, /Working · Codex/);
     assert.ok(lead.follow(/^Review 0/));
   } });
 });

@@ -8,6 +8,18 @@ import { forkCurve, type Thread } from './weave.ts';
 type Context = CanvasRenderingContext2D;
 const colours = ['#83d9ff', '#3ee4ca', '#bd9bff', '#ffba65', '#7a95ac'];
 
+/**
+ * The Loom letters in T3's typeface, sizes and weights. Its stylesheet gives them to the canvas as tokens,
+ * and a drawing without a document falls back to the same sizes in the browser's own face.
+ */
+function lettering(ctx: Context) {
+  const style = ctx.canvas && typeof getComputedStyle === 'function' ? getComputedStyle(ctx.canvas) : undefined;
+  const token = (name: string, plain: string) => style?.getPropertyValue(name).trim() || plain;
+  const face = (weight: 400 | 600, size: 11 | 12) =>
+    [token('--td-weight-' + weight, String(weight)), token('--td-text-' + size, size / 16 + 'rem'), token('--td-font', 'sans-serif')].join(' ');
+  return { note: face(400, 12), label: face(600, 12), tick: face(400, 11) };
+}
+
 function polyline(ctx: Context, points: ScenePoint[]) {
   ctx.beginPath();
   for (const p of points) ctx.lineTo(p.x, p.y);
@@ -94,6 +106,7 @@ interface WeavePaint {
 export function paintWeave(frame: SceneFrame, options: WeavePaint) {
   const { ctx, width, height, hover, sprite, hit } = frame;
   const { model, threads, view, atlas, selected, time, stop } = options;
+  const type = lettering(ctx);
   const smooth = (key: string, target: number, ms = 320) =>
     options.reduced ? target : frame.ease(key, target, ms);
   const left = Math.min(32, width * .06), right = width - left;
@@ -293,7 +306,7 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
   if (orderOnly) {
     ctx.fillStyle = '#08151f';
     ctx.fillRect(left, bottom - 34, right - left, 27);
-    ctx.font = '12px "IBM Plex Sans", sans-serif';
+    ctx.font = type.note;
     ctx.fillStyle = '#b6d3dd';
     ctx.fillText('Turn order', left, bottom - 13);
   }
@@ -353,7 +366,7 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
     hit(node.id, node.grade + ' · ' + node.label + ' · ' + s.thread.lane.label, px - r, py - r, r * 2, r * 2);
   }
 
-  ctx.font = '600 13px "IBM Plex Sans", sans-serif';
+  ctx.font = type.label;
   ctx.textBaseline = 'middle';
   const priority = (s: typeof strands[number]) =>
     s.raised ? 4 : s.thread.lane.id === focus ? 3 : s.near ? 2 : parents.has(s.thread.lane.id) ? 1 : 0;
@@ -426,7 +439,7 @@ export function paintWeave(frame: SceneFrame, options: WeavePaint) {
   }
   ctx.restore();
 
-  ctx.font = '11px "IBM Plex Mono", monospace';
+  ctx.font = type.tick;
   ctx.textAlign = 'center';
   ctx.fillStyle = '#c3dce5';
   ctx.textBaseline = 'middle';

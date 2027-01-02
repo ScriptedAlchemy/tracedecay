@@ -175,7 +175,7 @@ it('blocks a hillside face across a street but leaves its off-axis corners clear
   }
 });
 
-it('reaches both sides of all six mounted street models and stops outside their walls', async () => {
+it('reaches both sides of every building a file can stand in and stops outside their walls', async () => {
   const paths = ['worker.ts', 'lib.rs', 'guide.md', 'project.toml', 'worker.test.ts', 'logo.svg']
     .flatMap(name => ['a/' + name, 'b/' + name]);
   const plan = districtPlan(paths);
@@ -183,9 +183,11 @@ it('reaches both sides of all six mounted street models and stops outside their 
     path, folder: false, files: 1, extension: '', changed: 0, parcel: plan.get(path)!,
   }));
   const sites = districtPlaces([], { checkoutId: 'root', total: entries.length, entries, largest: [] });
-  for (const style of ['mill', 'forge', 'library', 'cottage', 'observatory', 'glasshouse']) {
-    expect(sites.filter(site => streetStyle(site) === style).map(site => site.side).sort(), style).toEqual([-1, 1]);
+  // A file stands in one of five buildings, and a file of no kind in the library. The cottage is an agent's home.
+  for (const style of ['mill', 'forge', 'library', 'observatory', 'glasshouse']) {
+    expect(new Set(sites.filter(site => streetStyle(site) === style).map(site => site.side)), style).toEqual(new Set([-1, 1]));
   }
+  expect(sites.some(site => streetStyle(site) === 'cottage')).toBe(false);
   const bytes = await geometryBytes('streets');
   vi.stubGlobal('fetch', async () => new Response(bytes));
   const kit = streetKit();

@@ -87,7 +87,7 @@ it('identifies same-number PRs by host and retains known refs across gaps withou
   expect(screen.getByText('Checks unavailable')).toBeTruthy();
   rerender(view([mirror, lower, upper], true, readChecks));
   expect(screen.queryByText('Inspect checks')).toBeNull();
-  expect(screen.getByText(/Saved snapshot · Stale/)).toBeTruthy();
+  expect(screen.getByText(/As last saved · Out of date/)).toBeTruthy();
   await user.click(screen.getByText('Explore'));
   expect((screen.getByText('Explore open issues') as HTMLButtonElement).disabled).toBe(true);
   expect(readChecks).toHaveBeenCalledOnce();
@@ -242,14 +242,14 @@ it('reports missing links apart from missing agents', async () => {
   await user.click(screen.getByText('Explore'));
   expect(screen.getByText('1 linked PR in loaded threads')).toBeTruthy();
   await user.click(screen.getByText('Explore open issues'));
-  expect(screen.getByText(/No link in this project/)).toBeTruthy();
+  expect(screen.getByText(/No agent here is linked to it/)).toBeTruthy();
   rerender(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: false } }));
-  expect(screen.getByText(/No link observed in loaded agents/)).toBeTruthy();
+  expect(screen.getByText(/No agent among those loaded is linked to it/)).toBeTruthy();
   await user.click(screen.getByText('Explore'));
   expect(screen.getByText('1 linked PR in loaded threads')).toBeTruthy();
   await user.click(screen.getByText('Close Explore'));
   rerender(view([lower], false, undefined, undefined, { ...roster, links: { partialLinks: true, omittedLinks: 3 } }));
-  expect(screen.getByText(/No link observed in loaded agents/)).toBeTruthy();
+  expect(screen.getByText(/No agent among those loaded is linked to it/)).toBeTruthy();
   await user.click(screen.getByText('Explore'));
   expect(screen.getByText('1 linked PR in loaded threads · Some links may be missing · 3 links omitted from these threads')).toBeTruthy();
   expect(readIssues).toHaveBeenCalledOnce();

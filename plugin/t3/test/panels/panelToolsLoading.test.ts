@@ -85,7 +85,7 @@ test.skipIf(!process.env.T3_ROOT)('Tools opened while the village loads is usabl
     await page.keyboard.press('Escape');
     assert.equal(await tools.evaluate(element => (element as HTMLDetailsElement).open), false, 'Escape still closes Tools');
     assert.equal(await tools.locator(':scope > summary').evaluate(element => element === document.activeElement), true);
-    const loom = page.getByRole('button', { name: 'Loom', exact: true });
+    const loom = page.getByRole('button', { name: 'Timeline', exact: true });
     await loom.click();
     await page.locator('.td-thread-loom').waitFor();
     assert.equal(await tools.isVisible(), false, 'the Loom covers the toolbar');
@@ -143,7 +143,7 @@ test.skipIf(!process.env.T3_ROOT)('host palette updates both Bramblewick surface
   });
   const project = page.locator('.td-project-navigation-controls').getByRole('combobox');
   const visit = page.getByRole('button', { name: 'Visit project' });
-  const loom = page.getByRole('button', { name: 'Loom', exact: true });
+  const loom = page.getByRole('button', { name: 'Timeline', exact: true });
   await project.waitFor();
   assert.equal(await visit.isDisabled(), true);
   const colors = (element: Element) => {

@@ -2,12 +2,14 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Stage } from '../../../../dashboard/src/viz/scene/Stage.tsx';
 import { fittedWindowFor } from '../../../../dashboard/src/viz/temporal/layout.ts';
 import type { SceneWindow } from '../../../../dashboard/src/viz/temporal/types.ts';
+import { providerName } from '../../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { paintWeave } from '../../../../dashboard/src/workspaces/loom/paintWeave.ts';
 import { clampPlaybackCursor } from '../../../../dashboard/src/workspaces/loom/playback.ts';
 import { clampWindow, formatMoment } from '../../../../dashboard/src/workspaces/loom/tracks.ts';
 import { panToTime, threadWindow } from '../../../../dashboard/src/workspaces/loom/weave.ts';
 import { activityCursor, projectThreads, type ProjectSnapshot } from './project.ts';
 import { threadScene } from './scene.ts';
+import '../../../../dashboard/src/workspaces/agents/squad/tokens.css';
 import '../../../../dashboard/src/workspaces/loom/loom.css';
 import './loom.css';
 
@@ -87,12 +89,15 @@ export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
     }, projection.extent));
   }
   const gaps = [...coverage.reasons, ...problems];
-  const heading = !active ? 'Unavailable' : stale ? 'Last snapshot' : pinned ? 'Paused' : 'Following latest';
-  return <section className="td-loom td-thread-loom" aria-label="T3 thread Loom">
+  // Two threads of one name need something to tell them apart.
+  const names = [...owners.values()].map(actor => actor.name);
+  const sameName = new Set(names.filter((name, index) => names.indexOf(name) !== index));
+  const heading = !active ? 'Nothing to show' : stale ? 'As last read' : pinned ? 'Paused' : 'Following the latest';
+  return <section className="td-loom td-thread-loom" aria-label="Timeline of threads">
     <header>
       <div className="loom-title">
         <button type="button" autoFocus onClick={onClose}>← Bramblewick</button>
-        <span className="loom-wordmark">Loom</span>
+        <span className="loom-wordmark">Timeline</span>
       </div>
       <div className="loom-clock">
         <small>{heading}</small>
@@ -106,14 +111,14 @@ export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
         <option value="">All threads ({owners.size})</option>
         {selected && !owners.has(selected) && <option value={selected}>Thread unavailable</option>}
         {[...owners.values()].map(actor => <option key={actor.id} value={actor.id}>
-          {actor.id === currentId ? 'Current · ' : ''}{actor.name}{!stale && words.get(actor.id) && ' · ' + words.get(actor.id)} · {actor.threadId}
+          {actor.id === currentId ? 'This thread · ' : ''}{actor.name}{!stale && words.get(actor.id) && ' · ' + words.get(actor.id)}{sameName.has(actor.name) && actor.threadId && ' · ' + actor.threadId.slice(0, 8)}
         </option>)}
       </select>
-      <span>{projection.stats.lanes} dated · {projection.stats.undated} undated</span>
+      <span>{projection.stats.lanes} with times{projection.stats.undated > 0 && ` · ${projection.stats.undated} without`}</span>
     </div>
-    {stale && <p role="status">{notice ?? 'Project freshness is unknown.'}</p>}
+    {stale && <p role="status">{notice ?? 'This may be out of date.'}</p>}
     <div className="loom-field" ref={field}>
-      {unavailable || !canDraw ? <p role="status">{unavailable ?? 'Canvas unavailable. Use the activity controls below.'}</p>
+      {unavailable || !canDraw ? <p role="status">{unavailable ?? 'The timeline can’t be drawn here. Step through it with the controls below.'}</p>
         : scene && active && <Stage label="T3 thread activity. Arrow keys explore, Enter selects."
           selectedId={pinned ?? selected} onPick={pick} onBack={() => selected || pinned ? select(null) : onClose()}
           draw={frame => paintWeave(frame, {
@@ -123,12 +128,12 @@ export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
     </div>
     <footer>
       <div className="loom-controls">
-        <button type="button" aria-label="Previous observation" disabled={cursor <= 0} onClick={() => seek(cursor - 1)}>◀</button>
+        <button type="button" aria-label="Previous event" disabled={cursor <= 0} onClick={() => seek(cursor - 1)}>◀</button>
         <input type="range" aria-label="Seek thread activity" min={0} max={Math.max(0, events.length - 1)}
           value={Math.max(0, cursor)} disabled={events.length < 2 || !active}
           aria-valuetext={active ? (cursor + 1) + ' of ' + events.length + ' · ' + active.label : heading}
           onChange={e => seek(e.currentTarget.valueAsNumber)} />
-        <button type="button" aria-label="Next observation" disabled={cursor < 0 || cursor === events.length - 1}
+        <button type="button" aria-label="Next event" disabled={cursor < 0 || cursor === events.length - 1}
           onClick={() => seek(cursor + 1)}>▶</button>
         <button type="button" disabled={!pinned} onClick={() => select(selected)}>Follow latest</button>
         {active && canDraw && <div className="loom-zoom">
@@ -139,16 +144,15 @@ export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
       </div>
       {subject && active && <div className="loom-reading">
         <details>
-          <summary aria-live="polite">
+          <summary aria-live="polite" data-look="row">
             <strong>{subject.name} · {active.label}</strong>
-            <span>{cursor + 1}/{events.length} · {active.detail ?? subject.provider}</span>
+            <span>{cursor + 1}/{events.length} · {active.detail ?? providerName(subject.provider)}</span>
           </summary>
           <div>
-            <p>{subject.provider} · {subject.threadId}</p>
+            <p>{providerName(subject.provider)}</p>
             {!stale && words.get(subject.id) && <p>{words.get(subject.id)}</p>}
-            <p>{new Date(active.time * 1000).toISOString()} · {active.label}</p>
+            <p>{new Date(active.time * 1000).toLocaleString()} · {active.label}</p>
             {active.detail && <p>{active.detail}</p>}
-            <p>{active.ref}</p>
           </div>
         </details>
         <button type="button" onClick={() => {
@@ -157,10 +161,10 @@ export function ThreadLoom({ snapshot, notice, currentId, onClose }: Props) {
         }}>{selected ? 'All threads' : 'Focus'}</button>
       </div>}
       <details className="td-thread-coverage">
-        <summary>{coverage.actors !== 'complete' || coverage.operations !== 'complete' || gaps.length ? 'Partial coverage' : 'Coverage'}
+        <summary>{coverage.actors !== 'complete' || coverage.operations !== 'complete' || gaps.length ? 'Some activity may be missing' : 'About this timeline'}
           {active && <> · {formatMoment(view.start)} – {formatMoment(view.end)}</>}</summary>
-        <p>Lines span dated observations from T3 thread summaries. Gold marks a recorded delegation. Grey strands are other threads. Select one to bring it forward. The feed does not establish thread lifetimes.</p>
-        {coverage.omittedActors !== undefined && <p>{coverage.omittedActors} agents outside the loaded roster.</p>}
+        <p>Each line is a thread, drawn between the first and last activity that T3 recorded for it. Gold marks one thread handing work to another. Grey lines are other threads: select one to bring it forward. A line’s end is its last recorded activity, not the moment the thread stopped.</p>
+        {coverage.omittedActors !== undefined && <p>{coverage.omittedActors} more agents are not loaded.</p>}
         {gaps.map(gap => <p key={gap}>{gap}</p>)}
       </details>
     </footer>

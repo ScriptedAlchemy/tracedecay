@@ -1,4 +1,4 @@
-import { type DOMAttributes, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from 'react';
+import { type DOMAttributes, type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FileGate, ProjectWork, TravelPlace } from '../model.ts';
 import type { WalkPose as FootPosition } from './walking.ts';
 import type { WorldMap } from './worldmap.ts';
@@ -20,6 +20,7 @@ import type { SearchSign } from './searchSigns.ts';
 import type { Attendance } from './useSymbolBench.ts';
 import { doorGuests, walkPeople, type WalkCharacter } from './walkPeople.ts';
 import { advance, restorePose, runPace, square, walkZone, type RoadBounds, type WalkPose } from './walkRoad.ts';
+import { chosenAgent, walkToGroups } from './walkTo.ts';
 
 export type WalkBookmark = {
   pose?: WalkPose;
@@ -72,7 +73,10 @@ type GuidedProps = {
     stand?: (key: string | undefined) => void;
     workspace: boolean;
     projects: boolean;
+    /** The one control for what waits on a person. It stays in view at every width. */
     requests?: ReactNode;
+    /** Opens the list of agents. It lives in the menu. */
+    agents?: ReactNode;
     journey?: Journey | undefined;
     rememberGate?: ((gate: Pick<FileGate, 'path' | 'pose' | 'route' | 'look'>) => void) | undefined;
     region?: ReturnType<typeof useRegionWalk>;
@@ -108,6 +112,14 @@ const arrows = [
 ] as const;
 
 const editing = 'input, textarea, select, [contenteditable]';
+const menuKey = 'tracedecay.walk.menu';
+function menuKept() {
+  try {
+    return window.localStorage.getItem(menuKey) === 'open';
+  } catch {
+    return false;
+  }
+}
 /** A finger that moves farther than this is dragging, not tapping. */
 const tapSlop = 10;
 
@@ -116,6 +128,20 @@ export function GuidedWalk({
   traveller, operator, boats, residents, visitResident, unavailable = false, opening = false, held, carried,
 }: GuidedProps) {
   const root = useRef<HTMLDivElement>(null);
+  // What is not needed at every step waits in one menu. A narrow panel shows it only on request, and remembers
+  // the answer: whoever wants everything in reach opens it once.
+  const [more, setOpen] = useState(menuKept);
+  function setMore(open: boolean) {
+    setOpen(open);
+    try {
+      if (open) window.localStorage.setItem(menuKey, 'open');
+      else window.localStorage.removeItem(menuKey);
+    } catch {
+      // Without storage the choice lasts as long as the walk.
+    }
+  }
+  const [placeFilter, setPlaceFilter] = useState('');
+  const menuId = useId();
   const wasOverview = useRef(overview);
   const toggleWalk = useRef<() => void>(() => {});
   const [blocked, setBlocked] = useState(false);
@@ -221,6 +247,10 @@ export function GuidedWalk({
   const matchedHere = settled === undefined ? undefined : village.matched?.find(sign => sign.key === settled);
   const nameOf = (id: string) => characters.find(person => person.actorId === id)?.name ??
     village.posts?.find(({ row }) => row.actor.id === id)?.row.actor.name;
+  // Agents whose place is known can be walked to from anywhere. Doors are offered as before, from a gate.
+  const walkTo = overview ? [] : walkToGroups(
+    (village.posts ?? []).map(({ row }) => ({ row, name: nameOf(row.actor.id) ?? row.actor.name })), destinations, sign, placeFilter);
+  const walkToCount = (village.posts?.length ?? 0) + destinations.length;
   const inner = selected && village.inner?.(selected);
   const canVisit = !course && !view.camera && view.zone === 'Gate' && selected?.entry &&
     (selected.gateway ? inner !== undefined || openable(selected) : (inspectable && selected.entry.path.trim() === selected.entry.path));
@@ -277,7 +307,7 @@ export function GuidedWalk({
       toggleWalk.current = () => {};
       move.current = () => {};
       switchView.current = () => {};
-      update({ path: '', zone: 'No footpaths available', camera: undefined, express: false });
+      update({ path: '', zone: 'Nowhere to walk yet', camera: undefined, express: false });
       return;
     }
     let road = bookmarkedRoad ?? roads[0]!;
@@ -813,6 +843,7 @@ export function GuidedWalk({
       data-zone={view.zone}
       data-follow={region?.course ? 'walking' : follow?.phase} data-route-failure={follow?.failure}
       data-road={view.path}
+      data-more={more ? 'open' : undefined}
       aria-disabled={opening || undefined}
       onPointerDownCapture={e => {
         buttonTap.current = undefined;
@@ -850,6 +881,11 @@ export function GuidedWalk({
             event.currentTarget.focus({ preventScroll: true });
             move.current(event.key, true, event.code || event.key);
           }
+        } else if (event.key === 'Escape' && more) {
+          // The menu is what is open. Escape closes that first.
+          event.preventDefault();
+          event.stopPropagation();
+          setMore(false);
         } else if (event.key === 'Escape' || event.key === 'm' || event.key === 'M') {
           event.preventDefault();
           event.stopPropagation();
@@ -886,18 +922,19 @@ export function GuidedWalk({
       }}
     >
       {village.symbols(view.zone === 'Gate' && !selected?.entry?.folder ? selected?.entry?.path : undefined, view.path, view.zone === 'Gate')}
+      <div className="td-walk-side">
       <div className="td-walk-sign" role="status">
         <span className="td-walk-caption">Bramblewick</span>
-        {blocked && <small>Footing unavailable here.</small>}
+        {blocked && <small>You can’t walk here.</small>}
         {view.zone === square ? (
           <label className="td-walk-footpath">
             <span aria-hidden="true">{selected && sign(selected)}</span>
-            <select aria-label="Village footpath" value={view.path} onChange={event => chooseRoad.current(event.target.value)}>
+            <select aria-label="Choose a road" value={view.path} onChange={event => chooseRoad.current(event.target.value)}>
               {plots.map(plot => <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
             </select>
           </label>
         ) : <strong className="td-walk-caption" title={selected?.key}>{selected && sign(selected)}</strong>}
-        <small className={paused && !follow ? undefined : 'td-walk-caption'}>{paused && !follow ? 'Walk paused' : view.zone} · {routeCount} footpaths
+        <small className={paused && !follow ? undefined : 'td-walk-caption'}>{paused && !follow ? 'Walk paused' : view.zone}
           {!!changed && ` · ${changed} ${changed === 1 ? 'file' : 'files'} changed`}
         </small>
         {selected?.gateway && view.zone === 'Gate' && <small className="td-walk-caption">{selected.gateway.kind === 'signpost' ? selected.gateway.begins.length ? 'The folder’s own street' : 'The project’s own street'
@@ -922,21 +959,49 @@ export function GuidedWalk({
           {waiting && <small>Checking the route…</small>}
           <button type="button" aria-disabled={false} onClick={() => interrupt.current()}>Stop walking</button>
         </div>}
-        {village.landing}
-        {destinations.length > 0 && (
-          <label className="td-walk-footpath"><span aria-hidden="true">Walk to</span>
-            <select aria-label="Walk to another door" value="" onChange={event => {
-              const path = event.currentTarget.value;
-              if (destinations.some(p => p.key === path)) walkToDoor(path);
-            }}>
-              <option value="">Choose a door</option>
-              {destinations.map(plot =>
-                <option key={plot.key} value={plot.key}>{sign(plot)}</option>)}
-            </select>
-          </label>
+        {/* The way back is part of moving, so it stays with the place's name. */}
+        {!view.camera && (selected || departureGate) && view.zone !== square && <div className="td-coast-pages">
+          <button type="button" {...touchButton} onClick={() => jump.current(false)}>Return to square</button>
+        </div>}
+        {/* Where to go next: the agents that need someone first. It stays in view, because it is how a person gets to their agent. */}
+        {(walkTo.length > 0 || placeFilter !== '') && (
+          <div className="td-walk-to">
+            {(walkToCount > 8 || placeFilter !== '') && <input type="search" aria-label="Filter the places to walk to" placeholder="Filter places"
+              value={placeFilter} onChange={event => setPlaceFilter(event.currentTarget.value)} />}
+            <label className="td-walk-footpath"><span aria-hidden="true">{walkTo.length ? 'Walk to' : 'No place matches'}</span>
+              <select aria-label="Walk to another door" value="" disabled={!walkTo.length} onChange={event => {
+                const choice = event.currentTarget.value;
+                const agent = chosenAgent(choice);
+                if (agent) visitResident(agent);
+                else if (destinations.some(p => p.key === choice)) walkToDoor(choice);
+              }}>
+                <option value="">Choose a door</option>
+                {walkTo.map(group => <optgroup key={group.label} label={group.label}>
+                  {group.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </optgroup>)}
+              </select>
+            </label>
+          </div>
         )}
-        {view.zone === square && village.navigation}
+        {destination && !view.camera && <small>↓ Turn toward {guide?.to}</small>}
+        {/* What is still being read, or cannot be, is said where the place is named. It never waits in the menu. */}
         {(view.zone === square || departureGate || (view.zone === 'Gate' && view.path === 'hall')) && village.directoryStatus}
+        {!inspectable && !hasRooms && !view.camera && view.zone === 'Gate' && selected?.entry && !selected.entry.folder && (
+          <small>{village.workspace ? 'This file is not in Git, so its source can’t be shown here.' : 'Open a thread of this project to look inside this file.'}</small>
+        )}
+      </div>
+      <div id={menuId} className="td-walk-menu" role="group" aria-label="More places and views"
+        onKeyDown={event => {
+          // Escape puts the menu away. Without this it would leave the walk for the map.
+          if (event.key !== 'Escape' || !more) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setMore(false);
+          root.current?.focus({ preventScroll: true });
+        }}>
+        {village.agents}
+        {village.landing}
+        {view.zone === square && village.navigation}
         {view.zone === 'Gate' && !course && !view.camera && selected?.entry && !village.enterRegion?.(view.path) &&
           village.search && <div className="td-coast-pages">{village.search}</div>}
         {view.zone === square && warning && <div className="td-coast-pages">
@@ -947,22 +1012,30 @@ export function GuidedWalk({
             {view.zone === square && !course && region && selected &&
               <button type="button" onClick={() => walkToDoor(selected.key)}>Walk to gate</button>}
             {view.zone !== 'Gate' && <button type="button" onClick={() => jump.current(true)}>Go to gate</button>}
-            {view.zone !== square && <button type="button" {...touchButton} onClick={() => jump.current(false)}>Return to square</button>}
             {selected && village.projects && (view.path !== 'hall' || view.zone !== 'Gate') &&
               <button type="button" onClick={() => jump.current(true, 'hall')}>Projects</button>}
-            {destination && <small>↓ Turn toward {guide?.to}</small>}
           </div>
         )}
-        {!inspectable && !hasRooms && !view.camera && view.zone === 'Gate' && selected?.entry && !selected.entry.folder && (
-          <small>{village.workspace ? 'Workspace file · No Git source view' : 'Inspect files in a thread workspace'}</small>
-        )}
+        <div className="td-walk-views" role="group" aria-label="Viewpoints">
+          {!roaming && (['harbor', 'overlook'] as const).map((camera) => (
+            <button type="button" key={camera} {...touchButton} aria-pressed={view.camera === camera}
+              onClick={() => switchView.current(camera)}>
+              {camera === 'harbor' ? 'Harbor' : 'Overlook'}
+            </button>
+          ))}
+          {graphics.explore && !!routeCount && !unavailable && !course && !view.camera && !departureGate &&
+            <button type="button" {...touchButton} aria-pressed={roaming} onClick={() => toggleWalk.current()}>
+              {roaming ? 'Back to road' : 'Free walk'}
+            </button>}
+        </div>
+      </div>
       </div>
       <div className="td-walk-compass" aria-hidden="true">
         <div ref={compass}>{['E', 'S', 'W', 'N', 'E', 'S', 'W'].map((name, i) =>
           <b key={i} style={{ left: (i - 3) * 100 + '%' }}>{name}</b>)}</div>
       </div>
       {characters.map(({ role, actorId, name, threadId, action, status, word, visit, doing = [], placed, matches, others }) => (
-        <button key={actorId} type="button" data-character={role} data-status={status}
+        <button key={actorId} type="button" data-character={role} data-status={status} data-look="pin"
           aria-description={(status === 'active' || status === 'request') && doing.length ? doing.join(' · ') : word || undefined}
           title={(visit ? [visit.reason, visit.path, ''].filter(part => part !== undefined).join(' · ') : '') +
             (action ? operatorLabels[action] + ' · ' : '') + [...new Set([name, word, ...doing, threadId])].filter(Boolean).join(' · ') +
@@ -979,7 +1052,11 @@ export function GuidedWalk({
           {others !== undefined && <small>+{others} more at this file</small>}
         </button>
       ))}
-      <div className="td-walk-actions" aria-disabled={false}>{village.requests}</div>
+      <div className="td-walk-actions" aria-disabled={false}>
+        {/* The place of the one control that says a person is needed. */}
+        <span className="td-walk-needs-you">{village.requests}</span>
+        <button type="button" className="td-walk-more" aria-expanded={more} aria-controls={menuId} onClick={() => setMore(!more)}>More</button>
+      </div>
       {!!village.attending?.length && <p className="td-walk-work td-walk-attending" role="status">
         {village.attending.slice(0, doorGuests).map(({ actorId, name, line, endLine }) => <span key={actorId}>
           {nameOf(actorId) ?? 'An agent'} last edited {name} · L{line}–{endLine}
@@ -1048,18 +1125,6 @@ export function GuidedWalk({
             ? [neighbors.previous && '← Previous', neighbors.next && '→ Next', '↓ Back'].filter(Boolean).join(' · ')
             : view.zone === 'Gate' && village.enterRegion?.(view.path)
             ? 'Hold ↑ to enter · ↓ Back to square' : view.zone === square && routeCount > 1 ? '← → Choose road · ↑ Walk' : '↑ Forward · ↓ Back to square'}
-        </div>
-        <div className="td-walk-views" role="group" aria-label="Viewpoints">
-          {!roaming && (['harbor', 'overlook'] as const).map((camera) => (
-            <button type="button" key={camera} {...touchButton} aria-pressed={view.camera === camera}
-              onClick={() => switchView.current(camera)}>
-              {camera === 'harbor' ? 'Harbor' : 'Overlook'}
-            </button>
-          ))}
-          {graphics.explore && !!routeCount && !unavailable && !course && !view.camera && !departureGate &&
-            <button type="button" {...touchButton} aria-pressed={roaming} onClick={() => toggleWalk.current()}>
-              {roaming ? 'Back to road' : 'Free walk'}
-            </button>}
         </div>
         <div className="td-walk-look"><i /> Drag to look</div>
         <button type="button" aria-disabled={false} onClick={exit} aria-label="Map overview" aria-keyshortcuts="M Escape" title="Map (M or Escape)"><kbd>M</kbd> Map</button>

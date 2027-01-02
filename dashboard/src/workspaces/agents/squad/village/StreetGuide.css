@@ -1,10 +1,9 @@
+/* The streets of the overview, as a list to step through. */
 .td-streets {
   background: transparent;
-  padding: 0.65rem 0.8rem;
-  color: #fff2cd;
-  font:
-    500 12px/1.4 system-ui,
-    sans-serif;
+  padding: .5rem 0;
+  color: inherit;
+  font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font);
   container-type: inline-size;
 }
 .td-streets-head,
@@ -12,7 +11,7 @@
 .td-streets-row {
   display: flex;
   align-items: center;
-  gap: 0.45rem;
+  gap: .375rem;
 }
 .td-streets-head,
 .td-streets-more {
@@ -27,74 +26,55 @@
   white-space: nowrap;
 }
 .td-streets-head strong {
-  font:
-    600 17px Georgia,
-    serif;
+  font: var(--td-weight-600) var(--td-text-14)/1.4286 var(--td-font);
 }
 .td-streets-head span,
 .td-streets-more span {
-  color: #c4c2cc;
-}
-.td-streets :is(button, select) {
-  font: inherit;
-  cursor: pointer;
-  background: #252833;
-  color: inherit;
-  border: 1px solid #ffffff30;
-  border-radius: 8px;
-  padding: 5px 9px;
-}
-.td-streets button:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-.td-streets :focus-visible {
-  outline: 2px solid #ffc974;
-  outline-offset: 2px;
+  color: var(--td-ink-muted);
 }
 .td-streets button.td-streets-alert {
-  color: #ffd18e;
-  border-color: #ba8853;
+  border-color: color-mix(in srgb, var(--td-warning) 50%, transparent);
+  color: var(--td-warning-ink);
 }
 .td-streets-row {
-  margin-top: 0.5rem;
+  margin-top: .5rem;
   justify-content: center;
-  gap: 4px;
+  gap: .25rem;
 }
 .td-streets .td-streets-row button {
   position: relative;
   flex: 1 1 0;
   max-width: 84px;
   min-width: 24px;
-  background: transparent;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   border-color: transparent;
-  font-size: 11px;
+  background: transparent;
+  font-size: var(--td-text-11);
   font-variant-numeric: tabular-nums;
   padding: 2px 1px;
 }
-.td-streets button:enabled:hover {
-  background: #353946;
-  color: inherit;
+.td-streets .td-streets-row button:enabled:hover {
+  background: var(--td-control-hover);
 }
-.td-streets-row button[aria-current] {
-  background: #504732;
-  border-color: #f5ca7c;
+.td-streets .td-streets-row button[aria-current] {
+  border-color: var(--td-primary);
+  background: color-mix(in srgb, var(--td-primary) 14%, transparent);
 }
 .td-streets-row b {
   position: absolute;
-  font: bold 12px/17px system-ui;
-  width: 17px;
   right: 0;
   top: -4px;
-  background: #ffbd68;
-  color: #392816;
-  border-radius: 50%;
+  min-width: 1rem;
+  padding: 0 .2rem;
+  border-radius: var(--td-radius-6);
+  background: var(--td-warning-surface);
+  color: var(--td-warning-ink);
+  font: var(--td-weight-600) var(--td-text-11)/1.4545 var(--td-font);
 }
 .td-streets-more {
-  margin-top: 0.5rem;
+  margin-top: .5rem;
   justify-content: space-between;
 }
 @container (width < 410px) {
@@ -104,17 +84,12 @@
   .td-streets-head span {
     margin-right: auto;
   }
-  .td-streets :is(button, select) {
-    padding-inline: 5px;
-  }
   .td-streets-row {
     flex-wrap: wrap;
-    gap: 8px 1px;
-  }
-  .td-streets .td-streets-row button {
-    min-height: 42px;
+    gap: .5rem 1px;
   }
 }
+/* A street at a glance: one bar for each home, coloured by its kind. The colours are the houses' own. */
 .td-street-books {
   display: flex;
   max-width: 100%;
@@ -126,7 +101,6 @@
 .td-street-books i {
   width: 5px;
   background: #ffa45f;
-  border-radius: 2px 2px 0 0;
 }
 .td-street-books i[data-house='glasshouse'] {
   background: #75d4ba;
@@ -142,4 +116,7 @@
 }
 .td-street-books i[data-house='cottage'] {
   background: #efd575;
+}
+@media (pointer: coarse) {
+  .td-streets .td-streets-row button { border-radius: var(--td-radius-8); }
 }

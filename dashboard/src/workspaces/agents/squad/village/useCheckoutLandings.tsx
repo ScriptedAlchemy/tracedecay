@@ -64,7 +64,7 @@ export function useCheckoutLandings(scope: string, directory: RepositorySurvey |
         {request.offset + page.tips.length < page.total && <button type="button"
           onClick={() => setOffset(request.offset + surveySize)}>Next branches</button>}
         <small role="status">{page.tips.length ? 'Choose a branch or worktree in Village footpath.' : 'No tips on this page.'}
-          {page.partial && ' Partial survey.'}</small>
+          {page.partial && ' Not all read yet.'}</small>
       </>)}
     {notice && <small role="status">{notice}</small>}
   </>;

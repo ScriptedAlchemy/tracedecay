@@ -26,8 +26,9 @@ const livelyRange = 22;
 /** A sphere of this size around the middle of a body holds its props too. */
 const workReach = 1.4;
 /** Panels over the street that a name must not cover. */
-// Narrow layouts use display: contents for the navigation row. Measure the actual targets.
-const panels = '.td-coast-card, .td-walk-action, .td-walk-work, .td-walk-sign :is(button, select), ' +
+// The sign is a card. The menu is a card on a narrow panel and a column of controls on a wide one, so measure its targets.
+const panels = '.td-coast-card, .td-walk-action, .td-walk-work, .td-walk-sign, .td-walk-sign :is(button, select), ' +
+  '.td-walk-menu :is(button, select, input, summary), ' +
   '.td-walk-actions button, .td-symbol-open, .td-walk-enter, .td-walk-dock, .td-walk-views';
 
 export function walkCharacters(

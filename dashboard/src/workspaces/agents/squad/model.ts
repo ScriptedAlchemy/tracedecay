@@ -608,10 +608,22 @@ export interface Squad {
   };
 }
 
+/** How many agents exist beyond those loaded, in words. Nothing when all of them are loaded. */
 export function actorOmissions(coverage: Squad['coverage']): string {
-  if (coverage.actors === 'complete') return '0 omitted';
-  return coverage.omittedActors === undefined ? 'Omitted: unknown' : coverage.omittedActors + ' omitted';
+  if (coverage.actors === 'complete') return '';
+  return coverage.omittedActors === undefined ? 'more may exist' : coverage.omittedActors + ' more not loaded';
 }
+
+/**
+ * What a person calls each provider. T3 names providers by their driver's identifier, and shows these names for
+ * them in its own screens (`PROVIDER_DISPLAY_NAMES` in its contracts). An identifier it does not list stands as it is.
+ */
+export const providerNames: Readonly<Record<string, string>> = {
+  acpRegistry: 'ACP Registry', antigravity: 'Antigravity', claudeAgent: 'Claude', codex: 'Codex', cursor: 'Grok Build',
+  fx: 'fx', githubCopilot: 'GitHub Copilot', grok: 'Grok Build (legacy ACP)', kiro: 'Kiro', muse: 'Muse Code',
+  opencode: 'OpenCode', pi: 'Pi',
+};
+export const providerName = (provider: string): string => providerNames[provider] ?? provider;
 
 // The host's opaque generation changes when a project ID gets a new root or incarnation.
 export type TravelPlace = { readonly id: string; readonly label: string; readonly group: string; readonly generation?: string;
@@ -688,7 +700,7 @@ export function sessionDiscriminators(actors: readonly Actor[]): ReadonlyMap<str
     for (const { actor, suffix } of records) {
       if (!suffix.length) continue;
       const label = suffix.find(key => suffixes.get(key) === 1);
-      discriminators.set(actor.id, label ?? `${actor.provider} · ${sessionIdOf(actor)}`);
+      discriminators.set(actor.id, label ?? `${providerName(actor.provider)} · ${sessionIdOf(actor)}`);
     }
   }
   return discriminators;

@@ -45,7 +45,7 @@ test.skipIf(Boolean(skip))('a newly opened panel shows saved residents as stale 
   const { page, errors, shot, count } = await open(t);
   await page.evaluate(() => { window.presenceState = 'saved'; return window.presenceShow(); });
   await page.getByText(catchingUp).waitFor();
-  await page.getByText('Showing stale observations').waitFor();
+  await page.getByText('Showing older activity').waitFor();
   await count('31+');
   assert.equal(await page.locator('.td-town-operator').count(), 0, 'saved activity cannot place the operator');
   await shot('new-panel-saved');
@@ -53,7 +53,7 @@ test.skipIf(Boolean(skip))('a newly opened panel shows saved residents as stale 
   await page.evaluate(() => window.presenceEvidence('complete', true));
   await page.getByText(catchingUp).waitFor({ state: 'hidden' });
   await count('32');
-  assert.equal(await page.getByText('Showing stale observations').count(), 0);
+  assert.equal(await page.getByText('Showing older activity').count(), 0);
   await shot('new-panel-current');
   assert.deepEqual(errors, []);
 }, 90_000);
@@ -69,8 +69,8 @@ test.skipIf(Boolean(skip))('an open panel drops an archived resident at once and
 
   await page.evaluate(() => window.presenceEvidence('saved', true));
   await count('31+');
-  await page.getByText('Partial observations').waitFor();
-  assert.equal(await page.getByText('Showing stale observations').count(), 0);
+  await page.getByText('Some activity may be missing').waitFor();
+  assert.equal(await page.getByText('Showing older activity').count(), 0);
   assert.equal(await operator.count(), 1, 'a refresh keeps the operator');
   await shot('open-panel-saved');
 
@@ -85,7 +85,7 @@ test.skipIf(Boolean(skip))('an open panel drops an archived resident at once and
     performance.now = () => now() + 61_000;
     window.presenceEvidence('saved');
   });
-  await page.getByText('Showing stale observations').waitFor();
+  await page.getByText('Showing older activity').waitFor();
   await operator.waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
 }, 90_000);

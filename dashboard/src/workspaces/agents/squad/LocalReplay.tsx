@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode } from 'react';
 import type { Squad } from './model.ts';
 import { SquadView } from './SquadView.tsx';
-import './LocalReplay.css';
 
 type Replay =
   | { kind: 'stored' }

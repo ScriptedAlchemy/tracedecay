@@ -20,3 +20,4 @@ plugin/t3/test/checkout/checkoutAlias.test.ts
 plugin/t3/test/village/survey.test.ts
 plugin/t3/test/village/worldReaders.test.ts
 plugin/t3/test/panels/prLens.test.ts
+plugin/t3/test/panels/providerNames.test.ts

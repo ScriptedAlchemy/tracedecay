@@ -72,7 +72,9 @@ export function profileStyle(profile: BuildingProfile): HomeStyle {
   ];
   const highest = Math.max(...scores.map(([, score]) => score));
   const options = scores.filter(([, score]) => score === highest);
-  return options[profile.shape % options.length]![0];
+  const style = options[profile.shape % options.length]![0];
+  // A cottage is an agent's home and never a file. A file with nothing to tell of keeps its papers in a library.
+  return style === 'cottage' ? 'library' : style;
 }
 
 export function buildingDescription(p: BuildingProfile) {

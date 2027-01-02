@@ -6,6 +6,7 @@ import { readCode } from './codeQueryDefinition.ts';
 import { codePath } from './core/path.ts';
 import { untracedTests } from './core/projectCode.ts';
 import { identity } from './schema.ts';
+import '../../../dashboard/src/workspaces/agents/squad/tokens.css';
 import './ImpactPanel.css';
 import './FileRelationships.css';
 

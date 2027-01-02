@@ -24,7 +24,7 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   const button = (name, parent = page) => parent.getByRole('button', { name, exact: true });
   const walk = page.locator('.td-walk');
   const sign = walk.locator('.td-walk-sign strong');
-  const footpath = walk.getByLabel('Village footpath');
+  const footpath = walk.getByLabel('Choose a road');
   // The walk is disabled until its coast stands. Keys pressed before that are dropped.
   const zone = name => page.locator('.td-walk[data-zone="' + name + '"]:not([aria-disabled="true"])');
   const fallback = page.locator('.td-squad[data-display="fallback"] .td-squad-fallback');

@@ -2,7 +2,8 @@ import { checkoutLabel, workName, workStatus } from './village/work.ts';
 import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
-import { navigationNotice, actorLabel, actorOmissions, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import { navigationNotice, actorLabel, actorOmissions, providerName, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import './tokens.css';
 import './SquadView.css';
 import { agentState, agentWord, agentWork, needsYou, recordWord, requestWords, waitingRequests, type AgentState } from './agentState.ts';
 import { useScopedState } from './scopedState.ts';
@@ -88,9 +89,9 @@ function Observation({ label, count, coverage }: {
   return (
     <div className="td-squad-observation">
       <dt>{label}</dt>
-      <dd>{coverage === 'unavailable' && count === 0 ? 'Unavailable' : count}</dd>
-      {coverage === 'partial' && <dd className="td-squad-qualifier">Partial</dd>}
-      {coverage === 'unavailable' && count > 0 && <dd className="td-squad-qualifier">Unavailable now</dd>}
+      <dd>{coverage === 'unavailable' && count === 0 ? 'Unknown' : count}</dd>
+      {coverage === 'partial' && <dd className="td-squad-qualifier">May be more</dd>}
+      {coverage === 'unavailable' && count > 0 && <dd className="td-squad-qualifier">Can’t be read now</dd>}
     </div>
   );
 }
@@ -153,6 +154,7 @@ function AgentMarker({ agent, selected, onSelect, label, rosterMatch }: {
       <button
         type="button"
         className="td-squad-marker-button"
+        data-look="pin"
         data-roster-match={rosterMatch || undefined}
         aria-description={rosterMatch ? 'Roster match' : undefined}
         aria-label={[label, agentWord(agent), wants, active.length && `${active.length} active operations`].filter(Boolean).join(', ')}
@@ -290,7 +292,7 @@ function useRoster(scope: string, agents: readonly AgentOnBoard[], discriminator
   const candidates = exceptionsOnly ? exceptions : ordered;
   const matches = useMemo(() => !filter ? candidates : candidates.filter(({ actor }) => {
     const work = actor.work?.flatMap(item => [item.scope, workName(item), item.title]) ?? [];
-    return [actorLabel(actor, discriminators), actor.provider, checkoutLabel(actor), ...work]
+    return [actorLabel(actor, discriminators), providerName(actor.provider), actor.provider, checkoutLabel(actor), ...work]
       .join(' ').toLowerCase().includes(filter);
   }), [candidates, discriminators, filter]);
   const filtering = exceptionsOnly || filter !== '';
@@ -319,10 +321,10 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
   const shown = matches.length === 0 ? '0' : first === last ? `${first}` : `${first}–${last}`;
   const filtering = matchIds !== undefined;
   const counts = [
-    `Showing ${shown} of ${filtering ? `${matches.length} matching` : `${agents.length} observed`}`,
-    ...filtering ? [`${agents.length - matches.length} filtered out`, `${agents.length} observed`] : [],
+    `${shown} of ${filtering ? `${matches.length} matching` : agents.length}`,
+    ...filtering ? [`${agents.length - matches.length} filtered out`] : [],
     omissions,
-  ].join(' · ');
+  ].filter(Boolean).join(' · ');
 
   return (
     <section ref={rosterRef} className="td-squad-card td-squad-roster" aria-label="Agent roster" hidden={hidden}>
@@ -346,7 +348,7 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
       {agents.length > 0 && <p className="td-squad-muted">{counts}</p>}
       {matches.length === 0 && (
         <p className="td-squad-muted">
-          {filtering ? 'No matching agents.' : coverage === 'unavailable' ? 'Agent observations are unavailable.' : 'No agents observed.'}
+          {filtering ? 'No matching agents.' : coverage === 'unavailable' ? 'Agents can’t be read right now.' : 'No agents yet.'}
         </p>
       )}
       <ul>
@@ -355,16 +357,17 @@ function Roster({ roster, agents, selectedId, onSelect, coverage, omissions, dis
             <button
               type="button"
               data-tone={actorTone(agent)}
-              aria-label={[actorLabel(agent.actor, discriminators), agent.actor.provider, agentWord(agent)].filter(Boolean).join(', ')}
+              aria-label={[actorLabel(agent.actor, discriminators), providerName(agent.actor.provider), agentWord(agent)].filter(Boolean).join(', ')}
               aria-pressed={agent.actor.id === selectedId}
               data-resident-id={agent.actor.id}
+              data-look="row"
               onClick={() => onSelect(agent.actor.id)}
             >
               <Portrait place={agent.place} />
               <span>
                 <strong>{agent.actor.name}</strong>
                 <small>
-                  {agent.actor.provider}
+                  {providerName(agent.actor.provider)}
                   {discriminators.has(agent.actor.id) && <> · {discriminators.get(agent.actor.id)}</>}
                 </small>
               </span>
@@ -402,8 +405,8 @@ function MessageDeliveries({ deliveries, partial, selectedId, onSelect, discrimi
 
   return (
     <section className="td-squad-deliveries" aria-labelledby={heading}>
-      <h4 id={heading}>Message deliveries</h4>
-      {partial && <p className="td-squad-muted">Partial. Some deliveries can be missing.</p>}
+      <h4 id={heading}>Messages between agents</h4>
+      {partial && <p className="td-squad-muted">Some messages may be missing.</p>}
       <ul role="list">
         {deliveries.slice(index * DELIVERY_PAGE_SIZE, (index + 1) * DELIVERY_PAGE_SIZE).map(({ receipt, sender, recipient }) => (
           <li key={receipt.messageId}>
@@ -437,7 +440,7 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
     <section className="td-squad-card td-squad-inspector" aria-label="Selected agent">
       <header>
         <Portrait place={place} />
-        <div><h3 ref={headingRef} tabIndex={-1}>{actorLabel(actor, discriminators)}</h3><p>{[actor.provider, agentWord(agent)].filter(Boolean).join(' · ')}</p></div>
+        <div><h3 ref={headingRef} tabIndex={-1}>{actorLabel(actor, discriminators)}</h3><p>{[providerName(actor.provider), agentWord(agent)].filter(Boolean).join(' · ')}</p></div>
         {follow && <button type="button" className="td-squad-control" onClick={follow}>Follow in world</button>}
         {locate && <button type="button" className="td-squad-control" onClick={locate}>Locate on map</button>}
       </header>
@@ -447,23 +450,23 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
           <dt>{workName(item)}</dt>
           <dd>{item.scope} · {item.title ?? workStatus(item)}</dd>
         </Fragment>)}
-        <dt>Delegation</dt>
+        <dt>Started by</dt>
         <dd>
-          {actor.link === 'root' ? 'Root agent' : actor.link === 'cycle' ? 'Cycle in recorded delegation' :
+          {actor.link === 'root' ? 'A person, not another agent' : actor.link === 'cycle' ? 'Unclear: the record names it as its own parent' :
             actor.link === 'linked' && parent
               ? <button type="button" className="td-squad-link" onClick={() => onSelect(parent.id)}>{actorLabel(parent, discriminators)}</button>
-              : 'Parent unavailable'}
+              : 'An agent that is no longer listed'}
         </dd>
         {children.length > 0 && <>
-          <dt>Delegates</dt>
+          <dt>Delegated to</dt>
           <dd className="td-squad-children">
             {children.slice(index * ROSTER_PAGE_SIZE, (index + 1) * ROSTER_PAGE_SIZE).map((child) => <button type="button" className="td-squad-link" key={child.id} onClick={() => onSelect(child.id)}>{actorLabel(child, discriminators)}</button>)}
             <Paging index={index} count={count} label="Delegate pages" onChange={setPage} />
           </dd>
         </>}
         {!coverage.stale && coverage.actors !== 'unavailable' && actor.compaction && <>
-          <dt>Last recorded compaction</dt>
-          <dd>{recordWord(actor.compaction.status)} · {actor.compaction.provider ?? 'Provider unconfirmed'} · <time dateTime={actor.compaction.updatedAt}>
+          <dt>Last context compaction</dt>
+          <dd>{recordWord(actor.compaction.status)} · {actor.compaction.provider ? providerName(actor.compaction.provider) : 'provider not recorded'} · <time dateTime={actor.compaction.updatedAt}>
             {new Date(actor.compaction.updatedAt).toLocaleString()}
           </time></dd>
         </>}
@@ -471,11 +474,11 @@ function SelectedAgent({ agent, parent, children, coverage, onSelect, locate, fo
         {actor.endedAt && <><dt>{actor.status === null ? 'Last observed' : 'Ended'}</dt><dd><time dateTime={actor.endedAt}>{actor.endedAt}</time></dd></>}
       </dl>
       {deliveries}
-      <h4>Operations</h4>
-      {coverage.operations === 'unavailable' && <p className="td-squad-muted">Operation observations are unavailable.</p>}
-      {coverage.operations === 'partial' && <p className="td-squad-muted">Operation observations are partial.</p>}
+      <h4>Activity</h4>
+      {coverage.operations === 'unavailable' && <p className="td-squad-muted">Activity can’t be read right now.</p>}
+      {coverage.operations === 'partial' && <p className="td-squad-muted">Some activity may be missing.</p>}
       {operations.length > 0 ? <OperationList operations={operations} stopped={agentState(agent) === 'needs-you'} /> :
-        coverage.operations !== 'unavailable' && <p className="td-squad-muted">No operations observed for this agent.</p>}
+        coverage.operations !== 'unavailable' && <p className="td-squad-muted">No activity yet.</p>}
     </section>
   );
 }
@@ -707,13 +710,14 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
     .some(value => value !== 'complete');
 
   const coverageInDrawer = villageAvailable && drawer !== null;
-  const observations = (
+  // Said only when it is true. A complete, current list needs no note.
+  const observations = (coverage.stale || partial) && (
     <details className="td-squad-coverage">
-      <summary>{coverage.stale ? 'Showing stale observations' : partial ? 'Partial observations' : 'Observations'}</summary>
+      <summary>{coverage.stale ? 'Showing older activity' : 'Some activity may be missing'}</summary>
       <div>
-        <dl className="td-squad-observations" aria-label="Squad observations">
+        <dl className="td-squad-observations" aria-label="What is shown">
           <Observation label="Agents" count={agents.length} coverage={coverage.actors} />
-          <Observation label="Active operations" count={model.operations.filter(({ status }) => isActive(status)).length} coverage={coverage.operations} />
+          <Observation label="Working now" count={model.operations.filter(({ status }) => isActive(status)).length} coverage={coverage.operations} />
           <Observation label="Requests" count={model.requests.length} coverage={coverage.requests} />
         </dl>
         {coverage.reasons.length > 0 && <ul>{coverage.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>}
@@ -724,7 +728,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
   const rosterButton = (
       <button type="button" className="td-squad-control" aria-label="Agents" ref={agentsControl}
         aria-description={matchIds
-          ? `${roster.matches.length} matching of ${agents.length} loaded · ${omissions}` : undefined}
+          ? [`${roster.matches.length} matching of ${agents.length} loaded`, omissions].filter(Boolean).join(' · ') : undefined}
         aria-expanded={drawer === 'agents'} aria-controls={drawer ? drawerId : undefined}
         onClick={event => {
           focusRosterOnOpen.current = drawer !== 'agents' && event.detail === 0;
@@ -779,7 +783,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
         <span className="td-squad-sr-only" role="status">{requestDescription}</span>
         {!villageAvailable && (
           <p id={unavailableId} role="status" className="td-squad-fallback">
-            3D is unavailable. You can still inspect agents and requests on the deployment map.
+            3D isn’t available here. Agents and requests are shown on a flat map instead.
           </p>
         )}
         {!coverageInDrawer && observations}
@@ -841,13 +845,13 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             ) : (
               <>
                 <div className="td-squad-board-bar">
-                  <h3 ref={mapHeading} tabIndex={-1}>{opened ? opened.name : 'Deployment map'}</h3>
-                  <p className="td-squad-map-counts">{visible.length} visible · {agents.length - visible.length} folded · {omissions}</p>
+                  <h3 ref={mapHeading} tabIndex={-1}>{opened ? opened.name : 'Map'}</h3>
+                  <p className="td-squad-map-counts">{[`${visible.length} shown`, `${agents.length - visible.length} grouped`, omissions].filter(Boolean).join(' · ')}</p>
                   {readMap && <button type="button" className="td-squad-control" aria-expanded={showDoors}
                     onClick={() => {
                       if (!showDoors) surveyRoot();
                       setShowDoors(!showDoors);
-                    }}>File doors</button>}
+                    }}>Files</button>}
                   {opened && (
                     <>
                       <Paging
@@ -856,7 +860,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                         label="Sector pages"
                         onChange={(index) => setDrilldown({ sector: drilldown!.sector, page: pages[index]! })}
                       />
-                      <button type="button" className="td-squad-control" onClick={() => showSector(null)}>All sectors</button>
+                      <button type="button" className="td-squad-control" onClick={() => showSector(null)}>All groups</button>
                     </>
                   )}
                 </div>
@@ -864,8 +868,11 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                 <div className="td-squad-field">
                   <div className="td-squad-terrain" aria-hidden="true" />
                   {agents.length === 0 && (
+                    // T3's empty page: a title, then one quiet line.
                     <p className="td-squad-empty-map">
-                      {coverage.actors === 'unavailable' ? 'Agent observations unavailable' : 'No agents observed'}
+                      <strong>{coverage.actors === 'unavailable' ? 'Agents can’t be read right now' : 'No agents yet'}</strong>
+                      <span>{coverage.actors === 'unavailable' ? 'This view tries again by itself.'
+                        : 'An agent appears here when a thread of this project starts work.'}</span>
                     </p>
                   )}
                   {folded && sectors.map((sector, index) => {
@@ -886,6 +893,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
                         type="button"
                         key={sector.name}
                         className="td-squad-sector"
+                        data-look="pin"
                         data-roster-match={matches ? true : undefined}
                         aria-label={`${sector.name}, ${count}${details ? `, ${details}` : ''}`}
                         data-selected={sector.agents.some(({ actor }) => actor.id === selectedId)}
@@ -985,8 +993,8 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
             </>
           ) : selectedId !== null && (
             <section className="td-squad-card" aria-label="Selected agent">
-              <h3 ref={selectedHeading} tabIndex={-1}>Selected agent unavailable</h3>
-              <p>This agent is outside the current observations.</p>
+              <h3 ref={selectedHeading} tabIndex={-1}>This agent is no longer listed</h3>
+              <p>It may have been archived, or T3 has not loaded it yet.</p>
               <button type="button" className="td-squad-control" onClick={() => {
                 onSelect(selectedId);
                 closeDrawer();
@@ -995,7 +1003,7 @@ function SquadBoard({ model, selectedId, onSelect, onOpenRequest, projectWork, o
           ))}
           {drawer === 'agents' && unattributed.length > 0 && (
             <details className="td-squad-card">
-              <summary>Operations without an observed actor ({unattributed.length})</summary>
+              <summary>Activity without a known agent ({unattributed.length})</summary>
               <OperationList operations={unattributed} />
             </details>
           )}

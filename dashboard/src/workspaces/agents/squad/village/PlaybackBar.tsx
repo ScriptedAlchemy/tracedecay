@@ -22,7 +22,7 @@ function SelectedObservation({ moment, index }: { moment: Moment; index: number 
     return item.checkoutId ? [item.checkoutId] : [];
   }));
   const action = selected.kind === 'file' ? selected.file.action ?? 'File change' : toolNames[selected.tool.kind];
-  return <small role="status" aria-label="Selected observation">
+  return <small role="status" aria-label="Selected step">
     {index + 1} of {moment.records.length} · {action} · {recordWord(evidence.status)} · {place || 'No file recorded'}
     {evidence.checkoutId ? ' · Checkout ' + evidence.checkoutId : ' · Checkout unknown'}
     {checkouts.size > 1 && ' · Multiple checkouts at this time. Agent location unknown.'}
@@ -118,7 +118,7 @@ export function PlaybackBar({
             </button>
             <button
               type="button"
-              aria-label="Previous observation"
+              aria-label="Previous step"
               disabled={!replay.index}
               onClick={() => seek(replay.index - 1)}
             >
@@ -136,7 +136,7 @@ export function PlaybackBar({
             />
             <button
               type="button"
-              aria-label="Next observation"
+              aria-label="Next step"
               disabled={replay.index === replay.moments.length - 1}
               onClick={() => seek(replay.index + 1)}
             >

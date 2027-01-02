@@ -16,6 +16,7 @@ import { coastalPaint } from './coastalPaint.ts';
 import { springHall } from './springHall.ts';
 import { springGlasshouse, springObservatory } from './springLandmarks.ts';
 import { canal, promenade, springBridge, upperSteps } from './springRiver.ts';
+import { water as seaWater } from './streetCreeks.ts';
 import { springPier } from './springPier.ts';
 import { springFalls } from './springFalls.ts';
 import { bank, river, plunge, terrace, summit, type Look } from './springRoutes.ts';
@@ -135,20 +136,40 @@ export function* raiseCoast(seed: number, software: boolean, wake: () => void) {
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(50, 1, streetNear, 145);
   const light = new T.DirectionalLight(0xffe3b1, 3.35);
-  light.target.position.set(2, 0, -7);
-  light.position.set(15, 11, 2);
   light.castShadow = !software;
   light.shadow.mapSize.set(2048, 2048);
-  light.shadow.bias = -0.00019;
-  light.shadow.normalBias = 0.008;
-  Object.assign(light.shadow.camera, { left: -15, right: 15, top: 15, bottom: -15, far: 40 });
-  light.shadow.camera.updateProjectionMatrix();
+  // The sun lights a box around what it is aimed at: 15 units each way on a street, and the whole lens of a map.
+  // A map wider than a street's box would otherwise cut every shadow where that box ends.
+  const streetReach = 15;
+  let sunReach = 0;
+  function aimSun(x: number, y: number, z: number, reach = streetReach) {
+    const target = light.target.position;
+    if (reach === sunReach && target.x === x && target.z === z) return false;
+    const scale = reach / streetReach;
+    sunReach = reach;
+    target.set(x, y, z);
+    light.position.set(x + 13 * scale, y + 11 * scale, z + 9 * scale);
+    Object.assign(light.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, far: 40 * scale });
+    // A wider box spreads the same map over more ground, so each texel needs more slack.
+    light.shadow.bias = -0.00019 * scale;
+    light.shadow.normalBias = 0.008 * scale;
+    light.shadow.camera.updateProjectionMatrix();
+    return true;
+  }
+  aimSun(2, 0, -7);
   scene.add(light, light.target, new T.HemisphereLight(0xc2deff, 0xffc2c7, 1.54));
   const haze = new T.Fog(0xd1dfef, 19, 67);
   scene.fog = haze;
   scene.background = sky;
   const water = canal(!software);
   scene.add(water);
+  // The sea has no edge. Each street draws its own strip of it. Under them one sheet runs past anything a map
+  // can show, half a unit lower so the two never share a depth.
+  const openSea = new T.Mesh(new T.PlaneGeometry(40_000, 40_000), seaWater(true));
+  openSea.rotation.x = -Math.PI / 2;
+  openSea.position.y = river.water - .5;
+  openSea.name = 'open-sea';
+  scene.add(openSea);
   function retire() {
     paint.stop();
     water.removeFromParent();
@@ -169,7 +190,9 @@ export function* raiseCoast(seed: number, software: boolean, wake: () => void) {
     footShadow(player.actor, 1);
     raised = true;
     return {
-      scene, camera, light, haze, water, flow, paving, player, details,
+      scene, camera, light, haze, water, flow, paving, player, details, openSea,
+      /** Aims the sun and sizes the box it lights. `street` is the box of a street. */
+      sun: { aim: aimSun, street: streetReach },
       get painted() { return paint.ready; },
       origin: undefined as Stance | undefined,
       dispose: retire,
@@ -197,7 +220,7 @@ export function coastalScene(
   const coast = surface.coast ?? raised ?? raiseNow(raiseCoast(surface.seed, software, surface.wake));
   const seed = coast.origin?.seed ?? surface.seed;
   if (!coast.painted) surface.waitForPaint(() => coast.painted);
-  const { scene, camera, light, haze, water, paving, flow } = coast;
+  const { scene, camera, haze, water, paving, flow, openSea, sun } = coast;
   const presentedCamera = software ? camera.clone() : camera;
   const stagedCamera = software ? camera.clone() : camera;
   surface.prepare(scene, camera);
@@ -335,6 +358,8 @@ export function coastalScene(
     renderer.shadowMap.needsUpdate = true;
     // The planar canal reflector extends beneath the terraces. Cull it indoors.
     water.visible = !view || !anchor || !indoors(view);
+    // A room stands below the waterline.
+    openSea.visible = water.visible;
     // The far wall is within three world units. Skip distant street geometry
     // when the camera is entirely underground.
     camera.far = water.visible ? 145 : 3;
@@ -551,12 +576,8 @@ export function coastalScene(
       const inland = (free || 'site' in road) && at.z > 6 && look?.view !== 'harbor';
       const x = inland ? Math.round(at.x / 10) * 10 : 2;
       const z = inland ? Math.round(at.z / 10) * 10 : -7;
-      if (light.target.position.x !== x || light.target.position.z !== z) {
-        const y = inland ? at.y : 0;
-        light.target.position.set(x, y, z);
-        light.position.set(x + 13, y + 11, z + 9);
-        renderer.shadowMap.needsUpdate = true;
-      }
+      // The map aims the sun itself, at all it shows.
+      if (!overview && sun.aim(x, inland ? at.y : 0, z)) renderer.shadowMap.needsUpdate = true;
       // Overlook pulls the camera back past the near fog boundary.
       // Keep the upper terraces as legible as they are from the square.
       const lift = look?.lift ?? 0;
@@ -653,6 +674,12 @@ export function coastalScene(
         presence.material.color.setHex(action === 'composing' ? 0x8cf6ff : 0xffe28d);
         const overview = map.frame(camera, path, now, reduced.matches, actors.positions, port.positions);
         presence.scale.setScalar(overview ? Math.max(1, overview.radius / 18) : 1);
+        if (overview) {
+          // In steps of ten, so that panning the map does not draw the shadows again on every frame.
+          const { center, radius } = overview;
+          const reach = Math.max(sun.street, Math.ceil(radius / 10) * 10 + 10);
+          if (sun.aim(Math.round(center.x / 10) * 10, center.y, Math.round(center.z / 10) * 10, reach)) renderer.shadowMap.needsUpdate = true;
+        }
         if (streets.focus(at, path, overview)) {
           foot.invalidate();
           renderer.shadowMap.needsUpdate = true;

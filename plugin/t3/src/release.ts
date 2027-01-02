@@ -10,6 +10,7 @@ import {
   conversationSummariesScreen, projectSummaryCollection, projectSummaryDomain, projectSummaryFinalization, projectSummaryTools, readEarlierTurns, readProjectSummary,
   readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, threadReadEvidence, threadSearchEvidence,
 } from './lcm/projectDefinition.ts';
+import { personRecallTool, recallPersonMessages } from './lcm/personRecallDefinition.ts';
 import { linkedWorkEvidence } from './linkedWorkDefinition.ts';
 import { landCollection } from './land.ts';
 import { mapCollection } from './savedMaps.ts';
@@ -86,13 +87,13 @@ export function traceDecayRelease(nodeEntry: string, webEntry: string, resources
       localId: readDecisions.localId, access: 'read', operationId: readDecisions.localId,
       title: 'Search project decisions',
       description: 'List saved decisions for this project, optionally filtered by repository-relative path. Supply a query for ranked matches with score and decay. Ranking requires filesystem read access. Use code impact to verify citations.',
-    }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools, ...agentReads],
+    }, discoverDelegationTool, threadActivityTool, comparePeerActivityTool, ...factTools, ...projectSummaryTools, personRecallTool, ...agentReads],
     skillPack: skills.skillPack,
     operations: [
       skills.operation,
       projectRepositories, projectWorktrees, projectMembers, projectSurvey, projectLand, threadSurvey, projectGraph, threadGraph, projectPlaces, threadPlaces, openIssues, openPullRequests, boatChecks, readSquad, readImpact, readCode, readCodeSource, readRepositories, readCodeLineage, readDelegationDiscovery, readDelegation, readDecisions,
       readActivity, comparePeerActivity, readDecisionCuration, readModelReview, generationModels,
-      searchMemory, threadSearchEvidence, threadReadEvidence, linkedWorkEvidence,
+      searchMemory, threadSearchEvidence, threadReadEvidence, linkedWorkEvidence, recallPersonMessages,
       readBramblewickScreen, readSymbolSearchScreen, readConversationSummariesScreen, readProjectSummarySettings, searchProjectSummaries, readProjectSummary, readEarlierTurns,
     ].map(({ localId, version, scope, access }) => ({ localId, version, scope, access })),
     screens: [conversationSummariesScreen, bramblewickScreen, symbolSearchScreen],

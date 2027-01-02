@@ -114,14 +114,14 @@ it('keeps the playback controls reachable in order from the keyboard', async () 
   expect(document.activeElement).toBe(button('Pause'));
   await user.keyboard('{Enter}');
   expect(document.activeElement).toBe(button('Play'));
-  expect((button('Previous observation') as HTMLButtonElement).disabled).toBe(true);
+  expect((button('Previous step') as HTMLButtonElement).disabled).toBe(true);
   await user.tab();
   expect(document.activeElement).toBe(slider());
   expect(slider().min).toBe('0');
   expect(slider().max).toBe('2');
   position(0, '1 of 3');
   await user.tab();
-  expect(document.activeElement).toBe(button('Next observation'));
+  expect(document.activeElement).toBe(button('Next step'));
   await user.keyboard('{Enter}');
   position(1, '2 of 3');
   await user.tab();
@@ -133,7 +133,7 @@ it('keeps the playback controls reachable in order from the keyboard', async () 
   await user.tab({ shift: true });
   await user.tab({ shift: true });
   await user.tab({ shift: true });
-  expect(document.activeElement).toBe(button('Previous observation'));
+  expect(document.activeElement).toBe(button('Previous step'));
   await user.keyboard(' ');
   position(0, '1 of 3');
   const controls = container.querySelector<HTMLElement>('.td-town-playback')!;
@@ -239,7 +239,7 @@ it('keeps the visible caption when a document is hidden and waits for Play on re
   render(<Village {...props} />);
   await ready();
   fireEvent.click(button('Replay'));
-  fireEvent.click(button('Next observation'));
+  fireEvent.click(button('Next step'));
   vi.useFakeTimers();
   fireEvent.click(button('Play'));
   hidden.mockReturnValue(true);
@@ -307,7 +307,7 @@ it('marks the replay interruption when the observations become stale', async () 
   const { rerender } = render(<Village {...props} selectedId="child" />);
   await ready();
   fireEvent.click(button('Replay'));
-  fireEvent.click(button('Next observation'));
+  fireEvent.click(button('Next step'));
   vi.useFakeTimers();
   fireEvent.click(button('Play'));
   rerender(<Village {...props} selectedId="child" stale />);
@@ -315,7 +315,7 @@ it('marks the replay interruption when the observations become stale', async () 
   expect(screen.queryByRole('slider', { name: 'Replay position' })).toBeNull();
   expect((button('Replay') as HTMLButtonElement).disabled).toBe(true);
   expect(scene.update.mock.lastCall?.[7]).toBeUndefined();
-  expect(screen.getByRole('status').textContent).toBe('Replay stopped because observations are stale.');
+  expect(screen.getByRole('status').textContent).toBe('Replay stopped because the activity is out of date.');
   expect(scene.update.mock.lastCall?.[4]).toBe(true);
 });
 
@@ -347,7 +347,7 @@ it('changes the selected evidence without placing one resident in two simultaneo
   render(<Village {...props} streets={[[row]]} />);
   await ready();
   await user.click(button('Replay'));
-  const selected = screen.getByRole('status', { name: 'Selected observation' });
+  const selected = screen.getByRole('status', { name: 'Selected step' });
   expect(selected.textContent).toContain('Done · src/worker.ts · Checkout west');
   await user.click(button('Focus Rowan in replay · observation 2'));
   expect(selected.textContent).toContain('Test command · Failed · No file recorded · Checkout east');
@@ -418,7 +418,7 @@ it('opens a static replay with reduced motion and keeps manual controls and capt
   position(0, '1 of 3');
   expect(scene.update.mock.lastCall?.[3]).toBe(true);
   expect(scene.update.mock.lastCall?.[7]?.reducedMotion).toBe(true);
-  fireEvent.click(button('Next observation'));
+  fireEvent.click(button('Next step'));
   expect(caption()).toBe('Rowan · Test command · Failed · Exit code 7');
   fireEvent.click(button('Play'));
   await tick(2400);
@@ -441,7 +441,7 @@ it('pauses the current frame when reduced motion is enabled during playback', as
   expect(button('Play')).toBeTruthy();
   position(0, '1 of 3');
   expect(scene.update.mock.lastCall?.[7]?.reducedMotion).toBe(true);
-  fireEvent.click(button('Next observation'));
+  fireEvent.click(button('Next step'));
   expect(caption()).toBe('Rowan · Test command · Failed · Exit code 7');
 });
 

@@ -1,32 +1,47 @@
-.td-change-sides, .td-change-steps { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.td-change-sides, .td-change-steps { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
 .td-change-steps span { font-variant-numeric: tabular-nums; }
-.td-change-outdated { padding: .5rem .6rem; border: 1px solid #ffcc70; border-radius: .4rem; background: #4a3214; }
+.td-change-outdated {
+  padding: .5rem .625rem;
+  border: 1px solid color-mix(in srgb, var(--td-warning) 50%, transparent);
+  border-radius: var(--td-radius-8);
+  background: var(--td-warning-surface);
+  color: var(--td-warning-ink);
+}
 .td-symbols .td-change-lines {
   display: block;
   max-height: none;
   overflow: auto;
-  border: 1px solid #8a6a3c;
-  border-radius: .4rem;
-  background: #171924;
-  font: .82rem/1.5 ui-monospace, Menlo, monospace;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-6);
+  background: var(--code-background, var(--td-subtle));
+  font: var(--td-weight-400) var(--td-text-12)/1.5 var(--td-font-mono);
   tab-size: 2;
 }
 .td-symbols .td-change-lines li { display: grid; grid-template-columns: 4.5ch 2ch minmax(0, 1fr); }
-.td-change-lines span { text-align: right; color: #c9a874; user-select: none; }
-.td-change-lines b { text-align: center; }
-.td-symbols .td-change-lines code { margin: 0; padding: 0 .4rem 0 0; background: none; color: inherit; font: inherit; }
-.td-change-lines [data-kind='added'] { background: #1d3f26; color: #d9f6cf; }
-.td-change-lines [data-kind='removed'] { background: #54231c; color: #ffdcd0; }
-.td-change-lines em { color: #ffcc70; }
-.td-change section { margin-top: .8rem; }
-.td-town-viewport .td-walk .td-change ul button small { margin: .1rem 0 0; }
-.td-change-stages { margin: .3rem 0; }
-.td-change-stages > div { padding: .4rem 0; border-top: 1px solid #6f5631; }
-.td-change-stages dt { display: flex; justify-content: space-between; gap: .5rem; font-weight: 700; }
-.td-change-stages dd { margin: .15rem 0 0; font-size: .84rem; color: #e5cda3; }
-.td-change-stages b { padding: 0 .5rem; border: 1px solid; border-radius: .8rem; font-size: .8rem; color: #d3cbd6; }
-.td-change-stages [data-standing='yes'] b { color: #bdeeb0; }
-.td-change-stages [data-standing='no'] b, .td-change-stages [data-stage='rejected'][data-standing='yes'] b { color: #ffc0ae; }
+.td-change-lines span { text-align: right; color: var(--td-ink-muted); user-select: none; }
+.td-change-lines b { text-align: center; font-weight: var(--td-weight-400); }
+.td-symbols .td-change-lines code { margin: 0; padding: 0 .375rem 0 0; border-radius: 0; background: none; color: inherit; font: inherit; }
+/* T3's colours for a line added and a line removed. */
+.td-change-lines [data-kind='added'] { background: color-mix(in srgb, var(--diff-addition, var(--td-success)) 16%, transparent); }
+.td-change-lines [data-kind='removed'] { background: color-mix(in srgb, var(--diff-deletion, var(--td-danger)) 16%, transparent); }
+.td-change-lines em { color: var(--td-warning-ink); }
+.td-change section { margin-top: .75rem; }
+.td-town-viewport .td-walk .td-change ul button small { margin: .125rem 0 0; }
+.td-change-stages { margin: .25rem 0; }
+.td-change-stages > div { padding: .375rem 0; border-top: 1px solid var(--td-line); }
+.td-change-stages dt { display: flex; justify-content: space-between; gap: .5rem; font-weight: var(--td-weight-500); }
+.td-change-stages dd { margin: .125rem 0 0; font-size: var(--td-text-12); color: var(--td-ink-muted); }
+/* Where a change stands: a small badge. Yes is success and no is destructive. */
+.td-change-stages b {
+  padding: 0 .375rem;
+  border-radius: var(--td-radius-6);
+  background: var(--td-subtle);
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-11);
+  font-weight: var(--td-weight-500);
+}
+.td-change-stages [data-standing='yes'] b { color: var(--td-success-ink); }
+.td-change-stages [data-standing='no'] b, .td-change-stages [data-stage='rejected'][data-standing='yes'] b { color: var(--td-danger-ink); }
 @container (max-width: 750px) {
   .td-symbols:has(> .td-change) { max-height: 56%; }
   .td-symbols .td-change-lines { max-height: none; }

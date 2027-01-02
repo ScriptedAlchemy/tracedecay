@@ -140,7 +140,7 @@ export function Excursions({
           'Open issues unavailable. Linked work is still shown.'
         ) : page ? (
           <>
-            {page.partial ? 'Partial list · ' : ''}
+            {page.partial ? 'More may exist · ' : ''}
             {open} open · {linked} linked here ·{' '}
             <time dateTime={page.observedAt}>{new Date(page.observedAt).toLocaleString()}</time>
           </>
@@ -205,7 +205,7 @@ export function CheckDetails({
             <small>{activitySummary(value)}</small>
             <small>
               {value.parts.map(({ part, state }) => part + ' ' + state).join(' · ')} ·{' '}
-              {value.incomplete ? 'Incomplete results' : 'Partial coverage'}
+              {value.incomplete ? 'Incomplete results' : 'Some results may be missing'}
             </small>
           </>
         ) : value ? (
