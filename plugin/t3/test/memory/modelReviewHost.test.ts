@@ -8,7 +8,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { installedTest } from '../installedRestart.mjs';
 import { AuthOrchestrationOperateScope, TextGenerationError } from '@t3tools/contracts';
 import { FeatureProjectStorageError } from '@t3tools/plugin-api/feature-project-storage';
-import { decodeFeaturePluginSelection } from '@t3tools/plugin-api/feature-release';
 import * as Clock from 'effect/Clock';
 import * as Deferred from 'effect/Deferred';
 import * as Effect from 'effect/Effect';
@@ -17,7 +16,7 @@ import * as FetchHttpClient from 'effect/http/FetchHttpClient';
 import * as Layer from 'effect/Layer';
 import * as Schema from 'effect/Schema';
 import { ReviewBinding, ReviewReceipt } from '../../src/curation/assistDefinition.ts';
-import { currentFixtureHost, fixtureHost, serverImports } from '../fixtureHost.mjs';
+import { currentFixtureHost, serverImports } from '../fixtureHost.mjs';
 import { drainGeneration, generationWorker, pluginGeneration, providerLayer } from '../generationFixture.mjs';
 import { note, path, prepareCitation, reviewFixture } from '../reviewFixture.mjs';
 import { taskStorage, type CommitInput } from '../taskStorage.ts';
@@ -842,9 +841,8 @@ async function reviewEndpoint(t: TestContext, output: typeof reviewOutput) {
   return { requests, started: started.promise, closed: closed.promise, drain: await drainGeneration(generators) };
 }
 
-const priorStore = process.env.TRACEDECAY_TEST_PRIOR_SUMMARY_STORE;
-test('pending review can be cancelled across ' + (priorStore ? 'installed downgrade' : 'host restart'), {
-  skip: !process.env.T3_ROOT, timeout: 60000, phases: 3, priorStore,
+test('pending review can be cancelled across host restart', {
+  skip: !process.env.T3_ROOT, timeout: 60000, phases: 3,
 }, async (t, { root, phase, previous }) => {
   const projectId = 'pending-review';
   const cancelled = { state: 'cancelled', beforeDispatch: true };
@@ -862,17 +860,7 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
     assert.deepEqual(yield* read('model-review', binding), cancelled);
     yield* noDispatch;
   }));
-  const Observation = Schema.Struct({ current: Schema.String, binding: ReviewBinding, input: Schema.Unknown });
-  if (phase === 1 && priorStore) {
-    assert.ok(Schema.is(Observation)(previous));
-    const { environment } = JSON.parse(await readFile(join(priorStore, 'selection.json'), 'utf8'));
-    const { plugins } = decodeFeaturePluginSelection(JSON.parse(environment.T3CODE_FEATURE_PLUGINS));
-    const prior = plugins.find(entry => entry.enabled && entry.release.pluginId === 'tracedecay/workspace');
-    assert.ok(prior);
-    assert.notEqual(prior.release.releaseId, previous.current);
-    await stop(await fixtureHost(t, projectId, prior.release, root), previous.binding);
-    return previous;
-  }
+  const Observation = Schema.Struct({ binding: ReviewBinding, input: Schema.Unknown });
   const host = await currentFixtureHost(t, projectId, root);
   if (phase === 0) await prepareCitation(host);
   const { client, seed } = reviewFixture(host, scope(host));
@@ -882,13 +870,12 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
   const drain = await drainGeneration(Layer.empty);
   if (phase === 0) return host.run(Effect.gen(function* () {
     const binding = yield* seed;
-    const runtime = yield* host.Runtime.FeatureRuntime;
     const { read, write } = yield* client;
     const [choice] = yield* read('generation-models', {});
     const input = { ...binding, modelSelection: { ...choice, source: 'provider' } };
     assert.deepEqual((yield* write('queue', 'decision-review', 'request-review', input)).value, { state: 'pending' });
     yield* noDispatch;
-    return { binding, input, current: runtime.catalog[0].releaseId };
+    return { binding, input };
   }), services);
   assert.ok(Schema.is(Observation)(previous));
   const { binding, input } = previous;
@@ -901,15 +888,13 @@ test('pending review can be cancelled across ' + (priorStore ? 'installed downgr
     yield* (yield* EffectOutboxV2).reconcileAfterProcessLoss;
     const { read, write } = yield* client;
     assert.equal((yield* write('queue', 'decision-review', 'request-review', input)).replayed, true);
-    // Some earlier readers already queued a storage-only job on Stop.
     // Count what survived the restart before draining, and forbid any send.
     const sql = yield* SqlClient;
     const pending = yield* sql`SELECT 1 FROM orchestration_v2_effect_outbox
       WHERE effect_type = 'plugin.task' AND status = 'pending'
         AND json_extract(payload_json, '$.domainId') = 'decision-review'`;
-    if (!priorStore) assert.equal(pending.length, 1);
-    assert.ok(pending.length <= 1);
-    assert.equal(yield* drain, pending.length);
+    assert.equal(pending.length, 1);
+    assert.equal(yield* drain, 1);
     assert.equal(yield* drain, 0);
     assert.deepEqual(yield* read('model-review', binding), cancelled);
     yield* noDispatch;

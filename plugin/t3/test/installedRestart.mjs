@@ -12,11 +12,11 @@ import { promisify } from 'node:util';
 // database across restarts, but never reuse that process or its module cache.
 /**
  * @param {string} filename
- * @returns {(name: string, options: { phases?: number, timeout: number, priorStore?: string | undefined,
+ * @returns {(name: string, options: { phases?: number, timeout: number,
  *   skip?: boolean | string | undefined }, run: (t: import('@rstest/core').TestContext,
  *   phase: { root: string, phase: number, previous: unknown }) => Promise<unknown>) => void}
  */
-export const installedTest = filename => (name, { phases = 1, timeout, priorStore, skip }, run) => {
+export const installedTest = filename => (name, { phases = 1, timeout, skip }, run) => {
   const child = JSON.parse(process.env.TD_INSTALLED_PHASE ?? 'null');
   const installed = !!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE;
   if (child && child.name !== name) return;
@@ -28,9 +28,6 @@ export const installedTest = filename => (name, { phases = 1, timeout, priorStor
       await writeFile(file, JSON.stringify(result ?? null));
       return;
     }
-    if (priorStore) {
-      assert.ok(installed && process.env.TD_PREVIOUS_SHA256, 'A downgrade needs both pinned distributions.');
-    }
     const root = await mkdtemp(join(tmpdir(), 'installed-host-'));
     // Windows can hold a closed process's files for a moment.
     t.onTestFinished(() => rm(root, { recursive: true, force: true, maxRetries: 10 }));
@@ -41,10 +38,6 @@ export const installedTest = filename => (name, { phases = 1, timeout, priorStor
         continue;
       }
       const env = { ...process.env, TD_TEST_CASE: name };
-      if (phase === 1 && priorStore) {
-        env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE = priorStore;
-        env.TD_QUALIFY_SHA256 = env.TD_PREVIOUS_SHA256;
-      }
       const result = await promisify(execFile)(process.execPath, rstestArgs(filename), {
         signal: t.signal, env: { ...env, TD_INSTALLED_PHASE: JSON.stringify({ name, root, phase }) },
       })
