@@ -16,6 +16,7 @@ import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
 import type { Actor, DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { decodeFileItem, fileObservations, namedPaths, refusedEdit, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
+import { omittedStep, type StepItem, type WorkNode } from './omittedStep.ts';
 import { recordReader, type RecordReader } from './recordReader.ts';
 import type { ThreadSummary } from './schema.ts';
 import { deliveryOrder, fileOrder, runOutcomes, sameDelivery, threadKey, threadMetadataGap, toolOrder } from './projection.ts';
@@ -523,7 +524,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const items = pending.length === 0 ? [] : yield* read('turn-item', itemInfo, false);
   const files = yield* readHistory('file-changes', 'file', decodeFileItem, previousHistory?.files, nextHistory.files);
   const root = threadKey(threadId);
-  const byNode = new Map(nodes.map((node) => [node.id, node]));
+  const byNode = new Map<WorkNode['id'], WorkNode>(nodes.map((node) => [node.id, node]));
   const byChild = new Map(children.map((child) => [child.id, child]));
   const aliases = new Map(children.map((child) => [
     child.id, child.childThreadId === null ? JSON.stringify(['node', threadId, child.id]) : threadKey(child.childThreadId),
@@ -532,6 +533,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const decodeNode = Schema.decodeEffect(nodeJson);
   const decodeAncestor = Schema.decodeUnknownOption(nodeJson);
   const visited = new Set<string>();
+  /** Nodes that T3 says it does not hold. */
+  const absent = new Set<string>();
   type NodeId = NonNullable<typeof nodes[number]['parentNodeId']>;
   const unread = (id: NodeId | null): id is NodeId => id !== null && !aliases.has(id) && !byNode.has(id) && !visited.has(id);
   const readAncestors = Effect.fn('TraceDecay.readAncestors')(function* (
@@ -553,8 +556,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         visited.add(id);
         const result = yield* jsonFor(ancestors, id).pipe(Effect.result);
         if (Result.isFailure(result)) {
-          if (result.failure.reason === 'not-found') break;
-          return yield* result.failure;
+          if (result.failure.reason !== 'not-found') return yield* result.failure;
+          absent.add(id);
+          break;
         }
         if (result.success === null) break;
         const node = yield* decodeNode(result.success);
@@ -575,6 +579,35 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return node ? node.parentNodeId : nodeId;
   });
   yield* readAncestors(historyNodes(files));
+  const runReader = recordReader(source, 'run', revision);
+  const runRecords = new Map<string, OrchestrationV2Run | null>();
+  const readRun = Effect.fn('TraceDecay.readRun')(function* (id: string) {
+    const known = runRecords.get(id);
+    if (known !== undefined) return known;
+    const json = yield* jsonFor(runReader, id).pipe(
+      Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
+    const decoded = json === null ? undefined : decodeRun(json);
+    const run = decoded && Result.isSuccess(decoded) && decoded.success.id === id && decoded.success.threadId === threadId
+      ? decoded.success : null;
+    runRecords.set(id, run);
+    return run;
+  });
+  /** The nodes of those tool calls that T3 left to their items, put back. Call it once `readAncestors` has asked for them. */
+  const restoreSteps = Effect.fn('TraceDecay.restoreSteps')(function* (items: readonly StepItem[]) {
+    const steps = items.filter(({ nodeId }) => nodeId !== null && absent.has(nodeId));
+    runReader.want(steps.flatMap(({ runId }) => runId === null ? [] : [runId]));
+    const runs = new Map<string, OrchestrationV2Run | null>();
+    for (const { runId } of steps) if (runId !== null && !runs.has(runId)) runs.set(runId, yield* readRun(runId));
+    yield* readAncestors([...runs.values()].map(run => run?.rootNodeId ?? null));
+    return steps.flatMap(item => {
+      const run = item.runId === null ? null : runs.get(item.runId) ?? null;
+      const node = item.nodeId !== null && byNode.get(item.nodeId) ||
+        omittedStep(item, run, run?.rootNodeId ? byNode.get(run.rootNodeId) : undefined);
+      if (node) byNode.set(node.id, node);
+      return node ?? [];
+    });
+  });
+  yield* restoreSteps(files.filter(({ type }) => type === 'file_change'));
   function owner(nodeId: typeof nodes[number]['parentNodeId'], item?: FileItem | ToolItem): string | null {
     const seen = new Set<string>();
     const exactTool = item !== undefined && isToolItemType(item.type);
@@ -618,7 +651,6 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     quiet = page.items.length === 0 && page.completeness === 'complete' && page.nextCursor === null;
   }
   // T3 can leave a node such as a to-do list open after its run. The newest run's own record settles it.
-  const runReader = recordReader(source, 'run', revision);
   const lastRun = thread && current.length === 0 && pending.length === 0 ? yield* readLastRun(source, threadId, runReader) : undefined;
   const checkout = threadCheckout(workspace);
   const binding = yield* Effect.cached(checkout ? checkoutHistory(source, workspace).pipe(
@@ -639,18 +671,6 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       ? 'Thread or project metadata changed. The checkout for earlier activity could not be verified.'
       : 'Checkout history is incomplete. The checkout for some observations could not be verified.');
     return null;
-  });
-  const runRecords = new Map<string, OrchestrationV2Run | null>();
-  const readRun = Effect.fn('TraceDecay.readRun')(function* (id: string) {
-    const known = runRecords.get(id);
-    if (known !== undefined) return known;
-    const json = yield* jsonFor(runReader, id).pipe(
-      Effect.catch(error => error.reason === 'not-found' ? Effect.succeed(null) : Effect.fail(error)));
-    const decoded = json === null ? undefined : decodeRun(json);
-    const run = decoded && Result.isSuccess(decoded) && decoded.success.id === id && decoded.success.threadId === threadId
-      ? decoded.success : null;
-    runRecords.set(id, run);
-    return run;
   });
   const originOf = (child: typeof thread) => child?.lineage.relationshipToParent === 'subagent' && child.forkedFrom?.type === 'node'
     ? { parentId: child.lineage.parentThreadId, taskId: child.forkedFrom.nodeId } : undefined;
@@ -718,7 +738,8 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     if (run === null || run.rootNodeId !== rootNodeId) return null;
     return run.providerInstanceId === thread?.providerInstanceId ? undefined : run.providerInstanceId;
   });
-  const activity = yield* toolActivity(source, threadId, revision, nodes, gaps);
+  const { activity, calls } = yield* toolActivity(source, threadId, revision, nodes, gaps, items => Effect.andThen(
+    readAncestors(items.map(({ nodeId }) => nodeId)), restoreSteps(items)));
   const tools = yield* readHistory('finished-tools', 'tool', decodeToolItem, previousHistory?.tools, nextHistory.tools);
   runReader.want([...files, ...tools].flatMap(({ runId }) => runId === null ? [] : [runId]));
   const omittedEdits: number[] = [];
@@ -768,6 +789,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     return rows?.length ? { refusals: rows } : {};
   };
   yield* readAncestors(historyNodes(tools));
+  yield* restoreSteps(tools);
   const toolsByActor = new Map<string, ToolObservation[]>();
   for (const item of tools) {
     if (item.toolNonExecutionKind !== undefined ||
@@ -844,7 +866,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         kind: 'subagent', label: child.title?.slice(0, 120) || 'Delegation', status: child.status });
     }
   }
-  for (const node of nodes) {
+  for (const node of [...nodes, ...calls]) {
     if (node.kind === 'reasoning' && node.status === 'running') {
       operations.push({ id: JSON.stringify([threadId, 'thought', node.id]), actorId: owner(node.parentNodeId),
         kind: 'thinking', label: 'Thinking', status: node.status });
@@ -876,9 +898,9 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   /** The files of the call that waits for a request. T3 puts the request below its call, or gives both one native item. */
   const filesAsked = (nodeId: NodeId): ThreadSummary['requests'][number]['target'] => {
     const asking = byNode.get(nodeId), ref = asking?.nativeItemRef;
-    const calls = nodes.filter(node => node.kind === 'tool_call' && (node.id === asking?.parentNodeId ||
+    const asked = [...nodes, ...calls].filter(node => node.kind === 'tool_call' && (node.id === asking?.parentNodeId ||
       (ref?.nativeId != null && node.nativeItemRef?.driver === ref.driver && node.nativeItemRef.nativeId === ref.nativeId)));
-    const named = calls.length === 1 ? activity.get(calls[0]!.id)?.files?.paths : undefined;
+    const named = asked.length === 1 ? activity.get(asked[0]!.id)?.files?.paths : undefined;
     if (!named?.length) return;
     const local = named.flatMap(path => workspacePath(workspace.cwd, path) ?? []);
     const more = named.length - 1;

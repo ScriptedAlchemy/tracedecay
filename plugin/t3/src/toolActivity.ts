@@ -1,20 +1,21 @@
 import { isAbsolute } from 'node:path';
 import { FeatureEvidenceError, type FeatureEvidence } from '@t3tools/plugin-api/feature-evidence';
-import type { OrchestrationV2ExecutionNode, ThreadId } from '@t3tools/contracts';
+import { NodeId, OrchestrationV2ExecutionNode, RunId, ThreadId } from '@t3tools/contracts';
 import * as Effect from 'effect/Effect';
 import * as Result from 'effect/Result';
 import * as Schema from 'effect/Schema';
 import { commandKind } from '../../../dashboard/src/workspaces/agents/squad/commandKind.ts';
 import type { ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
 import { claudeItem } from './fileEvidence.ts';
+import type { StepItem, WorkNode } from './omittedStep.ts';
 import { recordReader } from './recordReader.ts';
 
 const item = Schema.Struct({
   id: Schema.String,
-  threadId: Schema.String,
-  nodeId: Schema.String,
+  threadId: ThreadId,
+  nodeId: NodeId,
   type: Schema.String,
-  runId: Schema.NullOr(Schema.String),
+  runId: Schema.NullOr(RunId),
   status: Schema.Literals(['running', 'pending', 'waiting']),
   input: Schema.optionalKey(Schema.Unknown),
   toolName: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -24,6 +25,7 @@ const item = Schema.Struct({
   startedAt: Schema.optionalKey(Schema.Unknown),
 });
 const decode = Schema.decodeUnknownResult(Schema.fromJsonString(item));
+const isNativeRef = Schema.is(OrchestrationV2ExecutionNode.fields.nativeItemRef);
 const commandLabels = { test: 'Running tests', file_search: 'Searching files', command: 'Running a command' };
 
 // Keep the classification. Never store the input, query text or command output.
@@ -75,17 +77,20 @@ function runningFiles(value: typeof item.Type) {
   return { paths: [...new Set(paths)], at: value.startedAt, item: { id: value.id, runId: value.runId } };
 }
 
+/** What each running call does, and the calls whose nodes T3 left to their items. */
 export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
   source: FeatureEvidence['Service'],
   threadId: ThreadId,
   revision: string,
   nodes: readonly OrchestrationV2ExecutionNode[],
   gaps: Set<string>,
+  restore: (items: readonly StepItem[]) => Effect.Effect<readonly WorkNode[], FeatureEvidenceError | Schema.SchemaError>,
 ) {
-  const active = new Map(nodes.filter((n) => n.kind === 'tool_call').map((n) => [String(n.id), n]));
+  const active = new Map<string, WorkNode>(nodes.filter((n) => n.kind === 'tool_call').map((n) => [n.id, n]));
   type Running = NonNullable<ReturnType<typeof activity>> & { files?: NonNullable<ReturnType<typeof runningFiles>> };
   const result = new Map<string, Running | null>();
-  if (!active.size) return result;
+  // A call can run without a node of its own, but never without a turn.
+  if (!active.size && !nodes.some(({ kind }) => kind === 'root_turn')) return { activity: result, calls: [] };
   const page = yield* source.query({ kind: 'turn-item', turnItemFilter: 'active-tools', revision, limit: 48 });
   if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
   const detailLimit = 8192;
@@ -94,6 +99,7 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
   if (page.nextCursor || rows.length < page.items.length) gaps.add(missingDetail);
   const records = recordReader(source, 'turn-item', revision);
   records.want(rows.map(row => row.id));
+  const running: (typeof item.Type)[] = [];
   for (const row of rows) {
     const body = yield* records.read(row.id, 0, detailLimit);
     if (body.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
@@ -104,12 +110,17 @@ export const toolActivity = Effect.fn('TraceDecay.toolActivity')(function* (
     const parsed = decode(body.json);
     if (Result.isFailure(parsed)) continue;
     const value = parsed.success;
-    const node = active.get(value.nodeId);
-    if (!node || node.threadId !== threadId || value.threadId !== threadId || value.id !== row.id ||
-      value.runId !== node.runId || value.runId !== row.runId) continue;
-    // Several active items on the same node do not establish a unique activity.
-    const running = activity(value), files = runningFiles(value);
-    result.set(node.id, result.has(node.id) ? null : running && { ...running, ...(files && { files }) });
+    if (value.threadId === threadId && value.id === row.id && value.runId === row.runId) running.push(value);
   }
-  return result;
+  const calls = yield* restore(running.filter(({ nodeId }) => !active.has(nodeId))
+    .map(({ nativeItemRef, ...value }) => ({ ...value, nativeItemRef: isNativeRef(nativeItemRef) ? nativeItemRef : null })));
+  for (const node of calls) active.set(node.id, node);
+  for (const value of running) {
+    const node = active.get(value.nodeId);
+    if (!node || node.threadId !== threadId || value.runId !== node.runId) continue;
+    // Several active items on the same node do not establish a unique activity.
+    const doing = activity(value), files = runningFiles(value);
+    result.set(node.id, result.has(node.id) ? null : doing && { ...doing, ...(files && { files }) });
+  }
+  return { activity: result, calls };
 });
