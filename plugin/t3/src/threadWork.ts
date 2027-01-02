@@ -39,16 +39,22 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
   let providerChangedAt = afterSequence;
   let threadCreatedAt = 0;
   const runs = new Map<string, number>();
+  // T3 creates a launched thread's first run before it binds the workspace, and starts the provider only once it
+  // releases the run. Until a provider reports anything, a run's first update is that release.
+  const preparing = new Set<string>();
+  const releases = new Map<string, number>();
   const items = new Map<string, number>();
+  const forget = () => {
+    for (const seen of [runs, preparing, releases, items]) seen.clear();
+    threadCreatedAt = 0;
+  };
   for (let i = 0; i < 8; i++) {
     const page = yield* source.readChanges({ afterSequence, throughSequence: watermark, limit: 100 });
     if (page.throughSequence !== watermark) return yield* new FeatureEvidenceError({ reason: 'stale' });
     if (page.items.length > 100) return;
     if (page.completeness === 'resync-required') {
       if (page.prunedThroughSequence <= afterSequence || page.prunedThroughSequence >= watermark) return;
-      runs.clear();
-      items.clear();
-      threadCreatedAt = 0;
+      forget();
       afterSequence = invalidatedAt = providerChangedAt = page.prunedThroughSequence;
       continue;
     }
@@ -61,15 +67,22 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
       if (subject !== 'thread') continue;
       if (providerInvalidations.has(eventType)) providerChangedAt = sequence;
       if (eventType === 'thread.created') threadCreatedAt = sequence;
+      if (eventType.startsWith('provider-')) preparing.clear();
       if (entityId === null) continue;
-      if (eventType === 'run.created' && !runs.has(entityId)) runs.set(entityId, sequence);
+      if (eventType === 'run.created' && !runs.has(entityId)) {
+        runs.set(entityId, sequence);
+        preparing.add(entityId);
+      }
+      if (eventType === 'run.updated' && preparing.delete(entityId)) releases.set(entityId, sequence);
       if (eventType === 'turn-item.updated' && !items.has(entityId)) items.set(entityId, sequence);
     }
     if (page.completeness === 'complete') {
       if (page.nextSequence !== watermark) return;
       const since = (changedAt: number) => ({ id, runId }: { id: string; runId: string | null }) => {
-        const startedAt = runId === null ? threadCreatedAt : runs.get(runId);
         const firstUpdate = items.get(id);
+        const release = runId === null ? undefined : releases.get(runId);
+        const startedAt = runId === null ? threadCreatedAt
+          : release !== undefined && firstUpdate !== undefined && firstUpdate > release ? release : runs.get(runId);
         return startedAt !== undefined && firstUpdate !== undefined && startedAt > 0 &&
           startedAt >= changedAt && firstUpdate > startedAt;
       };
@@ -84,9 +97,7 @@ export const checkoutHistory = Effect.fn('TraceDecay.checkoutHistory')(function*
     // exceeds the history window. No identity can cross the skipped range.
     const suffix = watermark - (7 - i) * 100;
     if (i === 3 && suffix > page.nextSequence) {
-      runs.clear();
-      items.clear();
-      threadCreatedAt = 0;
+      forget();
       afterSequence = invalidatedAt = providerChangedAt = suffix;
     } else afterSequence = page.nextSequence;
   }
