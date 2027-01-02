@@ -374,6 +374,9 @@ part locally with `linux-suite.sh <native|host|evidence|installed|overhead>...`,
 and set `TEST_JOBS` to run several files at once. Both live in
 `.github/tools/remote-canary`.
 
+One test needs a whole T3: `realRun.test.ts` runs from `real-run.sh` in the required Linux checks of every pull
+request and every push to `master`, before the suites above.
+
 Ready PRs that change Windows-specific paths run **TraceDecay T3 remotes on
 Windows**. Its [path filter](../../.github/workflows/td-remote-t3-windows.yml)
 covers Windows scripts, MSVC and Bazel settings, and the companion's Windows

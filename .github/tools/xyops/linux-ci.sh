@@ -5,6 +5,7 @@ set -euo pipefail
 # runs git mktree, must find it empty as it does on GitHub.
 exec </dev/null
 
+job_folder=$PWD
 cache=$HOME/cache
 tools=$HOME/tools
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/tdlinuxci.XXXXXXXX")
@@ -224,6 +225,28 @@ repository_scripts() {
   bash .codex/skills/self-improving-from-usage-logs/scripts/friction-scan.test.sh
 }
 
+# The one test of the whole product: an installed plugin, a running T3, an agent's edit and the world in a browser.
+# Its own clone keeps the links that its build makes out of the checkout that the other steps test.
+real_run() {
+  local script=.github/tools/remote-canary/real-run.sh addon code=0
+  # An older base has no such test yet. A pull request cannot drop it: its base then still has it.
+  if [[ ! -e $script ]] && ! git cat-file -e "${BASE_SHA:-HEAD}:$script" 2>/dev/null; then
+    echo "This base does not have $script yet"
+    return
+  fi
+  build build //engine/node:addon
+  addon=$(build info bazel-bin)/engine/node/tracedecay_engine_node.node
+  git clone -q --shared . "$scratch/real-run-src"
+  cd "$scratch/real-run-src"
+  pnpm install --frozen-lockfile
+  TRACEDECAY_ENGINE_ADDON=$addon bash "$script" "$cache/real-run" 8>&- || code=$?
+  if ((code != 0)) && [[ -d $scratch/real-run/evidence ]]; then
+    tar -czf "$job_folder/real-run.tar.gz" -C "$scratch/real-run/evidence" .
+    echo '{"xy":1,"files":[{"path":"real-run.tar.gz","delete":true}]}'
+  fi
+  return "$code"
+}
+
 repository_bazel() {
   build test //scripts:unused_tool_context_measure_test \
     //scripts:configure_ci_fleet_test //scripts:release_pr_refresh_test
@@ -312,6 +335,8 @@ pnpm install --frozen-lockfile
 scripts_log=$scratch/repository-scripts.log
 (step "Repository gates (scripts)" repository_scripts; exit "$failed") >"$scripts_log" 2>&1 8>&- &
 scripts_pid=$!
+# The slower suites come after it.
+step "Real TraceDecay run" real_run
 step "Repository gates (Bazel)" repository_bazel
 step Dashboard dashboard
 if [[ ${draft:-false} != true ]]; then
