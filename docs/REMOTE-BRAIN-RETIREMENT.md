@@ -62,12 +62,12 @@ setting at the tag starts, configures or requires it.
 
 The standalone application refuses a native profile store selected as its
 history file with `incompatible`. Do not point a hook or `--history` at an old
-profile. [`hostedStartup.test.ts`](../plugin/t3/test/host/hostedStartup.test.ts)
-starts, restarts and re-enables the hosted worker with no daemon. A guard
+profile. [`workerStartup.test.ts`](../plugin/t3/test/host/workerStartup.test.ts)
+starts, restarts and re-enables the project worker with no daemon and without T3. A guard
 refuses any listen, connect or non-Git process. The test also seeds
 `global.db`, `user-memory.db`, `user-sessions.db`, a node `remote.db` and a
 spooled frame in each default profile location and in `TRACEDECAY_DATA_DIR`.
-Hosted restarts, a standalone read and refused history selections leave every
+Worker restarts, a standalone read and refused history selections leave every
 byte, mode and modification time unchanged, so the owning release finds the
 same records.
 
@@ -219,7 +219,7 @@ record is reconciled.
 
 Current evidence on `master`:
 
-- [`hostedStartup.test.ts`](../plugin/t3/test/host/hostedStartup.test.ts) runs
+- [`workerStartup.test.ts`](../plugin/t3/test/host/workerStartup.test.ts) runs
   in the `td-remote-t3-bazel` workflow with skips treated as failures.
 - [`peerActivity.test.ts`](../plugin/t3/test/host/peerActivity.test.ts) runs
   against the installed T3 store in the same workflow. It covers explicit

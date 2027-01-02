@@ -10,7 +10,7 @@ plugin/t3/test/code/impactSource.test.ts
 plugin/t3/test/standalone/standalone.test.ts
 plugin/t3/test/standalone/standaloneQueries.test.ts
 plugin/t3/test/release/standalonePortable.test.ts
-plugin/t3/test/host/hostedStartup.test.ts
+plugin/t3/test/host/workerStartup.test.ts
 plugin/t3/test/host/peerActivityPaired.test.ts
 plugin/t3/test/history/standaloneConversation.test.ts
 plugin/t3/test/memory/standaloneDecisions.test.ts
