@@ -72,6 +72,6 @@
 /* T3 resets paragraph margins in Settings. */
 
 @media (pointer: coarse) {
-  /* A path in a list stays as tall as its line. */
-  .td-impact button.td-impact-entry { min-height: var(--td-control-24) !important; min-width: 0; border-radius: var(--td-radius-6); }
+  /* A path in a list is as tall as any other thing a finger presses. It keeps a link's square corners. */
+  .td-impact button.td-impact-entry { display: inline-flex; align-items: center; border-radius: var(--td-radius-6); }
 }
