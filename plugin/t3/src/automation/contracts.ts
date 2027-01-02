@@ -209,11 +209,9 @@ export class ContentGenerator extends Context.Service<ContentGenerator, {
 }>()('tracedecay/automation/ContentGenerator') {}
 
 /** Generation and publication run under the same claim. Summary generation is always a paid request. */
-export type SummaryGeneration =
-  | { readonly prepare: (claim: SummaryClaim, saved: SummaryAnswer | null) => Effect.Effect<PreparedSummary, GenerationFailure> }
-  | {
-  readonly generate: (claim: SummaryClaim) => Effect.Effect<{ readonly billing: Billing }, GenerationFailure>;
-};
+export interface SummaryGeneration {
+  readonly prepare: (claim: SummaryClaim, saved: SummaryAnswer | null) => Effect.Effect<PreparedSummary, GenerationFailure>;
+}
 export class SummaryGenerator extends Context.Service<SummaryGenerator, SummaryGeneration>()('tracedecay/automation/SummaryGenerator') {}
 
 /** Writes job output confined beneath the automation output directory. */

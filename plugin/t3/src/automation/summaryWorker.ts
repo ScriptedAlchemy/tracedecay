@@ -81,97 +81,82 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
         });
       }
 
-      if ('prepare' in generator) {
-        const preparation = yield* restore(Effect.result(Effect.suspend(() => generator.prepare(claim, saved?.answer ?? null))));
-        if (Result.isFailure(preparation)) {
-          // A saved answer stays recoverable if its authority cannot be read.
-          if (saved && preparation.failure.retryable) {
-            yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
-            return 'retryable' as const;
-          }
-          return yield* settle(claim, saved
-            ? { state: 'unavailable', code: preparation.failure.code, source: 'read', billing: saved.answer.billing }
-            : failedGeneration(beforeDispatch(preparation.failure), 'unread', entry.failureCount, input.nowMs));
-        }
-        const prepared = preparation.success;
-        if (saved && saved.binding !== prepared.binding)
-          return yield* settle(claim, { state: 'unavailable', code: 'sources-changed', source: 'read', billing: saved.answer.billing });
-
-        const current = Effect.gen(function* () {
-          const settingsNow = yield* Effect.suspend(() => config.settings);
-          if (!settingsNow.enabled || settingsNow.backend !== settings.backend || settingsNow.paidGeneration !== 'allowed')
-            return yield* refused('automation-disabled');
-          if (!(yield* Effect.suspend(() => config.summaryConsent(key)))) return yield* refused(consentWithdrawn);
-          const row = yield* queue.read(claim);
-          if (!claimHolds(row, claim)) return yield* refused('sources-changed');
-          yield* prepared.assertCurrent;
-          yield* checkWriter;
-        }).pipe(Effect.catchTag('AutomationError', () => Effect.fail(new GenerationFailure({
-          code: 'admission-unavailable', sent: 'no', retryable: true,
-        }))));
-
-        let answer = saved?.answer;
-        if (answer === undefined) {
-          const mark = Effect.uninterruptible(queue.dispatch(claim, input.nowMs, prepared.binding).pipe(
-            Effect.tap(active => Effect.sync(() => { pending.set(claim, active); })),
-          ));
-          const admit = current.pipe(
-            Effect.andThen(mark.pipe(Effect.mapError(({ reason }) => new GenerationFailure({
-              code: 'admission-unavailable', sent: 'no', retryable: reason === 'busy' || reason === 'unavailable',
-            })))),
-            Effect.andThen(current),
-          );
-          const generated = yield* restore(backend.withPermit(Effect.result(Effect.suspend(() => prepared.dispatch({
-            beforeDispatch: admit, reportUsage: usage => queue.reportUsage(claim, usage),
-          })))));
-          const active = pending.get(claim);
-          if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !active) {
-            yield* checkWriter;
-            return yield* settle(claim, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
-          }
-          if (!active) return yield* settle(yield* mark, { state: 'uncertain', code: 'missing-dispatch-fence' });
-          if (Result.isFailure(generated)) return yield* settle(active, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
-          answer = generated.success;
-          if (!isAnswer(answer) || !answer.text.trim())
-            return yield* settle(active, { state: 'permanent', code: 'invalid-generation-result', source: 'read', billing: 'uncertain' });
-          // Persist a known response before any interruptible publication work.
-          yield* queue.saveAnswer(active, answer);
-          pending.set(claim, null);
-        }
-        const publication = yield* restore(publisher.withPermit(Effect.result(current.pipe(
-          Effect.andThen(Effect.suspend(() => prepared.publish(answer, checkWriter))),
-        ))));
-        yield* checkWriter;
-        if (Result.isSuccess(publication)) {
-          return yield* settle(claim, { state: 'current', billing: answer.billing }).pipe(
-            Effect.catchIf(error => error.reason === 'unavailable', error => Effect.gen(function* () {
-              yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
-              checkpointFailure ??= error;
-              return 'retryable' as const;
-            })),
-          );
-        }
-        const failure = publication.failure;
-        if (failure._tag === 'GenerationFailure' ? failure.retryable : failure.reason === 'busy' || failure.reason === 'unavailable') {
+      const preparation = yield* restore(Effect.result(Effect.suspend(() => generator.prepare(claim, saved?.answer ?? null))));
+      if (Result.isFailure(preparation)) {
+        // A saved answer stays recoverable if its authority cannot be read.
+        if (saved && preparation.failure.retryable) {
           yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
           return 'retryable' as const;
         }
-        const code = failure._tag === 'GenerationFailure' ? failure.code : 'sources-changed';
-        return yield* settle(claim, { state: 'unavailable', code, source: 'read', billing: answer.billing });
+        return yield* settle(claim, saved
+          ? { state: 'unavailable', code: preparation.failure.code, source: 'read', billing: saved.answer.billing }
+          : failedGeneration(beforeDispatch(preparation.failure), 'unread', entry.failureCount, input.nowMs));
       }
+      const prepared = preparation.success;
+      if (saved && saved.binding !== prepared.binding)
+        return yield* settle(claim, { state: 'unavailable', code: 'sources-changed', source: 'read', billing: saved.answer.billing });
 
-      // Check for cancellation before dispatch, then preserve its result through cleanup.
-      const active = yield* restore(Effect.uninterruptible(Effect.gen(function* () {
+      const current = Effect.gen(function* () {
+        const settingsNow = yield* Effect.suspend(() => config.settings);
+        if (!settingsNow.enabled || settingsNow.backend !== settings.backend || settingsNow.paidGeneration !== 'allowed')
+          return yield* refused('automation-disabled');
+        if (!(yield* Effect.suspend(() => config.summaryConsent(key)))) return yield* refused(consentWithdrawn);
+        const row = yield* queue.read(claim);
+        if (!claimHolds(row, claim)) return yield* refused('sources-changed');
+        yield* prepared.assertCurrent;
         yield* checkWriter;
-        const dispatchedClaim = yield* queue.dispatch(claim, input.nowMs);
-        pending.set(claim, dispatchedClaim);
-        return dispatchedClaim;
-      })));
-      const outcome = yield* restore(Effect.suspend(() => generator.generate(active)).pipe(Effect.match({
-        onSuccess: ({ billing }): SummaryOutcome => ({ state: 'current', billing }),
-        onFailure: failure => failedGeneration(failure, 'read', entry.failureCount, input.nowMs),
-      })));
-      return yield* settle(active, outcome);
+      }).pipe(Effect.catchTag('AutomationError', () => Effect.fail(new GenerationFailure({
+        code: 'admission-unavailable', sent: 'no', retryable: true,
+      }))));
+
+      let answer = saved?.answer;
+      if (answer === undefined) {
+        const mark = Effect.uninterruptible(queue.dispatch(claim, input.nowMs, prepared.binding).pipe(
+          Effect.tap(active => Effect.sync(() => { pending.set(claim, active); })),
+        ));
+        const admit = current.pipe(
+          Effect.andThen(mark.pipe(Effect.mapError(({ reason }) => new GenerationFailure({
+            code: 'admission-unavailable', sent: 'no', retryable: reason === 'busy' || reason === 'unavailable',
+          })))),
+          Effect.andThen(current),
+        );
+        const generated = yield* restore(backend.withPermit(Effect.result(Effect.suspend(() => prepared.dispatch({
+          beforeDispatch: admit, reportUsage: usage => queue.reportUsage(claim, usage),
+        })))));
+        const active = pending.get(claim);
+        if (Result.isFailure(generated) && dispatchStatus(generated.failure) === 'no' && !active) {
+          yield* checkWriter;
+          return yield* settle(claim, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
+        }
+        if (!active) return yield* settle(yield* mark, { state: 'uncertain', code: 'missing-dispatch-fence' });
+        if (Result.isFailure(generated)) return yield* settle(active, failedGeneration(generated.failure, 'read', entry.failureCount, input.nowMs));
+        answer = generated.success;
+        if (!isAnswer(answer) || !answer.text.trim())
+          return yield* settle(active, { state: 'permanent', code: 'invalid-generation-result', source: 'read', billing: 'uncertain' });
+        // Persist a known response before any interruptible publication work.
+        yield* queue.saveAnswer(active, answer);
+        pending.set(claim, null);
+      }
+      const publication = yield* restore(publisher.withPermit(Effect.result(current.pipe(
+        Effect.andThen(Effect.suspend(() => prepared.publish(answer, checkWriter))),
+      ))));
+      yield* checkWriter;
+      if (Result.isSuccess(publication)) {
+        return yield* settle(claim, { state: 'current', billing: answer.billing }).pipe(
+          Effect.catchIf(error => error.reason === 'unavailable', error => Effect.gen(function* () {
+            yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
+            checkpointFailure ??= error;
+            return 'retryable' as const;
+          })),
+        );
+      }
+      const failure = publication.failure;
+      if (failure._tag === 'GenerationFailure' ? failure.retryable : failure.reason === 'busy' || failure.reason === 'unavailable') {
+        yield* queue.deferPublication(claim, input.nowMs + retryDelayMs(1));
+        return 'retryable' as const;
+      }
+      const code = failure._tag === 'GenerationFailure' ? failure.code : 'sources-changed';
+      return yield* settle(claim, { state: 'unavailable', code, source: 'read', billing: answer.billing });
     });
 
     // Overlap one other source's reads with generation. One backend dispatch
@@ -196,7 +181,7 @@ export const convergeOnce = Effect.fn('TraceDecay.convergeSummaries')(function* 
 
     return yield* Effect.gen(function* () {
       yield* restore(Effect.forEach(providers.values(), runProvider, {
-        concurrency: 'prepare' in generator ? 2 : 1, discard: true,
+        concurrency: 2, discard: true,
       }));
       if (checkpointFailure !== undefined) return yield* checkpointFailure;
       return report;

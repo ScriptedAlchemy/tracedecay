@@ -23,6 +23,7 @@ plugin/t3/test/checkout/checkoutRetention.test.ts
 plugin/t3/test/memory/decisionSearchSource.test.ts
 plugin/t3/test/memory/memorySearchContinuity.test.ts
 plugin/t3/test/memory/projectStorageRetention.test.ts
+plugin/t3/test/memory/runtimeImpact.test.ts
 plugin/t3/test/code/codeLineage.test.ts
 plugin/t3/test/code/codeQuery.test.ts
 plugin/t3/test/code/symbolSearchScreen.test.ts

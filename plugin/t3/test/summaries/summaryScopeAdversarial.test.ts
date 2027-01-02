@@ -149,7 +149,7 @@ test('only the bound checkout and physical history can read or change a summary'
     'different repository': { checkout: other },
     'different history file': { file: alternateHistory },
   })) {
-    for (const request of [summary, receipts, erase]) {
+    for (const request of [summary, receipts, erase, tick]) {
       assert.equal(s.automation(request, { ...scope, status: 1 }).state, 'denied', label + ' ' + request.operation);
     }
   }
@@ -274,8 +274,7 @@ test('missing and existing native-profile paths preserve the typed refusal and f
   const expectNativeRefusal = (request: Request) => assert.partialDeepStrictEqual(s.automation(request, { file: native, status: 1 }), {
     state: 'incompatible', diagnostic: { format: 'native-profile' },
   });
-  expectNativeRefusal(summary);
-  expectNativeRefusal(observe);
+  for (const request of [summary, observe, tick]) expectNativeRefusal(request);
   assert.deepEqual(await s.filesFor(native), []);
 
   const db = new DatabaseSync(native);
@@ -286,8 +285,7 @@ test('missing and existing native-profile paths preserve the typed refusal and f
   }
   await chmod(native, 0o600);
   const before = await readFile(native);
-  expectNativeRefusal(summary);
-  expectNativeRefusal(observe);
+  for (const request of [summary, observe, tick]) expectNativeRefusal(request);
   assert.deepEqual(await readFile(native), before);
   assert.deepEqual(await s.filesFor(native), ['sessions.db']);
   assert.deepEqual(s.ownerRows(), []);

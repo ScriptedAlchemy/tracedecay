@@ -45,22 +45,15 @@ async function fixture(t: TestContext) {
   t.onTestFinished(() => rm(dir, { recursive: true, force: true }));
   const install = await installStandalone(dir, { withAddon: false });
   const paths = { store: join(dir, 'jobs.sqlite'), config: join(dir, 'config.json'), output: join(dir, 'out') };
-  const repo = (name: string) => {
-    const root = join(dir, name);
-    execFileSync('git', ['init', '-q', '--template=', root], { env: install.env });
-    return root;
-  };
-  const scoped = (root: string, history: string) => ({
-    conversation: (request: Request, status = 0) => runCli(install, dir, request.operation, [root, '--history', history, '--conversation'],
-      { input: JSON.stringify(request), status }),
-    automation: (request: Request, status = 0) => runCli(install, dir, request.operation, [
-      root, '--history', history, '--automation', JSON.stringify(request), '--automation-store', paths.store,
-      '--automation-config', paths.config, '--automation-output', paths.output,
-    ], { status }),
-  });
-  const root = repo('repo');
+  const root = join(dir, 'repo');
+  execFileSync('git', ['init', '-q', '--template=', root], { env: install.env });
   const history = join(dir, 'history.sqlite');
-  const { conversation, automation } = scoped(root, history);
+  const conversation = (request: Request, status = 0) => runCli(install, dir, request.operation, [root, '--history', history, '--conversation'],
+    { input: JSON.stringify(request), status });
+  const automation = (request: Request) => runCli(install, dir, request.operation, [
+    root, '--history', history, '--automation', JSON.stringify(request), '--automation-store', paths.store,
+    '--automation-config', paths.config, '--automation-output', paths.output,
+  ]);
   const grant = conversation({ ...key, operation: 'capture-grant' });
   const source = conversation({
     ...run, operation: 'record', revision: null, consentRevision: grant.consentRevision, cursor: grant.cursor,
@@ -87,7 +80,7 @@ async function fixture(t: TestContext) {
     assert.ok(standaloneAutomation);
     await standaloneAutomation({ ...paths, root, history, generators, request: tick });
   };
-  return { dir, paths, repo, scoped, root, history, checkout, source, conversation, automation, generators, sends, entry, receipts, send };
+  return { paths, root, history, checkout, source, conversation, automation, generators, sends, entry, receipts, send };
 }
 
 /** A real paid answer that could not be published because another writer held the history. */
@@ -177,26 +170,6 @@ test('a running scheduler drains erasure on its next pass without sending again'
     await running;
   }
   assert.equal(s.automation(tick).converged, true);
-});
-
-test('a summary store refuses a sibling checkout and another history file without changing either', async t => {
-  const s = await fixture(t);
-  const before = s.entry();
-  const sibling = s.scoped(s.repo('sibling'), s.history);
-  const other = join(s.dir, 'other-history.sqlite');
-  s.scoped(s.root, other).conversation({ ...key, operation: 'capture-grant' });
-  for (const scope of [sibling, s.scoped(s.root, other)]) {
-    for (const request of [{ ...key, operation: 'summary' }, tick, { ...key, operation: 'erase-source', newestSourceId: 0, erasedFromSourceId: 1 }])
-      assert.equal(scope.automation(request, 1).state, 'denied');
-  }
-  assert.deepEqual(s.entry(), before);
-});
-
-test('a native profile is refused as history with its typed diagnostic', async t => {
-  const s = await fixture(t);
-  const native = s.scoped(s.root, join(s.dir, 'sessions.db')).automation(tick, 1);
-  assert.equal(native.state, 'incompatible');
-  assert.equal(native.diagnostic.format, 'native-profile');
 });
 
 test('the history drain applies each signal once, ignores another checkout and refuses a replayed cursor', async t => {
