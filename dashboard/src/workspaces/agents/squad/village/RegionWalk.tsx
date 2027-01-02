@@ -558,7 +558,7 @@ export function useRegionWalk(scope: string, travel: ProjectTravel | undefined, 
     return <section className="td-coast-card td-gate-card" aria-label="Project street">
       <strong>{site.label}</strong>
       <small>{project.id} · {street.survey.branch ?? street.survey.checkoutId}
-        {!entry.folder && street.survey.partial && ' · Partial survey'}</small>
+        {!entry.folder && street.survey.partial && ' · Not all read yet'}</small>
       <EntranceCard site={site} partial={street.survey.partial} listed={street.survey.source === 'workspace'} closed={closed}
         reachable={key => directories.has(key)} go={go} />
       {site.profile && <small>{buildingDescription(site.profile)}</small>}

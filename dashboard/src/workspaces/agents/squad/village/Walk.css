@@ -83,7 +83,8 @@
 .td-walk-menu > :empty { display: none; }
 .td-walk-menu > button { align-self: flex-start; }
 .td-walk-menu small { color: var(--td-ink-muted); }
-.td-walk-to input { flex: 1 1 8rem; min-width: 0; font-weight: var(--td-weight-400); user-select: text; }
+.td-walk-to { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; max-width: 100%; pointer-events: auto; }
+.td-walk-to input { flex: 1 1 6rem; min-width: 0; font-weight: var(--td-weight-400); user-select: text; }
 .td-walk .td-walk-more { display: none; }
 /* A compass along the top of the street. */
 .td-walk-compass {

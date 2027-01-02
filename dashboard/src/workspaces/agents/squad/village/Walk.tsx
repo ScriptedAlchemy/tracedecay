@@ -960,24 +960,7 @@ export function GuidedWalk({
         {!view.camera && (selected || departureGate) && view.zone !== square && <div className="td-coast-pages">
           <button type="button" {...touchButton} onClick={() => jump.current(false)}>Return to square</button>
         </div>}
-        {destination && !view.camera && <small>↓ Turn toward {guide?.to}</small>}
-        {/* What is still being read, or cannot be, is said where the place is named. It never waits in the menu. */}
-        {(view.zone === square || departureGate || (view.zone === 'Gate' && view.path === 'hall')) && village.directoryStatus}
-        {!inspectable && !hasRooms && !view.camera && view.zone === 'Gate' && selected?.entry && !selected.entry.folder && (
-          <small>{village.workspace ? 'This file is not in Git, so its source can’t be shown here.' : 'Open a thread of this project to look inside this file.'}</small>
-        )}
-      </div>
-      <div id={menuId} className="td-walk-menu" role="group" aria-label="More places and views"
-        onKeyDown={event => {
-          // Escape puts the menu away. Without this it would leave the walk for the map.
-          if (event.key !== 'Escape' || !more) return;
-          event.preventDefault();
-          event.stopPropagation();
-          setMore(false);
-          root.current?.focus({ preventScroll: true });
-        }}>
-        {village.agents}
-        {village.landing}
+        {/* Where to go next: the agents that need someone first. It stays in view, because it is how a person gets to their agent. */}
         {(walkTo.length > 0 || placeFilter !== '') && (
           <div className="td-walk-to">
             {(walkToCount > 8 || placeFilter !== '') && <input type="search" aria-label="Filter the places to walk to" placeholder="Filter places"
@@ -997,6 +980,24 @@ export function GuidedWalk({
             </label>
           </div>
         )}
+        {destination && !view.camera && <small>↓ Turn toward {guide?.to}</small>}
+        {/* What is still being read, or cannot be, is said where the place is named. It never waits in the menu. */}
+        {(view.zone === square || departureGate || (view.zone === 'Gate' && view.path === 'hall')) && village.directoryStatus}
+        {!inspectable && !hasRooms && !view.camera && view.zone === 'Gate' && selected?.entry && !selected.entry.folder && (
+          <small>{village.workspace ? 'This file is not in Git, so its source can’t be shown here.' : 'Open a thread of this project to look inside this file.'}</small>
+        )}
+      </div>
+      <div id={menuId} className="td-walk-menu" role="group" aria-label="More places and views"
+        onKeyDown={event => {
+          // Escape puts the menu away. Without this it would leave the walk for the map.
+          if (event.key !== 'Escape' || !more) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setMore(false);
+          root.current?.focus({ preventScroll: true });
+        }}>
+        {village.agents}
+        {village.landing}
         {view.zone === square && village.navigation}
         {view.zone === 'Gate' && !course && !view.camera && selected?.entry && !village.enterRegion?.(view.path) &&
           village.search && <div className="td-coast-pages">{village.search}</div>}

@@ -174,7 +174,7 @@ describe('SquadView', () => {
       const [door] = districtPlaces([], page, 0, [], sharedRegions([['here', claim]]), 'here');
       expect(door!.rise).toBe(4);
       expect(board().getByText('Hillside · Elevation ' + door!.y.toFixed(2))).toBeTruthy();
-      expect(board().getByText(/Partial survey/)).toBeTruthy();
+      expect(board().getByText(/Not all read yet/)).toBeTruthy();
       await user.click(board().getByRole('button', { name: 'Inspect file' }));
       expect(inspectPath).toHaveBeenCalledWith('src/main.ts');
       expect(readMap).toHaveBeenCalledTimes(2);

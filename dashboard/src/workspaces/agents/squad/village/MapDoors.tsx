@@ -19,9 +19,9 @@ export function MapDoors({ survey, travel, inspect }: {
   if (error) return <p role="status">Street unavailable. <button type="button" onClick={survey.refresh}>Retry street</button></p>;
   if (!value) return <p role="status">Reading street…</p>;
   const sites = new Map(districtPlaces([], value, offset, [], land.table, active).map(site => [site.key, site]));
-  return <section className="td-map-doors" aria-label="File doors">
+  return <section className="td-map-doors" aria-label="Files">
     <strong>{directory || 'Project root'}</strong> · {value.branch ?? value.head?.slice(0, 12) ?? 'No revision'}
-    {value.partial && <small> · Partial survey</small>}
+    {value.partial && <small> · Not all read yet</small>}
     {directory && <button type="button" onClick={() => visit(directory.slice(0, Math.max(0, directory.lastIndexOf('/'))))}>Up one folder</button>}
     {value.entries.map(entry => {
       const key = fileAddress(value.checkoutId, entry.path);
