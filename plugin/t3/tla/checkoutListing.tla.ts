@@ -2,8 +2,8 @@
 // Start without info/exclude so it can appear only for Git's read. Replacing
 // a file with an ignored build/ directory changes the checkout folder stamp.
 // Bound both directories to two mutations. Stamps stand for settled observations.
-// `sameStamps` and `listable` are the checks of checkoutListing.mjs.
-import { listable, sameStamps } from '../src/core/listingEvidence.ts';
+// `afterLook`, `mayKeep` and `listable` are the checks of checkoutListing.ts.
+import { afterLook, listable, mayKeep } from '../src/core/listingEvidence.ts';
 
 type Entry = 'file' | 'link' | 'folder' | 'missing';
 type Stamp = { folder: number; rules: number[] };
@@ -47,8 +47,10 @@ export const changeExclude = () => {
 
 export const ask = () => {
   if (before) return;
-  if (kept && sameStamps(kept.stamp.rules, rules())) {
-    if (kept.stamp.folder !== folder) {
+  const next = kept ? afterLook({ rules: kept.stamp.rules, stamps: [kept.stamp.folder] }, { rules: rules(), folders: [folder] })
+    : 'list-again';
+  if (kept && next !== 'list-again') {
+    if (next === 'mend') {
       const present = listable(dirent());
       const missing = kept.names.build && !present;
       const unlisted = !kept.names.build && present;
@@ -70,7 +72,7 @@ export const readGit = () => {
 
 export const retain = () => {
   if (!before || !pending) return;
-  if (before.folder === folder && sameStamps(before.rules, rules())) {
+  if (mayKeep(before.rules, rules(), before.folder !== folder)) {
     kept = { names: pending, stamp: stamp() };
   }
   before = null;
