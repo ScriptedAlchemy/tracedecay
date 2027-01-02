@@ -401,6 +401,8 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       const decision = page.getByRole('region', { name: 'Saved decision' });
       await decision.getByText(note, { exact: true }).waitFor();
       await page.evaluate(() => window.showWorld());
+      // The decision led the walker to its file. The map still knows who was selected in the project.
+      await button('Map overview').click();
       await button('Agent details').click();
       await selected.getByText('World Child', { exact: true }).waitFor();
       assert.deepEqual(errors, []);
@@ -410,4 +412,4 @@ test.skipIf(Boolean((!process.env.T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE || !proc
       assert.equal((yield* projection.getRuntimeRequest(child.threadId, id))?.status, 'pending');
     }
   }).pipe(Effect.provide(files.layer)));
-}, 200_000);
+}, 150_000);
