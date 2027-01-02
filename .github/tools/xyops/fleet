@@ -1,20 +1,28 @@
 #!/usr/bin/env python3
-"""Run the current Git checkout on a private xyOps worker."""
+"""Run the current Git checkout on a private xyOps worker.
+
+The worker copies the checkout and installs its packages. Then this same file runs there as
+`prepare`, which completes the environment and starts the command.
+"""
 
 from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import gzip
 import hashlib
 import io
 import json
 import os
 import re
+import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +45,13 @@ UNBOUNDED = 9_999_999
 MAX_QUEUED = 50
 MAX_PACK = 256 * 1024 * 1024
 MAX_COMMITS = 500
+PREPARE = "--prepare-workspace"
+TEMPORARY = Path("/tmp")
+# What packages leave to their user, because package managers do not run these scripts.
+PACKAGE_DOWNLOADS = (
+    ("browsers", "playwright-core", "cli.js", ["install", "--only-shell", "chromium"]),
+    ("Electron", "electron", "install.js", []),
+)
 SNAPSHOT_FIELDS = ("repo", "format", "cwd", "head", "index", "tree", "shallow", "refs", "remotes", "branch", "upstream")
 SECRET_NAME = re.compile(
     r"(^|/)(\.env(?:\.[^/]*)?|\.npmrc|\.netrc|\.pypirc|\.git-credentials|"
@@ -302,6 +317,94 @@ class XyOps:
                 offset = 0
 
 
+def machine_tools(root, env):
+    """Give a workspace what the machine has. Its own home is empty, and --clean would fetch it all again."""
+    shared = root / "downloads"
+    env.update({
+        "PLAYWRIGHT_BROWSERS_PATH": str(shared / "browsers"),
+        "electron_config_cache": str(shared / "electron"),
+        "ELECTRON_BUILDER_CACHE": str(shared / "electron-builder"),
+        "npm_config_cache": str(shared / "npm"),
+    })
+    account = root.parent.parent
+    if (account / ".cargo" / "bin" / "cargo").exists():
+        env.update({"CARGO_HOME": str(shared / "cargo"), "RUSTUP_HOME": str(account / ".rustup")})
+        env["PATH"] = f"{account / '.cargo' / 'bin'}:{env['PATH']}"
+
+
+def package_downloads(src, env):
+    """Fetch what installed packages need to run, such as browsers. Return whether all of it is there."""
+    complete = True
+    for name, package, script, arguments in PACKAGE_DOWNLOADS:
+        found = {path.resolve() for pattern in (
+            f"node_modules/.pnpm/{package}@*/node_modules/{package}/{script}", f"node_modules/{package}/{script}",
+        ) for path in src.glob(pattern)}
+        for path in sorted(found):
+            result = subprocess.run(["node", str(path), *arguments], cwd=path.parent, env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if result.returncode:
+                complete = False
+                detail = result.stdout.decode(errors="replace").strip().splitlines()[-1:] or ["no output"]
+                print(f"fleet: could not fetch {name} for {path.parent}: {detail[0]}", flush=True)
+    return complete
+
+
+def temporary_folder(slot):
+    """Make a folder in /tmp for this job. The worker's is inside .cache, and packagers skip dot folders.
+
+    Every job gets a new name. Another job may still be removing an old folder of this workspace.
+    """
+    tmp = TEMPORARY.resolve()
+    prefix = f"fleet-{slot.name[-8:]}-"  # Short, because socket paths have a limit.
+    for old in tmp.glob("fleet-????????-????????"):  # A stopped job leaves its folder. Jobs end within an hour.
+        with contextlib.suppress(OSError):
+            found = old.lstat()  # Unpacking an archive can set a folder's mtime, but nothing sets its ctime.
+            if old.name.startswith(prefix) or (found.st_uid == os.getuid() and time.time() - found.st_ctime > 86400):
+                subprocess.run(["chmod", "-R", "u+rwX", str(old)], stderr=subprocess.DEVNULL)
+                shutil.rmtree(old)
+    return tempfile.mkdtemp(prefix=prefix, dir=tmp)
+
+
+def open_modes(src, env):
+    """Give files the normal modes that tests and packagers expect. The worker writes them for its user alone."""
+    indexes = [{**env, "GIT_INDEX_FILE": str(src / ".git" / name)} for name in ("fleet-index", "index")]
+    changed = False
+    for name in paths(git("ls-files", "-z", cwd=src, env=indexes[0])):
+        path = src / os.fsdecode(name)
+        mode = path.lstat().st_mode
+        if stat.S_ISREG(mode) and mode & 0o044 != 0o044:
+            path.chmod(mode | (0o055 if mode & 0o100 else 0o044))
+            changed = True
+    if changed:  # Git also compares ctimes. Without this, the next job would write every file again.
+        for index in indexes:
+            git("update-index", "-q", "--refresh", cwd=src, env=index)
+
+
+def prepare(command, with_setup):
+    """Complete the environment on the worker, then run the command."""
+    os.umask(0o022)  # The worker keeps every workspace in one private folder.
+    env = dict(os.environ)
+    slot = Path(env["HOME"]).parent
+    src = slot / "src"
+    machine_tools(slot.parent.parent, env)
+    open_modes(src, env)
+    env["TMPDIR"] = temporary_folder(slot)
+    # The worker writes `setup` after each install, and an install can remove what was fetched before it.
+    fetched = slot / "fetched"
+    install_time, fetch_time = (path.stat().st_mtime_ns if path.is_file() else 0 for path in (slot / "setup", fetched))
+    if with_setup and install_time > fetch_time and package_downloads(src, env):
+        fetched.touch()
+    sys.stdout.flush()
+    # Like a terminal, a shell also starts scripts without a #! line, such as pnpm's.
+    os.execvpe("sh", ["sh", "-c", '"$@"; code=$?; rm -rf "$TMPDIR" 2>/dev/null; exit $code', "fleet", *command], env)
+
+
+def prepared(command, setup):
+    """The command that prepares a workspace with this file and then runs `command`."""
+    # -I, because Python would otherwise import modules from the checkout.
+    return ["python3", "-I", "-c", Path(__file__).read_text(), PREPARE, setup, *command]
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, msg, headers, newurl):
         return None
@@ -332,7 +435,7 @@ def remote_run(xy, selected, servers, snapshot, command, options):
         raise FleetError("xyOps returned an unexpected upload location")
     manifest = {
         **{key: getattr(snapshot, key) for key in SNAPSHOT_FIELDS},
-        "argv": command, "upload": upload, "nonce": nonce,
+        "argv": prepared(command, options.setup), "upload": upload, "nonce": nonce,
         "setup": options.setup, "clean": options.clean,
     }
     job = None
@@ -417,6 +520,8 @@ def remote_run(xy, selected, servers, snapshot, command, options):
 
 
 def main():
+    if sys.argv[1:2] == [PREPARE]:
+        prepare(sys.argv[3:], sys.argv[2] != "skip")
     parser = argparse.ArgumentParser(description=__doc__, usage="fleet [options] -- command [argument ...]")
     parser.add_argument("--on", default="any", metavar="WORKER", help="any (default), linux, mac, the MacBook IP or another worker's name")
     parser.add_argument("--timeout", type=int, default=60, metavar="MINUTES")
