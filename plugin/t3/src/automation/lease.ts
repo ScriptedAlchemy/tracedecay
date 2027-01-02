@@ -7,6 +7,7 @@ import * as Semaphore from 'effect/Semaphore';
 import { AutomationError } from './contracts.ts';
 import { recoverAutomation } from './recovery.ts';
 import { AutomationLeaseOwner, FenceFilePublication, RunLedger } from './runLedger.ts';
+import { leaseEntry } from './summaryDispatch.ts';
 import { SummaryQueue } from './summaryQueue.ts';
 
 export type AutomationLeaseOptions = {
@@ -54,12 +55,10 @@ export const acquireAutomationLease = Effect.fn('TraceDecay.acquireAutomationLea
 
   // From here on a failure must release the lease taken above.
   return yield* Effect.gen(function* () {
-    // Another checkout could have bound an empty store since preflight.
-    if (options.historyOwner !== undefined) {
-      const queue = yield* SummaryQueue;
-      yield* queue.verifyOwner(options.historyOwner);
+    for (const step of leaseEntry) {
+      if (step === 'recover') yield* recoverAutomation({ nowMs: yield* now }).pipe(Effect.provideService(AutomationLeaseOwner, owner));
+      else if (options.historyOwner !== undefined) yield* (yield* SummaryQueue).verifyOwner(options.historyOwner);
     }
-    yield* recoverAutomation({ nowMs: yield* now }).pipe(Effect.provideService(AutomationLeaseOwner, owner));
 
     const renew = now.pipe(
       Effect.flatMap(nowMs => ledger.renewLease(owner, nowMs, leaseTtlMs)),

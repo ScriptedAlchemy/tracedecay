@@ -4,6 +4,8 @@
 // A crash releases the holder and leaves the durable phase to recovery.
 //
 // verifyHistory and acquireAutomationLease admit an owner by ownerAdmits().
+// The lease, the admission and the publication run leaseEntry, admission and
+// publication, one step at a time here.
 // releaseAbandoned recovers a claim by abandonedState(). convergeOnce admits a
 // request and publishes its answer only while claimHolds(). Changing history
 // gives the claim a new revision, and a regrant cannot restore the old one.
@@ -12,7 +14,7 @@
 // recall bytes already handed to a transport. File identity, lease renewal,
 // matching the exact acknowledgement generation, SQLite locking and the
 // network are abstracted. This checks bounded safety, not progress.
-import { abandonedState, claimHolds, ownerAdmits } from '../../src/automation/summaryDispatch.ts';
+import { abandonedState, admission, claimHolds, leaseEntry, ownerAdmits, publication } from '../../src/automation/summaryDispatch.ts';
 
 type Process = 1 | 2 | 3;
 type Phase = 'pending' | 'claimed' | 'reserved' | 'admitted' | 'saved' | 'published' | 'done' | 'discarded' | 'uncertain';
@@ -23,6 +25,7 @@ let binding: 'none' | 'main' | 'other' = 'none';
 let checked: [boolean, boolean, boolean] = [false, false, false];
 let history: History = 'original';
 let phase: Phase = 'pending';
+let at = 0; // how many steps of its admission the claim has passed
 let sends = 0;
 let outstanding = 0;
 let violation: 'none' | 'stale dispatch' | 'stale publication' = 'none';
@@ -45,11 +48,15 @@ export const preflight = (p: Process) => {
 };
 
 export const acquire = (p: Process) => {
-  if (active() || !checked[p - 1] || !allowed(p)) return;
-  if (binding === 'none') binding = checkout(p);
+  if (active() || !checked[p - 1]) return;
   checked[p - 1] = false;
+  for (const step of leaseEntry) {
+    if (step === 'verify-owner' && !allowed(p)) return;
+    if (step === 'recover') phase = recovered();
+  }
+  if (binding === 'none') binding = checkout(p);
   lease = p;
-  phase = recovered();
+  at = 0;
 };
 
 export const crash = () => {
@@ -66,9 +73,10 @@ export const changeHistory = (next: 'revoked' | 'redacted' | 'erased' | 'regrant
 const move = (before: Phase, after: Phase) => {
   if (active() && phase === before) phase = after;
 };
-export const claim = () => move('pending', 'claimed');
-export const reserve = () => {
-  if (current()) move('claimed', 'reserved');
+export const claim = () => {
+  if (!active() || phase !== 'pending') return;
+  phase = 'claimed';
+  at = 0;
 };
 export const saveAnswer = () => move('admitted', 'saved');
 export const finish = () => move('published', 'done');
@@ -76,10 +84,15 @@ export const discard = () => {
   if (!current() && (phase === 'pending' || phase === 'claimed' || phase === 'reserved' || phase === 'saved')) move(phase, 'discarded');
 };
 
-// queue.dispatch has committed a reservation. The second current check in
-// convergeOnce is the admission point, before the transport owns the request.
+// One step of the admission. queue.dispatch commits the reservation, and history
+// can change around it. The request leaves with the last step.
 export const admit = () => {
-  if (!active() || phase !== 'reserved' || !current() || sends >= 2) return;
+  if (!active() || (phase !== 'claimed' && phase !== 'reserved') || sends >= 2) return;
+  const step = admission[at];
+  if (step === 'check' && !current()) return;
+  if (step === 'reserve') phase = 'reserved';
+  at += 1;
+  if (at < admission.length) return;
   sends += 1;
   phase = 'admitted';
   if (!evidenceHolds()) violation = 'stale dispatch';
@@ -89,8 +102,11 @@ export const admit = () => {
 // The history commit and queue settlement are separate. After a crash the
 // exact existing publication is recognized without a second generation.
 export const publish = () => {
-  if (!active() || phase !== 'saved' || !current()) return;
-  phase = 'published';
+  if (!active() || phase !== 'saved') return;
+  for (const step of publication) {
+    if (step === 'check' && !current()) return;
+    if (step === 'publish') phase = 'published';
+  }
   if (!evidenceHolds()) violation = 'stale publication';
 };
 
