@@ -9,20 +9,17 @@ from __future__ import annotations
 
 import argparse
 import base64
-import contextlib
 import gzip
 import hashlib
 import io
 import json
 import os
 import re
-import shutil
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -48,7 +45,6 @@ MAX_QUEUED = 50
 MAX_PACK = 256 * 1024 * 1024
 MAX_COMMITS = 500
 PREPARE = "--prepare-workspace"
-TEMPORARY = Path("/tmp")
 # What packages leave to their user, because package managers do not run these scripts.
 PACKAGE_DOWNLOADS = (
     ("browsers", "playwright-core", "cli.js", ["install", "--only-shell", "chromium"]),
@@ -329,7 +325,7 @@ class XyOps:
 
 def machine_tools(root, env):
     """Give a workspace what the machine has. Its own home is empty, and --clean would fetch it all again."""
-    shared = root / "downloads"
+    shared = Path(env.get("FLEET_DOWNLOADS", root / "downloads"))
     env.update({
         "PLAYWRIGHT_BROWSERS_PATH": str(shared / "browsers"),
         "electron_config_cache": str(shared / "electron"),
@@ -359,55 +355,6 @@ def package_downloads(src, env):
     return complete
 
 
-def open_files():
-    """Return each path that a process of this account has open or works in, or None if nobody can tell.
-
-    fleet-worker.py has the same function. Neither file can import the other on a worker.
-    """
-    if sys.platform == "darwin":
-        try:
-            done = subprocess.run(["/usr/sbin/lsof", "-nPw", "-u", str(os.getuid()), "-Fn"], stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        return {line[1:] for line in done.stdout.decode(errors="replace").splitlines() if line.startswith("n")} or None
-    found = set()
-    for process in Path("/proc").glob("[0-9]*"):  # Those of other accounts stay closed to us, as our folders do to them.
-        with contextlib.suppress(OSError):
-            for link in (process / "cwd", process / "root", process / "exe", *(process / "fd").iterdir()):
-                with contextlib.suppress(OSError):
-                    found.add(os.readlink(link))
-            found.update(line.split(None, 5)[-1] for line in (process / "maps").read_text(errors="replace").splitlines())
-    with contextlib.suppress(OSError):  # A socket has its path here and only a number in `fd`.
-        found.update(line.split()[-1] for line in Path("/proc/net/unix").read_text(errors="replace").splitlines())
-    return found or None
-
-
-def temporary_folder(slot):
-    """Make a folder in /tmp for this job. The worker's is inside .cache, and packagers skip dot folders.
-
-    Every job gets a new name. Another job may still be removing an old folder of this workspace.
-    """
-    tmp = TEMPORARY.resolve()
-    prefix = f"fleet-{slot.name[-8:]}-"  # Short, because socket paths have a limit.
-    left = []
-    for old in tmp.glob("fleet-????????-????????"):  # A stopped job leaves its folder. Jobs end within an hour.
-        with contextlib.suppress(OSError):
-            found = old.lstat()  # Unpacking an archive can set a folder's mtime, but nothing sets its ctime.
-            if stat.S_ISDIR(found.st_mode) and found.st_uid == os.getuid() and (
-                    old.name.startswith(prefix) or time.time() - found.st_ctime > 86400):
-                left.append(str(old))
-    files = open_files() if left else None
-    for old in left if files else ():  # A process that outlived its job can still use the folder.
-        if not any(file == old or file.startswith(old + "/") for file in files):
-            with contextlib.suppress(OSError):
-                # Other folders can link the same files, so only the modes of folders change.
-                subprocess.run(["find", "-P", old, "-type", "d", "!", "-perm", "-u+rwx", "-exec", "chmod", "u+rwx", "{}", ";"],
-                               stderr=subprocess.DEVNULL)
-                shutil.rmtree(old)
-    return tempfile.mkdtemp(prefix=prefix, dir=tmp)
-
-
 def open_modes(src, env):
     """Give files the normal modes that tests and packagers expect. The worker writes them for its user alone."""
     indexes = [{**env, "GIT_INDEX_FILE": str(src / ".git" / name)} for name in ("fleet-index", "index")]
@@ -431,7 +378,6 @@ def prepare(command, with_setup):
     src = slot / "src"
     machine_tools(slot.parent.parent, env)
     open_modes(src, env)
-    env["TMPDIR"] = temporary_folder(slot)
     # The worker writes `setup` after each install, and an install can remove what was fetched before it.
     fetched = slot / "fetched"
     install_time, fetch_time = (path.stat().st_mtime_ns if path.is_file() else 0 for path in (slot / "setup", fetched))
@@ -439,7 +385,7 @@ def prepare(command, with_setup):
         fetched.touch()
     sys.stdout.flush()
     # Like a terminal, a shell also starts scripts without a #! line, such as pnpm's.
-    os.execvpe("sh", ["sh", "-c", '"$@"; code=$?; rm -rf "$TMPDIR" 2>/dev/null; exit $code', "fleet", *command], env)
+    os.execvpe("sh", ["sh", "-c", 'exec "$@"', "fleet", *command], env)
 
 
 def prepared(command, setup):

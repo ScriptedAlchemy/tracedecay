@@ -5,21 +5,22 @@ from argparse import Namespace
 from contextlib import contextmanager, redirect_stderr, redirect_stdout, suppress
 from io import StringIO
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from threading import Thread
 from unittest import TestCase, main, skipUnless
 from unittest.mock import Mock, patch
 import base64
-import errno
 import importlib.machinery
 import importlib.util
 import json
 import os
 import re
 import resource
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -34,9 +35,37 @@ sys.dont_write_bytecode = True
 fleet = load("fleet", "fleet")
 worker = load("fleet_worker", "fleet-worker.py")
 OPTIONS = Namespace(timeout=60, setup="auto", clean=False)
-# Each test sets its own folder. A thread that outlives its test must not find the real one of this account.
-worker.ROOT = Path("/nonexistent/.cache/fleet")
-worker.WORKSPACES = worker.ROOT / "workspaces"
+# Each test sets its own folders. A thread that outlives its test must not find the real ones of this account.
+NOWHERE = Path("/nonexistent")
+PLACES = {"HOME": Path(), "ROOT": Path(".cache/fleet"), "WORKSPACES": Path(".cache/fleet/workspaces"), "SHARED": Path(".cache/fleet/shared")}
+vars(worker).update({name: NOWHERE / path for name, path in PLACES.items()}, TEMPORARY=(NOWHERE,))
+# main() puts this folder into the environment. So every process of this run can be told from the others on a busy machine.
+RUN = os.environ.get("FLEET_TEST_RUN", "")
+
+
+def processes_of_this_run():
+    """Return the command of each process that has this run's folder in its command or its environment, by its ID."""
+    if sys.platform == "darwin":
+        with subprocess.Popen(["ps", "-xEww", "-o", "pid=,command="], stdout=subprocess.PIPE) as ps:
+            lines = [line.split(None, 1) for line in ps.communicate()[0].decode(errors="replace").splitlines() if RUN in line]
+        found = {int(pid): command for pid, command in lines if int(pid) != ps.pid}
+    else:
+        found = {}
+        for process in Path("/proc").glob("[0-9]*"):
+            with suppress(OSError):
+                text = (process / "cmdline").read_bytes() + (process / "environ").read_bytes()
+                if RUN.encode() in text:
+                    found[int(process.name)] = text.replace(b"\0", b" ").decode(errors="replace")
+    return {pid: command[:150] for pid, command in found.items() if pid != os.getpid()}
+
+
+class Processes:
+    """`/proc` with the processes of this run alone. Another job on this machine can have one that hides what it uses."""
+
+    hidden = ()
+
+    def glob(self, _pattern):
+        return [Path("/proc", str(pid)) for pid in (os.getpid(), *processes_of_this_run(), *self.hidden)]
 
 
 @contextmanager
@@ -56,9 +85,8 @@ def git(cwd, *args):
 
 class FleetTests(TestCase):
     def setUp(self):
-        self.tmp = TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name).resolve()
+        self.root = Path(mkdtemp()).resolve()
+        self.addCleanup(self.remove)
         self.src = self.root / "checkout"
         self.src.mkdir()
         git(self.src, "init", "-q")
@@ -75,24 +103,38 @@ class FleetTests(TestCase):
         self.admit = self.root / "ci-admit"
         self.installs = self.root / "installs"
         self.installs.touch()
+        temporary = (self.root / "tmp", self.root / "shm")
+        for folder in temporary:
+            folder.mkdir()
+        # A clean-up in the background must not outlive a run that is killed. Only it calls this.
+        self.enterContext_(patch.object(os, "nice", lambda _: signal.alarm(60)))
+        fork, self.forked = os.fork, []
+        self.enterContext_(patch.object(os, "fork", lambda: self.forked.append(fork()) or self.forked[-1]))
         for name, value in {
-            "ROOT": self.root / ".cache" / "fleet", "WORKSPACES": self.root / ".cache" / "fleet" / "workspaces",
+            **{name: self.root / path for name, path in PLACES.items()}, "TEMPORARY": temporary, "PROC": Processes(),
             "WARM_WORKSPACES": 1, "BUDGET": float("inf"), "MIN_FREE": 0, "TRIM_BELOW": 0, "ADMIT": str(self.admit),
             "toolchain": lambda *_: None,
             "JS_SETUPS": {"pnpm-lock.yaml": f"echo run >> {self.installs}; test ! -e fail && "
                                             "mkdir -p node_modules && cp pnpm-lock.yaml node_modules/lock"},
         }.items():
-            patcher = patch.object(worker, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+            self.enterContext_(patch.object(worker, name, value))
         self.addCleanup(self.wait_for_cleanups)
         self.sent = []
 
+    def remove(self):
+        subprocess.run(["find", self.root, "-type", "d", "!", "-perm", "-u+rwx", "-exec", "chmod", "u+rwx", "{}", ";"], check=True)
+        subprocess.run(["rm", "-rf", self.root], check=True)
+
+    def enterContext_(self, context):  # Python 3.9 has no enterContext.
+        value = context.__enter__()
+        self.addCleanup(context.__exit__, None, None, None)
+        return value
+
     def wait_for_cleanups(self):
         """Wait for the clean-ups that finished jobs left running in the background."""
-        with suppress(ChildProcessError):
-            while True:
-                os.wait()
+        while self.forked:
+            with suppress(ChildProcessError):
+                os.waitpid(self.forked.pop(), 0)
 
     def snapshot(self, allow_secrets=False):
         scratch = TemporaryDirectory(dir=self.root)
@@ -112,6 +154,7 @@ class FleetTests(TestCase):
             self.sent.append(pack.stat().st_size)
             with pack.open("rb") as data:
                 worker.git(src, env, "index-pack", "--stdin", stdin=data, capture=True)
+            pack.unlink()
 
         log = self.root / "log"
         job = TemporaryDirectory(dir=self.root)
@@ -122,7 +165,16 @@ class FleetTests(TestCase):
             code = worker.execute()
         return code, re.sub(r"fleet-output 0{32} (\S+)\n", lambda line: base64.b64decode(line[1]).decode(errors="replace"), log.read_text())
 
+    def script(self):
+        """The source of the worker, for a process of its own that must not find the real /tmp of this account."""
+        source = Path(worker.__file__).read_text()
+        for place, folder in (("/tmp", "tmp"), ("/dev/shm", "shm")):
+            self.assertEqual(source.count(f'Path("{place}")'), 1)
+            source = source.replace(f'Path("{place}")', f"Path({str(self.root / folder)!r})")
+        return source
+
     def workspaces(self):
+        self.wait_for_cleanups()
         return [path / "src" for path in sorted(worker.WORKSPACES.iterdir())]
 
     def test_worker_calls_the_local_admission_hook_once_per_job(self):
@@ -193,7 +245,7 @@ class FleetTests(TestCase):
             git(self.src, "commit", "-qm", str(n))
             self.assertEqual(self.run_fleet()[0], 0)
         self.wait_for_cleanups()
-        slot, = worker.by_age()
+        slot = self.workspaces()[0].parent
         lease = worker.lock(slot / "lock")
         self.addCleanup(lease.close)
         return slot, lease
@@ -218,61 +270,44 @@ class FleetTests(TestCase):
 
     def test_a_clean_up_cannot_take_a_workspace_while_its_packs_are_linked(self):
         slot, lease = self.busy_workspace()
-        retiring = Thread(target=worker.clean)
+        cleaning = Thread(target=worker.clean)
 
         def end():  # The other job ends, and a clean-up wants its workspace.
             lease.close()
             os.utime(slot, (1, 1))
-            retiring.start()
+            cleaning.start()
             time.sleep(0.5)
-            self.assertTrue(slot.exists())
+            self.assertTrue(worker.is_ready(slot))
 
         with self.after_the_first_link(end):
             self.run_whole()
-        retiring.join()
-        self.wait_for_cleanups()  # That of the new job forked from this process, perhaps while the thread held a lock.
+        cleaning.join()
+        self.wait_for_cleanups()
         self.assertFalse(slot.exists())
         self.assertLess(self.sent[-1], 1000)  # All packs came from the other workspace.
 
-    def test_a_workspace_that_got_only_some_packs_starts_over(self):
-        slot, _ = self.busy_workspace()
-        # A job with --clean empties its own workspace, and needs no lock for that.
-        with self.after_the_first_link(lambda: worker.delete(slot / "src")):
-            self.run_whole()
-        self.assertGreater(self.sent[-1], self.sent[0])  # Every commit was sent, and not only the last one.
-        self.run_whole()
-
-    def test_a_workspace_is_warm_only_once_its_packs_are_known_to_be_whole(self):
+    def test_packs_that_are_not_whole_are_not_used(self):
         slot, _ = self.busy_workspace()
         pack = max((slot / "src" / ".git" / "objects" / "pack").glob("*.pack"), key=lambda path: path.stat().st_size)
         for file in pack.parent.glob(pack.stem + ".*"):
             file.unlink()
-        original, seen = worker.whole, []
-
-        def whole(listed, src, env):
-            seen.append(worker.warm(src.parent))
-            return original(listed, src, env)
-
-        with patch.object(worker, "whole", whole):
-            self.run_whole()
-        self.assertEqual(seen, [False])
-        self.assertGreater(self.sent[-1], self.sent[0])
+        self.run_whole()
+        self.assertGreater(self.sent[-1], self.sent[0])  # Every commit was sent, and not only the last one.
         self.run_whole()
 
-    def test_a_job_that_is_killed_while_it_empties_its_workspace_leaves_nothing_warm(self):
-        self.assertEqual(self.run_fleet()[0], 0)
-        slot, = worker.by_age()
-        with patch.object(worker, "delete", side_effect=worker.Stopped), self.assertRaises(worker.Stopped):
-            with worker.workspace(self.snapshot().repo, True):
-                pass
-        self.assertTrue((slot / "src" / ".git").is_dir())
-        self.assertFalse(worker.warm(slot))
+    def test_only_a_new_workspace_beside_a_warm_one_waits_for_the_check_of_all_packs(self):
+        calls, original = [], worker.whole
+        with patch.object(worker, "whole", lambda *args: calls.append(1) or original(*args)):
+            slot, lease = self.busy_workspace()
+            self.assertEqual(calls, [])
+            self.assertEqual(self.run_fleet()[0], 0)
+            self.assertEqual(calls, [1])
 
-    def test_a_workspace_in_which_git_failed_is_not_used_again(self):
+    def test_no_job_uses_a_workspace_in_which_git_failed(self):
         (self.src / "large").write_bytes(os.urandom(100_000))
         self.assertEqual(self.run_fleet("mkdir node_modules; touch node_modules/warm")[0], 0)
-        copy, = self.workspaces()
-        for pack in (copy / ".git" / "objects" / "pack").glob("*.pack"):
+        broken, = self.workspaces()
+        for pack in (broken / ".git" / "objects" / "pack").glob("*.pack"):
             pack.chmod(0o600)
             pack.write_bytes(b"")
         (self.src / "tracked").write_text("changed\n")
@@ -281,28 +316,46 @@ class FleetTests(TestCase):
         code, log = self.run_fleet("ls node_modules; git fsck --connectivity-only && wc -c large")
         self.assertEqual(code, 0, log)
         self.assertNotIn("warm", log)
-        self.assertEqual(len(self.workspaces()), 1)
+        new, = self.workspaces()
+        self.assertNotEqual(new, broken)
 
-    def test_a_job_that_ended_before_its_checkout_was_complete_leaves_nothing_warm(self):
-        original = worker.checkout
-
-        def stopped(*args):
+    def test_a_workspace_is_ready_only_once_its_checkout_is_complete(self):
+        def stopped(*_):
             raise worker.Stopped
 
-        with patch.object(worker, "checkout", stopped), self.assertRaises(worker.Stopped):
-            self.run_fleet()
-        slot = self.workspaces()[0].parent
-        (slot / "src" / "left").touch()
-        with patch.object(worker, "checkout", original):
-            self.assertEqual(self.run_fleet("test ! -e left")[0], 0)
-        self.assertEqual(self.workspaces(), [slot / "src"])
+        for step in ("receive_pack", "checkout"):
+            with patch.object(worker, "clean_in_background", lambda: None):
+                with patch.object(worker, "git" if step == "receive_pack" else step, stopped), self.assertRaises(worker.Stopped):
+                    self.run_fleet()
+                slot, = worker.WORKSPACES.iterdir()
+                self.assertFalse(worker.is_ready(slot))
+                self.assertEqual(self.run_fleet(f"test ! -e {slot}/used && touch {slot}/used")[0], 0)
+            worker.clean()
+            self.assertFalse(slot.exists())
+            self.assertEqual(len(self.workspaces()), 1)
+            worker.delete(self.workspaces()[0].parent)
 
-    def warm(self, repo, *, megabytes=0, used=0, branches=None):
-        """Leave an idle workspace that a job last used `used` seconds after the others."""
+    def test_clean_gives_up_the_warm_workspace_and_starts_an_empty_one(self):
+        self.run_fleet("mkdir node_modules; touch node_modules/warm")
+        old, = self.workspaces()
+        self.assertEqual(self.run_fleet("test ! -e node_modules", clean=True)[0], 0)
+        new, = self.workspaces()
+        self.assertNotEqual(new, old)
+
+    def folder(self, place, name, *, ready=True, megabytes=0, used=0):
+        """Leave an idle folder of the fleet that a job last used `used` seconds after the others."""
         worker.make_folders()
-        slot = Path(worker.tempfile.mkdtemp(prefix=f"{repo}-", dir=worker.WORKSPACES))
+        place.mkdir(parents=True, exist_ok=True)
+        folder = worker.create(place, name)
+        (folder / "content").write_bytes(os.urandom(megabytes * 2**20))
+        if ready:
+            (folder / worker.READY).touch()
+        os.utime(folder, (time.time() - 1000 + used,) * 2)
+        return folder
+
+    def warm(self, repo, *, branches=None, used=0, **options):
+        slot = self.folder(worker.WORKSPACES, repo, **options)
         (slot / "lock").touch()
-        (slot / "content").write_bytes(os.urandom(megabytes * 2**20))
         at = time.time() - 1000 + used
         if branches:
             (slot / "branches").write_text("".join(f"{name}\n" for name in branches))
@@ -310,59 +363,80 @@ class FleetTests(TestCase):
         os.utime(slot, (at, at))
         return slot
 
+    def caches(self, **sizes):
+        """Make caches of pull request jobs as mac-job.sh does, each used a second after the one before."""
+        made = []
+        for at, (name, megabytes) in enumerate(sizes.items()):
+            made.append(self.root / "cache" / "repo" / name.replace("_", "-"))
+            self.folder(made[-1].parent, "new", megabytes=megabytes).rename(made[-1])
+            os.utime(made[-1], (time.time() - 1000 + at,) * 2)
+        return made
+
+    def every_kind(self, **options):
+        """One folder in each place where the fleet makes folders."""
+        return [self.warm("repo", **options), *(self.folder(place, name, **options) for place, name in (
+            (worker.SHARED, "downloads"), (worker.TEMPORARY[0], "xyops-abcdefgh"), (worker.TEMPORARY[1], "td-package"),
+            (self.root / "jobs", "j1"), (self.root / "pr-checks", "j2"), (self.root / "cache" / "repo", "npm")))]
+
     @contextmanager
     def disk(self, megabytes, **limits):
         """A disk that only the fleet uses, and limits in MiB."""
         def free():
-            return megabytes * 2**20 - sum(f.lstat().st_size for f in worker.ROOT.rglob("content"))
+            return megabytes * 2**20 - sum(f.lstat().st_size for f in self.root.rglob("content"))
 
         with patch.multiple(worker, free_space=free, **{name: size * 2**20 for name, size in limits.items()}):
             yield
 
-    def left(self, *slots):
-        """Say which of these remain, and check that nothing waits in `retired`."""
-        self.assertEqual(list((worker.ROOT / "retired").iterdir()), [])
-        return [slot.exists() for slot in slots]
+    def left(self, *folders):
+        return [folder.exists() for folder in folders]
+
+    def clean(self, **limits):
+        """Run a clean-up and return what it says."""
+        with redirect_stdout(StringIO()) as log, patch.multiple(worker, **limits) if limits else redirect_stderr(StringIO()):
+            worker.clean()
+        return log.getvalue()
 
     def test_a_busy_cache_never_rejects_a_job_and_shrinks_as_jobs_end(self):
         with worker.workspace("repo", False) as first:
-            (first / "active").touch()
+            (first / worker.READY).touch()
             with worker.workspace("repo", False) as second:
                 self.assertNotEqual(first, second)
+                (second / worker.READY).touch()
             self.wait_for_cleanups()
-            self.assertEqual(self.left(first, second), [True, False])
-            self.assertTrue((first / "active").exists())
+            self.assertEqual(self.left(first, second), [True, True])
         self.wait_for_cleanups()
+        self.assertEqual(self.left(first, second), [True, False])  # The first one ended last.
         with worker.workspace("repo", False) as reused:
             self.assertEqual(reused, first)
 
     def test_a_finished_job_leaves_one_warm_workspace_whether_it_passed_or_failed(self):
-        older = self.warm(self.snapshot().repo)
-        with worker.lock(older / "lock"):  # Both jobs need a workspace of their own.
-            self.assertEqual(self.run_fleet("exit 3")[0], 3)
-            self.wait_for_cleanups()
-            self.assertEqual([path.parent for path in self.workspaces()], [older])
-        other = self.warm("other")
-        self.assertEqual(self.run_fleet()[0], 0)
-        self.wait_for_cleanups()
-        self.assertEqual(self.left(older, other), [True, True])
+        older, other = self.warm(self.snapshot().repo), self.warm("other")
+        for code in (3, 0):
+            self.assertEqual(self.run_fleet(f"exit {code}", clean=True)[0], code)
+            self.assertEqual(len(self.workspaces()), 2)
+        self.assertEqual(self.left(older, other), [False, True])
 
     def test_warm_workspaces_beyond_the_limit_go_oldest_first(self):
         slots = [self.warm("repo", used=n) for n in (2, 1, 3)]
-        other, expired = self.warm("other"), self.warm("expired", used=-worker.MAX_AGE)
-        with patch.object(worker, "WARM_WORKSPACES", 2):
-            worker.clean()
-        self.assertEqual(self.left(*slots, other, expired), [True, False, True, True, False])
+        other = self.warm("other")
+        self.clean(WARM_WORKSPACES=2)
+        self.assertEqual(self.left(*slots, other), [True, False, True, True])
+
+    def test_what_nobody_used_for_seven_days_goes(self):
+        for used, stays in ((-worker.MAX_AGE, False), (2000 - worker.MAX_AGE, True)):
+            folders = [self.warm("repo", used=used), self.folder(worker.SHARED, "store-2027-01", used=used)]
+            self.clean()
+            self.assertEqual(self.left(*folders), [stays] * 2)
 
     def test_over_budget_the_least_recently_used_goes_first_and_one_in_use_stays(self):
         in_use, old, recent = (self.warm(name, megabytes=2, used=n) for n, name in enumerate("abc"))
         with self.disk(100, BUDGET=5), worker.lock(in_use / "lock"):
             self.assertLess(worker.clean(), 5 * 2**20)
         self.assertEqual(self.left(in_use, old, recent), [True, False, True])
-        with self.disk(100, BUDGET=1), worker.lock(in_use / "lock"):
-            worker.clean()
-            self.assertEqual(self.left(in_use, recent), [True, False])
         with self.disk(100, BUDGET=1):
+            with worker.lock(in_use / "lock"):
+                worker.clean()
+            self.assertEqual(self.left(in_use, recent), [True, False])
             worker.clean()
         self.assertEqual(self.left(in_use), [False])
 
@@ -370,9 +444,8 @@ class FleetTests(TestCase):
         def clone(source, target):
             subprocess.run(["cp", "-c", source, target], check=True)
 
-        worker.make_folders()
         for copy in (os.link, clone) if sys.platform == "darwin" else (os.link,):
-            store = worker.package_store()
+            store = self.folder(worker.SHARED, "store-2027-01")
             for n in range(20):
                 (store / str(n)).write_bytes(os.urandom(2**20))
             slots = [self.warm(name, megabytes=1, used=n) for n, name in enumerate("abcd")]
@@ -383,7 +456,7 @@ class FleetTests(TestCase):
             worker.clean()  # Counts the store and the packs before anything links them.
             for n, slot in enumerate(slots[1:]):
                 (slot / "node_modules").mkdir()
-                for package in store.iterdir():
+                for package in store.glob("[0-9]*"):
                     copy(package, slot / "node_modules" / package.name)
                 os.link(packs / "pack-1.pack", slot / "pack-1.pack")
                 os.utime(slot, (time.time() - 900 + n,) * 2)
@@ -398,124 +471,74 @@ class FleetTests(TestCase):
                 worker.delete(path)
 
     def test_a_full_disk_takes_workspaces_first_then_what_all_jobs_share(self):
-        old, recent, in_use = self.warm("a", megabytes=2), self.warm("b", megabytes=2, used=1), self.warm("c")
-        store, downloads = worker.package_store(), worker.ROOT / "downloads"
-        for folder in (store, downloads):
-            (folder / "content").write_bytes(os.urandom(2 * 2**20))
-        with worker.lock(in_use / "lock"):  # All that a job of any version of the worker holds.
-            with self.disk(10, TRIM_BELOW=4):
+        old, recent = self.warm("a", megabytes=2), self.warm("b", megabytes=2, used=1)
+        store, downloads = (self.folder(worker.SHARED, name, megabytes=2, used=n) for n, name in enumerate(("store-2027-01", "downloads")))
+        with self.disk(10, TRIM_BELOW=4):
+            worker.clean()
+            self.assertEqual(self.left(old, recent, store, downloads), [False, True, True, True])
+        with self.disk(10, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
+            with worker.held(lambda: store), worker.held(lambda: downloads):  # As each job does.
                 worker.clean()
-                self.assertEqual(self.left(old, recent, store, downloads), [False, True, True, True])
-            with self.disk(10, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
+            self.assertEqual(self.left(recent, store, downloads), [False, True, True])
+        for needed, left in ((7, [False, True]), (9, [False, False])):
+            with self.disk(10, MIN_FREE=needed, TRIM_BELOW=9):
                 worker.clean()
-                self.assertEqual(self.left(recent, in_use, store, downloads), [False, True, True, True])
-        os.utime(store, (1, 1))
-        with self.disk(10, MIN_FREE=7, TRIM_BELOW=9):
-            worker.clean()
-        self.assertEqual(self.left(store, downloads), [False, True])
-        with self.disk(10, MIN_FREE=9, TRIM_BELOW=9):
-            worker.clean()
-        self.assertEqual(self.left(downloads), [False])
+            self.assertEqual(self.left(store, downloads), left)
 
-    def test_caches_of_pull_request_jobs_share_the_budget_and_stay_while_one_runs(self):
-        names = ("npm", "playwright", "ios-evidence/j1", "ios-evidence/j2")
-        caches = [self.root / "cache" / "repo" / name for name in names]
-        job = self.root / "jobs" / "j1.aB123456"
-        job.mkdir(parents=True)
-        for at, (cache, megabytes) in enumerate(zip(caches, (2, 5, 2, 2))):
-            cache.mkdir(parents=True)
-            (cache / "content").write_bytes(os.urandom(megabytes * 2**20))
-            os.utime(cache, (at + 1, at + 1))
-        with patch.object(worker, "SMALL", True), self.disk(100, CACHE_CAP=4, BUDGET=5):
-            worker.clean()
-            self.assertEqual(self.left(*caches), [True] * 4)
-            job.rmdir()
-            worker.clean()
-            # One is over its own cap. Then the least recently used goes until the rest fits.
-            self.assertEqual(self.left(*caches), [False, False, True, True])
+    def test_jobs_share_one_store_and_one_folder_of_downloads(self):
+        script = 'echo "$pnpm_config_store_dir"'
+        code, first = self.run_fleet(script)
+        self.assertEqual(code, 0, first)
+        self.assertEqual(self.run_fleet(script, clean=True)[1].splitlines()[-1], first.splitlines()[-1])
+        self.assertEqual(sorted(path.name[:-9] for path in worker.SHARED.iterdir()), ["downloads", time.strftime("store-%G-%V")])
+        with patch.object(worker.time, "strftime", lambda *_: "2030-01"):
+            self.assertIn("/store-2030-01-", self.run_fleet(script)[1])
 
-    def caches(self, **sizes):
-        """Make caches of pull request jobs, each used a second after the one before."""
-        made = []
-        for at, (name, megabytes) in enumerate(sizes.items()):
-            made.append(self.root / "cache" / "repo" / name.replace("_", "-"))
-            made[-1].mkdir(parents=True)
-            (made[-1] / "content").write_bytes(os.urandom(megabytes * 2**20))
-            os.utime(made[-1], (at + 1, at + 1))
-        return made
-
-    def test_a_cache_goes_at_its_own_limit_and_bazels_is_higher(self):
+    def test_caches_of_pull_request_jobs_stay_while_one_runs_and_go_at_their_limits(self):
         caches = self.caches(npm=3, pnpm=5, bazel_disk=7)
+        job = self.root / "jobs" / "anything odd"
+        job.mkdir(parents=True)
         with patch.object(worker, "SMALL", True), self.disk(100, CACHE_CAP=4, BAZEL_CAP=8):
+            worker.clean()
+            self.assertEqual(self.left(*caches), [True] * 3)
+            job.rmdir()
             worker.clean()
             self.assertEqual(self.left(*caches), [True, False, True])
             (caches[2] / "more").write_bytes(os.urandom(2 * 2**20))
             (worker.ROOT / "sizes.json").unlink()  # An hour later
             worker.clean()
-        self.assertEqual(self.left(*caches), [True, False, False])
+            self.assertEqual(self.left(*caches), [True, False, False])
+            with patch.object(worker, "BUDGET", 2**20):
+                worker.clean()
+        self.assertEqual(self.left(*caches), [False] * 3)
+
+    def test_a_pull_request_job_that_starts_meanwhile_keeps_its_caches(self):
+        cache, = self.caches(npm=5)
+        original, seen = os.unlink, []
+
+        def unlink(name, **options):
+            if name == worker.READY and not seen:  # mac-job.sh makes its folder and then looks for the marker.
+                (self.root / "jobs" / "j1").mkdir(parents=True)
+                seen.append(worker.is_ready(cache))
+            original(name, **options)
+
+        with patch.object(os, "unlink", unlink):
+            self.clean(SMALL=True, CACHE_CAP=2**20)
+        self.assertEqual(seen, [True])
+        self.assertTrue(worker.is_ready(cache) and (cache / "content").exists())
 
     def test_the_caches_of_linux_jobs_are_not_the_clean_ups_business(self):
-        caches = self.caches(npm=5)
+        cache, = self.caches(bazel_base=5)
         slot = self.warm("repo")
         with patch.object(worker, "SMALL", False), self.disk(100, BUDGET=4):
             worker.clean()
             self.assertEqual(self.left(slot), [True])  # They do not count toward its budget either.
         with patch.object(worker, "SMALL", False), self.disk(1, CACHE_CAP=1, BUDGET=1, MIN_FREE=9, TRIM_BELOW=9):
             worker.clean()
-            self.assertEqual(self.left(*caches), [True])
-        with patch.object(worker, "SMALL", True), self.disk(1, CACHE_CAP=1, BUDGET=1, MIN_FREE=9, TRIM_BELOW=9):
+            self.assertEqual(self.left(cache), [True])
+            (cache / worker.READY).unlink()  # The job script gives up a base like this.
             worker.clean()
-        self.assertEqual(self.left(*caches), [False])
-
-    def test_the_temporary_folder_of_a_running_job_stays(self):
-        with worker.workspace("repo", False) as slot, worker.temporary_folder(slot) as folder:
-            os.utime(folder, (1, 1))
-            with patch.object(worker, "open_files", set):  # Between two commands nothing may be open there.
-                worker.clean()
-            self.assertTrue(folder.exists())
-
-    def test_a_branch_that_closed_in_another_repository_changes_nothing(self):
-        ours, theirs = (self.warm(name * 64, branches=["topic"]) for name in "ab")
-        with redirect_stdout(StringIO()):
-            worker.clean_on_request(json.dumps({"b" * 64: {"topic": time.time()}}))
-        self.assertEqual(self.left(ours, theirs), [True, False])
-
-    def test_counting_hides_no_warm_workspace_from_a_job(self):
-        slot = self.warm("repo")
-        original, used = worker.busy, []
-
-        def start():
-            with worker.workspace("repo", False) as found:
-                used.append(found)
-
-        jobs = []
-
-        def busy(folder):  # A job starts while the clean-up holds this lock to test it.
-            lease = worker.lock(folder / "lock", wait=False)
-            jobs.append(Thread(target=start))
-            jobs[-1].start()
-            time.sleep(0.5)
-            lease.close()
-            return original(folder)
-
-        with patch.object(worker, "busy", busy):
-            worker.measure()
-        for job in jobs:
-            job.join()
-        self.assertEqual(used, [slot])
-
-    def test_a_folder_that_goes_while_it_is_counted_does_not_stop_a_clean_up(self):
-        old, new = self.warm("repo"), self.warm("repo", used=1)
-        caches = self.caches(first=1, second=1)
-        original = worker.folder_size
-
-        def count(folder):  # xyops-ios.sh deletes old evidence without a lock of the fleet.
-            worker.subprocess.run(["rm", "-rf", caches[1]], check=True)
-            return original(folder)
-
-        with patch.multiple(worker, SMALL=True, folder_size=count):
-            worker.clean()
-        self.assertEqual(self.left(old, new, *caches), [False, True, True, False])
+            self.assertEqual(self.left(cache), [False])
 
     def test_what_a_job_adds_counts_at_the_next_clean_up(self):
         slot, other = self.warm("a"), self.warm("b")
@@ -537,8 +560,7 @@ class FleetTests(TestCase):
                 self.assertEqual(used(20), 5)
 
     def test_a_clean_up_outlives_its_job_and_holds_nothing_of_it(self):
-        self.warm("repo")
-        older = self.warm("repo", used=-1)
+        older = self.warm("repo", used=-worker.MAX_AGE)
         blocked = worker.lock(worker.ROOT / "cleanup.lock")  # Keeps the clean-up waiting until the job has gone.
         reader, writer = os.pipe()
         job = os.fork()
@@ -564,9 +586,7 @@ class FleetTests(TestCase):
         os.waitpid(job, 0)
         with suppress(ProcessLookupError):
             os.killpg(job, signal.SIGKILL)  # What is left of the session goes too.
-        lease = worker.lock(slot / "lock", wait=False)
-        self.assertTrue(lease)
-        lease.close()
+        self.assertFalse(worker.in_use(slot, worker.processes()))
         self.assertTrue(older.exists())
         blocked.close()
         for _ in range(400):
@@ -588,6 +608,7 @@ class FleetTests(TestCase):
             self.run_fleet(f"touch {self.root}/ran")
         self.assertFalse((self.root / "ran").exists())
 
+    @skipUnless("Microsoft" not in os.uname().release, "WSL1 does not enforce the limit that stands for a full disk")
     def test_a_clean_up_needs_no_space(self):
         """The kernel refuses each write to a file, as on a full disk, and the log is such a file too."""
         older, newer, closed = self.warm("repo"), self.warm("repo", used=1), self.warm("c" * 64, branches=["topic"])
@@ -611,37 +632,23 @@ class FleetTests(TestCase):
         # It cannot keep the list of closed branches, so it fails and the bridge sends the list again.
         self.assertFalse(clean(json.dumps({"c" * 64: {"topic": time.time()}})))
         self.assertEqual(self.left(newer, closed), [True, False])
-        self.assertEqual(list(worker.ROOT.glob("*.new")), [])
 
-    def test_a_folder_that_the_disk_has_no_space_to_move_shrinks_until_it_can(self):
-        outside = self.outside("login")
-        old, new = self.warm("repo"), self.warm("repo", used=1)
-        (old / "link").symlink_to(outside)
-        (old / "file").symlink_to(outside / "keep" / "file")
-        (worker.ROOT / "tmp" / "link0000").symlink_to(outside)
-        os.utime(old, (time.time() - 2000,) * 2)
-        original = Path.rename
-
-        def full(path, target):
-            if path.is_symlink() or (path / "content").exists():
-                raise OSError(errno.ENOSPC, "No space left on device")
-            return original(path, target)
-
-        with patch.object(Path, "rename", full):
-            worker.clean()
-        self.assertEqual(self.left(old, new), [False, True])
-        self.assert_intact(outside)
+    @contextmanager
+    def volume(self, place, megabytes=64):
+        image = self.root / f"{place.name}.dmg"
+        place.mkdir(parents=True)
+        subprocess.run(["hdiutil", "create", "-size", f"{megabytes}m", "-fs", "APFS", "-volname", "fleet-test", "-quiet", image], check=True)
+        subprocess.run(["hdiutil", "attach", "-nobrowse", "-quiet", "-mountpoint", place, image], check=True)
+        try:
+            yield place
+        finally:
+            self.wait_for_cleanups()
+            subprocess.run(["hdiutil", "detach", "-force", "-quiet", place], check=True)
 
     @skipUnless(sys.platform == "darwin", "needs hdiutil")
     def test_a_job_starts_on_a_disk_without_a_free_byte(self):
-        image, disk = self.root / "disk.dmg", self.root / "disk"
-        disk.mkdir()
-        subprocess.run(["hdiutil", "create", "-size", "64m", "-fs", "APFS", "-volname", "fleet-test", "-quiet", image], check=True)
-        subprocess.run(["hdiutil", "attach", "-nobrowse", "-quiet", "-mountpoint", disk, image], check=True)
-        self.addCleanup(subprocess.run, ["hdiutil", "detach", "-force", "-quiet", disk])
-        self.addCleanup(self.wait_for_cleanups)
-        root = disk / ".cache" / "fleet"
-        with patch.multiple(worker, ROOT=root, WORKSPACES=root / "workspaces"):
+        with self.volume(self.root / "disk") as disk, \
+                patch.multiple(worker, **{name: disk / path for name, path in PLACES.items()}):
             slots = [self.warm(name, megabytes=5, used=n) for n, name in enumerate("abc")]
             worker.clean()
             for size in (2**20, 4096, 1):
@@ -655,9 +662,33 @@ class FleetTests(TestCase):
                 self.wait_for_cleanups()
             self.assertEqual(self.left(*slots), [False, False, True])
 
+    @skipUnless(sys.platform == "darwin", "needs hdiutil")
+    def test_files_with_the_same_number_on_two_volumes_both_count(self):
+        with self.volume(self.root / "cache") as caches, self.volume(self.root / ".cache" / "fleet"):
+            (caches / "repo").mkdir()
+            store, cache = self.folder(worker.SHARED, "store-2027-01"), self.folder(caches / "repo", "npm")
+            for folder in (store, cache):
+                for n in range(20):
+                    (folder / f"f{n}").write_bytes(os.urandom(2**20))
+                    os.link(folder / f"f{n}", folder / f"g{n}")
+            # Volumes number their files alike. This makes sure that these two do.
+            with patch.multiple(worker, SMALL=True, file_data=lambda path, _: (Path(path).name[1:], 2)):
+                self.assertAlmostEqual(worker.clean() / 2**20, 40, delta=1)
+
+    @skipUnless(sys.platform == "darwin", "needs hdiutil")
+    def test_a_volume_mounted_in_a_workspace_is_neither_counted_nor_emptied(self):
+        slot = self.warm("repo")
+        with self.volume(slot / "mounted") as mounted:
+            (mounted / "file").write_bytes(os.urandom(30 * 2**20))
+            self.assertLess(worker.clean(), 2**20)
+            with self.assertRaisesRegex(OSError, "volume"):
+                worker.delete(slot)
+            self.assertEqual((mounted / "file").stat().st_size, 30 * 2**20)
+
     def test_workspaces_of_a_closed_pull_request_go_even_if_one_was_in_use(self):
         gone, shared, open_, later = (self.warm(f"{n}" * 64, branches=names) for n, names in enumerate(
             (["closed"], ["closed", "main"], ["open"], ["closed"])))
+        elsewhere = self.warm("e" * 64, branches=["closed"])
         repositories = [slot.name[:-9] for slot in (gone, shared, open_, later)]
         in_use = self.warm("f" * 64, branches=["closed"])
         os.utime(later / "branches")  # A job began after the pull request closed.
@@ -665,10 +696,11 @@ class FleetTests(TestCase):
         with redirect_stdout(StringIO()) as log:
             with worker.lock(in_use / "lock"):
                 worker.clean_on_request(json.dumps(closed))
-            self.assertEqual(self.left(gone, shared, open_, later, in_use), [False, True, True, True, True])
+            self.assertEqual(self.left(gone, shared, open_, later, in_use, elsewhere), [False, True, True, True, True, True])
             worker.clean_on_request("")  # The schedule brings no list.
         self.assertEqual(self.left(in_use), [False])
-        self.assertRegex(log.getvalue(), r"before: 5 workspaces.*\n.*after: 4 workspaces, 0 retired, .* GiB free")
+        self.assertRegex(log.getvalue(), rf"before: 6 workspaces, in use: {in_use.name[-8:]}; 0 folders .*\n"
+                                         rf"deleted {gone}\n.*after: 5 workspaces.*GiB free")
 
     def test_a_job_records_its_branch(self):
         git(self.src, "branch", "-M", "topic/one")
@@ -678,48 +710,17 @@ class FleetTests(TestCase):
         git(self.src, "branch", "-M", "other")
         self.run_fleet()
         self.assertEqual(branches.read_text(), "other\ntopic/one\n")
-        self.run_fleet(clean=True)
-        self.assertEqual(branches.read_text(), "other\n")
-
-    def test_the_next_run_finishes_a_clean_up_that_was_killed(self):
-        slots = [self.warm("repo", used=n) for n in range(4)]
-        (slots[0] / "read-only").mkdir()
-        (slots[0] / "read-only" / "file").touch()
-        (slots[0] / "read-only").chmod(0o500)
-        left = worker.ROOT / "tmp" / "left0000"
-        left.mkdir()
-        child = os.fork()
-        if not child:
-            try:
-                def stall(folder):
-                    (folder / "content").unlink()
-                    time.sleep(60)
-                worker.retire(slots[0])
-                with patch.object(worker, "delete", stall):
-                    worker.clean()
-            finally:
-                os._exit(1)
-        for _ in range(1000):
-            halfway = list((worker.ROOT / "retired").iterdir())
-            if halfway and not (halfway[0] / "content").exists():
-                break
-            time.sleep(0.01)
-        os.kill(child, signal.SIGKILL)
-        os.waitpid(child, 0)
-        self.assertEqual(len(list((worker.ROOT / "retired").iterdir())), 1)
-        worker.clean()
-        self.assertEqual(self.left(*slots, left), [False, False, False, True, False])
 
     def test_what_a_job_leaves_while_another_clean_up_runs_goes_without_a_later_job(self):
-        older = self.warm("repo")
+        old = self.warm("repo", used=-worker.MAX_AGE)
         running = worker.lock(worker.ROOT / "cleanup.lock")  # It has already listed what to delete.
-        with worker.lock(older / "lock"), worker.workspace("repo", False) as slot:
+        with worker.workspace("other", False):
             pass
         time.sleep(0.5)  # The job's own clean-up has started, and must not give up.
-        self.assertEqual(self.left(older, slot), [True, True])
+        self.assertEqual(self.left(old), [True])
         running.close()
         self.wait_for_cleanups()
-        self.assertEqual(self.left(older, slot), [False, True])
+        self.assertEqual(self.left(old), [False])
 
     def test_clean_ups_and_jobs_at_once_keep_every_workspace_in_use(self):
         original = worker.delete
@@ -735,6 +736,7 @@ class FleetTests(TestCase):
         def job(n):
             try:
                 with worker.workspace(f"repo{n % 2}", False) as slot:
+                    (slot / worker.READY).touch()
                     (slot / f"marker{n}").touch()
                     time.sleep(0.05)
                     if not (slot / f"marker{n}").exists():
@@ -742,76 +744,126 @@ class FleetTests(TestCase):
             except Exception as error:
                 problems.append(error)
 
-        with patch.object(worker, "delete", slow):
+        with patch.object(worker, "delete", slow), redirect_stdout(StringIO()):
             threads = [Thread(target=job, args=(n,)) for n in range(8)] + [Thread(target=worker.clean) for _ in range(2)]
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join()
             self.wait_for_cleanups()
+            worker.clean()
         self.assertEqual(problems, [])
-        self.assertEqual(self.left(), [])
         names = sorted(path.name[:-9] for path in worker.WORKSPACES.iterdir())
         self.assertEqual(names, ["old0", "old1", "repo0", "repo1"])
 
-    @contextmanager
-    def process_in(self, folder, code="pass"):
-        """Run a process of this account that works in a folder, and then in `/` if `code` says so."""
-        with subprocess.Popen([sys.executable, "-c", f"import os, socket\n{code}\nprint(flush=True)\ninput()"], cwd=folder,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
-            process.stdout.readline()
-            try:
-                yield
-            finally:
-                process.communicate(b"\n")
+    # A folder without the ready marker is never used, and it is always deleted in the end.
 
-    def test_what_a_killed_job_left_goes_once_no_process_uses_it(self):
-        worker.make_folders()
-        left = worker.ROOT / "tmp" / "left0000"
-        for use in ("pass", "file = open('file', 'w'); os.chdir('/')",
-                    "server = socket.socket(socket.AF_UNIX); server.bind(os.getcwd() + '/socket'); server.listen(); os.chdir('/')"):
-            left.mkdir()
-            os.utime(left, (1, 1))
-            with self.subTest(use), self.process_in(left, use):
+    def test_wherever_a_deletion_is_killed_no_job_uses_the_rest_and_the_next_clean_up_deletes_it(self):
+        for step in range(1, 7):
+            slot, store, cache = self.warm("repo"), self.folder(worker.SHARED, "store"), self.folder(self.root / "cache" / "repo", "npm")
+            for folder in (slot, store, cache):
+                (folder / "deep").mkdir()
+                for n in range(3):
+                    (folder / "deep" / str(n)).touch()
+                child = os.fork()
+                if not child:
+                    original, calls = os.unlink, []
+
+                    def unlink(*args, **options):
+                        calls.append(original(*args, **options))
+                        if len(calls) == step:
+                            os.kill(os.getpid(), signal.SIGKILL)
+
+                    with patch.object(os, "unlink", unlink):
+                        worker.delete(folder)
+                    os._exit(0)
+                os.waitpid(child, 0)
+                self.assertFalse(worker.is_ready(folder), step)
+            self.assertNotEqual(worker.shared("store"), store)
+            with worker.workspace("repo", False) as used:
+                self.assertNotEqual(used, slot)
+            self.wait_for_cleanups()
+            self.clean()
+            # The mark goes right before the folder itself. A kill in between leaves an empty one, which is nobody's.
+            self.assertEqual([folder.exists() and list(folder.iterdir()) for folder in (slot, store, cache)], [False, *[False if step < 6 else []] * 2])
+            for folder in (store, cache) if step == 6 else ():
+                folder.rmdir()
+
+    def test_garbage_goes_from_every_place_and_what_is_ready_stays(self):
+        ready, garbage = self.every_kind(used=1), self.every_kind(ready=False)
+        said = self.clean()
+        self.assertEqual(self.left(*ready[:2], *garbage), [True] * 2 + [False] * 7)
+        self.assertEqual(sorted(re.findall("deleted (.*)", said)), sorted(map(str, garbage)))
+
+    # The fleet deletes only what carries its own mark.
+
+    def test_a_name_is_never_enough_to_delete_a_folder(self):
+        def no_mark(folder):
+            (folder / worker.OWNER).unlink()
+
+        def other_text(folder):
+            (folder / worker.OWNER).write_text("somebody else's")
+
+        def link(folder):
+            (folder / worker.OWNER).rename(self.root / "mark")
+            (folder / worker.OWNER).symlink_to(self.root / "mark")
+
+        def pipe(folder):
+            (folder / worker.OWNER).unlink()
+            os.mkfifo(folder / worker.OWNER)
+
+        def binary(folder):
+            (folder / worker.OWNER).write_bytes(b"\xff" * 300)
+
+        for change in (no_mark, other_text, link, pipe, binary):
+            folders = self.every_kind(ready=False, used=-worker.MAX_AGE)
+            for folder in folders:
+                change(folder)
+            with self.disk(1, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
                 worker.clean()
-                self.assertEqual(self.left(left), [True])
-            worker.clean()
-            self.assertEqual(self.left(left), [False])
+            self.assertEqual(self.left(*folders), [True] * 7, change)
+            for folder in folders:
+                with self.assertRaises(OSError):
+                    worker.delete(folder)
+                self.assertTrue((folder / "content").exists())
 
-    def test_what_nobody_can_tell_the_use_or_the_maker_of_stays(self):
+    def test_a_marked_folder_of_another_account_stays(self):
+        folders = self.every_kind(ready=False)
+        with patch.object(os, "geteuid", lambda: os.getuid() + 1):
+            self.assertEqual(self.clean(), "")
+        self.assertEqual(self.left(*folders), [True] * 7)
+
+    def test_folders_of_older_versions_go_only_if_someone_asks_for_each(self):
         worker.make_folders()
-        left, other = (worker.ROOT / "tmp" / name for name in ("left0000", "Somebody else's"))
-        for folder in (left, other):
-            folder.mkdir()
-        with patch.object(worker, "open_files", lambda: None):
-            worker.clean()
-        self.assertEqual(self.left(left, other), [True, True])
-        worker.clean()
-        self.assertEqual(self.left(left, other), [False, True])
+        names = (".cache/fleet/workspaces/repo-old00000", ".cache/fleet/retired", ".cache/fleet/pnpm-stores", "cache/repo/bazel-disk",
+                 "tmp/fleet-evidence-20270101", "jobs/j1.AAAA")
+        old, retired, stores, cache, other, job = folders = [self.root / name for name in names]
+        for folder in folders:
+            (folder / "deep").mkdir(parents=True)
+        (old / "lock").touch()
 
-    def test_nothing_that_a_job_names_like_a_fleet_file_stops_a_clean_up(self):
-        def replace(path, make):
-            path.unlink()
-            make(path)
+        def mark(request):
+            with redirect_stdout(StringIO()) as log:
+                worker.mark_old_folders(request)
+            return log.getvalue()
 
-        worker.make_folders()
-        for make in (os.mkfifo, os.mkdir, Path.touch, lambda path: path.symlink_to(self.root / "target")):
-            left = worker.ROOT / "tmp" / "left0000"
-            left.mkdir()
-            make(left / "lock")
-            slot, branches = self.warm("repo"), self.warm("repo", branches=["topic"])
-            newer = self.warm("repo", used=1)
-            replace(slot / "lock", make)
-            replace(branches / "branches", make)
-            for folder in (slot, branches):
-                os.utime(folder, (time.time() - 2000,) * 2)
-            done = Thread(target=worker.clean, daemon=True)
-            done.start()
-            done.join(60)
-            self.assertFalse(done.is_alive(), make)
-            self.assertEqual(self.left(left, slot, branches, newer), [False, False, False, True])
-            self.assertFalse((self.root / "target").exists())
-            worker.delete(newer)
+        listed = mark("")
+        self.assertEqual(sorted(re.findall(r"(?m)^\? (.*)  # \d+\.\d GiB, last used \d{4}-\d\d-\d\d$", listed)), sorted(map(str, folders)))
+        request = "".join(line.replace("?", "keep" if str(cache) in line else "?" if str(other) in line else "delete", 1)
+                          for line in listed.splitlines(True)) + f"delete {self.root}\ndelete {worker.WORKSPACES}\n"
+        with worker.lock(old / "lock"), self.assertRaisesRegex(worker.WorkerError, "old script still runs"):
+            mark(request)
+        self.assertFalse(any(map(worker.marked, folders)))
+        with self.process_in(job):
+            log = mark(request)
+        self.assertIn(f"skipped {job}: a process uses it", log)
+        self.assertIn(f"skipped {self.root}: not in the list", log)
+        self.assertIn(f"skipped {worker.WORKSPACES}: not in the list", log)
+        self.assertEqual(self.left(old, retired, stores, cache, other, job), [False, False, False, True, True, True])
+        self.assertTrue(worker.marked(cache) and worker.is_ready(cache) and not worker.marked(other))
+        self.assertEqual(sorted(re.findall("deleted (.*)", log)), sorted(map(str, (old, retired, stores))))
+
+    # Nothing outside can be deleted, whatever links and names a job leaves.
 
     def outside(self, name):
         """A folder that is not the fleet's, with a read-only file and folder, and a file that anyone could delete."""
@@ -821,7 +873,6 @@ class FleetTests(TestCase):
         (folder / "keep" / "file").write_text("keep")
         (folder / "keep" / "file").chmod(0o444)
         (folder / "keep").chmod(0o555)
-        self.addCleanup(lambda: (folder / "keep").chmod(0o755))
         return folder
 
     def assert_intact(self, *folders):
@@ -830,170 +881,380 @@ class FleetTests(TestCase):
             self.assertTrue(file.exists() and (folder / "file").exists(), folder.name)
             self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (file, file.parent)], ["0o444", "0o555"])
 
-    def test_a_clean_up_removes_links_and_never_what_they_lead_to(self):
-        worker.make_folders()
-        names = ("retired", "tmp", "workspace", "inside", "store", "downloads", "repository", "cache", "evidence")
-        outside = {name: self.outside(name) for name in names}
-        store = worker.package_store()
-        (worker.ROOT / "downloads").rmdir()
-        (store.parent / "9999-98").symlink_to(outside["store"])
-        (worker.ROOT / "downloads").symlink_to(outside["downloads"])
-        (worker.ROOT / "retired" / "link").symlink_to(outside["retired"])
-        (worker.ROOT / "tmp" / "link0000").symlink_to(outside["tmp"])
-        (worker.WORKSPACES / "repo-link0000").symlink_to(outside["workspace"])
-        (outside["workspace"] / "lock").touch()
-        slot = self.warm("repo")
-        with worker.workspace("repo", False) as used:  # The link is newer.
-            self.assertEqual(used, slot)
-        self.wait_for_cleanups()
+    def test_a_wrong_home_folder_stops_the_script_before_it_changes_anything(self):
+        home = self.root / "home"
+        (home / ".cache").mkdir(parents=True)
+        (home / "cache" / "repo" / "npm").mkdir(parents=True)
+        (home / "cache" / "repo" / "npm" / worker.OWNER).write_text(worker.MARK)
+        link = home / ".cache" / "xyops-fleet"
+
+        def start(value):
+            environment = {"PATH": os.environ["PATH"], "PYTHONDONTWRITEBYTECODE": "1", "data_clean": "", **({} if value is None else {"HOME": value})}
+            return subprocess.run([sys.executable, "-c", self.script()], cwd=home, env=environment, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+        for value, target in ((None, None), ("", None), ("cache/..", None), (str(home), home), (str(home), home.parent), (str(home), "/")):
+            if target:
+                link.symlink_to(target)
+            before = sorted(self.root.rglob("*"))
+            result = start(value)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+            self.assertRegex(result.stderr.decode(), r"\Afleet worker: .*Nothing was changed\n\Z")
+            self.assertEqual(sorted(self.root.rglob("*")), before)
+            if target:
+                link.unlink()
+
+    def test_a_linked_fleet_folder_is_used_where_it_is(self):
+        home, disk = self.root / "home", self.root / "disk"
+        (home / ".cache").mkdir(parents=True)
+        disk.mkdir()
+        (home / ".cache" / "xyops-fleet").symlink_to(disk)
+        with patch.dict(os.environ, HOME=str(home)):
+            self.assertEqual(worker.fleet_root(), (home, disk))
+
+    def test_a_place_that_becomes_a_link_after_the_check_cannot_redirect_a_deletion(self):
+        original = worker.places
+        for folder in self.every_kind():
+            outside = self.outside(folder.name)
+            shutil.copy(folder / worker.OWNER, outside)
+            place, moved = folder.parent, folder.parent.with_name("moved")
+
+            def places():
+                found = original()
+                place.rename(moved)
+                place.symlink_to(outside.parent)
+                return found
+
+            with patch.object(worker, "places", places), self.assertRaises(OSError):
+                worker.delete(folder)
+            self.assert_intact(outside)
+            place.unlink()
+            moved.rename(place)
+
+    def test_no_link_leads_a_clean_up_out_of_its_places(self):
+        places = {folder.parent: folder for folder in self.every_kind(used=-worker.MAX_AGE)}
+        outside = []
+        for place, folder in places.items():
+            outside.append(self.outside(f"{len(outside)}"))
+            shutil.copy(folder / worker.OWNER, outside[-1])
+            (place / "link-00000000").symlink_to(outside[-1])
+        slot = places[worker.WORKSPACES]
         (slot / "read-only").mkdir()
-        (slot / "read-only" / "link").symlink_to(outside["inside"])
-        os.link(outside["inside"] / "keep" / "file", slot / "read-only" / "hard-link")
+        (slot / "read-only" / "link").symlink_to(outside[0])
+        os.link(outside[0] / "keep" / "file", slot / "read-only" / "hard-link")
+        (slot / "unreadable").mkdir()
+        (slot / "unreadable" / "file").touch()
         (slot / "read-only").chmod(0o500)
-        cache = self.root / "cache"
-        (cache / "repo" / "ios-evidence").mkdir(parents=True)
-        (cache / "moved").symlink_to(outside["repository"])
-        (cache / "repo" / "npm").symlink_to(outside["cache"])
-        (cache / "repo" / "ios-evidence" / "j1").symlink_to(outside["evidence"])
-        own = cache / "repo" / "bazel-disk"
-        own.mkdir()
+        (slot / "unreadable").chmod(0)
+        for path in (outside[0], worker.ROOT, slot / "read-only", worker.WORKSPACES / ".." / ".."):
+            with self.assertRaises(OSError):
+                worker.delete(path)
         with patch.object(worker, "SMALL", True), self.disk(1, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
             worker.clean()
-        self.assertEqual(self.left(slot, own, store), [False, False, False])
-        self.assertEqual(list((worker.ROOT / "tmp").iterdir()), [])
-        self.assert_intact(*outside.values())
-        with worker.workspace("repo", False) as slot:
-            self.assertFalse(slot.is_symlink())
-            (slot / "src").symlink_to(outside["inside"])
-        with worker.workspace("repo", True) as again:
-            self.assertEqual((again, list(again.iterdir())), (slot, [slot / "lock"]))
-        self.assert_intact(*outside.values())
+        self.assertEqual(self.left(*(places[place] for place in (worker.WORKSPACES, worker.SHARED))), [False] * 2)
+        self.assert_intact(*outside)
+        with worker.workspace("link", False) as used:
+            self.assertFalse(used.is_symlink())
 
-    def test_what_a_link_in_the_caches_leads_to_does_not_count(self):
-        outside = self.root / "outside"
-        outside.mkdir()
-        (outside / "content").write_bytes(os.urandom(5 * 2**20))
-        (outside / "cache").mkdir()
-        (outside / "cache" / "content").write_bytes(os.urandom(5 * 2**20))
+    def test_a_link_where_the_caches_should_be_is_not_entered(self):
+        cache, = self.caches(npm=5)
+        (self.root / "cache").rename(self.root / "elsewhere")
+        (self.root / "cache").symlink_to(self.root / "elsewhere")
         slot = self.warm("repo")
-        evidence = self.root / "cache" / "repo" / "ios-evidence"
-        evidence.mkdir(parents=True)
-        for link in (self.root / "cache" / "moved", self.root / "cache" / "repo" / "npm", evidence / "j1"):
-            link.symlink_to(outside)
-            with self.subTest(link.name), patch.object(worker, "SMALL", True), self.disk(100, BUDGET=4):
-                worker.clean()
-                self.assertEqual(self.left(slot, link), [True, True])
-            link.unlink()
-
-    def test_only_what_the_fleet_named_counts_as_a_package_store(self):
-        worker.make_folders()
-        stores = worker.ROOT / "pnpm-stores"
-        old, recent, other = (stores / name for name in ("2020-01", "2020-02", "someone's backup"))
-        for folder in (old, recent, other):
-            folder.mkdir()
-        (stores / "9999-98").symlink_to(self.root)
-        worker.clean()
-        self.assertEqual(self.left(old, recent, other), [True, True, True])
-        with self.disk(1, MIN_FREE=9, TRIM_BELOW=9):
+        with patch.object(worker, "SMALL", True), self.disk(100, BUDGET=4, CACHE_CAP=1):
             worker.clean()
-        self.assertEqual(self.left(old, recent, other), [False, False, True])
-
-    def test_nothing_outside_the_folders_of_the_fleet_can_be_deleted(self):
-        worker.make_folders()
-        outside = self.outside("login")
-        (worker.ROOT / "link").symlink_to(outside.parent)
-        for path in (outside, worker.ROOT / "link" / "login", worker.ROOT, worker.ROOT / "tmp" / ".." / ".."):
+            self.assertEqual(self.left(slot, self.root / "elsewhere" / "repo" / "npm" / "content"), [True, True])
             with self.assertRaises(PermissionError):
-                worker.delete(path)
-            with patch.object(worker, "package_stores", lambda: [path, path, path]):
-                worker.clean()
-        self.assert_intact(outside)
+                worker.delete(cache)
+            (self.root / "cache").unlink()
+            (self.root / "elsewhere").rename(self.root / "cache")
+            worker.clean()
+        self.assertEqual(self.left(cache), [False])
 
-    def test_a_linked_fleet_folder_is_cleaned_where_it_is(self):
-        disk = self.root / "second-disk"
-        disk.mkdir()
-        worker.ROOT.parent.mkdir(parents=True)
-        worker.ROOT.symlink_to(disk)
-        older, newer = self.warm("repo"), self.warm("repo", used=1)
-        worker.clean()
-        self.assertEqual(self.left(older, newer), [False, True])
+    def test_a_thousand_nested_folders_go(self):
+        slot, file = self.warm("repo"), os.open(self.root, os.O_RDONLY)
+        try:
+            inner = os.open(slot, os.O_RDONLY)
+            for _ in range(1100):
+                os.mkdir("d", dir_fd=inner)
+                deeper = os.open("d", os.O_RDONLY, dir_fd=inner)
+                os.close(inner)
+                inner = deeper
+            os.close(inner)
+        finally:
+            os.close(file)
+        worker.delete(slot)
+        self.assertFalse(slot.exists())
 
-    def test_no_job_uses_a_workspace_whose_lock_is_not_a_file_of_its_own(self):
-        (self.root / "file").touch()
-        for make in (os.mkfifo, lambda path: path.symlink_to(self.root / "file")):
-            slot = self.warm("repo")
-            (slot / "lock").unlink()
-            make(slot / "lock")
+    def test_nothing_that_a_job_names_like_a_fleet_file_stops_a_clean_up_or_a_job(self):
+        for make in (os.mkfifo, os.mkdir, lambda path: path.symlink_to(self.root / "target")):
+            slots = [self.warm("repo", used=-worker.MAX_AGE, branches=["topic"]) for _ in range(3)]
+            for slot, name in zip(slots, ("lock", "branches", "snapshots")):
+                (slot / name).unlink(missing_ok=True)
+                make(slot / name)
+                os.utime(slot)
             with worker.workspace("repo", False) as used:
-                self.assertNotEqual(used, slot)
+                self.assertNotEqual(used, slots[0])
+            os.utime(slots[0], (1, 1))
+            done = Thread(target=worker.clean, daemon=True)
+            done.start()
+            done.join(60)
+            self.assertFalse(done.is_alive(), make)
             self.wait_for_cleanups()
-            worker.delete(used)
+            self.assertEqual((self.left(slots[0]), len(self.workspaces())), ([False], 1))
+            self.assertFalse((self.root / "target").exists())
+
+    # What is in use stays, and a process that nobody can look into counts as one that uses everything.
+
+    @contextmanager
+    def process_in(self, folder, code="pass"):
+        """Run a process of this account that works in a folder, and then in `/` if `code` says so."""
+        with subprocess.Popen([sys.executable, "-c", f"import ctypes, mmap, os, socket\n{code}\nprint(flush=True)\ninput()"], cwd=folder,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+            process.stdout.readline()
+            try:
+                yield process
+            finally:
+                process.communicate(b"\n")
+
+    uses = {
+        "works there": "pass",
+        "open file": "file = open('file', 'w'); os.chdir('/')",
+        "open folder": "file = os.open('.', os.O_RDONLY); os.chdir('/')",
+        "deleted file": "file = open('file', 'w'); os.unlink('file'); os.chdir('/')",
+        "mapped file": "f = open('m', 'w+b'); f.write(b'x' * 4096); f.flush(); m = mmap.mmap(f.fileno(), 4096); f.close(); os.chdir('/')",
+        "socket": "s = socket.socket(socket.AF_UNIX); os.chdir('/'); s.bind(folder + '/s'); s.listen()",
+        "socket bound by a relative path": "s = socket.socket(socket.AF_UNIX); s.bind('s'); s.listen(); os.chdir('/')",
+    }
+
+    def test_what_a_process_uses_stays_until_it_ends(self):
+        for use, code in self.uses.items():
+            left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+            neighbour = self.folder(worker.TEMPORARY[0], "left", ready=False)
+            neighbour.rename(f"{left}-longer")
+            with self.subTest(use), self.process_in(left, f"folder = {str(left)!r}\n{code}"):
+                self.clean()
+                self.assertEqual(self.left(left / "content", Path(f"{left}-longer")), [True, False])
+            self.clean()
+            self.assertEqual(self.left(left), [False])
+
+    def test_a_kernel_that_lists_no_sockets_is_asked_for_each(self):
+        original = worker.processes
+
+        def processes():
+            use = original()
+            use.sockets, use.paths = None, {path for path in use.paths if not path.endswith("/s")}
+            return use
+
+        with patch.object(worker, "processes", processes):  # As WSL1.
+            left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+            with self.process_in(left, self.uses["socket bound by a relative path"]):
+                self.assertIn("has a socket in it", self.clean())
+                self.assertTrue((left / "content").exists())
+            self.assertTrue((left / "s").is_socket())
+            self.clean()
+            self.assertFalse(left.exists())
+
+    def test_a_job_starts_in_a_new_workspace_while_a_process_uses_the_only_one(self):
+        self.assertEqual(self.run_fleet()[0], 0)
+        stuck = self.workspaces()[0].parent
+        with self.process_in(stuck / "src"):
+            for _ in range(2):  # The second job finds the new one warm.
+                self.assertEqual(self.run_fleet("touch marker")[0], 0)
+                _, new = sorted(self.workspaces(), key=lambda path: path.parent != stuck)
+                self.assertTrue(stuck.exists())
+                names = [path.name for path in worker.WORKSPACES.iterdir()]
+                self.assertEqual(len(names), 2)
+            self.assertFalse((stuck / "src" / "marker").exists())
+
+    def test_if_nobody_can_tell_what_is_in_use_everything_stays_and_jobs_start(self):
+        folders = self.every_kind(ready=False)
+        slot = self.warm("other", used=-worker.MAX_AGE)
+        with patch.object(worker, "processes", lambda: None):
+            self.assertIn("a process hides what it uses", self.clean())
+            with worker.workspace("other", False) as used:
+                self.assertEqual(used, slot)
+            self.wait_for_cleanups()
+        self.assertEqual(self.left(*folders, slot), [True] * 8)
+
+    @skipUnless(sys.platform == "linux", "only Linux lets a process hide from its own account")
+    def test_a_process_that_hides_counts_as_use_and_a_zombie_does_not(self):
+        left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+        zombie = subprocess.Popen(["true"])
+        while Path(f"/proc/{zombie.pid}/stat").read_text().split()[2] != "Z":
+            time.sleep(0.01)
+        with self.process_in(left, "ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)") as process:
+            with patch.object(Processes, "hidden", (process.pid, zombie.pid)):
+                self.assertIsNone(worker.processes())
+                self.clean()
+                self.assertTrue(left.exists())
+        with patch.object(Processes, "hidden", (zombie.pid,)):
+            self.clean()
+        self.assertFalse(left.exists())
+        zombie.wait()
+
+    @skipUnless(sys.platform == "darwin", "lsof answers on a Mac")
+    def test_no_answer_from_lsof_counts_as_use(self):
+        original = subprocess.run
+
+        def answer(code=0, output=None):
+            def run(args, **options):
+                if "timeout" not in options:
+                    raise AssertionError("lsof can wait for ever")
+                if output is None and not code:
+                    raise subprocess.TimeoutExpired(args, options["timeout"])
+                return subprocess.CompletedProcess(args, code, output)
+            return patch.object(subprocess, "run", run)
+
+        for lsof, known in ((answer(), False), (answer(1, b"tREG\nn/a\n"), False), (answer(0, b""), False), (answer(0, b"tREG\nn/a\n"), True)):
+            with lsof:
+                self.assertEqual(worker.processes() is not None, known)
+        self.assertIs(subprocess.run, original)
+
+    def test_a_folder_that_a_job_script_marks_during_the_look_at_processes_stays(self):
+        worker.make_folders()
+        original, made = worker.processes, []
+
+        def processes():
+            use = original()
+            if not made:  # The script opens its folder first, but after this look at all processes.
+                made.append(self.folder(worker.TEMPORARY[0], "tdlinuxci", ready=False))
+                self.addCleanup(os.close, os.open(made[-1], os.O_RDONLY))
+            return use
+
+        with patch.object(worker, "processes", processes):
+            self.clean()
+        self.assertEqual(self.left(*made), [True])
 
     def test_a_job_that_lost_its_lock_file_keeps_its_workspace(self):
         with worker.workspace("repo", False) as slot:
+            (slot / worker.READY).touch()
             (slot / "lock").unlink()
-            with self.process_in(slot):  # As its command does.
-                with worker.workspace("repo", False) as other:
-                    self.assertNotEqual(other, slot)
-                worker.clean()
-                self.assertTrue(slot.exists())
+            with worker.workspace("repo", False) as other:
+                self.assertNotEqual(other, slot)
+            self.clean()
+            self.assertTrue(slot.exists())
 
     def test_a_job_gets_an_empty_folder_while_a_process_still_uses_the_last_one(self):
-        with worker.workspace("repo", False) as slot:
-            left = worker.ROOT / "tmp" / slot.name[-8:]
-            left.mkdir()
-            with self.process_in(left, "file = open('file', 'w')"):
-                with worker.temporary_folder(slot) as folder:
-                    self.assertEqual(list(folder.iterdir()), [])
-                    worker.clean()
-                    moved, = (path for path in left.parent.iterdir() if path != folder)
-                    self.assertTrue((moved / "file").exists())
-        worker.clean()
-        self.assertEqual(list(left.parent.iterdir()), [])
+        code, log = self.run_fleet('echo "tmp=$TMPDIR"')
+        self.assertEqual(code, 0, log)
+        with patch.object(worker, "clean_in_background", lambda: None):
+            self.run_fleet('touch "$TMPDIR/file"')  # Killed before any clean-up.
+        left, = worker.TEMPORARY[0].iterdir()
+        with self.process_in(left):
+            self.assertEqual(self.run_fleet('test -z "$(ls "$TMPDIR")"')[0], 0)
+            self.wait_for_cleanups()
+            self.assertEqual(list(worker.TEMPORARY[0].iterdir()), [left])
+        self.clean()
+        self.assertEqual(list(worker.TEMPORARY[0].iterdir()), [])
 
-    def test_a_clean_up_leaves_the_folders_of_the_account_alone(self):
-        folder = self.root / "T"
-        old = folder / "server"
-        old.mkdir(parents=True)
-        (old / "data").touch()
-        for path in (old / "data", old):
-            os.utime(path, (1, 1))
-        tools = self.root / "bin"
-        tools.mkdir()
-        (tools / "getconf").write_text(f"#!/bin/sh\necho {folder}\n")  # macOS names the temporary folder of an account with it.
-        (tools / "getconf").chmod(0o755)
-        with patch.dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}"), self.disk(1, MIN_FREE=9, TRIM_BELOW=9, BUDGET=1):
-            worker.clean()
-        self.assertTrue((old / "data").exists())
+    # A clean-up never makes a passing job fail.
+
+    def test_no_error_after_the_command_changes_the_result_of_a_job(self):
+        def broken(*_, **__):
+            raise OSError("broken")
+
+        original = subprocess.run
+
+        def no_pkill(args, **options):
+            return broken() if args[0] == "pkill" else original(args, **options)
+
+        for name, guard in {"a folder that vanished": patch.object(os, "utime", broken), "no pkill": patch.object(subprocess, "run", no_pkill),
+                            "no process left": patch.object(os, "fork", broken)}.items():
+            with self.subTest(name):
+                self.assertEqual(self.run_fleet("true")[0], 0)
+                with patch.object(worker, "shared", lambda _: worker.SHARED), patch.object(os, "link", os.link):
+                    changed = worker.run
+
+                    def run(args, env, **options):  # Everything breaks once the command has ended.
+                        result = changed(args, env, **options)
+                        if options.get("nonce"):
+                            guard.start()
+                        return result
+
+                    with patch.object(worker, "run", run):
+                        try:
+                            code, log = self.run_fleet("true")
+                        finally:
+                            guard.stop()
+                self.assertEqual(code, 0)
+                self.assertIn("broken", log)
+
+    def test_a_clean_up_that_fails_stops_no_job_and_the_next_summary_says_it(self):
+        with patch.object(worker, "count", side_effect=RuntimeError("cannot count")):
+            with patch.object(worker, "MIN_FREE", 2**62), self.assertRaisesRegex(worker.WorkerError, "a job needs"):
+                self.run_fleet()
+            frees = iter([0])
+            with patch.object(worker, "free_space", lambda: next(frees, 2**62)), patch.object(worker, "MIN_FREE", 1):
+                code, log = self.run_fleet()
+            self.assertEqual(code, 0)
+            self.assertIn("cannot count", log)
+            with worker.workspace("other", False):
+                pass
+            self.wait_for_cleanups()
+        with redirect_stdout(StringIO()) as log:
+            worker.clean_on_request("")
+            self.assertRegex(log.getvalue(), r"(?s)\AThe clean-ups after jobs.*cannot count.*before:")
+        with redirect_stdout(StringIO()) as log:
+            worker.clean_on_request("")
+        self.assertNotIn("cannot count", log.getvalue())
+
+    def test_a_folder_that_cannot_go_is_reported_and_stops_neither_the_rest_nor_the_next_clean_up(self):
+        stuck, other = self.folder(worker.TEMPORARY[0], "a", ready=False), self.folder(worker.TEMPORARY[0], "b", ready=False, used=1)
+        original = os.unlink
+
+        def unlink(name, **options):
+            if name == "stuck":
+                raise PermissionError("not this one")
+            original(name, **options)
+
+        (stuck / "stuck").touch()
+        os.utime(stuck, (1, 1))
+        with patch.object(os, "unlink", unlink):
+            self.assertRegex(self.clean(), f"{stuck} stays for now: not this one")
+        self.assertEqual(self.left(stuck / "stuck", stuck / "content", other), [True, False, False])
+        self.clean()
+        self.assertFalse(stuck.exists())
+
+    def test_what_goes_while_it_is_counted_or_deleted_is_no_error(self):
+        slot, cache = self.warm("repo"), self.folder(self.root / "cache" / "repo", "npm")
+        left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+        (left / "deep").mkdir()
+        (left / "deep" / "file").touch()
+        size, listed = worker.folder_size, os.scandir
+
+        def count(folder):
+            shutil.rmtree(cache, ignore_errors=True)
+            return size(folder)
+
+        class Entries(list):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                with patch.object(os, "scandir", listed):
+                    shutil.rmtree(left, ignore_errors=True)  # By a process that the job left.
+
+        def scandir(path):
+            return Entries(listed(path)) if isinstance(path, int) else listed(path)
+
+        with patch.object(os, "scandir", scandir):
+            self.assertEqual(self.clean(SMALL=True, folder_size=count), "")
+        self.assertEqual(self.left(slot, cache, left), [True, False, False])
 
     def test_a_job_does_not_leave_processes_behind(self):
         with worker.workspace("repo", False) as slot:
-            server = subprocess.Popen(["sh", "-c", "sleep 60; :", str(slot)], start_new_session=True)
+            server = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", str(slot)], start_new_session=True)
         self.assertNotEqual(server.wait(timeout=10), 0)
 
-    def test_workspaces_share_one_package_store_and_old_stores_go(self):
-        worker.make_folders()
-        for week in ("2020-01", "2020-02"):
-            (worker.ROOT / "pnpm-stores" / week).mkdir()
-        code, log = self.run_fleet('printf "store=%s\\n" "$pnpm_config_store_dir"')
-        self.assertEqual(code, 0, log)
-        self.wait_for_cleanups()
-        old, store = sorted((worker.ROOT / "pnpm-stores").iterdir())
-        self.assertEqual(old.name, "2020-02")
-        self.assertIn(f"store={store}\n", log)
-
-    def test_a_workspace_that_cannot_be_moved_does_not_stop_the_clean_up(self):
-        old, other = self.warm("repo"), self.warm("repo", used=1)
-        original = Path.rename
-
-        def refuse(path, target):
-            if path == old:
-                raise PermissionError
-            return original(path, target)
-
-        with patch.object(Path, "rename", refuse):
-            worker.clean()
-        self.assertEqual(self.left(old, other), [True, False])
+    @skipUnless(sys.platform == "darwin", "only a Mac has a login account")
+    def test_the_login_account_of_a_mac_is_refused(self):
+        folder = self.folder(worker.TEMPORARY[0], "left", ready=False)
+        script = self.script().replace('"xyops-ci"', '"xyops-other"').replace("/usr/local/libexec/xyops-mac-fleet", "/nonexistent")
+        result = subprocess.run([sys.executable, "-c", script], env={**os.environ, "HOME": str(self.root), "data_clean": ""},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn(b"this Mac has no xyops-other account", result.stderr)
+        self.assertTrue(folder.exists())
 
     def test_commands_can_compare_with_the_base_branch(self):
         def commit(name):
@@ -1159,7 +1420,8 @@ class FleetTests(TestCase):
             for _command in range(2):
                 code, log = self.run_prepared()
                 self.assertEqual(code, 0, log)
-            browsers = worker.ROOT / "downloads" / "browsers"
+            downloads, = worker.SHARED.glob("downloads-*")
+            browsers = downloads / "browsers"
             fetches = [f"cli.js install --only-shell chromium {browsers}"] * 2 + [f"install.js    {browsers}"]
             self.assertEqual(sorted(calls.read_text().splitlines()), fetches)
             calls.unlink()
@@ -1167,43 +1429,15 @@ class FleetTests(TestCase):
             self.assertEqual(sorted(calls.read_text().splitlines()), fetches)
 
     def test_temporary_files_stay_out_of_dot_folders_and_are_removed(self):
-        code, log = self.run_prepared('touch "$TMPDIR/file" && echo "tmp=$TMPDIR" && exit 3')
+        code, log = self.run_prepared('ls "$TMPDIR" | wc -l; touch "$TMPDIR/file"; echo "tmp=$TMPDIR"; '
+                                      'stat -c %a "$TMPDIR" 2>/dev/null || stat -f %Lp "$TMPDIR"; exit 3')
         self.assertEqual(code, 3, log)
         folder = Path(re.search("tmp=(.*)", log)[1])
-        self.assertNotIn("/.", str(folder))
-        self.assertFalse(folder.exists())
-        left = folder.with_name(folder.name[:-8] + "leftover")  # By a stopped job.
-        left.mkdir()
-        (left / "old").touch()
-        code, log = self.run_prepared('ls "$TMPDIR" | wc -l && echo "tmp=$TMPDIR" && stat -c %a "$TMPDIR" 2>/dev/null || stat -f %Lp "$TMPDIR"')
-        self.assertEqual(code, 0, log)
+        self.assertEqual(folder.parent, worker.TEMPORARY[0])
         self.assertRegex(log, r"(?m)^\s*0$")
         self.assertRegex(log, r"(?m)^700$")
-        self.assertFalse(left.exists())
-        self.assertNotIn(f"tmp={folder}\n", log)  # Another job may still be removing the old name.
-
-    def test_a_job_removes_only_folders_that_no_running_job_can_own(self):
-        with patch.object(fleet, "TEMPORARY", self.root):
-            running = Path(fleet.temporary_folder(Path("repo-aaaaaaaa")))
-            os.utime(running, (1, 1))  # As unpacking an archive into it does.
-            fleet.temporary_folder(Path("repo-bbbbbbbb"))
-            self.assertTrue(running.exists())
-            with patch.object(fleet.time, "time", return_value=fleet.time.time() + 2 * 86400):
-                fleet.temporary_folder(Path("repo-bbbbbbbb"))
-            self.assertFalse(running.exists())
-
-    def test_a_job_keeps_an_old_folder_that_a_process_uses(self):
-        with patch.object(fleet, "TEMPORARY", self.root):
-            held = Path(fleet.temporary_folder(Path("repo-aaaaaaaa")))
-            with self.process_in(held), patch.object(fleet.time, "time", return_value=fleet.time.time() + 2 * 86400):
-                for name in ("repo-aaaaaaaa", "repo-bbbbbbbb"):
-                    fleet.temporary_folder(Path(name))
-                self.assertTrue(held.exists())
-            with patch.object(fleet, "open_files", lambda: None):
-                fleet.temporary_folder(Path("repo-aaaaaaaa"))
-            self.assertTrue(held.exists())
-            fleet.temporary_folder(Path("repo-aaaaaaaa"))
-            self.assertFalse(held.exists())
+        self.wait_for_cleanups()
+        self.assertFalse(folder.exists())
 
     def test_a_checkout_cannot_replace_the_modules_that_prepare_it(self):
         (self.src / "gzip.py").write_text("raise SystemExit(9)\n")
@@ -1230,12 +1464,12 @@ class FleetTests(TestCase):
         cargo.parent.mkdir(parents=True)
         cargo.write_text('#!/bin/sh\necho "$RUSTUP_HOME $CARGO_HOME"\n')
         cargo.chmod(0o755)
-        root = account / ".cache" / "xyops-fleet"
-        with patch.object(worker, "ROOT", root), patch.object(worker, "WORKSPACES", root / "workspaces"):
+        with patch.multiple(worker, **{name: account / path for name, path in PLACES.items()}):
             code, log = self.run_fleet(argv=fleet.prepared(["cargo"], "auto"))
             self.wait_for_cleanups()
+            downloads, = worker.SHARED.glob("downloads-*")
         self.assertEqual(code, 0, log)
-        self.assertIn(f"{account}/.rustup {root}/downloads/cargo\n", log)
+        self.assertIn(f"{account}/.rustup {downloads}/cargo\n", log)
 
     def test_job_account_runs_the_script_and_stops_when_its_launcher_dies(self):
         # Stands in for sudo and the root-owned wrapper, which read one JSON line and run its script.
@@ -1249,7 +1483,7 @@ exec(compile(job["script"], "fleet-worker", "exec"), {{"__name__": "__main__"}})
 """)
         sudo.chmod(0o755)
         script = self.root / "job.py"
-        source = Path(worker.__file__).read_text().replace('"/usr/local/libexec/xyops-mac-fleet"', repr(str(sudo)))
+        source = self.script().replace('"/usr/local/libexec/xyops-mac-fleet"', repr(str(sudo)))
         script.write_text(source.replace("def execute():", f"""def execute():
     if os.environ["data_fleet"] == "quick":
         return 7
@@ -1271,7 +1505,7 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
             os.utime(backups / str(at), (at, at))
         cleaned = subprocess.run([sys.executable, str(script)], env={**env, "data_clean": ""}, stdout=subprocess.PIPE)
         self.assertEqual((cleaned.returncode, sorted(path.name for path in backups.iterdir())), (0, ["1", "2", "3"]))
-        self.assertIn(b"after: 0 workspaces, 0 retired", cleaned.stdout)
+        self.assertIn(b"after: 0 workspaces, in use: none; 0 folders to delete", cleaned.stdout)
         self.assertTrue((self.root / ".cache" / "xyops-fleet" / "workspaces").is_dir())
         launcher = subprocess.Popen([sys.executable, str(script)], env=env, stdout=subprocess.PIPE)
         self.addCleanup(launcher.stdout.close)
@@ -1408,5 +1642,23 @@ def unused():""").replace("getpass.getuser() == JOB_ACCOUNT", "'INNER' in os.env
         api.call.assert_called_with("abort_job", {"id": "job1"})
 
 
+def run():
+    """Run the tests in a folder of their own. Then stop what they left running, and fail if they did."""
+    global RUN
+    if not RUN:
+        RUN = mkdtemp(prefix="fleet-test-")
+        os.execve(sys.executable, [sys.executable, *sys.argv], {**os.environ, "FLEET_TEST_RUN": RUN})
+    tempfile.tempdir = RUN
+    passed = main(exit=False).result.wasSuccessful()
+    left = processes_of_this_run()
+    for pid in left:
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+    shutil.rmtree(RUN, ignore_errors=True)
+    if left:
+        print("The tests left processes behind:", *left.values(), sep="\n  ", file=sys.stderr)
+    return 0 if passed and not left else 1
+
+
 if __name__ == "__main__":
-    main()
+    sys.exit(run())
