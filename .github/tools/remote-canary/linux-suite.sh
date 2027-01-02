@@ -3,7 +3,7 @@
 # Run at the TraceDecay root with built remotes: linux-suite.sh <part>...
 # Parts: native, host, evidence, installed, overhead, soak, scale. The files of the
 # first four share one queue, so no part waits for the slowest file of another.
-# The last three are the benchmarks that long-run.yml schedules.
+# The last two are the scheduled benchmarks of long-run.yml.
 set -euo pipefail
 : "${T3_ROOT:?Set T3_ROOT to the pinned host checkout}"
 : "${TRACEDECAY_ENGINE_ADDON:?Set TRACEDECAY_ENGINE_ADDON to the built engine}"
@@ -111,12 +111,9 @@ if [[ $overhead == true ]]; then
   compare=(bash "$run" plugin/t3/test/benchmarks/surfaceOverhead.bench.ts)
   "${compare[@]}" || failed=1
   # The pinned T3 checkout is the real repository. Its delivery test would only repeat the one above.
-  # long-run.yml leaves it out: a first `affected` query of its 43,000 files runs out of the plugin's time.
-  if [[ ${TD_SURFACE_FIXTURE_ONLY:-false} != true ]]; then
-    TD_SURFACE_REPOSITORY="$T3_ROOT" TD_SURFACE_RECEIPTS=0 \
-      TD_SURFACE_TARGET='{"path":"packages/shared/src/String.ts","symbol":"truncate","testPath":"packages/shared/src/String.test.ts","other":"packages/shared/src/git.ts"}' \
-      "${compare[@]}" || failed=1
-  fi
+  TD_SURFACE_REPOSITORY="$T3_ROOT" TD_SURFACE_RECEIPTS=0 \
+    TD_SURFACE_TARGET='{"path":"packages/shared/src/String.ts","symbol":"truncate","testPath":"packages/shared/src/String.test.ts","other":"packages/shared/src/git.ts"}' \
+    "${compare[@]}" || failed=1
   node plugin/t3/test/surfaceOverheadReport.mjs "$TD_SURFACE_REPORT" | tee "$work/readers.md"
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then cat "$work/readers.md" >> "$GITHUB_STEP_SUMMARY"; fi
 fi
