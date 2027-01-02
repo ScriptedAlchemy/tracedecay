@@ -71,7 +71,9 @@ REPOSITORIES = {
                     ".github/actions/setup-bazel/**",
                     ".github/actions/setup-pnpm/**",
                     "engine/**",
+                    "dashboard/src/viz/**",
                     "dashboard/src/workspaces/agents/**",
+                    "dashboard/src/workspaces/loom/**",
                     "dashboard/scripts/bramblewick-*/**",
                     "dashboard/package.json",
                     "plugin/t3/**",
@@ -92,6 +94,7 @@ REPOSITORIES = {
                 "pr_paths": (
                     ".github/workflows/bramblewick-terrain.yml",
                     "dashboard/e2e/terrain/**",
+                    "dashboard/package.json",
                     "dashboard/src/workspaces/agents/squad/village/**",
                 ),
             },
