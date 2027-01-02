@@ -284,10 +284,15 @@ export async function walkVillage(t, page, { target, touch, advance, checkSource
   async function tapAfterLook(control) {
     const point = await walk.evaluate(node => {
       const { x, y, width, height } = node.getBoundingClientRect();
-      const start = { x: x + width * .36, y: y + height * .35, id: 1 };
-      const hit = document.elementFromPoint(start.x, start.y);
       // Names follow the people on the street, so one can hang wherever a thumb starts to look around.
-      if (hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]')) return start;
+      const street = (x, y) => {
+        const hit = document.elementFromPoint(x, y);
+        return hit?.matches('.td-walk') || hit?.closest('.td-walk [data-character]');
+      };
+      // The browser gives a touch beside a control to that control, so a whole thumb has to fit.
+      const thumb = [-24, 0, 24];
+      return [.35, .45, .55].map(part => ({ x: x + width * .36, y: y + height * part, id: 1 }))
+        .find(at => thumb.every(dx => thumb.every(dy => street(at.x + dx, at.y + dy))));
     });
     assert.ok(point, 'the drag starts on the street or on a name over it');
     const before = await bearing();
