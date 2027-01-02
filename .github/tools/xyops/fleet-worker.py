@@ -468,25 +468,31 @@ def processes():
                 use.add_socket(line[1:]) if kind == "unix" else use.paths.add(line[1:])
         return use if use.paths and not done.returncode else None
 
-    def open_to_us(process):  # Those of other accounts stay closed to us, as our folders do to them. A zombie uses nothing.
-        status = dict(line.split(":\t", 1) for line in (process / "status").read_text().splitlines() if ":\t" in line)
-        return int(status["Uid"].split()[0]) == os.getuid() and not status["State"].startswith("Z")
-
     networks = {}
+
+    def look(process):
+        status = dict(line.split(":\t", 1) for line in (process / "status").read_text().splitlines() if ":\t" in line)
+        # Those of other accounts stay closed to us, as our folders do to them. A zombie uses nothing.
+        if int(status["Uid"].split()[0]) != os.getuid() or status["State"].startswith("Z"):
+            return
+        for link in (process / "cwd", process / "root", process / "exe", *(process / "fd").iterdir()):
+            with contextlib.suppress(FileNotFoundError):
+                use.paths.add(os.readlink(link))
+        use.paths.update(line.split(None, 5)[-1] for line in (process / "maps").read_text(errors="replace").splitlines())
+        with contextlib.suppress(FileNotFoundError):  # A socket has its path here and only a number in `fd`.
+            networks[os.readlink(process / "ns" / "net")] = (process / "net" / "unix").read_text(errors="replace")
+
     for process in PROC.glob("[0-9]*"):
-        try:
-            if not open_to_us(process):
-                continue
-            for link in (process / "cwd", process / "root", process / "exe", *(process / "fd").iterdir()):
-                with contextlib.suppress(FileNotFoundError):
-                    use.paths.add(os.readlink(link))
-            use.paths.update(line.split(None, 5)[-1] for line in (process / "maps").read_text(errors="replace").splitlines())
-            with contextlib.suppress(FileNotFoundError):  # A socket has its path here and only a number in `fd`.
-                networks[os.readlink(process / "ns" / "net")] = (process / "net" / "unix").read_text(errors="replace")
-        except OSError:
-            with contextlib.suppress(FileNotFoundError, ProcessLookupError):  # It has ended.
-                if open_to_us(process):  # It hides what it uses, as ssh-agent does.
+        for left in reversed(range(20)):
+            try:
+                look(process)
+                break
+            except (FileNotFoundError, ProcessLookupError):  # It has ended.
+                break
+            except OSError:  # Each process refuses for a moment while it starts a program. One that hides goes on, as ssh-agent does.
+                if not left:
                     return None
+                time.sleep(0.05)
     for text in networks.values():
         for line in text.splitlines()[1:]:
             use.add_socket("".join(line.split(None, 7)[7:]))
@@ -754,8 +760,9 @@ def require_space():
 def workspace(repo, clean_first):
     make_folders()
     require_space()
+    use = processes()  # Before the lock, because this takes seconds on a busy machine.
     with lock(ROOT / "workspace.lock"):
-        lease, use = None, processes()
+        lease = None
         for slot in reversed(fleet_folders(WORKSPACES)):
             # A process that outlived its job can still write there. If nobody can tell, the lock decides.
             if slot.name.startswith(repo + "-") and is_ready(slot) and not (use and in_use(slot, use)):

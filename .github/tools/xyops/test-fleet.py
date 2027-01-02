@@ -1112,6 +1112,15 @@ class FleetTests(TestCase):
         self.assertFalse(left.exists())
         zombie.wait()
 
+    @skipUnless(sys.platform == "linux", "only Linux refuses for a moment")
+    def test_a_process_that_refuses_for_a_moment_does_not_hide(self):
+        code = ("import threading; libc = ctypes.CDLL(None); libc.prctl(4, 0, 0, 0, 0); "
+                "threading.Timer(0.3, libc.prctl, (4, 1, 0, 0, 0)).start(); os.chdir(folder)")
+        left = self.folder(worker.TEMPORARY[0], "left", ready=False)
+        with self.process_in("/", f"folder = {str(left)!r}\n{code}") as process, patch.object(Processes, "hidden", (process.pid,)):
+            self.assertTrue(worker.in_use(left, worker.processes()))
+            self.assertIsNotNone(worker.processes())
+
     @skipUnless(sys.platform == "darwin", "lsof answers on a Mac")
     def test_no_answer_from_lsof_counts_as_use(self):
         original = subprocess.run
