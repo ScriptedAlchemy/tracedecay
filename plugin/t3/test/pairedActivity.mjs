@@ -240,6 +240,11 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask) {
       assert.equal(response.result?.isError, true, JSON.stringify(response));
       assert.doesNotMatch(JSON.stringify(response), /"counts"|"coverage"/);
     };
+    // T3's own peer client and transport decide the cause here.
+    const refusedFor = (response, peerFailure) => {
+      refused(response);
+      assert.equal(JSON.parse(response.result.content[0].text).pluginError?.peerFailure, peerFailure, JSON.stringify(response));
+    };
     const bearers = ask('bearers');
     const admitted = ask('admitted');
     const count = admitted.pipe(Effect.map(rows => rows.length));
@@ -278,7 +283,7 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask) {
     assert.equal(yield* bearers, sent);
     assert.equal(yield* count, 2);
 
-    refused(yield* compare({ ...target, threadId: originThreadId }));
+    refusedFor(yield* compare({ ...target, threadId: originThreadId }), 'thread-not-found');
     assert.ok((yield* bearers) > sent);
     assert.equal(yield* count, 2);
 
@@ -296,8 +301,8 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask) {
     yield* ask('held');
     assert.equal(yield* ask('revoke', session), true);
     yield* ask('release');
-    refused(yield* Fiber.join(reading));
-    refused(yield* compare());
+    refusedFor(yield* Fiber.join(reading), 'refused');
+    refusedFor(yield* compare(), 'refused');
     refused(yield* readThere());
     assert.equal(yield* count, 4);
 
@@ -309,7 +314,7 @@ export const pairedOrigin = Effect.fn('test.pairedOrigin')(function* (ask) {
 
     // With the destination gone, the read is refused rather than answered locally.
     yield* ask('close');
-    refused(yield* compare());
+    refusedFor(yield* compare(), 'unreachable');
     refused(yield* readThere());
   }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest));
 });

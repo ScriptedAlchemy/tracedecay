@@ -1,7 +1,7 @@
 import { defineFeatureOperation } from '@t3tools/plugin-api/feature';
 import { FeatureEvidence, FeatureEvidenceError, FeatureEvidencePage } from '@t3tools/plugin-api/feature-evidence';
 import type { FeatureToolDeclaration } from '@t3tools/plugin-api/feature-release';
-import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation } from '@t3tools/plugin-api/feature-server';
+import { FeatureDomainReadError, FeatureInvocation, implementFeatureOperation, type FeaturePeerFailure } from '@t3tools/plugin-api/feature-server';
 import * as Effect from 'effect/Effect';
 import * as Schema from 'effect/Schema';
 import { sameScope } from './workspaceScope.ts';
@@ -33,18 +33,32 @@ export const threadActivityTool = {
   description: `Count messages and runs at one thread revision. Pass empty input. For a linked environment, specify its environmentId and threadId. Counts stop at ${activityLimit} each. Partial coverage means at least one count is a lower bound.`,
 } satisfies FeatureToolDeclaration;
 
+// T3 reports every FeatureDomainReadError to the caller as `unavailable`, so the cause needs an error of our own.
+const peerProblems = {
+  unreachable: 'The linked environment did not answer. It may be offline or asleep.',
+  expired: 'The link to this environment has expired. Link it again with a new pairing code.',
+  'not-enabled': 'TraceDecay is off or missing in the linked environment.',
+  'other-version': 'The linked environment runs another TraceDecay version. Update both to the same one.',
+  'thread-not-found': 'The linked environment has no such thread, or it was archived or deleted.',
+  refused: 'The linked environment refused the read. The link may have been revoked there.',
+  'timed-out': 'The linked environment took the read but did not finish it in time.',
+} satisfies Record<FeaturePeerFailure, string>;
+const PeerProblem = Schema.Struct({
+  peerFailure: Schema.Literals(Object.keys(peerProblems) as FeaturePeerFailure[]), message: Schema.String,
+});
+
 const id = Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed(), Schema.isMaxLength(512));
 export const comparePeerActivity = defineFeatureOperation({
   localId: 'compare-thread-activity', version: '1', scope: 'thread', access: 'read',
   input: exactStruct({ environmentId: id, threadId: id }),
   output: Schema.Struct({ local: Activity, peer: Activity }),
-  error: Schema.Never,
+  error: PeerProblem,
 });
 
 export const comparePeerActivityTool = {
   localId: comparePeerActivity.localId, access: 'read', operationId: comparePeerActivity.localId,
   title: 'Compare thread activity with a linked environment',
-  description: 'Compare message and run counts on your active thread with a linked thread. Pass the destination environmentId and threadId inside input. Each side reports its own revision and coverage. Partial coverage means at least one count is a lower bound.',
+  description: 'Compare message and run counts on your active thread with a linked thread. Pass the destination environmentId and threadId inside input. Each side reports its own revision and coverage. Partial coverage means at least one count is a lower bound. If the linked environment cannot answer, the error says why when T3 knows.',
 } satisfies FeatureToolDeclaration;
 
 const activeRevision = Effect.fn('TraceDecay.activityRevision')(function* (expected?: string) {
@@ -93,7 +107,10 @@ export const peerActivity = implementFeatureOperation(comparePeerActivity, Effec
 
   const local = yield* readThreadActivity();
   // T3 checks the selected link before forwarding and again before releasing the result.
-  const result = yield* readPeer({ environmentId, threadId, toolId: threadActivityTool.localId, input: {} });
+  const result = yield* readPeer({ environmentId, threadId, toolId: threadActivityTool.localId, input: {} }).pipe(
+    Effect.mapError(error => error.peerFailure === undefined ? error
+      : { peerFailure: error.peerFailure, message: peerProblems[error.peerFailure] }),
+  );
   const peer = yield* decodePeerActivity(result).pipe(Effect.mapError(incompatible));
   yield* activeRevision(local.revision);
   return { local, peer };
