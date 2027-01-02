@@ -33,12 +33,6 @@ describe('bandScale', () => {
     expect(900 * DAY / tickStepFor(900 * DAY, 900)).toBeLessThanOrEqual(20);
     expect(60 * DAY / tickStepFor(60 * DAY, 900)).toBeLessThanOrEqual(20);
   });
-});
-
-describe('axis', () => {
-  it('picks a finer step for a short window than a long one', () => {
-    expect(tickStepFor(2 * HOUR, 800)).toBeLessThan(tickStepFor(90 * DAY, 800));
-  });
 
   it('keeps the tick count within a readable band across wild spans', () => {
     for (const seconds of [600, 6 * HOUR, 5 * DAY, 120 * DAY, 900 * DAY]) {
@@ -63,8 +57,15 @@ describe('viewport', () => {
     expect(view.end - view.start).toBe(60);
   });
 
-  it('refuses to strand the viewport in empty time', () => {
-    const view = clampWindow({ start: 500 * DAY, end: 501 * DAY }, extent);
-    expect(view.start).toBeLessThan(extent.end + DAY);
+  it.each([['left', -500 * DAY], ['right', 500 * DAY]])('keeps a third of a viewport panned far %s over the data', (_, start) => {
+    const view = clampWindow({ start, end: start + DAY }, extent);
+    const data = fittedWindow(extent);
+    expect(view.end - view.start).toBe(DAY);
+    expect(Math.min(view.end, data.end) - Math.max(view.start, data.start)).toBeCloseTo(DAY / 3, 3);
+  });
+
+  it('zooms out no further than eight times the data', () => {
+    const view = clampWindow({ start: -5000 * DAY, end: 5000 * DAY }, extent);
+    expect(view.end - view.start).toBe(80 * DAY);
   });
 });

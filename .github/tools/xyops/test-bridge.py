@@ -527,6 +527,12 @@ class BridgeTests(unittest.TestCase):
         for path in ("dashboard/scripts/bramblewick-index.mjs", "dashboard/scripts/other/a.mjs", "docs/Cargo.toml"):
             self.assertFalse(bridge.matches_paths((path,), patterns), path)
 
+    def test_the_terrain_check_runs_for_the_same_paths_as_its_workflow(self):
+        workflow = Path(__file__).parents[2] / "workflows/bramblewick-terrain.yml"
+        trigger = workflow.read_text().split("  workflow_dispatch:")[0]
+        patterns = bridge.REPOSITORIES[TRACEDECAY]["events"]["tdbramblewickterrain"]["pr_paths"]
+        self.assertEqual(re.findall(r"^      - '(.+)'$", trigger, re.M), list(patterns))
+
     def test_ios_interactions_wait_for_the_gates_label(self):
         labelled, plain, unrelated = (pull(number, f"head-{number}", repository=T3CODE, base="main") for number in (1, 2, 3))
         labelled["labels"] = unrelated["labels"] = [{"name": "run-ci"}, {"name": "t3-ios-ready"}]

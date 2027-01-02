@@ -14,7 +14,9 @@ on:
       - ".github/actions/setup-bazel/**"
       - ".github/actions/setup-pnpm/**"
       - "engine/**"
+      - "dashboard/src/viz/**"
       - "dashboard/src/workspaces/agents/**"
+      - "dashboard/src/workspaces/loom/**"
       - "dashboard/scripts/bramblewick-*/**"
       - "dashboard/package.json"
       - "plugin/t3/**"
@@ -171,7 +173,8 @@ jobs:
         run: |
           bash .github/tools/remote-canary/node-test.sh \
             plugin/t3/test/code/nativeSelector.test.ts plugin/t3/test/release/nativeStaging.test.ts plugin/t3/test/code/projectCode.test.ts \
-            plugin/t3/test/release/distribution.test.ts plugin/t3/test/release/portableParity.test.ts
+            plugin/t3/test/release/distribution.test.ts plugin/t3/test/release/portableParity.test.ts \
+            plugin/t3/test/checkout/gitProcess.test.ts plugin/t3/test/checkout/readPolicyRepos.test.ts
           node .github/tools/remote-canary/package-lifecycle.mjs
 
       - name: Install the Chromium builds pinned by the dashboard and T3

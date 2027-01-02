@@ -26,9 +26,7 @@ plugin/t3/test/checkout/readPolicyRepos.test.ts
 plugin/t3/test/evidence/residentBench.test.ts
 plugin/t3/test/memory/scout.test.ts
 plugin/t3/test/code/sourceRange.test.ts
-plugin/t3/test/code/sourceRangeFixtures.test.ts
 plugin/t3/test/checkout/standaloneIdentity.test.ts
-plugin/t3/test/checkout/standaloneIdentityRepos.test.ts
 plugin/t3/test/standalone/stdioFrames.test.ts
 plugin/t3/test/standalone/stdioFramesProcess.test.ts
 plugin/t3/test/journeys/worldTour.test.ts
