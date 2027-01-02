@@ -15,6 +15,8 @@ import * as Effect from 'effect/Effect';
 import { companionName, hostTarget, workerResources } from '../distribution.ts';
 
 const windows = process.platform === 'win32';
+/** Each process gets this long. A test that starts many of them has no limit of its own, so a slow machine is not a hang. */
+const processMs = 60_000;
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export async function checkInstalled(home, store, state, options = {}) {
@@ -23,7 +25,7 @@ export async function checkInstalled(home, store, state, options = {}) {
     ...(store && { T3CODE_PACKAGED_PLUGIN_ARTIFACT_STORE: store }), TD_INSTALLED_TEST_STATE: state, ...options };
   const args = rstestArgs(join(import.meta.dirname, 'release/installedHost.test.ts'));
   const output = await promisify(execFile)(process.execPath, args,
-    { env: { ...env, TD_TEST_CASE: 'installed host' }, timeout: 60000 }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
+    { env: { ...env, TD_TEST_CASE: 'installed host' }, timeout: processMs }).catch(error => { throw new Error(error.stdout + error.stderr, { cause: error }); });
   const timings = output.stdout.match(/installed-host (\{[^\n]+\})/);
   if (timings) console.log(timings[1]);
   assert.doesNotMatch(output.stdout + output.stderr, /unexpected execution/);
@@ -145,19 +147,21 @@ async function pinnedInstaller(t) {
       'plugins', 'feature', ...action, '--base-dir', home], {
       env: { HOME: root, ...(windows && { USERPROFILE: root }), PATH: process.env.PATH, NODE_EXTRA_CA_CERTS: cert,
         NODE_COMPILE_CACHE: join(root, 'compile-cache') },
-      stdio: ['ignore', 'pipe', 'pipe'], signal: t.signal,
+      stdio: ['ignore', 'pipe', 'pipe'], signal: t.signal, timeout: processMs,
     });
     let stdout = '', stderr = '';
     child.stdout.on('data', bytes => { stdout += bytes; });
     child.stderr.on('data', bytes => { stderr += bytes; });
     const done = once(child, 'close');
+    const step = fault ?? 'install';
     if (fault === 'interrupt') {
       await Promise.race([pending.promise, done.then(() => assert.fail(stdout + stderr))]);
       assert.ok(child.kill('SIGKILL'));
       assert.equal((await done)[1], 'SIGKILL');
       assert.equal((await readdir(activation + '.selection-lock')).length, 1);
     } else {
-      const [code] = await done;
+      const [code, signal] = await done;
+      assert.equal(signal, null, `T3 received ${signal} in the step '${step}', which may take ${processMs} ms.\n${stdout}${stderr}`);
       assert.equal(code, expectedError ? 1 : 0, stdout + stderr);
       assert.ok(!(await readdir(cache)).some(name => name.includes('.selection-lock')));
       if (expectedError) {
@@ -182,7 +186,7 @@ async function pinnedInstaller(t) {
         await assert.rejects(readFile(join(cache, 'locks', digest + '.json')), { code: 'ENOENT' });
       await assert.rejects(readdir(join(cache, 'installed', source.inventorySha256)), /ENOENT/);
     }
-    console.log(JSON.stringify({ releaseId: source.release.releaseId, step: fault ?? 'install',
+    console.log(JSON.stringify({ releaseId: source.release.releaseId, step,
       pin, target: hostTarget(), requests: request.paths.length, inventoryAndFileBytes: request.bytes,
       elapsedMs: performance.now() - start }));
   };

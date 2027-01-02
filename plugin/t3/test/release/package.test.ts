@@ -13,12 +13,12 @@ const t3 = process.env.T3_ROOT;
 const previous = process.env.TD_PREVIOUS_DISTRIBUTION;
 
 test.skipIf(!process.env.TD_CANDIDATE_DISTRIBUTION)('a fresh cache refuses redirects and wrong pins, and restarts require an enabled matching selection',
-  { timeout: 120000 }, async t => {
+  { timeout: 0 }, async t => {
     await pinnedRefusals(t);
   });
 
 test.skipIf(!process.env.TD_CANDIDATE_DISTRIBUTION)('pinned acquisition survives interruption, restarts from the selected cache and rolls back',
-  { timeout: 120000 }, async t => {
+  { timeout: 0 }, async t => {
     await pinnedUpgrade(t);
   });
 
