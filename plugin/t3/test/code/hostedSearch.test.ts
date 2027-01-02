@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createRequire } from 'node:module';
-import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -199,4 +199,59 @@ test('a worker finds every user of a declaration in its first answer and reads n
   for (const term of ['target', 'lib', '"kit', "'kit", 'export *']) assert.ok(batch.includes(term), term);
   assert.deepEqual([...searched.read].filter(path => path.startsWith('pad')), []);
   assert.equal([...old.read].filter(path => path.startsWith('pad')).length, 70);
+});
+
+type Found = { readonly found: ReadonlyMap<string, readonly number[]>; readonly unsearched: readonly string[] };
+
+test.skipIf(!process.env.T3_ROOT)('the stand-in for the file search of T3 answers like the pinned T3', { timeout: 60_000 }, async t => {
+  const { fixtureHost, serverImports, workspaceFiles } = await import('../fixtureHost.mjs');
+  const projectId = 'search-parity', host = await fixtureHost(t, projectId), root: string = host.workspaceRoot;
+  const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: root, env });
+  const put = (path: string, text: string) => writeFile(join(root, path), text);
+  await mkdir(join(root, 'gone'));
+  await Promise.all([
+    put('clean.ts', "import { target } from './lib';\n"), put('src/deep file.ts', 'target();\n'),
+    put('near.ts', 'const targets = 1, targetSize = 2, mytarget = 3, größer = 4, exporter = 5;\n'),
+    put('wide.ts', 'größe();\n'), put('korean.md', 'see /target를\n'), put('package.json', '{"name":"kit"}\n'),
+    put('barrel.ts', "export  * from './lib';\nimport * as p from 'kit';\n"), put('order.ts', "'kit' from * as\n"),
+    put('overlap.ts', 'load red\tgreen blue\n'), put('apart.ts', 'red\ngreen\n'), put('touched.ts', 'target();\n'),
+    put('edited.ts', '\n'), put('dropped.ts', 'target();\n'), put('deleted.ts', 'target();\n'), put('gone/a.ts', 'target();\n'),
+    symlink('target', join(root, 'link.ts')),
+  ]);
+  git('init', '-q', '--template=');
+  git('add', '-A');
+  await Promise.all([put('edited.ts', 'target();\n'), put('dropped.ts', '\n'), put('untracked.ts', 'target();\n'), rm(join(root, 'deleted.ts')),
+    rm(join(root, 'gone'), { recursive: true }), utimes(join(root, 'touched.ts'), 1_700_000_000, 1_700_000_000)]);
+  const terms = [['target'], ['größe'], ['export *'], ['* as', 'from', 'kit'], ['"kit'], ['red green'], ['green blue'], ["'./lib'"]];
+  const rows = ({ found, unsearched }: Found) => ({
+    found: Object.fromEntries([...found].map(([path, held]): [string, number[]] => [path, [...held].sort()]).sort(([a], [b]) => a < b ? -1 : 1)),
+    unsearched: [...unsearched].sort(),
+  });
+
+  const { load } = serverImports();
+  const [{ FeatureCheckoutGit }, { FeatureProjectRepositories }, { admitSearch }, files] = await Promise.all([
+    load('plugins/FeatureCheckoutGit'), load('plugins/FeatureProjectRepositories'), load('plugins/FeatureCheckoutSearch'), workspaceFiles()]);
+  // The steps of T3's own worker channel, with its real Git, folder and file reads.
+  const pinned: Found = await host.run(Effect.gen(function* () {
+    yield* host.createProjectAt(projectId, root);
+    const reader = (yield* FeatureCheckoutGit).bind(root, { verify: Effect.void, association: {} });
+    const exclusions = (yield* FeatureProjectRepositories).checkoutExclusions(projectId, root, root);
+    const { readCheckoutBytes } = yield* files.WorkspaceFileSystem;
+    return yield* admitSearch(yield* reader.search(terms), exclusions.read, (query: object) => readCheckoutBytes(root, query), false, new Set());
+  }).pipe(Effect.provide(files.layer)), host.infrastructure);
+
+  const frames = hostReadFrames({ checkoutSearch: { terms } }, root, env) as { checkoutSearch: {
+    found?: { path: string; terms: number[] }[]; unsearched?: string[]; state?: string } }[];
+  assert.deepEqual(frames.at(-1), { checkoutSearch: { state: 'ready' } });
+  const standIn = {
+    found: new Map(frames.flatMap(({ checkoutSearch }) => checkoutSearch.found ?? []).map(({ path, terms }) => [path, terms])),
+    unsearched: frames.flatMap(({ checkoutSearch }) => checkoutSearch.unsearched ?? []),
+  };
+  assert.deepEqual(rows(pinned), {
+    found: { 'barrel.ts': [2, 3, 7], 'clean.ts': [0, 7], 'korean.md': [0], 'overlap.ts': [5, 6], 'package.json': [4], 'src/deep file.ts': [0],
+      'touched.ts': [0], 'wide.ts': [1] },
+    unsearched: ['deleted.ts', 'dropped.ts', 'edited.ts'],
+  });
+  assert.deepEqual(rows(standIn), rows(pinned));
 });
