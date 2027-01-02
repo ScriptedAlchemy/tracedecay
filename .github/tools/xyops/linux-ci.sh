@@ -202,6 +202,8 @@ repository_scripts() {
   node plugin/t3/tla/checkModels.mjs
   node scripts/check-tool-schemas.mjs
   node --test tests/tool_schema_check_test.mjs
+  node scripts/check-overlay-style.mjs
+  node --test tests/overlay_style_check_test.mjs
   scripts/check-release-pr-integrity.sh HEAD HEAD
   local test
   for test in lint-commit-range commit-msg-hook checkout-bytes worktree-gc bazel-workspace-status \

@@ -58,8 +58,14 @@ test("a control is 24, 28 or 32 high, and 44 only under a finger", () => {
     [".bar summary uses the touch height outside a rule for a coarse pointer"]);
   assert.deepEqual(problems(`@container street (width < 546px) { @media (pointer: coarse) {
     .bar summary { min-block-size: var(--td-touch); } } }`), []);
-  // A panel or a list is no control.
+  assert.deepEqual(problems("@media (pointer: coarse) { .bar button { min-height: var(--td-touch) !important; } }"), []);
+  assert.equal(problems(".bar button { min-height: 40px !important; }").length, 1);
+  // A panel or a list is no control. Neither is a slider or a field of several lines.
   assert.deepEqual(problems(".panel { min-height: 20rem; } .panel ul { height: 8rem; }"), []);
+  assert.deepEqual(problems('.bar input[type="range"] { height: 1rem; } .bar textarea { min-height: 4rem; }'), []);
+  // A chevron drawn after a header is not the header.
+  assert.deepEqual(problems(".bar > summary::after { block-size: 0.375rem; }"), []);
+  assert.equal(problems(".bar > summary::after, .bar > summary { block-size: 0.375rem; }").length, 1);
 });
 
 test("only the token sheet defines a token, and only with T3's value", () => {

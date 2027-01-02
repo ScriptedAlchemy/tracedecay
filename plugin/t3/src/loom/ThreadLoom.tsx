@@ -8,6 +8,7 @@ import { clampWindow, formatMoment } from '../../../../dashboard/src/workspaces/
 import { panToTime, threadWindow } from '../../../../dashboard/src/workspaces/loom/weave.ts';
 import { activityCursor, projectThreads, type ProjectSnapshot } from './project.ts';
 import { threadScene } from './scene.ts';
+import '../../../../dashboard/src/workspaces/agents/squad/tokens.css';
 import '../../../../dashboard/src/workspaces/loom/loom.css';
 import './loom.css';
 

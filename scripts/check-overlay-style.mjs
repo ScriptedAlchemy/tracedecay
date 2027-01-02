@@ -35,8 +35,13 @@ export const allowed = {
 
 const tokenOf = value => /^var\((--td-[\w-]+)\)$/.exec(value.trim())?.[1];
 const keywords = new Set(["inherit", "initial", "unset", "revert", "normal", "0", "none"]);
-const controls = /(?:^|[\s>+~(,])(?:button|select|input|textarea|summary)\b|-control\b|\[role=["']?button/;
+// A control with one line of text. A slider, a tick box and a field of several lines have no such height.
+const controls = /(?:^|[\s>+~(,])(?:button|select|input|summary)\b|-control\b|\[role=["']?button/;
+const unsized = /input\[type=["']?(?:range|checkbox|radio)["']?\]/g;
 const sizing = new Set(["height", "min-height", "block-size", "min-block-size"]);
+/** Whether any selector of the list ends at a control itself. A mark drawn before or after one is not it. */
+const isControl = selector => selector.replace(unsized, "").split(",")
+  .some(part => !/::[\w-]+\s*$/.test(part) && controls.test(part));
 const fluid = /^(?:auto|fit-content|max-content|min-content|100%|0)$/;
 
 /** Splits a stylesheet into its declarations, each with its selector and the conditions around it. */
@@ -64,7 +69,8 @@ export function declarations(css) {
     if (chunk.trim() && colon > 0 && open.length) {
       const conditions = open.filter(name => name.startsWith("@"));
       found.push({
-        property: chunk.slice(0, colon).trim().toLowerCase(), value: chunk.slice(colon + 1).trim().replace(/\s+/g, " "),
+        property: chunk.slice(0, colon).trim().toLowerCase(),
+        value: chunk.slice(colon + 1).trim().replace(/\s+/g, " ").replace(/ ?!important$/i, ""),
         selector: open.findLast(name => !name.startsWith("@")) ?? "", conditions, line: at,
       });
     }
@@ -119,7 +125,7 @@ export function styleProblems(css, file) {
         if (name in allowed.capsule && coarse) continue;
         say(name in allowed.capsule ? "uses a capsule outside a rule for a coarse pointer" : `uses the corner ${part}`);
       }
-    } else if (sizing.has(property) && controls.test(selector)) {
+    } else if (sizing.has(property) && isControl(selector)) {
       if (fluid.test(value) || keywords.has(value) || token in allowed.control) continue;
       if (token in allowed.touch && coarse) continue;
       say(token in allowed.touch ? "uses the touch height outside a rule for a coarse pointer"

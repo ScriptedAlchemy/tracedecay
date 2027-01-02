@@ -23,6 +23,7 @@ import { ToolsDrawer } from './ToolsDrawer.tsx';
 import { boatChecks } from './impact.ts';
 import { identity, openIssues, openPullRequests, readSquad } from './schema.ts';
 import { DecisionCard, useSavedDecision } from './DecisionCard.tsx';
+import '../../../dashboard/src/workspaces/agents/squad/tokens.css';
 import './client.css';
 
 declare const __TRACEDECAY_HAS_ENGINE__: boolean;

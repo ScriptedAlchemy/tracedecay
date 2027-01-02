@@ -1,45 +1,31 @@
+/* What an agent's card can show for its work: a section that opens, in the card's own colours. */
 .td-resident {
-  --td-resident-ink: var(--squad-ink, #f4e9d5);
-  --td-resident-muted: var(--squad-muted, #c9bba3);
-  --td-resident-gold: var(--squad-amber, #ffd383);
-  --td-resident-edge: color-mix(in srgb, var(--td-resident-gold) 35%, transparent);
-  color: var(--td-resident-ink);
-  font-size: 0.78rem;
-  line-height: 1.35;
-  border-block-start: 1px solid var(--td-resident-edge);
-  padding-block: 0.35rem;
+  color: inherit;
+  font-size: var(--td-text-12);
+  line-height: 1.5;
+  border-block-start: 1px solid var(--td-line);
+  padding-block: 0.375rem;
 }
 .td-resident > summary {
   cursor: pointer;
-  color: var(--td-resident-gold);
-  font-weight: 600;
+  color: var(--td-ink-muted);
+  font-weight: var(--td-weight-500);
 }
 .td-resident :is(p, ul, ol) { margin-block: 0.25rem; }
 .td-resident ul, .td-resident ol { padding-inline-start: 1rem; }
 .td-resident li { overflow-wrap: anywhere; }
-.td-resident-note { color: var(--td-resident-muted); }
+.td-resident-note { color: var(--td-ink-muted); }
 .td-resident button {
-  font: inherit;
-  color: var(--td-resident-gold);
-  background: transparent;
-  border: 1px solid var(--td-resident-edge);
-  border-radius: 0.3rem;
-  padding: 0.05rem 0.4rem;
-  cursor: pointer;
+  min-height: var(--td-control-24);
+  border-radius: var(--td-radius-6);
 }
-.td-resident button:disabled { opacity: 0.55; cursor: default; }
-.td-resident button:focus-visible, .td-resident > summary:focus-visible {
-  outline: 2px solid var(--td-resident-gold);
-  outline-offset: 2px;
-}
-.td-resident code { color: var(--td-resident-gold); }
+.td-resident code { color: var(--td-ink-muted); }
 .td-resident blockquote {
   margin: 0.25rem 0;
   padding-inline-start: 0.5rem;
-  border-inline-start: 2px solid var(--td-resident-edge);
+  border-inline-start: 2px solid var(--td-line);
   white-space: pre-wrap;
 }
 @media (pointer: coarse) {
-  .td-resident :is(button, summary) { min-block-size: 44px; min-inline-size: 44px; }
-  .td-resident > summary { align-content: center; }
+  .td-resident button { border-radius: var(--td-radius-capsule); }
 }

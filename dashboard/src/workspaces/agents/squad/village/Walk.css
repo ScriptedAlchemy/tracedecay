@@ -1,43 +1,99 @@
+/*
+ * The walk's controls. In view at every width: where you are, the one control for what needs you, the menu,
+ * movement and the map. Everything else is in the menu, which a wide street shows as a column and a narrow one
+ * opens on request.
+ */
 .td-walk {
   position: absolute;
   inset: 0;
   isolation: isolate;
-  /* Stack the directory and building doors below the roster. Keep gaps on
+  /* Stack the building's doors below the two controls. Keep gaps on
      the walk itself so dragging between controls still turns the camera. */
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 6px;
-  padding: .75rem 2% 0;
-  color: #fff3d6;
-  font: 600 clamp(14px, 1.25cqi, 18px)/1.2 Georgia, serif;
-  text-shadow: 0 1px 3px #200f21, 0 1px 7px #1a1025;
+  gap: .375rem;
+  padding: .75rem .75rem 0;
+  color: var(--td-card-ink);
+  font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font);
   touch-action: none;
   user-select: none;
   cursor: grab;
+  /* The world's own vignette. */
   background: linear-gradient(#110f2285, transparent 13%, transparent 86%, #0f0b208a);
 }
 .td-walk:active { cursor: grabbing; }
-.td-walk:focus-visible { outline: 1px solid #ffe1a465; outline-offset: -1px; }
-.td-walk-sign, .td-walk-compass, .td-walk-dock, .td-walk-enter { position: absolute; }
-.td-walk-sign {
-  top: 1.8%;
-  left: 1.75%;
+.td-walk:focus-visible { outline: 1px solid color-mix(in srgb, var(--td-focus) 45%, transparent); outline-offset: -1px; }
+.td-walk-compass, .td-walk-dock, .td-walk-enter { position: absolute; }
+.td-walk-side {
+  position: absolute;
+  top: .75rem;
+  left: .75rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .375rem;
   max-width: 34%;
-  font-size: clamp(21px, 2.4cqi, 42px);
-  letter-spacing: -0.025em;
+  max-height: calc(100% - 5.5rem);
   pointer-events: none;
 }
-.td-walk-sign strong {
-  font: italic 0.73em/1.2 Georgia, serif;
-  letter-spacing: 0;
-  color: #ffe5aa;
+/* Where you are: a quiet line for the place, then its name. */
+.td-walk-sign {
+  display: grid;
+  justify-items: start;
+  gap: .125rem;
+  max-width: 100%;
+  padding: .375rem .625rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-11);
+  pointer-events: none;
 }
-.td-walk-sign small { font: 600 14px/1.6 Georgia, serif; letter-spacing: 0; }
+.td-walk-sign > span:first-child { font-size: var(--td-text-11); }
+.td-walk-sign strong {
+  color: var(--td-card-ink);
+  font: var(--td-weight-600) var(--td-text-14)/1.4286 var(--td-font);
+}
+.td-walk-sign small { font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font); }
+.td-walk-sign .td-walk-footpath { margin-block: .125rem; }
+/* More places and views. */
+.td-walk-menu {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: .375rem;
+  max-width: 100%;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: .375rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
+  pointer-events: auto;
+  touch-action: pan-y;
+}
+.td-walk-menu:not(:has(button, select, input, summary)) { display: none; }
+/* Each kind of thing in the menu has a row of its own: the agents, the places, the search, the views. */
+.td-walk-menu > * { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; min-width: 0; }
+.td-walk-menu > :empty { display: none; }
+.td-walk-menu > button { align-self: flex-start; }
+.td-walk-menu small { color: var(--td-ink-muted); }
+.td-walk-to input { flex: 1 1 8rem; min-width: 0; font-weight: var(--td-weight-400); user-select: text; }
+.td-walk .td-walk-more { display: none; }
+/* A compass along the top of the street. */
 .td-walk-compass {
-  top: 1.6%;
+  top: .75rem;
   left: 35%;
   width: 30%;
+  border-radius: var(--td-radius-6);
+  background: color-mix(in srgb, var(--td-card) 70%, transparent);
+  color: var(--td-card-ink);
+  font: var(--td-weight-600) var(--td-text-11)/1.4545 var(--td-font);
   text-align: center;
   overflow: hidden;
   pointer-events: none;
@@ -47,14 +103,13 @@
   position: relative;
   left: 50%;
   width: 39%;
-  height: 2em;
-  font-size: 1.1em;
+  height: 1.75rem;
 }
 .td-walk-compass b { position: absolute; translate: -50% 0; }
 .td-walk-compass > div::after {
   content: '';
   position: absolute;
-  top: 1.35em;
+  top: 1.1rem;
   left: -300%;
   width: 600%;
   height: 6px;
@@ -64,55 +119,51 @@
 .td-walk-compass::after {
   content: '';
   position: absolute;
-  top: calc(1.49em - 1px);
+  top: calc(1.2rem - 1px);
   left: calc(50% - 4px);
   width: 8px;
   height: 8px;
   transform: rotate(45deg);
-  background: #fff1d0;
+  background: var(--td-card-ink);
 }
-.td-walk-actions { order: -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 32%; }
+.td-walk-actions { order: -1; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .375rem; max-width: 50%; }
+.td-walk-needs-you { display: contents; }
 .td-town-viewport .td-walk button {
-  display: block;
-  min-height: 38px;
-  padding: 5px 13px;
-  background: #151324bb;
-  border-radius: 15px;
-  color: inherit;
-  font: inherit;
-  text-shadow: inherit;
   touch-action: none;
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
-  cursor: pointer;
 }
+/* An agent's name where it stands: a small card with its state under it. */
 .td-town-viewport .td-walk button[data-character] {
   position: absolute;
   left: 0;
+  display: block;
   /* Keep the whole button on the street even as the camera projects its center near an edge. */
   translate: clamp(0px, var(--character-x, 50cqi) - 50%, 100cqi - 100%) -100%;
   max-width: min(26cqi, 180px);
+  min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
-  min-height: 26px;
-  padding: 3px 9px;
-  border: 1px solid #ffe1a486;
-  border-radius: 8px;
-  font: 600 clamp(12px, 1.1cqi, 15px)/1.1 Georgia, serif;
+  min-height: var(--td-control-24);
+  padding: .125rem .5rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-6);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
+  font: var(--td-weight-600) var(--td-text-12)/1.3333 var(--td-font);
 }
 .td-walk button[data-character] small {
   display: block;
-  padding-top: 2px;
-  color: #ead7b5;
-  font: 600 11px/1.1 system-ui, sans-serif;
+  color: var(--td-ink-muted);
+  font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font);
 }
-.td-walk [data-character][data-status='active'] small { color: #abf7da; }
-.td-walk [data-character][data-status='failed'] small { color: #ffac9c; }
-.td-walk [data-character][data-status='request'] small { color: #ffdb75; }
-.td-walk [data-character][data-status='stopped'] small { color: #ffc98a; }
+.td-walk [data-character][data-status='active'] small { color: var(--td-info-ink); }
+.td-walk [data-character][data-status='failed'] small { color: var(--td-danger-ink); }
+.td-walk [data-character][data-status='request'] small { color: var(--td-warning-ink); }
+.td-walk [data-character][data-status='request'] { border-color: color-mix(in srgb, var(--td-warning) 50%, transparent); }
 .td-walk button[data-character] small[data-work] {
-  color: #fff3d6;
+  color: var(--td-card-ink);
 }
 /* Keep names and work readable without letting one long title fill the street. */
 .td-walk button[data-character] [data-character-name],
@@ -126,156 +177,154 @@
 }
 .td-walk-work {
   position: absolute;
-  top: 74px;
+  top: 4.5rem;
   left: 50%;
   translate: -50% 0;
   max-width: min(72cqi, 420px);
   margin: 0;
-  padding: 5px 12px;
-  border: 1px solid #ffe1a486;
-  border-radius: 8px;
-  background: #2c2030d9;
-  color: #fff3d6;
-  font: 600 13px/1.25 Georgia, serif;
+  padding: .25rem .625rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  color: var(--td-card-ink);
+  box-shadow: var(--td-shadow);
+  font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font);
   text-align: center;
   overflow-wrap: anywhere;
 }
-.td-walk > .td-walk-attending { top: 12px; left: 12px; translate: none; text-align: left; }
+.td-walk > .td-walk-attending { top: .75rem; left: .75rem; translate: none; text-align: left; }
 .td-walk-attending > span { display: block; }
 /* The note of what the player just sent keeps its place. */
-.td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 106px; }
+.td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 6.5rem; }
 .td-town-viewport .td-walk button[data-character][hidden] { display: none; }
+/* How many wait: a small rectangle, as T3's badges are. */
 .td-walk-actions b {
   display: inline-grid;
   place-items: center;
-  margin-left: 4px;
-  min-width: 1.4em;
-  height: 1.4em;
-  border-radius: 50%;
-  background: #ffbe5c;
-  color: #311e1e;
-  text-shadow: none;
+  margin-left: .25rem;
+  min-width: 1rem;
+  padding: 0 .25rem;
+  border-radius: var(--td-radius-6);
+  background: var(--td-warning-surface);
+  color: var(--td-warning-ink);
+  font: var(--td-weight-600) var(--td-text-11)/1.4545 var(--td-font);
+  font-variant-numeric: tabular-nums;
 }
+.td-walk-actions [data-attention='true'] b { background: transparent; }
+/* Movement and the map, in one group at the foot of the street. */
 .td-walk-dock {
-  bottom: 1.5%;
+  bottom: .75rem;
   left: 50%;
   translate: -50% 0;
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: .25rem;
+  padding: 2px;
   white-space: nowrap;
-  border-radius: 15px;
-  background: linear-gradient(90deg, transparent, #17132985 12% 88%, transparent);
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
 }
-.td-walk-controls, .td-walk-look { display: flex; gap: 3px; align-items: center; }
-.td-walk-look, .td-walk-hint { padding-inline: 12px; }
-.td-walk-look { border-inline: 1px solid #ffe2b59e; gap: 8px; }
+.td-walk-controls, .td-walk-look { display: flex; gap: 2px; align-items: center; }
+.td-walk-look, .td-walk-hint { padding-inline: .5rem; color: var(--td-ink-muted); font-size: var(--td-text-11); }
+.td-walk-look { border-inline: 1px solid var(--td-line); gap: .375rem; }
 .td-walk-look i {
-  width: 15px;
-  height: 23px;
+  width: 11px;
+  height: 17px;
   border: 1.5px solid;
-  border-radius: 9px;
-  background: linear-gradient(currentColor,currentColor) 50% 0 / 1px 9px no-repeat,
-    linear-gradient(currentColor,currentColor) 50% 8px / 100% 1px no-repeat;
+  border-radius: var(--td-radius-6);
+  background: linear-gradient(currentColor,currentColor) 50% 0 / 1px 6px no-repeat,
+    linear-gradient(currentColor,currentColor) 50% 6px / 100% 1px no-repeat;
 }
-.td-town-viewport .td-walk-dock button { background: transparent; border-radius: 8px; }
-.td-town-viewport .td-walk-controls button, .td-walk-dock kbd {
-  background: #171427b8;
-  border: 1px solid #ffdfabcc;
-  border-radius: 7px;
-  padding: 2px 7px;
-  min-height: 32px;
-  font: 600 17px/1.2 Georgia, serif;
+.td-town-viewport .td-walk-dock button {
+  min-width: var(--td-control-28);
+  border-color: transparent;
+  border-radius: var(--td-radius-6);
+  background: transparent;
 }
-.td-walk-dock kbd { margin-right: 4px; font-size: 0.95em; }
+.td-town-viewport .td-walk-dock button:hover { background: var(--td-control-hover); }
+.td-town-viewport .td-walk-controls button { padding: 0; font-size: var(--td-text-14); }
+.td-walk-dock kbd {
+  margin-right: .25rem;
+  padding: 0 .25rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-6);
+  color: var(--td-ink-muted);
+  font: var(--td-weight-500) var(--td-text-11)/1.4545 var(--td-font-mono);
+}
+/* What this door offers: the one primary action on the street. */
 .td-town-viewport .td-walk .td-walk-enter {
-  top: 3%;
+  top: .75rem;
   left: 50%;
   translate: -50% 0;
-  padding: 10px 18px;
-  background: #ffdc93;
-  color: #36211d;
-  text-shadow: none;
-  box-shadow: 0 3px 15px #26192855;
+  border-color: var(--td-primary);
+  background: var(--td-primary);
+  color: var(--td-primary-ink);
+  box-shadow: var(--td-shadow);
 }
 .td-walk[data-zone='Gate'] .td-walk-compass { visibility: hidden; }
-.td-town-viewport .td-walk button:focus-visible {
-  outline: 2px solid #ffe1a4;
-  outline-offset: 2px;
-}
-@media (hover: hover) {
-  .td-town-viewport .td-walk button:hover { box-shadow: inset 0 0 0 2px #ffe1a4; }
-}
-.td-town-viewport .td-walk button:active {
-  background: #ffe1a4;
-  color: #281c25;
-  text-shadow: none;
-}
-.td-walk-views { display: flex; gap: 2px; }
-.td-town-viewport .td-walk-views button[aria-pressed='true'] {
-  background: #ffdc93;
-  color: #36211d;
-  text-shadow: none;
-}
+.td-town-viewport .td-walk button:active { background: var(--td-control-hover); }
+.td-town-viewport .td-walk .td-walk-enter:is(:hover, :active) { background: color-mix(in srgb, var(--td-primary) 88%, black); }
 @container street (max-width: 875px) {
   .td-walk-hint, .td-walk-look { display: none; }
-}
-@container street (max-width: 545px) {
-  .td-walk-views {
-    position: absolute;
-    bottom: calc(100% + 5px);
-    left: 0;
-    background: #171329ad;
-    border-radius: 12px;
+  .td-walk-side { max-width: 63%; }
+  .td-walk .td-walk-more { display: inline-flex; align-items: center; }
+  /* A narrow street keeps the menu closed until it is asked for. Opened, it is the column a wide street shows. */
+  .td-walk:not([data-more='open']) .td-walk-menu { display: none; }
+  .td-walk[data-more='open'] .td-walk-more {
+    border-color: var(--td-primary);
+    background: color-mix(in srgb, var(--td-primary) 14%, var(--td-control));
   }
-}
-.td-walk-dock button:hover kbd { background: transparent; }
-@media (pointer: coarse) {
-  .td-town-viewport .td-walk-controls button { min-width: 44px; min-height: 44px; }
-  .td-town-viewport .td-walk :is(.td-symbol-open, .td-walk-enter) { min-height: 44px; }
+  /* The search of the whole project is one more thing for the menu. At a file's door it is that door. */
+  .td-walk:not([data-more='open']) > .td-symbol-open:not([data-building-door]) { display: none; }
+  /* A card at a door has the foot of the street. The column ends above it. */
+  .td-walk:has(> .td-coast-card) .td-walk-side { max-height: calc(100% - min(50cqh, 24rem) - 6rem); }
 }
 @container street (max-width: 675px) {
   .td-walk { --door-width: 8.25rem; }
-  /* The title and the street controls fill both upper corners. */
-  .td-walk-work { top: 252px; font-size: 12px; }
-  .td-walk > .td-walk-attending { top: 52px; }
-  /* The street's title and buttons fill the top of a phone. */
-  .td-town-viewport:not(:has(.td-symbols)) > .td-walk-action { top: 247px; }
-  .td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 288px; }
-  .td-town-viewport:has(> .td-walk-action) .td-walk > .td-walk-attending { top: 106px; }
-  .td-walk-compass, .td-walk-look, .td-walk-hint, .td-walk-dock kbd { display: none; }
-  .td-walk-actions { flex-direction: column; align-items: flex-end; max-width: 42%; }
+  /* The sign and the two controls fill both upper corners. */
+  .td-walk-work { top: 7.5rem; }
+  .td-walk > .td-walk-attending { top: 3.25rem; }
+  .td-town-viewport:not(:has(.td-symbols)) > .td-walk-action { top: 7.5rem; }
+  .td-town-viewport:has(> .td-walk-action) .td-walk-work:not(.td-walk-attending) { top: 9.75rem; }
+  .td-town-viewport:has(> .td-walk-action) .td-walk > .td-walk-attending { top: 6.5rem; }
+  .td-walk-compass, .td-walk-dock kbd { display: none; }
+  .td-walk-actions { max-width: 46%; }
   .td-walk-actions button { max-width: 100%; }
-  .td-walk-sign { max-width: 52%; left: 3%; }
-  .td-walk-dock { bottom: 10px; background: #171329ad; padding: 3px; }
-  .td-town-viewport .td-walk-dock button { min-width: 42px; min-height: 44px; padding-inline: 8px; }
   .td-town-viewport .td-walk .td-walk-enter {
     position: static;
     translate: none;
   }
   .td-town-viewport .td-walk :is(.td-symbol-open, .td-walk-enter) {
-    padding-inline: .65rem;
     max-width: var(--door-width);
     white-space: normal;
   }
-  .td-town-viewport .td-walk:has(.td-symbol-open, .td-walk-enter) .td-walk-sign {
+  .td-town-viewport .td-walk:has(.td-symbol-open, .td-walk-enter) .td-walk-side {
     max-width: min(63cqi, calc(94cqi - var(--door-width)));
   }
 }
+@media (pointer: coarse) {
+  .td-town-viewport .td-walk button[data-character] { border-radius: var(--td-radius-8); min-width: 0; }
+  .td-town-viewport .td-walk-dock { border-radius: var(--td-radius-capsule); padding: 3px; }
+  .td-town-viewport .td-walk-dock button { border-radius: var(--td-radius-capsule); }
+  .td-walk-footpath { min-height: var(--td-touch); border-radius: var(--td-radius-capsule); padding-inline: .875rem; }
+}
 .td-code-review {
-  padding: .5rem .8rem;
+  padding: .5rem .75rem;
   overflow-wrap: anywhere;
   text-align: left;
   white-space: normal;
 }
 .td-code-review summary {
   cursor: pointer;
-  color: #ffcd79;
-  font-weight: 600;
+  color: var(--td-ink-muted);
+  font-weight: var(--td-weight-500);
 }
 .td-code-review small, .td-code-review > div {
   display: block;
   white-space: normal;
-  margin-top: .4rem;
+  margin-top: .375rem;
 }
 .td-code-review button { max-width: 100%; overflow-wrap: anywhere; }

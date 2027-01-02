@@ -1,15 +1,6 @@
 .td-squad {
-  --squad-ink: #f3f0e9;
-  --squad-muted: #b5b4bf;
-  --squad-faint: #858591;
-  --squad-edge: #ffffff26;
-  --squad-base: #14161d;
-  --squad-panel: #1a1c24f5;
-  --squad-field: #1b202b;
-  --squad-mint: #bdd6e8;
-  --squad-amber: #edc98b;
-  --squad-red: #ffa68e;
-  --squad-mono: "IBM Plex Mono", ui-monospace, "Cascadia Code", monospace;
+  /* Needs you is warning, working is info, failed is destructive, and anything else is quiet. */
+  --squad-tone: var(--td-ink-muted);
   container: td-squad / inline-size;
   position: relative;
   isolation: isolate;
@@ -18,12 +9,15 @@
   block-size: 100%;
   min-block-size: min(44rem, 100dvh);
   min-inline-size: 0;
-  color: var(--squad-ink);
-  background: var(--squad-base);
+  color: var(--td-card-ink);
+  background: var(--td-surface);
   overflow: hidden;
-  color-scheme: dark;
-  font: 400 0.875rem/1.45 system-ui, sans-serif;
+  font: var(--td-weight-400) var(--td-text-14)/1.4286 var(--td-font);
 }
+
+.td-squad [data-tone="active"] { --squad-tone: var(--td-info-ink); }
+.td-squad [data-tone="attention"] { --squad-tone: var(--td-warning-ink); }
+.td-squad [data-tone="failure"] { --squad-tone: var(--td-danger-ink); }
 
 .td-squad *,
 .td-squad *::before,
@@ -38,14 +32,8 @@
 .td-squad ul { margin: 0; }
 
 .td-squad ul { padding: 0; list-style: none; }
-.td-squad button, .td-squad input { font: inherit; color: inherit; }
-.td-squad button { cursor: pointer; }
-.td-squad button:disabled,
-.td-squad .td-squad-paging button[aria-disabled="true"] { cursor: default; opacity: .5; }
-.td-squad button:focus-visible,
-.td-squad input:focus-visible,
-.td-squad summary:focus-visible,
-.td-squad h3:focus-visible { outline: 2px solid var(--squad-amber); outline-offset: 3px; }
+.td-squad .td-squad-paging button[aria-disabled="true"] { cursor: default; opacity: .6; }
+.td-squad h3:focus-visible { outline: 2px solid var(--td-focus); outline-offset: 2px; }
 
 .td-squad-header {
   position: absolute;
@@ -56,7 +44,7 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: .5rem;
+  gap: .375rem;
   max-inline-size: calc(100% - 14rem);
   pointer-events: none;
 }
@@ -72,37 +60,37 @@
   white-space: nowrap;
 }
 
-.td-squad-hud-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .35rem; }
-.td-squad-hud-actions .td-squad-control > span { margin-inline-start: .2rem; color: var(--squad-muted); font-variant-numeric: tabular-nums; }
-.td-squad-hud-actions [data-attention="true"] { color: var(--squad-amber); }
+.td-squad-hud-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: .375rem; }
+.td-squad-hud-actions .td-squad-control > span { margin-inline-start: .2rem; color: var(--td-ink-muted); font-variant-numeric: tabular-nums; }
+
+/* The one control that says a person must act. It is warning-coloured only while something waits. */
+.td-squad [data-attention="true"] {
+  border-color: color-mix(in srgb, var(--td-warning) 50%, transparent);
+  background: color-mix(in srgb, var(--td-warning) 16%, var(--td-control));
+  color: var(--td-warning-ink);
+}
+.td-squad [data-attention="true"] > span { color: inherit; }
 
 .td-squad .td-squad-observations {
   display: flex;
   flex-wrap: wrap;
   align-items: start;
-  gap: .5rem 1.15rem;
+  gap: .5rem 1rem;
 }
 
 .td-squad-observation {
   display: grid;
-  gap: .12rem;
-  border-inline-start: 1px solid var(--squad-edge);
-  padding-inline-start: .7rem;
+  gap: .125rem;
 }
 
 .td-squad-observation dt,
-.td-squad-board-bar h3,
-.td-squad-metadata dt,
-.td-squad-request-heading > span {
-  font: 500 .6875rem/1.4 var(--squad-mono);
-  text-transform: uppercase;
-  letter-spacing: .06em;
+.td-squad-metadata dt {
+  color: var(--td-ink-muted);
+  font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font);
 }
 
-.td-squad-observation dt,
-.td-squad-metadata dt { color: var(--squad-muted); }
-.td-squad-observation dd { font: 600 .875rem/1.2 var(--squad-mono); }
-.td-squad-observation .td-squad-qualifier { color: var(--squad-amber); font-size: .6875rem; }
+.td-squad-observation dd { font: var(--td-weight-600) var(--td-text-14)/1.2 var(--td-font); font-variant-numeric: tabular-nums; }
+.td-squad-observation .td-squad-qualifier { color: var(--td-warning-ink); font-size: var(--td-text-11); font-weight: var(--td-weight-400); }
 
 .td-squad-status {
   position: absolute;
@@ -111,30 +99,31 @@
   inset-block-end: 4rem;
   display: grid;
   justify-items: start;
-  gap: .4rem;
+  gap: .375rem;
   max-inline-size: min(24rem, calc(100% - 1.5rem));
 }
-.td-squad-coverage { position: relative; font-size: .75rem; color: var(--squad-muted); }
+/* A quiet note that what is shown may be incomplete, which opens to say how. */
+.td-squad-coverage { position: relative; font-size: var(--td-text-11); color: var(--td-ink-muted); }
 .td-squad-coverage summary, .td-squad-fallback {
-  padding: .35rem .6rem;
-  border: 1px solid var(--squad-edge);
-  border-radius: .5rem;
-  background: var(--squad-panel);
+  padding: 0 .5rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-6);
+  background: var(--td-card);
 }
-.td-squad-coverage summary { cursor: pointer; }
+.td-squad-coverage summary { min-block-size: var(--td-control-24); align-content: center; cursor: pointer; }
 .td-squad-coverage > div {
   position: absolute;
-  inset-block-end: calc(100% + .4rem);
+  inset-block-end: calc(100% + .375rem);
   inset-inline-start: 0;
   inline-size: min(24rem, calc(100cqi - 1.5rem));
-  padding: .85rem;
-  border: 1px solid var(--squad-edge);
-  border-radius: .6rem;
-  background: var(--squad-panel);
-  box-shadow: 0 8px 30px #0004;
+  padding: .75rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
 }
-.td-squad-coverage ul { display: grid; gap: .4rem; margin-block-start: .8rem; }
-.td-squad-fallback { color: var(--squad-amber); font-size: .75rem; }
+.td-squad-coverage ul { display: grid; gap: .375rem; margin-block-start: .75rem; font-size: var(--td-text-12); }
+.td-squad-fallback { padding-block: .25rem; color: var(--td-warning-ink); font-size: var(--td-text-12); }
 
 .td-squad-panels {
   position: relative;
@@ -152,9 +141,9 @@
 
 .td-squad-card {
   min-inline-size: 0;
-  border: 1px solid var(--squad-edge);
-  border-radius: 8px;
-  background: var(--squad-panel);
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
 }
 
 .td-squad-board {
@@ -167,6 +156,7 @@
   container-type: inline-size;
   overflow: clip;
 }
+/* Details open beside the world, as they do beside T3's lists. Nothing under them dims. */
 .td-squad-drawer {
   position: absolute;
   z-index: 25;
@@ -177,10 +167,10 @@
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
-  border: 1px solid var(--squad-edge);
-  border-radius: .85rem;
-  background: var(--squad-panel);
-  box-shadow: 0 .75rem 3rem #0005;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
   align-self: flex-start;
   block-size: fit-content;
   max-block-size: calc(100% - 4.5rem);
@@ -193,42 +183,46 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: .6rem .8rem;
-  background: #1b1d25;
-  border-block-end: 1px solid var(--squad-edge);
-  color: var(--squad-muted);
-  font-size: .75rem;
+  min-block-size: 2.5rem;
+  padding: .375rem .375rem .375rem .75rem;
+  background: var(--td-card);
+  border-block-end: 1px solid var(--td-line);
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-12);
+  font-weight: var(--td-weight-500);
 }
 .td-squad-drawer > .td-squad-card { border: 0; border-radius: 0; background: transparent; }
-.td-squad-drawer > .td-squad-card + .td-squad-card { border-block-start: 1px solid var(--squad-edge); }
+.td-squad-drawer > .td-squad-card + .td-squad-card { border-block-start: 1px solid var(--td-line); }
+.td-squad-drawer > .td-squad-coverage { margin: .5rem .75rem 0; }
 
 .td-squad-board-bar {
   display: flex;
-  min-block-size: 2.7rem;
+  min-block-size: 2.5rem;
   flex-wrap: wrap;
   align-items: center;
-  gap: .45rem .65rem;
-  padding: 4.5rem .9rem .5rem;
-  border-block-end: 1px solid var(--squad-edge);
+  gap: .375rem .625rem;
+  padding: 4.5rem .75rem .5rem;
+  border-block-end: 1px solid var(--td-line);
 }
 
 .td-squad-board-bar h3 {
   flex: 1 1 auto;
-  color: var(--squad-muted);
+  font-size: var(--td-text-14);
 }
 
 .td-squad-map-counts {
   margin: 0;
-  color: var(--squad-muted);
-  font-size: .8rem;
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-11);
 }
 
+/* The flat map, for a browser without 3D: a dotted canvas like T3's own map. */
 .td-squad-field {
   position: relative;
   isolation: isolate;
   flex: 1;
   min-block-size: 28rem;
-  background: radial-gradient(ellipse at 48% 45%, #313844 0, var(--squad-field) 80%);
+  background: var(--td-surface);
 }
 
 .td-squad-terrain {
@@ -237,42 +231,27 @@
   z-index: -1;
   overflow: hidden;
   border-radius: inherit;
-  background:
-    linear-gradient(90deg, transparent calc(50% - .5px), #91bd9c30 50%, transparent calc(50% + .5px)),
-    linear-gradient(transparent calc(50% - .5px), #91bd9c30 50%, transparent calc(50% + .5px)),
-    radial-gradient(circle, #abd9b726 1px, transparent 1.3px) 3px 3px / 16px 16px;
+  background: radial-gradient(circle, var(--td-line) 1px, transparent 1.3px) 3px 3px / 16px 16px;
   pointer-events: none;
-}
-
-.td-squad-terrain::before,
-.td-squad-terrain::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: repeating-linear-gradient(122deg, #87b39919 0 1px, #40695618 1px 9px);
-}
-
-.td-squad-terrain::before {
-  clip-path: polygon(0 0, 43% 0, 35% 7%, 17% 10%, 13% 18%, 0 22%, 0 48%, 6% 45%, 9% 54%, 0 67%);
-}
-
-.td-squad-terrain::after {
-  clip-path: polygon(100% 100%, 52% 100%, 64% 87%, 83% 88%, 86% 79%, 100% 67%, 100% 37%, 94% 45%, 94% 56%, 100% 51%);
 }
 
 .td-squad-empty-map {
   position: absolute;
   inset: 0;
   display: grid;
-  place-items: center;
+  place-content: center;
+  justify-items: center;
+  gap: .375rem;
   padding: 1rem;
   text-align: center;
-  color: var(--squad-muted);
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-14);
 }
+.td-squad-empty-map strong { color: var(--td-card-ink); font-size: var(--td-text-14); }
 
 .td-squad-line {
   position: absolute;
-  --squad-route: #88bfa2a0;
+  --squad-route: var(--td-ink-muted);
   pointer-events: none;
 }
 
@@ -313,15 +292,15 @@
 .td-squad-marker:has(:focus-visible),
 .td-squad-marker:has([aria-pressed="true"]) { z-index: 2; }
 
-.td-squad-marker-button {
+.td-squad .td-squad-marker-button {
   display: grid;
   justify-items: center;
   inline-size: 100%;
   min-inline-size: 0;
-  gap: .16rem;
+  gap: .125rem;
   padding: 0;
   border: 0;
-  border-radius: 5px;
+  border-radius: var(--td-radius-6);
   background: transparent;
 }
 
@@ -339,31 +318,31 @@
   inset: auto 0 .2rem;
   block-size: .8rem;
   border: 1px solid var(--squad-tone);
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--squad-tone) 20%, #0d211a);
-  box-shadow: 0 3px #091c19;
+  border-radius: var(--td-radius-dot);
+  background: color-mix(in srgb, var(--squad-tone) 20%, var(--td-surface));
 }
 
 .td-squad-marker-button[aria-pressed="true"] .td-squad-pedestal::before {
-  outline: 2px solid var(--squad-amber);
+  outline: 2px solid var(--td-primary);
   outline-offset: 3px;
 }
 
+/* A pin on the map: a 12 px semibold name on a small card, as on T3's map. */
 .td-squad-call-sign {
   max-inline-size: 100%;
   overflow: hidden;
-  padding: 0 .36rem;
-  border: 1px solid #ffffff40;
-  border-radius: 3px;
+  padding: 0 .375rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-6);
   text-overflow: ellipsis;
   white-space: nowrap;
-  background: #1a1c24ed;
-  color: var(--squad-ink);
-  font: 600 .75rem/1.3 var(--squad-mono);
+  background: var(--td-card);
+  color: var(--td-card-ink);
+  font: var(--td-weight-600) var(--td-text-12)/1.5 var(--td-font);
 }
 
 .td-squad-marker-button:hover .td-squad-call-sign,
-.td-squad-marker-button[aria-pressed="true"] .td-squad-call-sign { border-color: var(--squad-amber); }
+.td-squad-marker-button[aria-pressed="true"] .td-squad-call-sign { border-color: var(--td-primary); }
 
 .td-squad-call-chips {
   display: flex;
@@ -378,79 +357,75 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  border-radius: 2px;
-  padding: 0 .23rem;
-  background: #29313e;
-  color: var(--squad-mint);
-  font: 500 .625rem/1.3 var(--squad-mono);
+  border-radius: var(--td-radius-6);
+  padding: 0 .25rem;
+  background: var(--td-card);
+  color: var(--td-info-ink);
+  font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font);
 }
 
 .td-squad-call-chips > span:last-child { flex-shrink: .6; }
-
-.td-squad {
-  --squad-tone: var(--squad-faint);
-}
-
-.td-squad [data-tone="active"] { --squad-tone: var(--squad-mint); }
-.td-squad [data-tone="attention"] { --squad-tone: var(--squad-amber); }
-.td-squad [data-tone="failure"] { --squad-tone: var(--squad-red); }
 
 .td-squad-portrait {
   flex: none;
   display: block;
   inline-size: 2.4rem;
   block-size: 2.4rem;
-  filter: drop-shadow(0 2px 0 #0a1816);
 }
 
 .td-squad .td-squad-sector {
   transform: translate(-50%, -50%);
   inline-size: min(11rem, 43%);
   min-block-size: 4.8rem;
-  gap: .12rem;
-  padding: .6rem .25rem;
+  gap: .125rem;
+  padding: .5rem .25rem;
   border: 1px solid var(--squad-tone);
-  border-radius: 4px;
-  background: #242934;
-  box-shadow: 0 4px 12px #0003;
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  white-space: normal;
 }
 
-.td-squad-sector[data-selected="true"] { outline: 2px solid var(--squad-amber); outline-offset: 3px; }
-.td-squad .td-squad-sector:hover { background: #353b48; }
-.td-squad-sector strong { font-size: .875rem; }
+.td-squad-sector[data-selected="true"] { outline: 2px solid var(--td-primary); outline-offset: 2px; }
+.td-squad .td-squad-sector:hover { background: var(--td-control-hover); }
+.td-squad-sector strong { font-size: var(--td-text-12); }
 .td-squad-sector > span,
-.td-squad-sector small { font: 550 .6875rem/1.35 var(--squad-mono); }
-.td-squad-sector > span { color: var(--squad-muted); }
+.td-squad-sector small { font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font); }
+.td-squad-sector > span { color: var(--td-ink-muted); }
 .td-squad-sector small { color: var(--squad-tone); }
 
-.td-squad-card { padding: .8rem; }
-.td-squad-card h3 { font-size: 1.05rem; }
-.td-squad-card h4 { margin-block: .8rem .35rem; font-size: .875rem; }
-.td-squad-card summary { cursor: pointer; overflow-wrap: anywhere; }
-.td-squad-card .td-squad-muted { color: var(--squad-muted); font-size: .8rem; margin-block: .35rem; }
+.td-squad-card { padding: .75rem; }
+/* The title of an item. Everything under it is metadata. */
+.td-squad-card h3 { font-size: var(--td-text-16); line-height: 1.375; }
+.td-squad-card h4 { margin-block: .75rem .25rem; color: var(--td-ink-muted); font-size: var(--td-text-12); font-weight: var(--td-weight-500); }
+.td-squad-card summary { cursor: pointer; overflow-wrap: anywhere; font-size: var(--td-text-12); }
+.td-squad-card .td-squad-muted { color: var(--td-ink-muted); font-size: var(--td-text-12); margin-block: .375rem; }
 
 .td-squad .td-squad-control {
-  border: 1px solid var(--squad-edge);
-  border-radius: .5rem;
-  min-block-size: 2.1rem;
-  padding: .35rem .6rem;
-  background: #1a1c24ed;
-  font-size: .75rem;
-  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .25rem;
   white-space: nowrap;
 }
 
-.td-squad-control:not(:disabled):hover { border-color: #ffffff55; background: #30333f; }
 .td-squad-control[aria-disabled="true"] { cursor: wait; }
-.td-squad-control[aria-pressed="true"],
-.td-squad-control[aria-expanded="true"] { border-color: var(--squad-amber); }
+.td-squad-control[aria-expanded="true"] {
+  border-color: var(--td-primary);
+  background: color-mix(in srgb, var(--td-primary) 14%, var(--td-control));
+}
+/* Small actions inside a card or a drawer's heading. */
+.td-squad-drawer .td-squad-control {
+  min-block-size: var(--td-control-24);
+  border-radius: var(--td-radius-6);
+}
 
 .td-squad-paging {
   display: flex;
   align-items: center;
-  gap: .4rem;
-  color: var(--squad-muted);
-  font: 500 .6875rem/1.3 var(--squad-mono);
+  gap: .375rem;
+  color: var(--td-ink-muted);
+  font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font);
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
@@ -458,53 +433,58 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: .45rem .6rem;
-  margin-block-end: .65rem;
+  gap: .375rem .625rem;
+  margin-block-end: .625rem;
 }
 
 .td-squad-inspector header > div { flex: 1 1 auto; min-inline-size: 0; }
 .td-squad-inspector h3 { overflow-wrap: anywhere; }
-.td-squad-inspector header p { color: var(--squad-muted); font-size: .8rem; overflow-wrap: anywhere; }
-.td-squad-inspector .td-squad-portrait { inline-size: 3rem; block-size: 3rem; }
+.td-squad-inspector header p { color: var(--td-ink-muted); font-size: var(--td-text-12); overflow-wrap: anywhere; }
+.td-squad-inspector .td-squad-portrait { inline-size: 2.5rem; block-size: 2.5rem; }
 
+/* Facts are rows: a quiet label in a fixed column, then the value. */
 .td-squad .td-squad-metadata {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
-  gap: .23rem .55rem;
+  gap: .25rem .625rem;
   align-items: baseline;
 }
 
-.td-squad-metadata dd { font-size: .78rem; overflow-wrap: anywhere; }
-.td-squad-children { display: flex; flex-wrap: wrap; gap: .25rem .6rem; }
+.td-squad-metadata dt { font-size: var(--td-text-12); }
+.td-squad-metadata dd { font-size: var(--td-text-12); overflow-wrap: anywhere; }
+.td-squad-children { display: flex; flex-wrap: wrap; gap: .25rem .625rem; }
 
 .td-squad .td-squad-link {
+  min-block-size: 0;
   padding: 0;
   border: 0;
+  border-radius: 0;
   background: transparent;
-  color: var(--squad-mint);
+  color: var(--td-primary);
+  font: inherit;
   text-align: start;
   text-decoration: underline;
   text-underline-offset: .15em;
   overflow-wrap: anywhere;
 }
 
-.td-squad-deliveries { margin-block: .65rem; }
+.td-squad-deliveries { margin-block: .625rem; }
 
 .td-squad-deliveries li {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: baseline;
-  gap: .15rem .7rem;
-  padding-block: .35rem;
-  border-block-start: 1px solid var(--squad-edge);
-  font-size: .8rem;
+  gap: .125rem .75rem;
+  padding-block: .375rem;
+  border-block-start: 1px solid var(--td-line);
+  font-size: var(--td-text-12);
   overflow-wrap: anywhere;
 }
 
 .td-squad-deliveries li > span { min-inline-size: 0; }
 .td-squad-deliveries .td-squad-link { max-inline-size: 100%; }
-.td-squad-deliveries time { color: var(--squad-muted); font-size: .75rem; }
+.td-squad-deliveries time { color: var(--td-ink-muted); font-size: var(--td-text-11); }
 
 .td-squad:has(.td-town-seek) .td-squad-drawer,
 .td-squad:has(.td-town-scrub > button) .td-squad-deliveries {
@@ -515,108 +495,117 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: .35rem .7rem;
-  padding-block: .35rem;
-  border-block-start: 1px solid var(--squad-edge);
+  gap: .375rem .75rem;
+  padding-block: .375rem;
+  border-block-start: 1px solid var(--td-line);
   overflow-wrap: anywhere;
 }
 
-.td-squad-operations strong { font-size: .8rem; }
-.td-squad-operations small { display: block; color: var(--squad-muted); font-size: .7rem; }
-.td-squad-operations li > span:last-child { flex: 0 0 auto; color: var(--squad-tone); font: 500 .6875rem/1.35 var(--squad-mono); }
+.td-squad-operations strong { font-size: var(--td-text-12); font-weight: var(--td-weight-500); }
+.td-squad-operations small { display: block; color: var(--td-ink-muted); font-size: var(--td-text-11); }
+.td-squad-operations li > span:last-child { flex: 0 0 auto; color: var(--squad-tone); font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font); }
 
 .td-squad-attention > ul {
   display: grid;
   gap: .5rem;
-  margin-block-start: .4rem;
+  margin-block-start: .375rem;
   max-block-size: 32rem;
   overflow: auto;
   scrollbar-width: thin;
   padding: 2px;
 }
 
+/* Something that waits on a person, as T3's inbox shows it: a bordered card with the question first. */
 .td-squad-request {
   display: grid;
-  gap: .42rem;
+  gap: .375rem;
   justify-items: start;
-  padding: .55rem;
-  background: #272830;
-  border: 1px solid #ffffff26;
-  border-inline-start: 3px solid #c29348;
-  border-radius: 5px;
+  padding: .5rem .625rem;
+  border: 1px solid color-mix(in srgb, var(--td-warning) 35%, var(--td-line));
+  border-radius: var(--td-radius-8);
+  background: var(--td-subtle);
   overflow-wrap: anywhere;
 }
 
-.td-squad-request-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .2rem .6rem; }
-.td-squad-request-heading > span { color: var(--squad-amber); }
-.td-squad-request p { font-size: .8rem; }
-.td-squad-attribution { color: var(--squad-muted); }
-.td-squad-request [role="alert"] { color: var(--squad-red); }
+.td-squad-request-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: .25rem .5rem; }
+.td-squad-request-heading > strong { font-size: var(--td-text-14); font-weight: var(--td-weight-500); }
+.td-squad-request-heading > span {
+  padding: 0 .375rem;
+  border-radius: var(--td-radius-6);
+  background: var(--td-warning-surface);
+  color: var(--td-warning-ink);
+  font: var(--td-weight-500) var(--td-text-11)/1.6364 var(--td-font);
+}
+.td-squad-request p { font-size: var(--td-text-12); }
+.td-squad-attribution { color: var(--td-ink-muted); }
+.td-squad-request [role="alert"] { color: var(--td-danger-ink); }
+/* The one action of the card. */
+.td-squad .td-squad-request > .td-squad-control {
+  border-color: var(--td-primary);
+  background: var(--td-primary);
+  color: var(--td-primary-ink);
+}
 
 .td-squad-roster > header {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: .35rem;
+  gap: .375rem;
 }
 
 .td-squad-roster input {
   width: 100%;
-  margin-block-start: .45rem;
-  padding: .3rem .45rem;
-  border: 1px solid var(--squad-edge);
-  border-radius: 4px;
-  background: var(--squad-base);
+  min-block-size: var(--td-control-32);
+  margin-block-start: .5rem;
+  font-size: var(--td-text-14);
+  font-weight: var(--td-weight-400);
 }
 
 .td-squad button[data-roster-match] {
-  box-shadow: 0 0 0 2px #182e31, 0 0 0 4px #9af5e1;
+  box-shadow: 0 0 0 2px var(--td-card), 0 0 0 4px var(--td-primary);
 }
 
-.td-squad-roster input::placeholder { color: var(--squad-muted); opacity: 1; }
-.td-squad-roster ul { margin-block: .35rem; }
+.td-squad-roster input::placeholder { color: var(--td-ink-muted); opacity: 1; }
+.td-squad-roster ul { margin-block: .375rem; }
 
+/* A row of the list: the name, a quiet second line, and the state at the end. */
 .td-squad-roster li > button {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) minmax(0, max-content);
   align-items: center;
-  gap: .35rem;
+  gap: .5rem;
   width: 100%;
-  padding: .25rem .35rem;
-  border: 1px solid transparent;
-  border-block-end-color: var(--squad-edge);
-  border-radius: 4px;
+  min-block-size: var(--td-control-32);
+  padding: .25rem .375rem;
+  border-color: transparent;
+  border-radius: var(--td-radius-6);
   background: transparent;
   text-align: start;
 }
 
-.td-squad-roster button:hover,
-.td-squad-roster button[aria-pressed="true"] { background: #30333f; }
+.td-squad-roster li > button:hover { background: var(--td-control-hover); }
+.td-squad-roster li > button[aria-pressed="true"] { border-color: var(--td-primary); background: color-mix(in srgb, var(--td-primary) 10%, transparent); }
 
-.td-squad-roster button[aria-pressed="true"] { border-color: var(--squad-amber); }
-
-.td-squad-roster .td-squad-portrait { inline-size: 1.55rem; block-size: 1.55rem; }
+.td-squad-roster .td-squad-portrait { inline-size: 1.5rem; block-size: 1.5rem; }
 .td-squad-roster strong,
 .td-squad-roster small { display: block; overflow-wrap: anywhere; }
-.td-squad-roster small { color: var(--squad-muted); font-size: .6875rem; }
-.td-squad-roster-status { color: var(--squad-tone); font: 500 .6875rem/1.35 var(--squad-mono); overflow-wrap: anywhere; }
+.td-squad-roster strong { font-size: var(--td-text-12); }
+.td-squad-roster small { color: var(--td-ink-muted); font-size: var(--td-text-11); font-weight: var(--td-weight-400); }
+.td-squad-roster-status { color: var(--squad-tone); font: var(--td-weight-500) var(--td-text-11)/1.4545 var(--td-font); overflow-wrap: anywhere; }
 
 @container td-squad (max-width: 760px) {
-  .td-squad-header { inset-inline: .65rem; max-inline-size: none; justify-content: space-between; }
+  .td-squad-header { inset-inline: .625rem; max-inline-size: none; justify-content: space-between; }
   .td-squad-hud-actions { margin-inline-start: auto; }
   .td-squad-drawer { inset-block-start: 6rem; max-block-size: calc(100% - 6.75rem); }
   .td-squad-board-bar { padding-block-start: 6rem; }
   .td-squad .td-town-title { top: 6rem; }
-  .td-squad .td-town-title strong { font-size: 27px; }
 }
 
 @container td-squad (max-width: 400px) {
-  .td-squad-header { gap: .35rem; }
-  .td-squad .td-squad-control { padding-inline: .45rem; font-size: .7rem; }
-  .td-squad .td-squad-observations { gap: .4rem .55rem; }
-  .td-squad-observation { padding-inline-start: .4rem; }
-  .td-squad-call-sign { padding-inline: .18rem; }
+  .td-squad-header { gap: .375rem; }
+  .td-squad .td-squad-observations { gap: .375rem .5rem; }
+  .td-squad-call-sign { padding-inline: .2rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -627,22 +616,29 @@
   }
 }
 
+/* A roster row and a map pin are as tall as what they name, and keep their corners under a finger. */
+@media (pointer: coarse) {
+  .td-squad-roster li > button,
+  .td-squad .td-squad-sector,
+  .td-squad .td-squad-marker-button { border-radius: var(--td-radius-8); }
+  /* A link in a sentence stays as tall as its line. */
+  .td-squad .td-squad-link { min-block-size: 0 !important; min-inline-size: 0; border-radius: 0; }
+  /* A small action inside a card is a capsule under a finger, like every other control. */
+  .td-squad-drawer .td-squad-control { border-radius: var(--td-radius-capsule); }
+}
+
 .td-squad[data-display='village'] .td-squad-drawer {
   inset: auto auto 4rem .75rem;
   max-block-size: min(65%, calc(100% - 6rem));
-  border-color: #d9a36c;
-  background: #30232af7;
 }
-.td-squad[data-display='village'] .td-squad-drawer-heading { background: #30232a; }
 .td-squad[data-display='village'] .td-squad-status { inset-block-end: 7rem; }
-.td-squad[data-display='village']:has(.td-town-pages) .td-squad-status { inset-block-end: 10.5rem; }
-.td-squad-drawer .td-squad-coverage > div { position: static; inline-size: auto; }
+.td-squad-drawer .td-squad-coverage > div { position: static; inline-size: auto; margin-block-start: .375rem; box-shadow: none; }
 .td-squad[data-display='village']:has(.td-town-caption, .td-town-explore, .td-town-seek) .td-squad-status {
   inset-block: 4rem auto;
   inset-inline: auto .75rem;
 }
 .td-squad[data-display='village']:has(.td-town-caption, .td-town-explore, .td-town-seek) .td-squad-status .td-squad-coverage > div {
-  inset-block: calc(100% + .4rem) auto;
+  inset-block: calc(100% + .375rem) auto;
   inset-inline: auto 0;
 }
 @container td-squad (width < 600px) {
@@ -663,16 +659,20 @@
   .td-squad[data-display='village'] .td-squad-drawer { inset-block-end: 7.2rem; }
 }
 
-@container td-squad (width < 546px) {
+/* On a narrow street the upper corners hold the sign and the two controls. The note keeps to the foot, above the movement keys. */
+@container td-squad (width < 876px) {
   .td-squad[data-display='village']:has(.td-walk) .td-squad-status {
     inset-inline: .75rem auto;
-    inset-block: .8rem auto;
-    max-inline-size: calc(100% - 8rem);
+    inset-block: auto 3.5rem;
+    max-inline-size: calc(100% - 1.5rem);
   }
-  .td-squad[data-display='village']:has(.td-walk) .td-squad-coverage > div {
-    inset-block: calc(100% + .4rem) auto;
-    inset-inline: 0 auto;
-  }
+}
+@media (pointer: coarse) {
+  .td-squad[data-display='village']:has(.td-walk) .td-squad-status { inset-block-end: 4.75rem; }
+}
+/* A card at a door or a first visitor's line has the foot of a narrow street. The note waits in the lists' drawer. */
+@container td-squad (width < 876px) {
+  .td-squad[data-display='village']:has(.td-walk > .td-coast-card, .td-town-hello) .td-squad-status { display: none; }
 }
 
 .td-squad-board:has(.td-map-doors) { overflow-y: auto; }
@@ -682,22 +682,22 @@
   max-block-size: 40%;
   overflow: auto;
   overflow-wrap: anywhere;
-  padding: .6rem .9rem;
-  border-block-end: 1px solid var(--squad-edge);
+  padding: .5rem .75rem;
+  border-block-end: 1px solid var(--td-line);
+  font-size: var(--td-text-12);
 }
 .td-map-doors :is(button, summary) {
   display: block;
-  min-block-size: 2.5rem;
-  padding: .5rem;
+  padding: .375rem .5rem;
   color: inherit;
   cursor: pointer;
   text-align: start;
 }
 .td-map-doors summary { display: list-item; }
 .td-map-doors button {
+  border-color: transparent;
   background: transparent;
-  border: 0;
-  color: var(--squad-mint);
+  color: var(--td-primary);
 }
-.td-map-doors :is(summary, button):hover { background: var(--squad-edge); }
-.td-map-doors small { margin-inline-start: 1.5rem; color: var(--squad-amber); }
+.td-map-doors :is(summary, button):hover { background: var(--td-control-hover); }
+.td-map-doors small { margin-inline-start: 1.5rem; color: var(--td-warning-ink); }

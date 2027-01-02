@@ -3,6 +3,7 @@ import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useStat
 import type { CSSProperties, ReactNode, RefObject } from 'react';
 import { assignSlots, mapSlots, SECTORS, slotPosition } from './layout.ts';
 import { navigationNotice, actorLabel, actorOmissions, actorStatus, sessionDiscriminators, type Actor, type AttentionRequest, type DeliveryReceipt, type Operation, type Squad, type SquadViewProps } from './model.ts';
+import './tokens.css';
 import './SquadView.css';
 import { useScopedState } from './scopedState.ts';
 import { useThreadLeg } from './village/useThreadLeg.ts';

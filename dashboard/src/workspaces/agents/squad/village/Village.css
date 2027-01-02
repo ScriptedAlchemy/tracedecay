@@ -1,3 +1,7 @@
+/*
+ * The village is drawn on the canvas. Everything here lies over it: controls, pins, cards and notices, in T3's
+ * type and colours. A pin is a small card on the map, and text never stands on the world without one.
+ */
 .td-town {
   position: relative;
   flex: 1;
@@ -6,13 +10,11 @@
   isolation: isolate;
   overflow: hidden;
   container: town / inline-size;
-  background: #161920;
-  color: #fff5d4;
-
+  /* The sky before the village is drawn, so nothing opens on black. */
+  background: linear-gradient(#a9c8e6, #d1dfef 58%, #e6dcc9);
+  color: var(--td-card-ink);
   border-radius: inherit;
-  font:
-    500 13px/1.4 system-ui,
-    sans-serif;
+  font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font);
 }
 .td-squad .td-town { min-height: 0; }
 .td-town canvas {
@@ -32,79 +34,54 @@
 .td-town-map-counts {
   width: fit-content;
   margin: 0;
-  padding: .25rem .45rem;
-  border-radius: .4rem;
-  background: #1a1c24c9;
-  color: #e1dfdb;
-  font-size: 11px;
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-11);
 }
 .td-town-title,
 .td-town-tools,
-.td-town-pages,
 .td-town-hint,
 .td-town-loading {
   position: absolute;
   z-index: 2;
 }
+/* Where this is: the page's title, then a quiet line for the place. */
 .td-town-title {
-  left: 19px;
-  top: 14px;
+  left: .75rem;
+  top: .75rem;
   display: grid;
-  gap: 4px;
-  text-shadow:
-    0 1px 5px #222a2f,
-    0 2px 15px #222a2fab;
+  gap: 1px;
+  max-width: min(18rem, calc(100% - 1.5rem));
+  padding: .375rem .625rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
   pointer-events: none;
 }
 .td-town-title strong {
-  font:
-    700 clamp(22px, 4cqi, 36px)/1.1 Georgia,
-    serif;
-  letter-spacing: -0.038em;
+  font: var(--td-weight-600) var(--td-text-14)/1.4286 var(--td-font);
 }
 .td-town-title span {
-  font:
-    700 10px/1.2 system-ui,
-    sans-serif;
-  text-transform: uppercase;
-  letter-spacing: 0.19em;
+  color: var(--td-ink-muted);
+  font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font);
 }
-.td-town-tools,
-.td-town-pages {
+.td-town-tools {
   display: flex;
-  gap: 4px;
+  gap: .25rem;
   align-items: center;
-  right: 15px;
-  top: 15px;
+  right: .75rem;
+  top: auto;
+  bottom: 3.5rem;
 }
-.td-town-tools { top: auto; bottom: 57px; }
 .td-town button,
-.td-town-caption,
-.td-town-pages {
+.td-town-caption {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  color: #fff5da;
-  background: #1a1c24ed;
-  border: 1px solid #ffffff38;
-  box-shadow: 0 2px 6px #0003;
-  border-radius: 9px;
-  min-height: 34px;
-  min-width: 34px;
-  padding: 0 7px;
-  cursor: pointer;
+  gap: .25rem;
 }
-.td-town button:hover,
-.td-town button[aria-pressed='true'] {
-  color: #351e18;
-  background: #fff0c5;
-  border-color: #e89d52;
-}
-.td-town button:focus-visible {
-  outline: 3px solid #ffb136;
-  outline-offset: 3px;
-}
+.td-town button { min-width: var(--td-control-28); }
+/* A resident on the map: a 12 px semibold name on a small card, with a quiet second line. */
 .td-town .td-town-label {
   position: absolute;
   transform: translateX(-50%);
@@ -112,23 +89,24 @@
   flex-direction: column;
   align-items: center;
   max-width: min(21.8%, 144px);
-  padding: 4px 10px;
-  min-height: 24px;
+  min-height: var(--td-control-24);
   min-width: 0;
-  border-radius: 14px;
-  font:
-    600 13px/1.1 Georgia,
-    serif;
+  padding: .125rem .5rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-6);
+  background: var(--td-card);
+  color: var(--td-card-ink);
+  box-shadow: var(--td-shadow);
+  font: var(--td-weight-600) var(--td-text-12)/1.3333 var(--td-font);
   z-index: 1;
 }
 .td-town span.td-town-label {
-  background: #33473b;
   pointer-events: none;
 }
 .td-town-label > span:first-child {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: .25rem;
   max-width: 100%;
 }
 .td-town-label > span:first-child > span {
@@ -149,30 +127,33 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font:
-    600 10px/1.2 system-ui,
-    sans-serif;
-  color: #ffe6a6;
+  color: var(--td-ink-muted);
+  font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font);
 }
+/* A count of what the agent is doing, and a mark when it needs someone. Small rectangles, as T3's badges are. */
 .td-town-label b,
 .td-town-label i {
-  font:
-    700 11px/16px system-ui,
-    sans-serif;
-  border-radius: 50%;
-  min-width: 16px;
-  background: #7cd3b9;
-  color: #1d292d;
+  min-width: 1rem;
+  padding: 0 .25rem;
+  border-radius: var(--td-radius-6);
+  background: color-mix(in srgb, var(--td-info) 20%, transparent);
+  color: var(--td-info-ink);
+  font: var(--td-weight-600) var(--td-text-11)/1.4545 var(--td-font);
+  text-align: center;
 }
 .td-town-label i {
-  background: #ffb440;
+  background: var(--td-warning-surface);
+  color: var(--td-warning-ink);
 }
 .td-town-label[data-resident-state='failed'] i {
-  background: #ff9080;
+  background: color-mix(in srgb, var(--td-danger) 20%, transparent);
+  color: var(--td-danger-ink);
 }
 .td-town-label[data-resident-state='waiting'] i {
-  background: #bcd9ff;
+  background: var(--td-subtle);
+  color: var(--td-ink-muted);
 }
+/* What was chosen on the map, with its facts and actions. */
 .td-town .td-town-caption {
   position: absolute;
   z-index: 6;
@@ -185,42 +166,37 @@
   grid-template-columns: minmax(0, 1fr);
   justify-content: start;
   cursor: default;
-  border: 1px solid #ffffff26;
-  border-radius: .75rem;
-  background: #1a1c24f5;
-  padding: 13px 17px;
-  gap: 5px;
-  box-shadow: 0 .5rem 2rem #0004;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  padding: .625rem .75rem;
+  gap: .25rem;
+  box-shadow: var(--td-shadow);
   overflow-wrap: anywhere;
 }
+.td-town-caption h3 {
+  margin: 0;
+  font-size: var(--td-text-14);
+}
 .td-town-caption span {
-  font-size: 12px;
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-12);
 }
-.td-town-pages {
-  top: auto;
-  bottom: 7rem;
-  left: 15px;
-  right: auto;
-  padding: 0;
-  gap: 5px;
-}
-.td-town-pages button {
-  font-size: 22px;
-  background: transparent;
-  box-shadow: none;
-  border: none;
-}
-.td-town-pages button:disabled {
-  opacity: 0.55;
+.td-town-caption button {
+  justify-self: start;
+  min-height: var(--td-control-24);
+  border-radius: var(--td-radius-6);
 }
 .td-town-hint {
-  bottom: 24px;
+  bottom: 3.5rem;
   left: 50%;
   transform: translateX(-50%);
+  padding: .125rem .5rem;
+  border-radius: var(--td-radius-6);
+  background: color-mix(in srgb, var(--td-card) 85%, transparent);
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-11);
   text-align: center;
-  text-shadow:
-    0 1px 4px #20192b,
-    0 1px 8px #20192b;
   pointer-events: none;
 }
 .td-town-loading {
@@ -228,77 +204,113 @@
   left: 50%;
   transform: translate(-50%, -50%);
 }
+span.td-town-loading {
+  padding: .375rem .625rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-12);
+}
+/* Nobody here yet, said as T3 says an empty page: a mark, a 14 px title and one quiet line. It leaves the village in view. */
+.td-town-empty {
+  position: absolute;
+  z-index: 2;
+  bottom: 4rem;
+  left: 50%;
+  translate: -50% 0;
+  display: grid;
+  justify-items: center;
+  gap: .25rem;
+  width: max-content;
+  max-width: min(22rem, calc(100% - 1.5rem));
+  margin: 0;
+  padding: .75rem 1rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-12);
+  text-align: center;
+  pointer-events: none;
+}
+.td-town-empty strong { color: var(--td-card-ink); font-size: var(--td-text-14); }
+/* A first visitor's one line, above the movement keys, until it is put away. */
+.td-town-hello {
+  position: absolute;
+  z-index: 7;
+  bottom: 3.75rem;
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  width: max-content;
+  max-width: calc(100% - 1.5rem);
+  margin: 0;
+  padding: .25rem .25rem .25rem .625rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
+  color: var(--td-card-ink);
+  font-size: var(--td-text-12);
+}
+.td-town .td-town-hello button { flex: none; min-height: var(--td-control-24); border-radius: var(--td-radius-6); }
+@media (pointer: coarse) {
+  .td-town-hello { bottom: 5rem; }
+}
+/* The map's toolbar is two rows high on a narrow panel. */
+@container town (width < 760px) {
+  .td-town:has(> .td-town-dock) .td-town-hello { bottom: 6.5rem; }
+}
 @container town (width<500px) {
   .td-town .td-town-label {
-    font-size: 11px;
-    padding: 3px 5px;
+    padding: .125rem .375rem;
     gap: 2px;
-    min-height: 20px;
-  }
-  .td-town-title {
-    left: 13px;
-    top: 11px;
   }
   .td-town-tools {
-    right: 12px;
+    right: .75rem;
     top: auto;
-    bottom: 57px;
+    bottom: 3.5rem;
   }
 }
 .td-town[data-ready='false'] .td-town-work {
   display: none;
 }
+/* Work that has a place on the map: a pull request, an issue, a street. */
 .td-town .td-town-work {
   position: absolute;
   transform: translate(-50%, 0);
-  border: 1px solid #96e3da;
-  background: #163d42ed;
-  box-shadow: 0 2px 6px #241e1999;
-  border-radius: 20px;
-  min-height: 24px;
-  padding: 2px 9px;
-  font:
-    700 11px/1.2 system-ui,
-    sans-serif;
+  min-height: var(--td-control-24);
+  padding: .125rem .5rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-6);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
+  font: var(--td-weight-500) var(--td-text-11)/1.4545 var(--td-font);
   z-index: 1;
-}
-.td-town .td-town-work[data-kind='issue'] {
-  background: #532f3bf5;
-  border-color: #ffb8ab;
-}
-.td-town .td-town-work[aria-pressed='true'],
-.td-town .td-town-work:hover {
-  background: #ffe5af;
-  color: #3a251c;
 }
 .td-town-caption > div {
   display: flex;
   overflow: auto;
-  gap: 5px;
-  padding: 5px 0 1px;
+  gap: .25rem;
+  padding: .25rem 0 1px;
 }
 .td-town-caption > div button {
-  min-height: 27px;
   min-width: max-content;
-  font: inherit;
-  background: #33473b;
-  border-color: #a6b28e;
-  box-shadow: none;
 }
 .td-town-caption time {
-  font-size: 10px;
-  color: #d5c4ab;
+  font-size: var(--td-text-11);
+  color: var(--td-ink-muted);
 }
 @container town (width<500px) {
   .td-town-hint {
     max-width: calc(100% - 150px);
-    font-size: 11px;
-    bottom: 15px;
   }
   .td-town .td-town-work {
-    font-size: 10px;
-    min-height: 20px;
-    padding: 2px 6px;
+    padding: .125rem .375rem;
   }
 }
 .td-town-viewport {
@@ -310,6 +322,22 @@
 .td-town-viewport:not([data-crossing]):has(> .td-town-loading) canvas {
   visibility: hidden;
 }
+/* The last frame, held under the world while its canvas is blank. */
+.td-town .td-town-still {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  user-select: none;
+}
+/* Once the world draws its own frames, the picture shows only while the canvas is hidden for a new size or a new street. */
+.td-town .td-town-still[data-live] { visibility: hidden; }
+.td-town .td-town-still[data-live]:has(+ canvas[style*='visibility: hidden']),
+.td-town-viewport:not([data-crossing]):has(> .td-town-loading) .td-town-still[data-live] { visibility: visible; }
+/* The world's own vignette. */
 .td-town-viewport:after {
   content: '';
   position: absolute;
@@ -320,13 +348,13 @@
 .td-town .td-town-ledger {
   display: grid;
   overflow: visible;
-  gap: 6px;
-  border-top: 1px solid #536053;
-  margin-top: 4px;
-  padding-top: 9px;
+  gap: .375rem;
+  border-top: 1px solid var(--td-line);
+  margin-top: .25rem;
+  padding-top: .5rem;
 }
 .td-town-ledger small {
-  color: #c4cebd;
+  color: var(--td-ink-muted);
 }
 .td-town-trade,
 .td-town-scrub,
@@ -335,40 +363,36 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px 12px;
+  gap: .25rem .75rem;
   min-width: 0;
 }
 .td-town-trade strong {
-  color: #ffd998;
-  font:
-    600 17px Georgia,
-    serif;
+  font: var(--td-weight-600) var(--td-text-12)/1.3333 var(--td-font);
 }
 .td-town-file code {
   overflow-wrap: anywhere;
-  color: #9fe0cd;
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-11);
   white-space: normal;
 }
 .td-town-scrub label {
   display: flex;
   flex: 1 1 12em;
   align-items: center;
-  gap: 8px;
+  gap: .5rem;
   flex-wrap: wrap;
 }
 .td-town-scrub input {
   flex: 1 1 6em;
-  accent-color: #ffc979;
+  accent-color: var(--td-primary);
   min-width: 6em;
 }
 .td-town .td-town-pin {
-  background: #392c22e8;
-  border-color: #ffe7ad;
   white-space: nowrap;
 }
 .td-town .td-town-pin small {
   display: block;
-  color: #9af5e1;
+  color: var(--td-ink-muted);
   font-size: inherit;
 }
 .td-town .td-town-folded {
@@ -376,43 +400,42 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: .25rem;
   transform: translate(-50%, 0);
 }
 .td-town .td-town-folded > .td-town-work {
   position: static;
   transform: none;
 }
+/* Someone is needed at this door. The pin keeps a finger's size on every pointer, so it is never lost on the map. */
 .td-town .td-town-request-landmark {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-width: 44px;
-  min-height: 44px;
+  gap: .25rem;
+  min-width: var(--td-touch);
+  min-height: var(--td-touch);
   padding: 3px;
-  background: #4b2d1cec;
-  border-color: #ffcc70;
-  border-radius: 8px;
-  color: #fff2c6;
+  border: 1px solid color-mix(in srgb, var(--td-warning) 50%, transparent);
+  border-radius: var(--td-radius-8);
+  background: color-mix(in srgb, var(--td-warning) 16%, var(--td-card));
+  color: var(--td-warning-ink);
   transform: translate(-50%, -50%);
 }
 .td-town .td-town-request-landmark span {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 1.5rem;
+  height: 1.5rem;
   padding: 2px;
-  background: #ffcc70;
-  color: #502e1d;
-  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
-  font-size: 14px;
+  border-radius: var(--td-radius-6);
+  background: var(--td-warning);
+  color: #1c1300;
+  font-size: var(--td-text-14);
+  font-weight: var(--td-weight-600);
 }
 .td-town .td-town-label[aria-pressed='true'] {
   max-width: min(56%, 230px);
-}
-.td-town .td-town-label[aria-pressed='true'] small {
-  color: #55331b;
 }
 
 .td-town .td-town-work {
@@ -421,47 +444,30 @@
 .td-town .td-town-work:has(small) {
   flex-direction: column;
   gap: 1px;
-  padding-inline: 5px;
+  padding-inline: .375rem;
 }
 .td-town-work small {
   max-width: 66px;
   overflow: hidden;
   text-overflow: ellipsis;
-  font: 600 10px/1.2 monospace;
+  color: var(--td-ink-muted);
+  font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font);
 }
 @container town (width<500px) {
-  .td-town-label b,
-  .td-town-label i {
-    min-width: 13px;
-    font-size: 10px;
-    line-height: 14px;
-  }
   .td-town-label > span:first-child {
     gap: 2px;
   }
   .td-town .td-town-label {
-    padding-inline: 5px;
+    padding-inline: .375rem;
   }
 }
 .td-town-work-nav {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 9px 13px;
+  gap: .5rem;
+  padding: .5rem .75rem;
   background: transparent;
-}
-.td-town-work-nav :is(button, select),
-.td-town-checks button {
-  color: #fff2cd;
-  background: #252833;
-  cursor: pointer;
-  border: 1px solid #ffffff30;
-  border-radius: 8px;
-  box-shadow: none;
-  min-height: 32px;
-  font: 600 12px system-ui;
-  padding: 4px 9px;
 }
 .td-town-work-nav select {
   flex: 1 1 8rem;
@@ -470,23 +476,18 @@
   text-overflow: ellipsis;
 }
 .td-town-work-nav .td-town-failure {
-  border-color: #ec9683;
-  color: #ffdfcc;
-  background: #642f2c;
+  border-color: color-mix(in srgb, var(--td-danger) 50%, transparent);
+  color: var(--td-danger-ink);
 }
 .td-town-work-nav span:not(:empty) {
   flex-basis: 100%;
-  font-size: 12px;
-  color: #c3c2cc;
-}
-.td-town-work-nav button:disabled {
-  cursor: default;
-  opacity: 0.6;
+  font-size: var(--td-text-12);
+  color: var(--td-ink-muted);
 }
 .td-town-checks {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: .625rem;
   align-items: start;
 }
 .td-town-checks div {
@@ -495,14 +496,14 @@
   gap: 3px;
 }
 .td-town-checks small {
-  color: #d4c7b9;
+  color: var(--td-ink-muted);
 }
 
 .td-town-playback {
   display: grid;
   grid-column: 2;
   justify-self: start;
-  gap: 10px;
+  gap: .5rem;
   max-width: 100%;
   overflow: auto;
   padding: 0;
@@ -514,51 +515,25 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: .375rem;
   min-width: 0;
 }
 .td-town-modes span {
   flex: 1 1 10em;
-}
-.td-town-playback button {
-  box-shadow: none;
-  background: #1a1c24ed;
-  border-color: #ffffff38;
-  padding: 0 12px;
-  min-height: 38px;
-  font: inherit;
-}
-.td-town-playback button:disabled {
-  opacity: 0.56;
-  cursor: default;
+  color: var(--td-ink-muted);
 }
 .td-town-seek button:not(.td-town-play) {
-  min-width: 40px;
-  font-size: 22px;
+  font-size: var(--td-text-14);
 }
 .td-town-seek input {
   min-width: 0;
   flex: 1 1 5rem;
-  accent-color: #ffc979;
+  accent-color: var(--td-primary);
 }
 .td-town-seek label {
   display: flex;
   align-items: center;
-  gap: 6px;
-}
-.td-town-seek select {
-  min-height: 38px;
-  padding: 0 6px;
-  border: 1px solid #a6b28e;
-  border-radius: 9px;
-  background: #252833;
-  color: inherit;
-  font: inherit;
-}
-.td-town-seek select:focus-visible,
-.td-town-seek input:focus-visible {
-  outline: 3px solid #ffb136;
-  outline-offset: 3px;
+  gap: .375rem;
 }
 .td-town-playback ul {
   margin: 0;
@@ -570,9 +545,9 @@
   padding: 6px;
 }
 .td-town-playback li small { display: block; }
-.td-town-playback li:has([aria-pressed='true']) { border-inline-start: 3px solid #ffca80; padding-inline-start: 6px; }
+.td-town-playback li:has([aria-pressed='true']) { border-inline-start: 2px solid var(--td-primary); padding-inline-start: 6px; }
 .td-town-playback li + li {
-  margin-top: 8px;
+  margin-top: .5rem;
 }
 .td-town-playback li button {
   display: inline-flex;
@@ -581,28 +556,22 @@
 }
 .td-town-playback code {
   display: block;
-  color: #9fe0cd;
+  color: var(--td-ink-muted);
   white-space: normal;
 }
 .td-town-playback small {
-  color: #c4cebd;
-}
-.td-town-title .td-town-region {
-  font:
-    italic 14px/1.2 Georgia,
-    serif;
-  letter-spacing: 0.02em;
-  color: #ffecb9;
-  text-transform: none;
+  color: var(--td-ink-muted);
 }
 
 .td-town-playback:has(.td-town-seek),
 .td-town-playback:has([role='status']) {
-  padding: .7rem;
-  border: 1px solid #ffffff30;
-  border-radius: .75rem;
-  background: #1a1c24f5;
+  padding: .625rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
 }
+/* One toolbar along the foot of the map: the lists, the recording, and the view. */
 .td-town-dock {
   position: absolute;
   z-index: 8;
@@ -611,33 +580,38 @@
   max-height: calc(100% - 9rem);
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: .4rem;
+  gap: .375rem;
   align-items: end;
   pointer-events: none;
 }
 .td-town-dock > * { pointer-events: auto; }
-.td-town-camera { display: flex; gap: 4px; grid-column: -2; }
-.td-town-dock nav { display: flex; flex-wrap: wrap; gap: .4rem; }
+/* The view's controls in one small group, as on T3's own map. */
+.td-town-camera {
+  display: flex;
+  gap: 2px;
+  grid-column: -2;
+  padding: 2px;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
+}
+.td-town .td-town-camera button {
+  min-height: var(--td-control-24);
+  min-width: var(--td-control-24);
+  padding: 0;
+  border-color: transparent;
+  border-radius: var(--td-radius-6);
+  background: transparent;
+}
+.td-town .td-town-camera button:hover { background: var(--td-control-hover); }
+.td-town-dock nav { display: flex; flex-wrap: wrap; gap: .375rem; }
 .td-town-dock nav:empty { display: none; }
 .td-town-dock[data-replay='true'] .td-town-playback {
   grid-column: 1 / -2;
   width: min(32rem, 100%);
 }
-.td-town .td-town-dock nav button,
-.td-town .td-town-dock[data-replay='false'] .td-town-modes button {
-  min-height: 2.4rem;
-  border-color: #d9a36c;
-  border-radius: .65rem;
-  background: #30232af7;
-  color: #fff0ca;
-  font: 700 14px Georgia, serif;
-}
-.td-town .td-town-dock nav button:is([aria-expanded='true'], [data-attention='true']) {
-  border-color: #ffe7ac;
-  background: #ffdf99;
-  color: #451f1e;
-}
-.td-town-dock nav button > span { margin-inline-start: .2em; font-variant-numeric: tabular-nums; }
+.td-town-dock nav button > span { margin-inline-start: .2em; color: var(--td-ink-muted); font-variant-numeric: tabular-nums; }
 .td-town-explore {
   position: absolute;
   z-index: 9;
@@ -647,35 +621,28 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: .75rem;
-  border: 1px solid #d9a36c;
-  border-radius: .7rem;
-  background: #30232af7;
-  box-shadow: 0 .75rem 2rem #0004;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
 }
-.td-town-explore > button { margin-block-end: .45rem; }
+.td-town-explore > button { margin-block-end: .5rem; }
 @container town (width < 760px) {
   .td-town-dock[data-replay='true'] .td-town-playback {
     grid-column: 1 / -1;
     max-height: min(60dvh, calc(100cqh - 9rem));
-    gap: 6px;
+    gap: .375rem;
   }
-  .td-town-dock[data-replay='true'] .td-town-camera { grid-row: 1; }
-  .td-town-dock[data-replay='true'] .td-town-playback button { min-height: 44px; }
+  .td-town-dock[data-replay='true'] .td-town-camera { grid-row: 1; justify-self: end; }
   .td-town-dock { grid-template-columns: minmax(0, 1fr) auto; }
-  .td-town-dock nav { grid-column: 1 / -1; flex-wrap: nowrap; gap: .2rem; }
+  .td-town-dock nav { grid-column: 1 / -1; flex-wrap: nowrap; gap: .25rem; }
   .td-town-playback { grid-column: 1; }
   .td-town-hint { display: none; }
   .td-town .td-town-dock nav button {
     flex: 1 1 0;
-    flex-direction: column;
-    padding: 0 .12rem;
-    gap: 0;
-    font-size: .75rem;
+    padding: 0 .25rem;
     white-space: normal;
-    min-height: 44px;
   }
-  .td-town .td-town-dock[data-replay='false'] .td-town-modes button,
-  .td-town .td-town-camera button { min-height: 44px; }
   .td-town-tools { top: 3.5rem; bottom: auto; }
   .td-town-explore { inset-block-end: 7.2rem; }
 }
@@ -684,10 +651,11 @@
 .td-walk-action {
   position: absolute;
   z-index: 3;
-  top: 64px;
+  top: 4rem;
   left: 50%;
   transform: translateX(-50%);
 }
+/* Where the person at the keyboard is, and what they just did. */
 .td-town-operator {
   pointer-events: none;
   display: block;
@@ -695,60 +663,61 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  margin-top: 5px;
-  padding: 5px 10px;
-  border: 1px solid #8df5ff;
-  border-radius: 18px;
-  background: #183556ed;
-  color: #bcfaff;
-  font: 600 12px/1.4 system-ui, sans-serif;
-  text-transform: none;
-  letter-spacing: normal;
+  padding: .125rem .5rem;
+  border: 1px solid color-mix(in srgb, var(--td-primary) 45%, transparent);
+  border-radius: var(--td-radius-6);
+  background: var(--td-card);
+  color: var(--td-card-ink);
+  font: var(--td-weight-500) var(--td-text-11)/1.4545 var(--td-font);
 }
+.td-town-title .td-town-operator { margin-block: .125rem; color: var(--td-card-ink); font: var(--td-weight-500) var(--td-text-11)/1.4545 var(--td-font); }
 .td-town-caption .td-town-routes {
   display: grid;
-  gap: 6px;
+  gap: .375rem;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.td-town-routes > div { display: flex; flex-wrap: wrap; gap: 5px; }
-.td-town-routes button[aria-current='step'] { background: #ffdc91; color: #362933; }
+.td-town-routes > div { display: flex; flex-wrap: wrap; gap: .25rem; }
 
 .td-town-viewport:has(.td-walk) { container: street / size; }
 .td-town-viewport .td-walk { z-index: 3; }
 .td-town-viewport .td-walk-sign :is(strong, small) { display: block; }
 .td-walk-sign strong { overflow-wrap: anywhere; }
+/* The name of the road ahead, which opens the list of roads. */
 .td-walk-footpath {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: .55rem;
+  gap: .375rem;
   width: fit-content;
   max-width: 100%;
-  margin-block: .22rem;
-  border: 1px solid #f1cf966b;
-  border-radius: .5rem;
-  background: #241722db;
-  padding: .3rem .5rem;
-  font: italic 600 clamp(.9rem, 1.35cqi, 1.2rem) Georgia, serif;
-  color: #ffe5aa;
+  min-height: var(--td-control-28);
+  border: 1px solid var(--td-control-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-control);
+  padding: 0 .5rem;
+  font: var(--td-weight-500) var(--td-text-12)/1.3333 var(--td-font);
+  color: var(--td-control-ink);
   overflow-wrap: anywhere;
+  pointer-events: auto;
 }
 .td-walk-footpath::after {
   content: '';
-  width: .4rem;
-  height: .4rem;
+  width: .375rem;
+  height: .375rem;
   border: solid currentColor;
-  border-width: 0 1px 1px 0;
+  border-width: 0 1.5px 1.5px 0;
   rotate: 45deg;
+  translate: 0 -1px;
 }
-.td-walk-footpath:has(select:focus-visible) { outline: 2px solid currentColor; }
+.td-walk-footpath:has(select:focus-visible) { outline: 2px solid var(--td-focus); outline-offset: 1px; }
 .td-walk-footpath select {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  min-height: 0;
   opacity: 0;
   pointer-events: auto;
   cursor: pointer;
@@ -761,71 +730,107 @@
   pointer-events: auto;
   overflow-wrap: anywhere;
 }
-.td-town-viewport .td-walk .td-coast-pages button { font-size: .82rem; padding: .3rem .5rem; }
 .td-street-search {
-  font: 600 .82rem/1.4 system-ui, sans-serif;
-  background: #241722db;
-  padding: .3rem .5rem;
-  border-radius: .5rem;
-  letter-spacing: normal;
+  padding: 0;
+  font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font);
+  pointer-events: auto;
 }
-.td-street-search summary { cursor: pointer; }
+.td-street-search summary {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  min-height: var(--td-control-28);
+  padding: 0 .5rem;
+  border: 1px solid var(--td-control-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-control);
+  color: var(--td-control-ink);
+  font-weight: var(--td-weight-500);
+  list-style: none;
+  cursor: pointer;
+}
+.td-street-search summary::-webkit-details-marker { display: none; }
+.td-street-search summary:hover { background: var(--td-control-hover); }
+.td-street-search[open] > summary { border-color: var(--td-primary); }
+.td-street-search[open] {
+  padding: .375rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  box-shadow: var(--td-shadow);
+}
 .td-street-coverage > div {
   max-block-size: 22vh;
   overflow-y: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
 }
-.td-street-coverage small { margin-block: .4rem; }
-.td-street-search form { display: flex; flex-wrap: wrap; gap: .4rem; padding-block: .4rem; }
+.td-street-coverage small { display: block; margin-block: .375rem; color: var(--td-ink-muted); }
+.td-street-search form { display: flex; flex-wrap: wrap; gap: .375rem; padding-block: .375rem; }
+/* Files that match what was typed. Each is a row that walks there. */
+.td-file-suggestions { display: grid; width: 100%; margin: 0; padding: 0; list-style: none; }
+.td-town-viewport .td-walk .td-file-suggestions button {
+  width: 100%;
+  justify-content: flex-start;
+  border-color: transparent;
+  background: transparent;
+  font-family: var(--td-font-mono);
+  font-weight: var(--td-weight-400);
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.td-town-viewport .td-walk .td-file-suggestions button:hover { background: var(--td-control-hover); }
 .td-street-search input {
   min-width: 0;
   width: 100%;
-  padding: .35rem;
-  border: 1px solid #f1cf966b;
-  border-radius: .35rem;
-  background: #201820;
-  color: #fff3d6;
+  font-weight: var(--td-weight-400);
   user-select: text;
 }
+/* What stands at this door: a card at the edge of the street. */
 .td-coast-card {
   max-height: 50%;
   overflow: auto;
   position: absolute;
   right: 2%;
   bottom: 5rem;
-  padding: .85rem;
+  padding: .75rem;
   width: min(24rem, 94%);
-  background: #251d1eee;
-  border: 1px solid #e7c2789c;
-  border-radius: .95rem;
-  box-shadow: 0 .4rem 1.5rem #1c0e123d;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  color: var(--td-card-ink);
+  box-shadow: var(--td-shadow);
+  font: var(--td-weight-400) var(--td-text-12)/1.5 var(--td-font);
+  text-shadow: none;
   overflow-wrap: anywhere;
   cursor: auto;
 }
 .td-coast-card :is(strong, small) { display: block; min-width: 0; }
+.td-coast-card > strong:first-child { font-size: var(--td-text-14); }
 .td-town-viewport .td-walk .td-coast-card .td-trace-pipe[aria-pressed="true"] {
-  background: #17534f;
-  box-shadow: inset 0 0 0 2px #7ef4dc;
+  border-color: var(--td-primary);
+  background: color-mix(in srgb, var(--td-primary) 14%, var(--td-control));
 }
-.td-coast-card summary .td-coast-import { display: inline; color: #ffda86; }
-.td-coast-card small { margin-block: .4rem; color: #ffd690; }
+.td-coast-card summary { cursor: pointer; color: var(--td-ink-muted); font-weight: var(--td-weight-500); }
+.td-coast-card summary .td-coast-import { display: inline; color: var(--td-info-ink); }
+.td-coast-card small { margin-block: .375rem; color: var(--td-ink-muted); }
 .td-coast-fleet { width: auto; max-width: 94%; }
-.td-coast-card [aria-disabled="true"] { opacity: .66; cursor: default; }
-.td-coast-card > div { margin-top: .25rem; display: flex; flex-wrap: wrap; gap: .3rem; }
+.td-coast-card [aria-disabled="true"] { opacity: .6; cursor: default; }
+.td-coast-card > div { margin-top: .25rem; display: flex; flex-wrap: wrap; gap: .25rem; }
 .td-coast-card > .td-region-life { display: block; }
 .td-region-life b { display: block; }
-.td-region-life > div { padding-block: .3rem; border-top: 1px solid #e7c27840; }
+.td-region-life > div { padding-block: .375rem; border-top: 1px solid var(--td-line); }
 .td-town-viewport .td-walk .td-coast-card button {
   touch-action: pan-y;
-  font-size: .82rem;
-  padding: .42rem .65rem;
+  min-height: var(--td-control-24);
+  border-radius: var(--td-radius-6);
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 /* Movement waits for the coast. The map, a stop and requests do not. */
-.td-walk[aria-disabled='true'] :is(button, select):not([aria-disabled='false'], [aria-disabled='false'] *) { opacity: .66; cursor: default; }
+.td-walk[aria-disabled='true'] :is(button, select):not([aria-disabled='false'], [aria-disabled='false'] *) { opacity: .6; cursor: default; }
 @container street (max-width: 675px) {
   /* The sign shares the top of the street with the roster, directory,
      building and travel controls. Only the space left over can hold a card. */
@@ -853,16 +858,14 @@
   }
 }
 @container street (width < 546px) {
-  .td-town-viewport .td-walk-sign { top: 3.8rem; max-width: 63%; }
   .td-town-viewport .td-walk[data-zone='Gate']:has(.td-walk-enter):not(:has(.td-coast-card)) .td-walk-sign {
     top: auto;
     bottom: 7.5rem;
     max-width: calc(94% - 6rem);
   }
   .td-walk:has(> .td-coast-card) { padding-bottom: 7.7rem; }
-  .td-walk:has(> .td-coast-card) .td-walk-sign { margin-top: 3rem; }
   /* The board over the gate and its card already say where this is. Leave the board in view. */
-  .td-walk:has(> .td-gate-card) .td-walk-sign { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .4rem; }
+  .td-walk:has(> .td-gate-card) .td-walk-sign { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .375rem; }
   /* A row item keeps its text's full width. Long names still end in an ellipsis inside the sign. */
   .td-walk:has(> .td-gate-card) .td-walk-sign > * { min-width: 0; max-width: 100%; }
   .td-walk:has(> .td-gate-card) .td-walk-caption {
@@ -873,27 +876,28 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
+  /* With nothing left to show, the sign leaves no empty card behind. */
+  .td-walk:has(> .td-gate-card) .td-walk-sign:not(:has(> :not(.td-walk-caption))) { display: none; }
   .td-walk > .td-coast-card { max-height: min(100%, 40cqh); }
   /* The walker stands mid-road and an agent at its file stands to the right. The card keeps to the left of both. */
-  .td-walk > .td-gate-card { justify-self: start; margin-left: 2%; width: 40%; max-height: min(100%, 56cqh); padding: .7rem; }
+  .td-walk > .td-gate-card { justify-self: start; margin-left: 2%; width: 40%; max-height: min(100%, 56cqh); padding: .625rem; }
   /* With an agent at the door too, the card sits below everyone's feet and scrolls. */
   .td-walk > .td-gate-card-low { justify-self: center; margin-left: 0; width: 96%; max-height: 18cqh; }
   /* A town's name hangs high and its notices at the walker's shoulders. Every control keeps above or below them. */
   .td-walk:has(> .td-town-card) {
     grid-template: max-content minmax(0, 1fr) / repeat(4, minmax(0, 1fr));
-    gap: 0 .3rem;
+    gap: 0 .25rem;
   }
-  /* The observations note is in this corner. The buttons start below it. */
+  /* The note about what is shown is in this corner. The buttons start below it. */
   .td-squad:has(.td-squad-coverage) .td-walk:has(> .td-town-card) { padding-top: 3.2rem; }
   .td-walk:has(> .td-town-card) > .td-walk-actions { grid-area: 1 / 1 / 2 / 3; flex-flow: row; align-items: stretch; }
   .td-town-viewport .td-walk:has(> .td-town-card) > .td-symbol-open { grid-area: 1 / auto; width: 100%; white-space: normal; }
   .td-town-viewport .td-walk:has(> .td-town-card) > .td-symbol-open,
   .td-town-viewport .td-walk:has(> .td-town-card) > .td-walk-actions > button {
-    min-height: 44px;
     padding-inline: .25rem;
   }
-  .td-town-card > :is(strong, small) { display: inline; margin-right: .4rem; }
-  .td-town-card > button { display: block; margin-top: .3rem; }
+  .td-town-card > :is(strong, small) { display: inline; margin-right: .375rem; }
+  .td-town-card > button { display: block; margin-top: .25rem; }
   /* Leave the centre clear for the walker, with the card and buttons on either side. */
   .td-walk > .td-town-card {
     grid-area: 2 / 1 / 3 / 3;
@@ -901,17 +905,17 @@
     width: calc(100% - 1.9rem);
     margin-left: .5rem;
     max-height: 6.6rem;
-    padding: .5rem .6rem;
+    padding: .5rem .625rem;
   }
-  .td-town-viewport .td-walk[data-zone='Gate']:has(> .td-town-card) > .td-walk-sign {
+  .td-town-viewport .td-walk[data-zone='Gate']:has(> .td-town-card) .td-walk-sign {
     grid-area: 2 / 3 / 3 / -1;
     justify-self: end;
     align-self: end;
     justify-content: flex-end;
     width: calc(100% - 1rem);
   }
-  .td-walk:has(> .td-town-card) > .td-walk-sign > .td-coast-pages { display: contents; }
-  .td-walk:has(> .td-town-card) > .td-walk-sign button:first-child { order: 1; }
+  .td-walk:has(> .td-town-card) .td-walk-sign > .td-coast-pages { display: contents; }
+  .td-walk:has(> .td-town-card) .td-walk-sign button:first-child { order: 1; }
 }
 @container street ((width < 546px) and (height < 660px)) or (height < 420px) {
   /* The way in comes first. The gate and the workspace list both give the project's identifier. */
@@ -930,24 +934,23 @@
   }
   .td-walk:has(> .td-town-card) > .td-walk-actions { grid-area: 1 / 2; flex-flow: row; max-width: none; }
   .td-town-viewport .td-walk:has(> .td-town-card) > .td-symbol-open { grid-area: auto / 2; max-width: 16cqw; white-space: normal; }
-  .td-town-viewport .td-walk:has(> .td-town-card) > .td-walk-sign { grid-area: 1 / 1 / 5 / 2; justify-self: start; position: static; margin: 0; }
+  .td-town-viewport .td-walk:has(> .td-town-card) .td-walk-sign { grid-area: 1 / 1 / 5 / 2; justify-self: start; position: static; margin: 0; }
   .td-walk:has(> .td-town-card) .td-walk-caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   /* Above the walker's head, their own name would touch a notice. It stands at their side instead. */
   .td-town-viewport .td-walk:has(> .td-town-card) > button[data-character='traveller'] {
     translate: clamp(0px, var(--character-x, 50cqi) - 100% - 1.3rem, 100cqi - 100%) 0;
   }
-  .td-walk > .td-town-card { grid-area: 4 / 2; position: static; width: 23cqw; max-height: 100%; padding: .5rem .6rem; }
+  .td-walk > .td-town-card { grid-area: 4 / 2; position: static; width: 23cqw; max-height: 100%; padding: .5rem .625rem; }
 }
 
+/* A gate's name on the map. */
 .td-town .td-town-gate {
   max-width: min(150px, 38%);
-  min-height: 30px;
   gap: 0;
   overflow: hidden;
   white-space: nowrap;
-  color: #ffebc8;
-  background: #34261ee6;
-  border-color: #d8af76;
+  font-weight: var(--td-weight-600);
+  font-size: var(--td-text-12);
 }
 .td-town .td-town-gate > span {
   min-width: 0;
@@ -963,15 +966,23 @@
   top: min(calc(var(--gate-y) + 40px), calc(100% - 64px));
   width: max-content;
   max-width: min(300px, calc(100% - 16px));
-  padding: 5px 9px;
-  border: 1px solid #ffcc70;
-  border-radius: 8px;
-  background: #21180f;
-  color: #fff2cd;
-  font: 600 12px/1.35 system-ui, sans-serif;
+  padding: .25rem .5rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-6);
+  background: var(--td-card);
+  color: var(--td-card-ink);
+  box-shadow: var(--td-shadow);
+  font: var(--td-weight-400) var(--td-text-11)/1.4545 var(--td-font);
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+/* A pin and a row keep their corners under a finger. Only a plain control becomes a capsule. */
 @media (pointer: coarse) {
-  .td-town .td-town-gate { min-height: 42px; }
+  .td-town :is(.td-town-label, .td-town-work, .td-town-gate, .td-town-request-landmark) { border-radius: var(--td-radius-8); }
+  .td-town .td-town-camera button { border-radius: var(--td-radius-6); }
+  /* A small action inside a card is a capsule under a finger, like every other control. */
+  .td-town-caption button,
+  .td-town .td-town-hello button,
+  .td-town-viewport .td-walk .td-coast-card button,
+  .td-street-search summary { border-radius: var(--td-radius-capsule); }
 }

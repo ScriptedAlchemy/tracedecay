@@ -8,12 +8,10 @@
 }
 
 .td-thread-loom :is(header, footer, .loom-info) { flex-shrink: 0; }
-.td-thread-loom button { background: transparent; border: 0; font: inherit; }
-.td-thread-loom .loom-info { flex-wrap: wrap; gap: 4px; }
+.td-thread-loom .loom-info { flex-wrap: wrap; gap: 0.25rem 0.5rem; }
 .td-thread-loom .loom-info select {
   flex: 1 1 12rem;
   max-width: 100%;
-  border: 1px solid #385665;
   text-overflow: ellipsis;
 }
 
@@ -27,8 +25,9 @@
   overflow: hidden;
 }
 
-.td-thread-loom [role="status"] { padding: 8px var(--inset); color: #efbc78; }
-.td-thread-loom .loom-field [role="status"] { text-align: center; margin-block: 4rem; }
-.td-thread-loom .td-thread-coverage { color: #adc5cf; font-size: 12px; }
-.td-thread-loom .td-thread-coverage summary { cursor: pointer; padding-block: 8px; }
+.td-thread-loom [role="status"] { margin: 0; padding: 0.5rem var(--inset); color: var(--td-warning-ink); }
+/* Over the dark bed, whatever the theme. */
+.td-thread-loom .loom-field [role="status"] { text-align: center; margin-block: 4rem; color: #d7e3e8; }
+.td-thread-loom .td-thread-coverage { color: var(--td-ink-muted); }
+.td-thread-loom .td-thread-coverage summary { min-height: var(--td-control-32); cursor: pointer; }
 .td-thread-loom p { margin: 0; overflow-wrap: anywhere; }

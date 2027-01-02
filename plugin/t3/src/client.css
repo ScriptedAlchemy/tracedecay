@@ -8,35 +8,45 @@
 }
 
 .td-project-navigation-shell {
-  --td-host-focus: var(--contrast-ring, var(--ring));
+  /* Room at the end of the one toolbar row for the thread's two tools. */
+  --thread-tools: 10.75rem;
+  --toolbar-row: 2.5rem;
+  position: relative;
   height: 100%;
   overflow: hidden;
-  background: var(--background);
-  color: var(--contrast-foreground, var(--foreground));
+  background: var(--td-surface);
+  color: var(--td-ink);
+  font: var(--td-weight-400) var(--td-text-14)/1.4286 var(--td-font);
 }
 
 .td-project-map-notice {
   flex: none;
   margin: 0;
-  padding: 0.5rem 0.75rem;
-  background: var(--warning-surface);
-  color: var(--warning-foreground);
-  font-size: 0.8125rem;
+  padding: 0.375rem 0.75rem;
+  background: var(--td-warning-surface);
+  color: var(--td-warning-ink);
+  font-size: var(--td-text-12);
 }
 
 .td-project-navigation-content { overflow: auto; }
 .td-project-navigation-content > .td-project-world { height: auto; }
 
-.td-project-navigation-controls {
+.td-project-navigation-controls,
+.td-world-toolbar {
+  box-sizing: border-box;
   display: flex;
   flex: none;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  border-bottom: 1px solid var(--contrast-toolbar-border, var(--toolbar-border));
-  font: 0.8125rem/1.5 system-ui, sans-serif;
+  gap: 0.375rem;
+  min-height: var(--toolbar-row);
+  padding: 0.375rem 0.75rem;
+  border-bottom: 1px solid var(--contrast-toolbar-border, var(--toolbar-border, var(--td-line)));
+  background: var(--toolbar-background, var(--td-surface));
+  color: var(--contrast-toolbar-foreground, var(--toolbar-foreground, var(--td-ink)));
+  font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font);
 }
+
+.td-project-navigation-controls { flex-wrap: wrap; }
 
 .td-project-navigation-controls label {
   display: flex;
@@ -44,21 +54,41 @@
   align-items: center;
   gap: 0.5rem;
   min-width: 0;
+  color: var(--td-ink-muted);
+  font-weight: var(--td-weight-500);
 }
 
 .td-project-navigation-controls select {
   flex: 1;
   min-width: 0;
+  text-overflow: ellipsis;
 }
 
-.td-project-navigation-controls :is(select, button) {
-  padding: 0.4rem 0.6rem;
-  font: inherit;
-  border-radius: 0.5rem;
+.td-project-navigation-controls p {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--td-ink-muted);
 }
 
-.td-project-navigation-controls button:not(:disabled) { cursor: pointer; }
-.td-project-navigation-controls p { flex-basis: 100%; margin: 0; }
+/* A button that can do nothing yet takes no room. Visiting is offered once another project is chosen. */
+.td-project-navigation-controls > button:disabled { display: none; }
+
+/*
+ * With a thread in hand the world has a toolbar of its own. The two share one row: the project at the start and
+ * the thread's tools at the end. A notice under the project row needs its own line, so the rows part while it shows.
+ * The timeline takes the world's place and hides its toolbar, so the project row stands alone above it.
+ */
+.td-project-navigation-shell:has(.td-world-toolbar):not(:has(> .td-project-map-notice, .td-thread-loom))
+  > .td-project-navigation-controls:not(:has(> p)) {
+  position: absolute;
+  z-index: 41;
+  inset-block-start: 0;
+  inset-inline: 0 var(--thread-tools);
+  flex-wrap: nowrap;
+  padding-inline-end: 0;
+  border-bottom-color: transparent;
+  background: none;
+}
 
 .td-project-world {
   position: relative;
@@ -69,8 +99,9 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #14161d;
-  color: #f3f0e9;
+  /* The sky before the world is drawn, so nothing opens on black. */
+  background: linear-gradient(#a9c8e6, #d1dfef 58%, #e6dcc9);
+  color: var(--td-ink);
 }
 
 .td-project-world > .td-squad {
@@ -88,20 +119,8 @@
   container-type: inline-size;
   position: relative;
   z-index: 40;
-  display: flex;
-  flex: none;
-  align-items: center;
   align-self: stretch;
   justify-content: flex-end;
-  gap: 0.35rem;
-  padding: 0.4rem 0.75rem;
-  font: 0.8125rem/1.5 system-ui, sans-serif;
-}
-
-.td-project-navigation-controls,
-.td-world-toolbar {
-  background: var(--toolbar-background);
-  color: var(--contrast-toolbar-foreground, var(--toolbar-foreground));
 }
 
 .td-world-toolbar * { box-sizing: border-box; }
@@ -141,9 +160,10 @@
 .td-project-world-loading select {
   display: block;
   max-width: 100%;
-  margin-top: 0.4rem;
+  margin-top: 0.375rem;
 }
 
+/* What the world is doing, or why it cannot: a quiet line at the foot of the view. */
 .td-project-world-notice {
   position: absolute;
   inset-inline-start: 0.75rem;
@@ -152,84 +172,95 @@
   pointer-events: none;
   max-width: calc(100% - 1.5rem);
   margin: 0;
-  padding: 0.5rem 0.7rem;
-  border-radius: 0.5rem;
-  font: 0.75rem/1.5 system-ui, sans-serif;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  color: var(--td-ink-muted);
+  box-shadow: var(--td-shadow);
+  font: var(--td-weight-400) var(--td-text-12)/1.3333 var(--td-font);
 }
+.td-project-world-notice strong { font-weight: var(--td-weight-500); }
+
+/* Nothing of the world is on screen. The notice is the page's empty state: a mark, a 14 px title, one quiet line. */
+.td-project-world-notice[data-alone] {
+  inset-block: 50% auto;
+  inset-inline: 50% auto;
+  translate: -50% -50%;
+  display: grid;
+  width: max-content;
+  justify-items: center;
+  gap: 0.375rem;
+  max-width: min(22rem, calc(100% - 1.5rem));
+  padding: 1rem 1.25rem;
+  text-align: center;
+}
+.td-project-world-notice[data-alone] strong { color: var(--td-card-ink); font-size: var(--td-text-14); font-weight: var(--td-weight-600); }
 
 .td-world-tools {
   position: relative;
 }
 
+/* Both tools keep one width, so the project row beside them knows how much room is left. */
 .td-world-toolbar > button,
 .td-world-tools > summary {
-  padding: 0.4rem 0.65rem;
-  border-radius: 0.5rem;
-  font: inherit;
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 4.75rem;
+  min-height: var(--td-control-28);
+  padding: 0 0.5rem;
+  overflow: hidden;
+  border: 1px solid var(--td-control-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-control);
+  color: var(--td-control-ink);
+  font: var(--td-weight-500) var(--td-text-12)/1.3333 var(--td-font);
   list-style: none;
-  cursor: pointer;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .td-world-tools > summary::-webkit-details-marker { display: none; }
+.td-world-tools > summary:hover { background: var(--td-control-hover); }
 
-:is(.td-project-navigation-controls > button, .td-project-navigation-controls select,
-    .td-world-toolbar > button, .td-world-tools > summary) {
-  border: 1px solid var(--contrast-toolbar-border, var(--toolbar-border));
-  background: var(--toolbar-control);
-  color: var(--contrast-toolbar-control-foreground, var(--toolbar-control-foreground));
-}
-
-:is(.td-project-navigation-controls > button, .td-project-navigation-controls select,
-    .td-world-toolbar > button, .td-world-tools > summary):hover:not(:disabled) {
-  background: var(--toolbar-control-hover);
-}
-
-:is(.td-project-navigation-controls > button, .td-project-navigation-controls select,
-    .td-world-toolbar > button, .td-world-tools summary,
-    .td-world-tools-content :is(input, textarea, select, button, a)):focus-visible {
-  outline: 2px solid var(--td-host-focus);
-  outline-offset: 2px;
-}
-
-.td-world-tools[open] > summary { border-color: var(--td-host-focus); }
-
-:is(.td-project-navigation-controls, .td-world-tools-content) :is(button, input, select, textarea):disabled {
-  opacity: 0.6;
+.td-world-tools[open] > summary {
+  border-color: var(--td-primary);
+  background: color-mix(in srgb, var(--td-primary) 14%, var(--td-control));
 }
 
 .td-world-tools-content {
   position: absolute;
   inset-inline-end: 0;
-  inset-block-start: calc(100% + 0.5rem);
+  inset-block-start: calc(100% + 0.375rem);
   width: min(24rem, calc(100cqi - 1.5rem));
   max-height: min(72dvh, 36rem);
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0.25rem;
-  border-radius: 0.75rem;
-  box-shadow: 0 0.75rem 2.5rem #0005;
+  padding: 0.25rem 0;
+  border: 1px solid var(--td-line);
+  border-radius: var(--td-radius-8);
+  background: var(--td-card);
+  color: var(--td-card-ink);
+  box-shadow: var(--td-shadow);
 }
 
-.td-project-world-notice,
-.td-world-tools-content {
-  border: 1px solid var(--contrast-border, var(--border));
-}
-
-.td-project-world-notice,
-.td-world-tools-content,
 :is(.td-project-navigation-controls, .td-world-tools-content) option {
-  background: var(--popover);
-  color: var(--contrast-popover-foreground, var(--popover-foreground));
+  background: var(--td-card);
+  color: var(--td-card-ink);
 }
 
 .td-world-tools-content .td-impact { margin: 0; }
 .td-world-tools-content .td-impact:last-child { border-bottom: 0; }
-.td-world-tools-note { padding: 0.5rem 0.75rem; font-size: 0.75rem; }
+
+.td-world-tools-note {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  color: var(--td-ink-muted);
+  font-size: var(--td-text-12);
+}
 
 @media (forced-colors: active) {
-  .td-project-navigation-shell { --td-host-focus: Highlight; }
-
   :is(.td-project-navigation-controls, .td-world-tools-content) :is(button, input, select, textarea):disabled {
     opacity: 1;
     color: GrayText;
@@ -244,46 +275,42 @@
   overflow: auto;
   overscroll-behavior: contain;
   padding: 0.75rem;
-  border-block-end: 1px solid var(--contrast-border, var(--border));
-  background: var(--popover);
-  color: var(--contrast-popover-foreground, var(--popover-foreground));
-  font: 0.8125rem/1.5 system-ui, sans-serif;
+  border-block-end: 1px solid var(--td-line);
+  background: var(--td-card);
+  color: var(--td-card-ink);
+  font: var(--td-weight-400) var(--td-text-14)/1.4286 var(--td-font);
   /* A path has no spaces to wrap at, and a phone is narrower than most. */
   overflow-wrap: anywhere;
 }
 
-.td-decision-card :is(h3, p) { margin: 0 0 0.35rem; }
-.td-decision-card h3 { font-size: inherit; font-weight: 600; }
-.td-decision-note { white-space: pre-wrap; }
-.td-decision-card > div { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.td-decision-card :is(h3, p) { margin: 0 0 0.375rem; }
+.td-decision-card h3 { font-size: var(--td-text-14); }
+.td-decision-card p { font-size: var(--td-text-12); color: var(--td-ink-muted); }
+.td-decision-card .td-decision-note { color: inherit; font-size: var(--td-text-14); white-space: pre-wrap; }
+.td-decision-card > div { display: flex; flex-wrap: wrap; gap: 0.375rem; }
 
-.td-decision-card button {
-  padding: 0.4rem 0.65rem;
-  border: 1px solid var(--contrast-toolbar-border, var(--toolbar-border));
-  border-radius: 0.5rem;
-  background: var(--toolbar-control);
-  color: var(--contrast-toolbar-control-foreground, var(--toolbar-control-foreground));
-  font: inherit;
-  cursor: pointer;
-}
-
-.td-decision-card button:hover { background: var(--toolbar-control-hover); }
-.td-decision-card button:focus-visible { outline: 2px solid var(--td-host-focus); outline-offset: 2px; }
-
-/* A finger needs 44 px. The host reports touch only as a coarse pointer. */
 @media (pointer: coarse) {
-  :is(.td-project-navigation-controls :is(button, select), .td-world-toolbar > button, .td-world-tools > summary,
-      .td-decision-card button) {
-    min-block-size: 44px;
-    min-inline-size: 44px;
-  }
+  .td-project-navigation-shell { --thread-tools: 12.75rem; --toolbar-row: 3rem; }
 
   /* Keep the street tall enough to clear the gate notices on short phones. */
   .td-project-navigation-controls,
   .td-world-toolbar { padding-block: 2px; }
 
-  :is(.td-project-navigation-controls :is(button, select), .td-world-toolbar > button,
-      .td-world-tools > summary):focus-visible { outline-offset: 0; }
+  .td-world-toolbar > button,
+  .td-world-tools > summary {
+    inline-size: 5.75rem;
+    min-height: var(--td-touch);
+    border-radius: var(--td-radius-capsule);
+  }
 
-  .td-world-tools > summary { align-content: center; }
+  /* The select says which project it is. Its word would take the room the name needs, so only a screen reader gets it. */
+  .td-project-navigation-controls label { gap: 0; }
+  .td-project-navigation-controls label > span {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
