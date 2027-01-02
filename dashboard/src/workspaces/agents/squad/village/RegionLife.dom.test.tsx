@@ -203,8 +203,8 @@ it('shows a working child beside its idle parent, each call apart and the pendin
   parent.getByText('lead · completed');
   expect(parent.queryByText(/Running/)).toBeNull();
   const worker = within(screen.getByRole('group', { name: 'child' }));
-  worker.getByText('Running tests · location not recorded');
-  worker.getByText('Searching files · location not recorded');
+  worker.getByText('Running tests');
+  worker.getByText('Searching files');
   worker.getByText('Pending approval · Run the build');
   worker.getByRole('button', { name: 'Walk to ' + path }).click();
   expect(walk).toHaveBeenCalledWith(life.posts[0]!.visit.key);

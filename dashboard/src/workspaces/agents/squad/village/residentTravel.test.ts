@@ -39,7 +39,7 @@ const second = posts(reader)[0]!.visit;
 it('admits only unambiguous, authorized observations in the live checkout and on the loaded street', () => {
   expect(first).toMatchObject({ reason: 'Last edit', key: a!.path });
   expect(second).toMatchObject({ reason: 'Last read', key: b!.path });
-  expect(posts(person({ retained: true }), person({ historyIncomplete: true }), { ...reader, recorded: [] },
+  expect(posts(person({ retained: true }), person({ historyIncomplete: true, editsIncomplete: true }), { ...reader, recorded: [] },
     person({ threadId: '' }), person({ checkout: { id: 'work', branch: 'other', name: 'test' } }),
     person({ checkout: { id: 'not-work', branch: 'main', name: 'test' } }),
     person({ files: [{ ...edit, action: 'delete' }] }), person({ files: [{ ...edit, revision: 'old' }] }),

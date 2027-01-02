@@ -79,9 +79,16 @@ export function workLines(row: Resident, kind: WorkKind | undefined): string[] {
   return lines.length ? lines : [workLabels[kind]];
 }
 
+/** A running call on a card. An edit that has not finished is not in the file yet, so its line says so. */
+export function callText({ kind, label, target }: Operation) {
+  const file = target && target.path + (target.more ? ` and ${target.more} more` : '');
+  if (kind === 'file_change') return `${file ? 'Editing ' + file : label} · not finished`;
+  return file ? `${label} · ${file}` : label;
+}
+
 /** Whether the shown activity happens at a file that its own evidence names. */
 export const placed = (row: Resident, kind: WorkKind | undefined) =>
-  row.active.some(op => op.target && operationKind(op) === kind);
+  row.active.some(op => op.target && !op.target.more && op.target.checkoutId === row.actor.checkout?.id && operationKind(op) === kind);
 
 /**
  * The files of a thread's latest search, for as long as no later work has been recorded. One match is a place, not a list.

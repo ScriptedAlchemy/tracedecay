@@ -30,7 +30,10 @@ it('uses completed scoped reads and changes, excluding ambiguous, failed or dele
     fileAccess: { kind: 'read', paths: ['lib/a.ts'] } } as const;
   expect(observedDestination({ ...a, actor: { ...a.actor, tools: [tool] } })).toMatchObject({ path: 'lib/a.ts', reason: 'Last read' });
   expect(observedDestination({ ...a, actor: { ...a.actor, tools: [{ ...tool, exitCode: 1 }] } })?.path).toBe(file.path);
-  expect(observedDestination({ ...a, actor: { ...a.actor, historyIncomplete: true } })).toBeUndefined();
+  // Something unread can be a later lookup, but a finished edit still happened at its file.
+  const partial = { ...a.actor, historyIncomplete: true as const, tools: [tool] };
+  expect(observedDestination({ ...a, actor: partial })).toMatchObject({ path: file.path, reason: 'Last edit' });
+  expect(observedDestination({ ...a, actor: { ...partial, editsIncomplete: true } })).toBeUndefined();
 });
 
 it('reserves separate doors when several real residents share a house style', () => {

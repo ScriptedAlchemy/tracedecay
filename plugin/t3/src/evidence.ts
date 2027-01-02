@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import { toolActivity } from './toolActivity.ts';
 import {
   OrchestrationV2AppThreadJson, OrchestrationV2ExecutionNodeJson,
@@ -14,11 +15,11 @@ import * as Option from 'effect/Option';
 import * as Schema from 'effect/Schema';
 import * as Result from 'effect/Result';
 import type { Actor, DeliveryReceipt, FileObservation, ToolObservation } from '../../../dashboard/src/workspaces/agents/squad/model.ts';
-import { decodeFileItem, fileObservations, refusedEdit, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
+import { decodeFileItem, fileObservations, namedPaths, refusedEdit, turnItemType, workspacePath, type FileItem } from './fileEvidence.ts';
 import { recordReader, type RecordReader } from './recordReader.ts';
 import type { ThreadSummary } from './schema.ts';
 import { deliveryOrder, fileOrder, runOutcomes, sameDelivery, threadKey, threadMetadataGap, toolOrder } from './projection.ts';
-import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, type ToolItem } from './toolEvidence.ts';
+import { decodeToolItem, isToolItemType, isWorkspacePreparation, toolObservation, toolPaths, type ToolItem } from './toolEvidence.ts';
 import { checkoutHistory, threadCheckout, threadLinkedWork } from './threadWork.ts';
 
 const itemIdentity = { id: TurnItemId, threadId: ThreadId, runId: Schema.NullOr(RunId) };
@@ -294,7 +295,14 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
   const gaps = new Set<string>();
   let incompleteHistory = false;
   const incompleteActors = new Set<string>();
-  const historyGap = (message: string) => { incompleteHistory = true; gaps.add(message); };
+  // An edit that cannot be read, owned or located can be newer than every known one. A lookup cannot.
+  let missingEdits = false;
+  const uncertainEditors = new Set<string>();
+  const historyGap = (message: string, edits = false) => {
+    incompleteHistory = true;
+    missingEdits ||= edits;
+    gaps.add(message);
+  };
   const requestItemType = (item: FeatureEvidenceRecord) => {
     if (item.nextOffset === null) return true;
     const type = turnItemType(item.json);
@@ -403,6 +411,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     nextRecords: Map<string, HistoryRecord<Item>>,
   ) {
     const reader = recordReader(source, 'turn-item', revision);
+    const gap = (message: string) => historyGap(message, label === 'file');
     const unchanged = (row: FeatureEvidencePage['items'][number]) => {
       const token = recordRevision(row);
       const cached = token === undefined ? undefined : previousRecords?.get(row.id);
@@ -424,7 +433,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       if (page.revision !== revision) return yield* new FeatureEvidenceError({ reason: 'stale' });
       if (page.items.length > limit || (page.completeness === 'complete') !== (page.nextCursor === null) ||
           (page.nextCursor !== null && (cursors.has(page.nextCursor) || page.items.length === 0))) {
-        historyGap(`Some ${label} history pages were unavailable.`);
+        gap(`Some ${label} history pages were unavailable.`);
         return [...records.values()];
       }
       reader.want(page.items.filter(row => row.characters <= maxRecordCharacters && !seen.has(row.id) && !unchanged(row))
@@ -436,17 +445,17 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
               recordRevision(previous) !== recordRevision(row)) {
             records.delete(row.id);
             nextRecords.delete(row.id);
-            historyGap(`Some ${label} history records did not match their source identity.`);
+            gap(`Some ${label} history records did not match their source identity.`);
           }
           continue;
         }
         seen.set(row.id, row);
         if (row.characters > maxRecordCharacters) {
-          historyGap(`Some ${label} records exceeded the source record limit.`);
+          gap(`Some ${label} records exceeded the source record limit.`);
           continue;
         }
         if (characters < itemHeaderCharacters) {
-          historyGap(`Some ${label} history exceeded the source read limit.`);
+          gap(`Some ${label} history exceeded the source read limit.`);
           return [...records.values()];
         }
         const token = recordRevision(row);
@@ -461,12 +470,12 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
           const header = Math.min(itemHeaderCharacters, chunk.characters);
           characters -= header;
           if (chunk.characters !== row.characters) {
-            historyGap(`Some ${label} history records did not match their source identity.`);
+            gap(`Some ${label} history records did not match their source identity.`);
             return false;
           }
           const rest = chunk.characters - header;
           if (rest > characters) {
-            historyGap(`Some ${label} history exceeded the source read limit.`);
+            gap(`Some ${label} history exceeded the source read limit.`);
             return false;
           }
           characters -= rest;
@@ -474,17 +483,17 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
         }, undefined, token).pipe(Effect.result);
         if (Result.isFailure(body)) {
           if (body.failure.reason !== 'not-found') return yield* body.failure;
-          historyGap(`Some ${label} history records were unavailable.`);
+          gap(`Some ${label} history records were unavailable.`);
           continue;
         }
         if (body.success === null) continue;
         const item = decode(body.success);
         if (Result.isFailure(item)) {
-          historyGap(`Some ${label} history records could not be decoded.`);
+          gap(`Some ${label} history records could not be decoded.`);
           continue;
         }
         if (item.success.id !== row.id || item.success.threadId !== threadId || item.success.runId !== row.runId) {
-          historyGap(`Some ${label} history records did not match their source identity.`);
+          gap(`Some ${label} history records did not match their source identity.`);
           continue;
         }
         records.set(row.id, item.success);
@@ -494,7 +503,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       if (cursor !== null) cursors.add(cursor);
       remaining -= page.items.length;
     } while (cursor !== null && remaining > 0 && characters > 0);
-    if (cursor !== null) historyGap(`A thread has additional ${label} history beyond the display limit.`);
+    if (cursor !== null) gap(`A thread has additional ${label} history beyond the display limit.`);
     return [...records.values()];
   });
 
@@ -617,8 +626,12 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       ? Effect.succeed(undefined) : Effect.fail(error)),
   ) : Effect.succeed(undefined));
   const observationCheckout = Effect.fn('TraceDecay.observationCheckout')(function* (
-    actorId: string, item: { readonly id: string; readonly runId: string | null }, observationGaps: Set<string>,
+    actorId: string, item: { readonly id: string; readonly runId: string | null }, paths: readonly string[], observationGaps: Set<string>,
   ) {
+    // A checkout is its folder, so an absolute path inside it proves itself. Where the thread worked before, and
+    // whether T3 has renamed it since, matters only for a relative one.
+    const local = paths.filter(path => workspacePath(workspace.cwd, path) !== null);
+    if (checkout && local.length && local.every(path => isAbsolute(path))) return checkout.id;
     if (actorId !== root) return null;
     const isBound = yield* binding;
     if (checkout && isBound?.(item)) return checkout.id;
@@ -718,7 +731,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       // A declined edit is not activity, so it cannot leave a hole in the activity history.
       const unread = new Set<string>();
       const provider = yield* earlierProvider(actorId, item);
-      const declined = fileObservations(item, workspace, yield* observationCheckout(actorId, item, unread), unread)
+      const declined = fileObservations(item, workspace, yield* observationCheckout(actorId, item, namedPaths(item), unread), unread)
         .map(row => ({ ...row, ...(provider !== undefined && { provider }) }));
       refusalsByActor.set(actorId, [...refusalsByActor.get(actorId) ?? [], ...declined]);
       continue;
@@ -726,14 +739,18 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     if (item.toolNonExecutionKind !== undefined || (item.type === 'checkpoint' && item.files.length === 0)) continue;
     const actorId = owner(item.nodeId, item);
     if (actorId === null) {
-      historyGap('Some file observations had no known actor.');
+      historyGap('Some file observations had no known actor.', true);
       continue;
     }
     const fileGaps = new Set<string>();
-    const checkoutId = yield* observationCheckout(actorId, item, fileGaps);
+    const checkoutId = yield* observationCheckout(actorId, item, namedPaths(item), fileGaps);
     const observations = fileObservations(item, workspace, checkoutId, fileGaps);
     for (const gap of fileGaps) gaps.add(gap);
     if (item.type === 'file_change' && fileGaps.size) {
+      // An absolute path elsewhere says where the edit was. Without a usable path it can have been anywhere.
+      const paths = namedPaths(item);
+      if (item.status === 'completed' && !observations.length && !(paths.length && paths.every(path => isAbsolute(path))))
+        uncertainEditors.add(actorId);
       if (actorId === root && checkout && checkoutId === null) {
         if (!observations.length) omittedEdits.push(DateTime.toEpochMillis(item.completedAt ?? item.updatedAt));
       } else incompleteActors.add(actorId);
@@ -761,7 +778,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       continue;
     }
     const toolGaps = new Set<string>();
-    const observed = toolObservation(item, workspace, yield* observationCheckout(actorId, item, toolGaps), toolGaps);
+    const observed = toolObservation(item, workspace, yield* observationCheckout(actorId, item, toolPaths(item) ?? [], toolGaps), toolGaps);
     for (const gap of toolGaps) gaps.add(gap);
     if (!observed || toolGaps.size) incompleteActors.add(actorId);
     if (!observed) continue;
@@ -797,6 +814,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     ...(work?.length && { work }), ...(rootFiles && { files: rootFiles }), ...refusals(root),
     ...(rootTools && { tools: rootTools }),
     ...((incompleteHistory || incompleteActors.has(root)) && { historyIncomplete: true }),
+    ...((missingEdits || uncertainEditors.has(root)) && { editsIncomplete: true }),
     id: root, name: threadTitle.slice(0, 120) || threadId, provider: thread?.providerInstanceId ?? 'Unknown provider',
     parentId: rootParent === null ? null : threadKey(rootParent),
     link: rootParent === null ? 'root' : 'linked',
@@ -816,6 +834,7 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
       ...(observations && { files: observations }), ...refusals(id),
       ...(outcomes && { tools: outcomes }),
       ...((incompleteHistory || incompleteActors.has(id)) && { historyIncomplete: true }),
+      ...((missingEdits || uncertainEditors.has(id)) && { editsIncomplete: true }),
       id, parentId, name: child.title?.slice(0, 120) || child.driver,
       provider: child.providerInstanceId, link: parentId === null ? 'missing_parent' : 'linked',
       status: child.status, startedAt: stamp(child.startedAt), endedAt: stamp(child.completedAt),
@@ -833,11 +852,14 @@ export const readThread = Effect.fn('TraceDecay.readThread')(function* (
     }
     if (node.kind !== 'tool_call' && node.kind !== 'hook') continue;
     const actorId = owner(node.parentNodeId);
-    const { file, ...running } = activity.get(node.id) ?? { kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call' };
-    const path = file ? workspacePath(workspace.cwd, file.path) : null;
-    const checkoutId = file && path !== null && actorId !== null ? yield* observationCheckout(actorId, file.item, new Set()) : null;
+    const { files, ...running } = activity.get(node.id) ?? { kind: node.kind, label: node.kind === 'hook' ? 'Hook' : 'Tool call' };
+    const paths = [...new Set(files?.paths.flatMap(path => workspacePath(workspace.cwd, path) ?? []))];
+    const [path] = paths;
+    const checkoutId = files && path !== undefined && actorId !== null
+      ? yield* observationCheckout(actorId, files.item, files.paths, new Set()) : null;
+    if (files && path === undefined && running.kind === 'file_change') running.label = 'Editing a file outside this checkout';
     operations.push({ id: JSON.stringify([threadId, 'call', node.id]), actorId, ...running, status: node.status,
-      ...(file && path !== null && checkoutId !== null && { target: { path, checkoutId, at: file.at } }) });
+      ...(files && path !== undefined && { target: { path, checkoutId, at: files.at, ...(paths.length > 1 && { more: paths.length - 1 }) } }) });
   }
   for (const provider of providers) {
     for (const task of provider.pendingBackgroundTasks ?? []) {

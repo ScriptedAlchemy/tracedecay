@@ -7,6 +7,7 @@ import { residentPosts, type ResidentPost } from './residentTravel.ts';
 import { isActive, working, type Resident } from './residents.ts';
 import type { useRegionWalk } from './RegionWalk.tsx';
 import type { TownRoster } from './townFacts.ts';
+import { callText } from './workState.ts';
 
 /** One neighbor is read at a time, and each no more often than this. */
 export const lifeInterval = 10_000;
@@ -141,8 +142,7 @@ export function useRegionLife(read: Reader | undefined, region: Pick<ReturnType<
 
 /** Each running call on its own line. A call that names no file is never given a place. */
 export function RunningWork({ row }: { row: Resident }) {
-  return row.active.map(({ id, label, target }) =>
-    <small key={id}>{label} · {target ? target.path : 'location not recorded'}</small>);
+  return row.active.map(call => <small key={call.id}>{callText(call)}</small>);
 }
 
 const urgency = (row: Resident) => row.requests ? 3 : row.actor.status === 'failed' ? 2 : working(row) ? 1 : 0;

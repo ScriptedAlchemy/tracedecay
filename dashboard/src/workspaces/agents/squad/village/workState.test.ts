@@ -3,7 +3,7 @@ import type { Actor, Operation, ToolObservation } from '../model.ts';
 import type { Resident } from './residents.ts';
 import { districtPlaces } from './coastalDistrict.ts';
 import { searchSigns } from './searchSigns.ts';
-import { searchMatches, workLines, workOf } from './workState.ts';
+import { callText, placed, searchMatches, workLines, workOf } from './workState.ts';
 
 const checkout = { id: 'work', name: 'repo', branch: 'main' };
 function person(actor: Partial<Actor> = {}, active: Operation[] = [], requests = 0): Resident {
@@ -82,4 +82,20 @@ it('marks the files of the latest search and only while no later work replaces i
   const doors = districtPlaces([], many, 0);
   expect(doors.length).toBeGreaterThan(24);
   expect(searchSigns([wide], doors, many)).toHaveLength(24);
+});
+
+it('says on a card which file an unfinished edit is for, and that it is not finished', () => {
+  const edit = (path?: string, more?: number) => callText({ id: 'edit', actorId: 'one', kind: 'file_change', label: 'Editing files', status: 'running',
+    ...(path && { target: { path, checkoutId: null, at: '2026-12-14T00:00:01Z', ...(more && { more }) } }) });
+  expect(edit('src/readPages.ts')).toBe('Editing src/readPages.ts · not finished');
+  expect(edit('src/readPages.ts', 2)).toBe('Editing src/readPages.ts and 2 more · not finished');
+  expect(edit()).toBe('Editing files · not finished');
+});
+
+it('calls work placed only at the one file of a checkout that is proven', () => {
+  const target = { path: 'src/a.ts', checkoutId: 'work', at: '2026-12-14T00:00:01Z' };
+  const at = (change: object) => placed(person({}, [{ ...op('file_change'), target: { ...target, ...change } }]), 'editing');
+  expect(at({})).toBe(true);
+  expect(at({ checkoutId: null })).toBe(false);
+  expect(at({ more: 1 })).toBe(false);
 });

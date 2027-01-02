@@ -105,17 +105,18 @@ function locationEvidence(resident: LocationResident) {
   const checkoutId = actor.checkout.id;
   // A call still running at a file outranks finished work, even when older history has holes.
   const running: Observation[] = resident.active.flatMap(({ kind, target }) =>
-    target?.checkoutId === checkoutId && Number.isFinite(Date.parse(target.at)) ? [{
+    target?.checkoutId === checkoutId && !target.more && Number.isFinite(Date.parse(target.at)) ? [{
       at: Date.parse(target.at), reason: kind === 'file_change' ? 'Editing now' : 'Reading now', path: target.path,
     }] : []);
-  if (actor.historyIncomplete) return { running, finished: [] };
-  const edits: Observation[] = observations(actor).filter(file => completed(file) && file.checkoutId === checkoutId)
+  // A finished edit happened where it says, whatever else could not be read. Only a missing edit could be newer.
+  const edits: Observation[] = actor.editsIncomplete ? [] : observations(actor).filter(file => completed(file) && file.checkoutId === checkoutId)
     .map(file => ({
       at: Date.parse(file.at), reason: 'Last edit',
       path: file.action === 'delete' ? null : resident.home?.resolved?.has(file)
         ? resident.home.resolved.get(file) : file.path,
       ...(file.revision !== undefined && { revision: file.revision }),
     }));
+  if (actor.historyIncomplete) return { running, finished: edits };
   const reads: Observation[] = (actor.tools ?? []).flatMap(tool => {
     // A search names a place only when every match is in one file.
     const access = tool.fileAccess;

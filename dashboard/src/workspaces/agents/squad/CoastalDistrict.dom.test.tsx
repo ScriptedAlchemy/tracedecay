@@ -2674,7 +2674,7 @@ it('follows the chosen resident across edits and reads on foot until explicitly 
 });
 
 it('identifies a home as a fallback when there is no confirmed file location', async () => {
-  const unknown: Actor = { ...rowan, historyIncomplete: true };
+  const unknown: Actor = { ...rowan, historyIncomplete: true, editsIncomplete: true };
   render(squad({ currentActorId: active.id }, { ...live, actors: [active, unknown] }, rowan.id));
   const walk = await followResident();
   await waitFor(() => expect(walk.dataset.follow).toBe('walking'));

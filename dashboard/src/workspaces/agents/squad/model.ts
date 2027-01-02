@@ -494,6 +494,8 @@ export interface Actor {
   readonly quiet?: boolean;
   /** Known missing ordering evidence inside the retained observation window. */
   readonly historyIncomplete?: true;
+  /** An edit can be missing here that is newer than every one listed. */
+  readonly editsIncomplete?: true;
   /** Latest recorded compaction in the owning thread. It does not establish that a run is live. */
   readonly compaction?: { readonly status: string; readonly updatedAt: string; readonly provider?: string };
   /** How the thread's last run ended. Absent during a run and where no last run is proven. */
@@ -521,8 +523,11 @@ export interface Operation {
   readonly kind: string;
   readonly label: string;
   readonly status: string;
-  /** The one file a running call names, in a checkout its owner verified. Most calls name none. */
-  readonly target?: { readonly path: string; readonly checkoutId: string; readonly at: string };
+  /**
+   * The file a running call names, and how many more it names with it. Most calls name none. Without a verified
+   * checkout the file is known, but not where it is.
+   */
+  readonly target?: { readonly path: string; readonly checkoutId: string | null; readonly at: string; readonly more?: number };
 }
 
 const navigationNotices = {
